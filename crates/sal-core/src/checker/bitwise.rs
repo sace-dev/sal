@@ -107,7 +107,7 @@ pub(super) fn check_bit_not(
 
 /// Type-check `rotateLeft(value, count)` / `rotateRight(value, count)`; an expected
 /// integer type types an untyped value literal (`let x: UInt8 = rotateLeft(1, 3)`).
-/// Returns `None` if `callee` is not a rotate builtin.
+/// Extrema share the two read operands but require identical integer types.
 pub(super) fn check_rotate_builtin_call(
     checker: &mut FnChecker<'_>,
     callee: &str,
@@ -116,7 +116,7 @@ pub(super) fn check_rotate_builtin_call(
     expected: Option<&TypeExpr>,
 ) -> Option<Option<TypeExpr>> {
     // @sace-calls integer_width, check_const_count, count_type_ok
-    if !matches!(callee, "rotateLeft" | "rotateRight") {
+    if !matches!(callee, "rotateLeft" | "rotateRight" | "min" | "max") {
         return None;
     }
     if args.len() != 2 {
@@ -129,6 +129,16 @@ pub(super) fn check_rotate_builtin_call(
         }
     }
     let hint = expected.filter(|t| integer_width(t).is_some());
+    if matches!(callee, "min" | "max") {
+        return Some(check_binary_operands(checker, &args[0].expr, &args[1].expr, hint).and_then(|(l, r)| {
+            if integer_width(&l).is_some() && checker.table.types_equal(&l, &r) {
+                Some(l)
+            } else {
+                checker.push(span, format!("`{callee}` requires identical integer types, got `{l}` and `{r}`"), None);
+                None
+            }
+        }));
+    }
     let Some(value_ty) = checker.check_expr_expected(&args[0].expr, hint) else {
         // Still report the count's own diagnostics.
         let _ = checker.check_expr(&args[1].expr);

@@ -179,7 +179,7 @@ impl<'m> FnCx<'m> {
             };
             return Ok((Expr::Var(self.m.variant_target(&ty, name)?, span), ty));
         }
-        if name == "Unit" {
+        if matches!(name, "Unit" | "$unit") {
             return Ok((Expr::Var(name.to_string(), span), TypeExpr::unit()));
         }
         self.closure_var(name, span, exp)

@@ -115,7 +115,7 @@ impl FnLower<'_, '_> {
             let kind = MirExprKind::Variant { choice: choice.clone(), tag, fields: Vec::new() };
             return Ok(MirExpr::new(MirType::Choice(choice.clone()), kind));
         }
-        if name == "Unit" {
+        if matches!(name, "Unit" | "$unit") {
             return Ok(MirExpr::new(MirType::Unit, MirExprKind::Zero));
         }
         self.err(format!("unknown value `{name}`"))

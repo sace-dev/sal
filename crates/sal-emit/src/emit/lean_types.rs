@@ -222,7 +222,7 @@ fn lean_record_decl(fir: &LeanFir<'_>, r: &FirRecord, out: &mut String) -> Resul
         let _ = writeln!(out, "  {} : {}", lean_ident(field), lean_type(fir, ty)?);
         zeros.push(lean_default(fir, ty)?);
     }
-    let _ = writeln!(out, "  deriving Repr, DecidableEq\n");
+    let _ = writeln!(out, "  deriving Repr, DecidableEq, BEq\n");
     let args: String = zeros.iter().map(|z| format!(" {z}")).collect();
     let r_ref = lean_ref(fir, &r.name);
     let _ = writeln!(out, "instance : Inhabited {r_ref} := ⟨{r_ref}.mk{args}⟩\n");
@@ -248,7 +248,7 @@ fn lean_choice_decl(fir: &LeanFir<'_>, c: &FirChoice, out: &mut String) -> Resul
         }
         let _ = writeln!(out, "{line}");
     }
-    let _ = writeln!(out, "  deriving Repr, DecidableEq\n");
+    let _ = writeln!(out, "  deriving Repr, DecidableEq, BEq\n");
     let first = variants.first().ok_or_else(|| lean_unsupported(format!("choice `{}` without variants", c.name)))?;
     let c_ref = lean_ref(fir, &c.name);
     let mut zero = format!("{c_ref}.{}", lean_ident(&first.name));

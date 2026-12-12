@@ -250,6 +250,10 @@ impl Encoder<'_> {
             }
             (FirPrim::AsSlice | FirPrim::SubSlice | FirPrim::SubSliceOk, _) => return Err(format!("{op:?} is not encoded yet")),
             _ => {
+                // Never compare only the first field (or the tag alone) of a product.
+                if matches!(op, FirPrim::Cmp(_, None)) && vs.iter().any(|v| v.ty != FirType::Bool) {
+                    return Err("structural equality requires aggregate encoding".into());
+                }
                 let scalars: Vec<Leaf> = vs.iter().map(|v| v.leaves.first().cloned().ok_or("scalar operand")).collect::<Result<_, _>>()?;
                 let ty = Self::prim_ty(op).ok_or("aggregate primitive")?;
                 let sort = match &ty {

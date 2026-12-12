@@ -24,6 +24,8 @@ pub(crate) enum HelperKind {
     Hash,
     /// `__sal_tag_<T>(x: T) returns Int`: a choice's variant index.
     Tag,
+    Min,
+    Max,
 }
 
 impl HelperKind {
@@ -32,6 +34,8 @@ impl HelperKind {
             Self::Eq => "eq",
             Self::Cmp => "cmp",
             Self::Hash => "hash",
+            Self::Min => "min",
+            Self::Max => "max",
             Self::Tag => "tag",
         }
     }
@@ -202,6 +206,12 @@ impl Mono {
         let shape = self.kind(ty);
         let unsupported = || MonoError::ty(name, format!("`{ty}` has no structural {}", kind.prefix()));
         Ok(match kind {
+            HelperKind::Min | HelperKind::Max => {
+                use super::build::{if_, ret, var};
+                let op = if kind == HelperKind::Min { BinOp::Le } else { BinOp::Ge };
+                let body = vec![if_(bin(op, var("a"), var("b")), vec![ret(var("a"))]), ret(var("b"))];
+                function(name, vec![("a", lowered.clone()), ("b", lowered.clone())], lowered, body)
+            }
             HelperKind::Eq => {
                 let body = self.eq_body(ty, shape).ok_or_else(unsupported)??;
                 function(name, vec![("a", lowered.clone()), ("b", lowered)], named("Bool"), body)

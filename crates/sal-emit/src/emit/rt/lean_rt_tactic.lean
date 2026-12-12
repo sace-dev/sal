@@ -67,4 +67,7 @@ macro "sal_ok" : tactic =>
       | (simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64, SalRt.valU64, SalRt.inRangeU64,
           SalRt.addOkU64, SalRt.subOkU64] <;>
           grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat])
+      | ((try simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.valU8, SalRt.valU16, SalRt.valU32,
+          SalRt.addOkI64, SalRt.subOkI64]) <;>
+          grind [SalRt.cvtU8I64_toInt, SalRt.cvtU16I64_toInt, SalRt.cvtU32I64_toInt])
       | omega)))

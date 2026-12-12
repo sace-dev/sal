@@ -49,11 +49,54 @@ law zeros()
   ensures forall i in 0..4 => arrayGet([0, 0, 0, 0], i) == 0
 end
 ", true);
+    check("records", r"
+record R
+ a: Int
+ b: Int
+end
+law same(r: R)
+ ensures r == R(a: r.a, b: r.b)
+end
+law different(r: R, s: R)
+ requires r != s
+ ensures s != r
+end
+", true);
+    check("cast", r"
+law extrema(a: Int, b: Int)
+ ensures min(a, b) <= a and min(a, b) <= b and max(a, b) >= a and max(a, b) >= b
+end
+law byteBounds(b: UInt8)
+ ensures (b as Int) >= 0 and (b as Int) <= 255
+end
+law shortBounds(b: UInt16)
+ ensures (b as Int) >= 0 and (b as Int) <= 65535
+end
+law wordBounds(b: UInt32)
+ ensures (b as Int) >= 0 and (b as Int) <= 4294967295
+end
+law fallback(o: Option<UInt8>)
+ ensures (unwrapOr(o, 0) as Int) + 1 <= 256
+end
+law increment(x: Int)
+ requires x < 9223372036854775807
+ ensures unwrapOr(Some(x), 0) + 1 > x
+end
+", true);
 }
 
 #[test]
 fn false_law() {
     check("false", "law wrong(n: Int)\n ensures forall i in 0..n => i < n - 1\nend\n", false);
+    check("unequal", r"
+record R
+ a: Int
+ b: Int
+end
+law wrong(x: Int)
+ ensures R(a: x, b: 1) == R(a: x, b: 2)
+end
+", false);
 }
 
 #[test]

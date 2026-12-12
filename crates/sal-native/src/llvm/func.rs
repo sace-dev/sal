@@ -68,20 +68,13 @@ pub(super) fn emit_function(
         (!node.stmt && *kind == sal_mir::fir::SiteKind::CastOverflow && *trust == sal_mir::facts::FactTrust::CertifiedByte).then_some(node.addr)
     }).collect();
     let mut e = FnEmitter {
-        mir, st, f,
-        allocas: String::new(), code: String::new(),
-        next_tmp: 0, next_label: 0,
-        cur: "entry".to_string(),
+        mir, st, f, allocas: String::new(), code: String::new(),
+        next_tmp: 0, next_label: 0, cur: "entry".to_string(),
         locals: BTreeMap::new(),
         sret: f.ret.is_aggregate().then(|| "%sret".to_string()),
-        small_ret,
-        dec_mark: None,
-        trap_blocks: BTreeMap::new(),
-        terminated: false,
-        loop_stack: Vec::new(),
-        rcx,
-        ranges: RangeEnv::new(),
-        view_bounds: Vec::new(),
+        small_ret, dec_mark: None, trap_blocks: BTreeMap::new(),
+        terminated: false, loop_stack: Vec::new(),
+        rcx, ranges: RangeEnv::new(), view_bounds: Vec::new(),
     };
     if let Some(bytes) = e.small_ret.as_ref().map(|r| r.slot) {
         // Padding and dead variant payload bytes are deterministic zeros (constant lanes after SROA).

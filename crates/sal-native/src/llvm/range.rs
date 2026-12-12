@@ -262,6 +262,17 @@ impl<'a> RangeCx<'a> {
             MirStmt::Let { name, ty, value } => self.bind(env, name, ty, Some(value)),
             MirStmt::Assign { place, value } => self.assign(env, place, value),
             MirStmt::If { cond, then_body, else_body } => {
+                // In min/max helpers, edge refinement gives the tight hull for overlapping
+                // intervals. For disjoint arguments do not join an impossible return.
+                if let MirExprKind::Binary { op, lhs, rhs } = &cond.kind
+                    && matches!(op, BinOp::Le | BinOp::Ge)
+                    && matches!((&lhs.kind, &rhs.kind), (MirExprKind::Local(_), MirExprKind::Local(_)))
+                    && let (Some(a), Some(b)) = (self.eval(lhs, env), self.eval(rhs, env))
+                    && (a.hi < b.lo || b.hi < a.lo)
+                {
+                    let truth = (a.hi < b.lo) == (*op == BinOp::Le);
+                    return self.walk(if truth { then_body } else { else_body }, env, ret);
+                }
                 let mut t = env.clone();
                 self.refine_on_edge(cond, true, &mut t);
                 self.refine_on_edge(cond, false, env);

@@ -39,6 +39,8 @@ Look up SAL syntax, types, and CLI commands. A `.sal` file is a text projection.
 | Loop over a range | `for index in 0..limit … end` runs `index` from `0` up to, but not including, `limit`. Both bounds share one integer type. `index` is immutable. |
 | Leave a loop | `break` and `continue` inside `while` or `for`. They cannot abandon an unconsumed `must` value. |
 | Branch to a value | `let sign = if x > 0`, then `1` / `else` / `-1` / `end`. `match` also works as a value. Each branch's last line is its value. Expression `if` needs `else`, and all branches share one type. Bare integers take the width of a typed sibling or the expected result, with range checks. |
+| Return success without data | In a `Result<Unit, E>` context, `Ok()` means `Ok(Unit)`. Match with `case Ok(v)` (where `v` is `Unit`) and `case Err(e)`. |
+| Compare integers | `min(a, b)` and `max(a, b)` are pure and never trap. Both operands and the result share one signed or unsigned integer type. |
 | Build an array | `let xs = [1, 2, 3]` or `let ys: Array<UInt8, 2> = [250, 5]`. Literals need at least one element and the declared size. |
 | Repeat one value | `var counts = [0; 128]` or `[blank; 8]` builds `Array<T, N>` from one value evaluated once. `N` is a positive integer literal of at most 65536. The value must be plain data, so `String`, `Bytes`, containers, `Own`, `must` values, and closures are rejected. Native code fills zero values with one `memset`. |
 | Read or write an element | `arrayGet(xs, index)` and `arraySet(edit xs, index, value)`. Indices can be `Int`, `Int32`, or `UInt32`. Out-of-range access traps. The index and value are read before the store, so `arraySet(edit s.counts, i, arrayGet(s.counts, i) + 1)` is allowed for plain-data elements. |

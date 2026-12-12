@@ -74,6 +74,8 @@ pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
         (FirPrim::Cast { to, .. }, _, Some(a)) => int(a, to),
         (FirPrim::Cmp(c, Some(_)), Some((a, b)), _) => pred(interp_cmp(c, a, b)),
         (FirPrim::Cmp(c, None), _, _) => match args {
+            [a, b] if c == FirCmp::Eq => pred(a == b),
+            [a, b] if c == FirCmp::Ne => pred(a != b),
             [FirVal::Bool(a), FirVal::Bool(b)] => pred(interp_cmp(c, i128::from(*a), i128::from(*b))),
             _ => bad(op),
         },

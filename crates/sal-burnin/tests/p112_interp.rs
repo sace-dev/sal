@@ -46,6 +46,25 @@ fn generic_records_and_functions_instantiate_literal_types() {
 
 #[test]
 fn option_result_constructors_and_helpers() {
+    assert_eq!(value(&entry("Int8", "  let x: Int8 = -128\n  return max(min(0, x), -1)\n")), EvalValue::Int8(-1));
+    let outcomes = r"function outcome(x: Int) returns Result<Unit, Int>
+ if x == 0
+  return Ok()
+ end
+ return Err(42)
+end
+function statusCode(x: Int) returns Int
+ match outcome(x)
+ case Ok(v)
+  return 0
+ case Err(e)
+  return e
+ end
+end";
+    for (input, code) in [(0, 0), (1, 42)] {
+        let program = format!("{outcomes}\nfunction entry() returns Int\n return statusCode({input})\nend\n");
+        assert_eq!(value(&program), EvalValue::Int(code));
+    }
     let decls = "choice AppError\n  Config(code: Int)\n  Parse(code: Int)\nend\nfunction parse(x: Int) returns Result<Int, AppError>\n  if x < 0\n    return Err(Parse(code: x))\n  end\n  return Ok(x * 2)\nend\nfunction load(x: Int) returns Result<Int, AppError>\n  let v = try withContext(parse(x), Config(code: 7))\n  return Ok(v + 1)\nend\nfunction code(r: Result<Int, AppError>) returns Int\n  match r\n    case Ok(v)\n      return v\n    case Err(e)\n      match e\n        case Config(code)\n          return 1000 + code\n        case Parse(code)\n          return 2000 + code\n      end\n  end\nend\n";
     let src = |ret: &str, body: &str| format!("{decls}{}", entry(ret, body));
     assert_eq!(value(&src("Int", "  return code(load(5))\n")), EvalValue::Int(11));

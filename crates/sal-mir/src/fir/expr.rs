@@ -243,7 +243,9 @@ impl FnCx<'_> {
             return Ok(if fir_can_fault(&ite) { b.atom(self, ite, FirType::Bool, "$sc") } else { ite });
         }
         let w_opt = lhs.ty.int_width();
-        if w_opt.is_none() && lhs.ty != MirType::Bool {
+        let structural = matches!(op, BinOp::Eq | BinOp::Ne) && lhs.ty == rhs.ty
+            && matches!(lhs.ty, MirType::Record(_) | MirType::Choice(_));
+        if w_opt.is_none() && lhs.ty != MirType::Bool && !structural {
             return Err(unsupported(&self.fn_name, format!("binary `{op}` on {:?}", lhs.ty)));
         }
         let l = self.fir_lower_expr(lhs, b, env)?;

@@ -118,6 +118,21 @@ impl Interpreter<'_> {
         if let ("assertEq", [lhs, rhs]) = (name, args) {
             return self.assert_eq(frame, &lhs.expr, &rhs.expr);
         }
+        if let ("min" | "max", [a, b]) = (name, args) {
+            let hint = hint.filter(|t| sal_core::IntWidth::from_type_name(type_name(t)).is_some());
+            let (x, y) = if hint.is_none() && a.expr.is_untyped_numeric() && !b.expr.is_untyped_numeric() {
+                let y = self.expr(frame, &b.expr, None)?;
+                (self.expr(frame, &a.expr, type_of(&y).as_ref())?, y)
+            } else {
+                let x = self.expr(frame, &a.expr, hint)?;
+                let y = self.expr(frame, &b.expr, type_of(&x).as_ref())?;
+                (x, y)
+            };
+            let (Some(left), Some(right)) = (x.integer(), y.integer()) else {
+                return Err(runtime("integer extrema require integer operands").into());
+            };
+            return Ok(if (left <= right) == (name == "min") { x } else { y });
+        }
         // The expected integer type types an untyped value literal; the count follows it.
         if let ("rotateLeft" | "rotateRight", [value, count]) = (name, args) {
             let hint = hint.filter(|t| sal_core::IntWidth::from_type_name(type_name(t)).is_some());
@@ -158,6 +173,9 @@ impl Interpreter<'_> {
             }
             _ => None,
         };
+        if name == "Ok" && args.is_empty() && payload_hint == Some(&TypeExpr::unit()) {
+            return Some(Ok(Value::Choice(choice.into(), name.into(), vec![Value::Unit])));
+        }
         let [arg] = args else {
             return Some(Err(runtime(format!("`{name}` takes one payload")).into()));
         };

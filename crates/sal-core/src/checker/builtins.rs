@@ -165,6 +165,11 @@ pub(super) fn check_builtin_variant_call(
             }
             check_builtin_variant_var(checker, "None", span, expected)
         }
+        "Ok" if args.is_empty() && matches!(expected, Some(TypeExpr::Generic { name, args })
+            if name == "Result" && args.len() == 2 && args[0] == TypeExpr::unit()) =>
+        {
+            Some(expected.cloned())
+        }
         "Some" | "Ok" | "Err" => {
             if args.len() != 1 {
                 checker.push(

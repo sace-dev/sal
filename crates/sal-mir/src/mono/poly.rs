@@ -78,6 +78,14 @@ impl FnCx<'_> {
                 let payload = if diverges(&xt) { hint.unwrap_or(xt) } else { xt };
                 self.ctor_of(generic("Option", vec![payload]), "Some", "value", arg, x, span).map(Some)
             }
+            ("Ok", []) => {
+                let (ok, err) = result_payloads(exp).filter(|(ok, _)| *ok == TypeExpr::unit())
+                    .ok_or_else(|| self.err("`Ok()` requires an expected `Result<Unit, E>`"))?;
+                let ty = generic("Result", vec![ok, err]);
+                let target = self.m.variant_target(&ty, "Ok")?;
+                // A source binding named Unit must not capture this synthesized payload.
+                Ok(Some((ctor1(&target, "value", ParamMode::Read, var("$unit"), span), ty)))
+            }
             ("Ok" | "Err", [arg]) => {
                 let (ok, err) = result_payloads(exp)
                     .ok_or_else(|| self.err(format!("`{callee}` needs an expected `Result<T, E>` type")))?;
