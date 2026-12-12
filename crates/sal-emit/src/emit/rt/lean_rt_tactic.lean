@@ -1,6 +1,7 @@
 import SAL.Extract.Rt.Seq
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
+import SAL.Extract.Rt.LeadingWidth
 /-!
 # `sal_ok`: the proof script of `sal emit lean` obligations
 
@@ -30,6 +31,9 @@ attribute [local irreducible] SalRt.addOkI16 SalRt.addOkI32 SalRt.addOkI64 SalRt
 
 namespace SalRt
 
+theorem modLtU64_of_one_le (x d : UInt64) (h : 1 ≤ d) : x % d < d :=
+  UInt64.mod_lt x (UInt64.lt_of_lt_of_le (by decide) h)
+
 theorem addOkU64_nat (a b : UInt64) :
     addOkU64 a b = decide (a.toNat + b.toNat < 2^64) := by
   apply Bool.eq_iff_iff.mpr; simp [addOkU64, inRangeU64, valU64]; omega
@@ -58,11 +62,12 @@ macro "sal_ok" : tactic =>
     repeat' (first
       | (simp_all only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.holds_ok,
           SalRt.holds_error, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq,
-          Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq])
+          Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq, SalRt.modLtU64_of_one_le])
       | split)
     all_goals (first
       | ((try simp_all) <;> sal_bits)
-      | (simp only [SalRt.bind_ite] at *
+      -- A caller may already have split every bind; still use the arithmetic bridges.
+      | ((try simp only [SalRt.bind_ite] at *)
          simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, UInt64.le_iff_toNat_le,
            UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_div, UInt64.toNat_mod,
            UInt64.toNat_inj.symm] <;> (open scoped SalRt in grind))

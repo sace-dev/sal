@@ -4,6 +4,7 @@ import SAL.Extract.Rt.Signed
 import SAL.Extract.Rt.Unsigned
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
+import SAL.Extract.Rt.LeadingWidth
 import SAL.Extract.Rt.Tactic
 
 /-!
@@ -18,6 +19,7 @@ byte-identical to these files; `crates/sal-emit/tests/lean_rt_embed.rs` enforces
 * `Seq` — array and slice reads/writes with `Int64` indices that trap `.bounds`; `forRange`.
 * `Signed`, `Unsigned` — per width: exact value, FIR check predicates, checked operations.
 * `CastSigned`, `CastUnsigned` — checked integer casts (`.cast` when out of range).
+* `LeadingWidth` — leading-zero bounds and the shifts at and above the highest set bit.
 * `Tactic` — `sal_ok`, the kernel-checked closing tactic of every emitted obligation.
 
 `SAL.Extract.RtBridge` proves the checked operations agree with `SAL.Numeric`.

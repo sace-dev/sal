@@ -3,7 +3,7 @@
 //! agreement theorems against `SAL.Numeric` in `proofs/SAL/Extract/RtBridge/`).
 
 /// `(part, embedded copy, proved copy)` for every prelude part, in inlining order.
-const LEAN_RT_PARTS: [(&str, &str, &str); 7] = [
+const LEAN_RT_PARTS: [(&str, &str, &str); 8] = [
     (
         "Core",
         include_str!("../src/emit/rt/lean_rt_core.lean"),
@@ -33,6 +33,11 @@ const LEAN_RT_PARTS: [(&str, &str, &str); 7] = [
         "CastUnsigned",
         include_str!("../src/emit/rt/lean_rt_cast_unsigned.lean"),
         include_str!("../../../proofs/SAL/Extract/Rt/CastUnsigned.lean"),
+    ),
+    (
+        "LeadingWidth",
+        include_str!("../src/emit/rt/lean_rt_leading_width.lean"),
+        include_str!("../../../proofs/SAL/Extract/Rt/LeadingWidth.lean"),
     ),
     (
         "Tactic",

@@ -74,13 +74,14 @@ pub struct LeanEmitted {
 
 /// The `SalRt` prelude parts (byte-identical copies of `proofs/SAL/Extract/Rt/*.lean`, enforced
 /// by `tests/lean_rt_embed.rs`), in import (inlining) order.
-const LEAN_RT_PARTS: [&str; 7] = [
+const LEAN_RT_PARTS: [&str; 8] = [
     include_str!("rt/lean_rt_core.lean"),
     include_str!("rt/lean_rt_seq.lean"),
     include_str!("rt/lean_rt_signed.lean"),
     include_str!("rt/lean_rt_unsigned.lean"),
     include_str!("rt/lean_rt_cast_signed.lean"),
     include_str!("rt/lean_rt_cast_unsigned.lean"),
+    include_str!("rt/lean_rt_leading_width.lean"),
     include_str!("rt/lean_rt_tactic.lean"),
 ];
 

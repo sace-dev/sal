@@ -35,6 +35,15 @@ law wordsRoundTrip(x: UInt64)
 end
 ";
 
+const HEIGHT: &str = r"
+function heightCeiling(len: UInt64) returns UInt32
+ ensures result <= 64
+ ensures result == 64 or (len >> (result as UInt64)) == 0
+ ensures result == 0 or (len >> ((result - 1) as UInt64)) == 1
+ return (64 - leadingZeros(len)) as UInt32
+end
+";
+
 const CHUNKS: &str = r"
 function chunkCount(n: UInt64) returns UInt64
  requires n > 0
@@ -60,6 +69,17 @@ function chunkWidth(n: UInt64, chunks: UInt64, index: UInt64) returns UInt64
  ensures result >= 1 and result <= 32
  ensures n < 16 or result >= 16
  return n / chunks + extra(index, n % chunks)
+end
+function shapeStep(n: UInt64, x: UInt64) returns UInt64
+ requires n > 0
+ let chunks = chunkCount(n)
+ let index = x % chunks
+ return chunkWidth(n, chunks, index)
+end
+function boundedIndex(x: UInt64, chunks: UInt64) returns UInt64
+ requires chunks >= 1
+ ensures result < chunks
+ return x % chunks
 end
 ";
 
@@ -90,7 +110,7 @@ function stampMax(a: Option<Stamp>, b: Option<Stamp>) returns Option<Stamp>
 end
 ";
 
-fn check_emit(src: &Path, rejected: &[(&str, usize)]) {
+fn check_emit(tag: &str, src: &Path, rejected: &[(&str, usize)]) {
     let lean = src.with_extension("lean");
     let run = Command::new(env!("CARGO_BIN_EXE_sal"))
         .args(["emit", "lean", "--prove", "-o"])
@@ -112,6 +132,20 @@ fn check_emit(src: &Path, rejected: &[(&str, usize)]) {
             assert!(matches!(name, "propext" | "Classical.choice" | "Quot.sound"), "{report}");
         }
         let text = std::fs::read_to_string(lean).expect("emitted Lean");
+        // Emit groups fault sites into noFault and the enclosing postconditions.
+        let expected: &[&str] = match tag {
+            "height" => &[
+                "heightCeiling.noFault",
+                "heightCeiling.ensures_0_holds",
+                "heightCeiling.ensures_1_holds",
+                "heightCeiling.ensures_2_holds",
+            ],
+            "chunks" => &["shapeStep.noFault", "boundedIndex.ensures_0_holds"],
+            _ => &[],
+        };
+        for name in expected {
+            assert!(text.contains(&format!("theorem «$SalProof».{name} ")), "{name}");
+        }
         for banned in ["sorry", "axiom ", "bv_decide", "Lean.ofReduceBool", "Lean.trustCompiler"] {
             assert!(!text.contains(banned), "{banned}");
         }
@@ -148,6 +182,17 @@ fn check_prove(src: &Path, contracts: &[(&str, usize)], rejected: &[(&str, usize
         }
     }
     for &(owner, count) in contracts {
+        if rejected.is_empty() && matches!(owner, "heightCeiling" | "shapeStep") {
+            let sites: Vec<_> = rows.iter().filter(|row| row["owner"] == owner).collect();
+            if owner == "heightCeiling" {
+                assert_eq!(sites.len(), 8, "{output}");
+                assert_eq!(sites.iter().filter(|r| r["kind"] == "ShiftCount").count(), 2);
+            } else {
+                assert_eq!(sites.len(), 5, "{output}");
+                assert_eq!(sites.iter().filter(|r| r["kind"] == "Requires").count(), 4);
+                assert!(sites.iter().any(|r| r["kind"] == "RemZero"));
+            }
+        }
         if owner == "chunkWidth" {
             for kind in ["DivZero", "RemZero", "AddOverflow"] {
                 let guarded = rows.iter().any(|row| {
@@ -170,6 +215,21 @@ fn check_prove(src: &Path, contracts: &[(&str, usize)], rejected: &[(&str, usize
     }
 }
 
+fn check_case(
+    tag: &str,
+    source: &str,
+    contracts: &[(&str, usize)],
+    rejected: &[(&str, usize)],
+) {
+    let dir = std::env::temp_dir().join(format!("sal-bitdiv-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let src = dir.join("spec.sal");
+    std::fs::write(&src, source).expect("source");
+    check_emit(tag, &src, rejected);
+    check_prove(&src, contracts, rejected);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
 fn check_pair(
     tag: &str,
     source: &str,
@@ -177,20 +237,27 @@ fn check_pair(
     contracts: &[(&str, usize)],
     rejected: &[(&str, usize)],
 ) {
-    let dir = std::env::temp_dir().join(format!("sal-bitdiv-{}-{tag}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch");
-    let src = dir.join("spec.sal");
     let broken = source.replacen(mutation.0, mutation.1, 1);
     assert_ne!(source, broken);
-    for (program, failures) in [(source, &[][..]), (broken.as_str(), rejected)] {
-        std::fs::write(&src, program).expect("source");
-        check_emit(&src, failures);
-        check_prove(&src, contracts, failures);
-    }
-    std::fs::remove_dir_all(dir).expect("cleanup");
+    check_case(tag, source, contracts, &[]);
+    check_case(tag, &broken, contracts, rejected);
 }
 
-// Serialize the six extractions to keep peak Lean memory bounded.
+fn check_height() {
+    let contracts = &[("heightCeiling", 3)];
+    check_case("height", HEIGHT, contracts, &[]);
+    for (from, to, clause) in [
+        ("64 - leadingZeros", "63 - leadingZeros", 1),
+        ("result <= 64", "result <= 63", 0),
+        ("(result - 1) as UInt64", "result as UInt64", 2),
+    ] {
+        let broken = HEIGHT.replacen(from, to, 1);
+        assert_ne!(HEIGHT, broken);
+        check_case("height", &broken, contracts, &[("heightCeiling", clause)]);
+    }
+}
+
+// Serialize the extractions to keep peak Lean memory bounded.
 #[test]
 fn kernel_bridges() {
     if std::env::var_os("SAL_LEAN").is_none() {
@@ -215,11 +282,12 @@ fn kernel_bridges() {
             ("bytesRoundTrip", 0),
         ],
     );
+    check_height();
     check_pair(
         "chunks",
         CHUNKS,
         ("result <= 32", "result <= 31"),
-        &[("chunkCount", 4), ("chunkWidth", 2)],
+        &[("chunkCount", 4), ("chunkWidth", 2), ("shapeStep", 0), ("boundedIndex", 1)],
         &[("chunkWidth", 0)],
     );
     check_pair(
