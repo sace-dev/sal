@@ -70,7 +70,7 @@ impl FnEmitter<'_> {
             }
             MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.ll_proved(e, SiteKind::NegOverflow)),
             MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.ll_proved(e, SiteKind::RotateCount)),
-            MirExprKind::PopCount(value) => self.ll_pop_count(value),
+            MirExprKind::BitCount(kind, value) => self.ll_pop_count(*kind, value),
             MirExprKind::ArrayGet { array, index } => {
                 let addr = self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds))?;
                 Ok(self.load(&e.ty, &addr))

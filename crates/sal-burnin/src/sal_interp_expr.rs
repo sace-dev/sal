@@ -349,7 +349,7 @@ impl<'a> Interpreter<'a> {
                 if *holds { Ok(Value::Unit) } else { Err(runtime("assertion failed")) }
             }
             ("rotateRight", [value, count]) => rotate(false, value, count),
-            ("popCount", [value]) => pop_count(value),
+            ("popCount" | "leadingZeros" | "trailingZeros", [value]) => pop_count(name, value),
             ("arrayGet", [Value::List(values), index]) => array_slot(index)
                 .and_then(|i| values.get(i))
                 .cloned()

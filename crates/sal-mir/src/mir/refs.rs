@@ -50,7 +50,7 @@ pub(super) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
         MirExprKind::Field { base: inner, .. }
         | MirExprKind::Unary { operand: inner, .. }
         | MirExprKind::Cast(inner)
-        | MirExprKind::PopCount(inner)
+        | MirExprKind::BitCount(_, inner)
         | MirExprKind::OwnNew(inner)
         | MirExprKind::DeepClone(inner)
         | MirExprKind::Unbox { boxed: inner, .. } => vec![inner],
@@ -73,7 +73,7 @@ pub(super) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
         MirExprKind::Field { base: inner, .. }
         | MirExprKind::Unary { operand: inner, .. }
         | MirExprKind::Cast(inner)
-        | MirExprKind::PopCount(inner)
+        | MirExprKind::BitCount(_, inner)
         | MirExprKind::OwnNew(inner)
         | MirExprKind::DeepClone(inner)
         | MirExprKind::Unbox { boxed: inner, .. } => vec![inner],

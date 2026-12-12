@@ -72,6 +72,13 @@ function salPopCount(a, bits) {
   while (u) { u &= u - 1n; c++; }
   return c;
 }
+function salCountZeros(a, bits, leading) {
+  const u = BigInt.asUintN(bits, a);
+  if (u === 0n) return BigInt(bits);
+  const n = leading ? u : (u & -u);
+  const length = n.toString(2).length;
+  return BigInt(leading ? bits - length : length - 1);
+}
 function salIndex(i, n) {
   if (i < 0n || i >= BigInt(n)) throw new RangeError("SAL array index out of bounds");
   return Number(i);

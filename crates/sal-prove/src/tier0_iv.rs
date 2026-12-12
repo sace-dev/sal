@@ -266,7 +266,7 @@ pub fn tier0_prim(op: FirPrim, args: &[Abs]) -> Abs {
             _,
         ) => Abs::int(Iv::of_width(w)),
         (FirPrim::Cast { to, .. }, _) => Abs::int(Iv::of_width(to)),
-        (FirPrim::PopCount(w), _) => Abs::int(Iv { lo: 0, hi: i128::from(w.bit_width()) }),
+        (FirPrim::BitCount(_, w), _) => Abs::int(Iv { lo: 0, hi: i128::from(w.bit_width()) }),
         (FirPrim::SliceLen, _) => Abs::int(Iv { lo: 0, hi: i128::from(i64::MAX) }),
         _ => Abs::Top,
     }

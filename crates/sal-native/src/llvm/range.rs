@@ -206,7 +206,7 @@ impl<'a> RangeCx<'a> {
                 }
                 Some(range)
             }
-            MirExprKind::PopCount(x) => x.ty.int_width().map(|xw| IntRange { lo: 0, hi: i128::from(xw.bit_width()) }),
+            MirExprKind::BitCount(_, x) => x.ty.int_width().map(|xw| IntRange { lo: 0, hi: i128::from(xw.bit_width()) }),
             MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),
             MirExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs, env).zip(self.eval(rhs, env)).and_then(|(l, r)| binop_range(*op, l, r))

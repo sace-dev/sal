@@ -78,7 +78,7 @@ fn lean_emit_golden_shapes() {
     let out = emit(KERNEL, false);
     let g = generated(&out);
     for needle in [
-        "structure Rights where\n  builtin : UInt16\n  custom : UInt64\n  deriving Repr, DecidableEq\n",
+        "structure Rights where\n  builtin : UInt16\n  custom : UInt64\n  deriving Repr, DecidableEq, BEq\n",
         "instance : Inhabited _root_.T.Rights := ⟨_root_.T.Rights.mk (0 : UInt16) (0 : UInt64)⟩",
         "inductive FieldPolicy where\n  | Open\n  | Sensitive\n  | Capability (slot : UInt32)\n  | Secret\n",
         "def rightsUnion (a : _root_.T.Rights) (b : _root_.T.Rights) : Except SalRt.SalFault _root_.T.Rights :=",

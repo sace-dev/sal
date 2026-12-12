@@ -54,7 +54,7 @@ fn visit_stmts<'a>(body: &'a [MirStmt], f: &mut dyn FnMut(Node<'a>)) {
 fn visit_expr<'a>(expr: &'a MirExpr, f: &mut dyn FnMut(Node<'a>)) {
     f(Node::Expr(expr));
     let kids: Vec<&MirExpr> = match &expr.kind {
-        MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::PopCount(e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => vec![&**e],
+        MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::BitCount(_, e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => vec![&**e],
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args.iter().filter_map(|arg| if let MirArg::Value(v) = arg { Some(v) } else { None }).collect(),
         MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),

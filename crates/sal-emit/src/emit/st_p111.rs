@@ -84,17 +84,26 @@ fn st_shift_helper(op: &str, w: IntWidth, cw: IntWidth) -> (String, String) {
     (name, text)
 }
 
-/// Source of `SAL_POPCNT_<T>(a)`: the set bits of `a`'s ANY_BIT twin as a `LINT`.
+/// Scan from the far end so the last set bit visited determines the zero count.
 // @sace-calls st_p111_function
 // @sace-calls st_to_bits
 // @sace-calls st_bits_of
 // @sace-calls st_int_width
-fn st_popcount_helper(w: IntWidth) -> (String, String) {
+fn st_popcount_helper(op: sal_mir::mir::BitCount, w: IntWidth) -> (String, String) {
+    use sal_mir::mir::BitCount;
     let (ty, bits) = (st_int_width(w), st_bits_of(w));
-    let name = format!("SAL_POPCNT_{ty}");
-    let mut body = format!("    {name} := 0;\n");
-    for k in 0..w.bit_width() {
-        let _ = writeln!(body, "    IF (SHR({}, {k}) AND {bits}#1) <> {bits}#0 THEN {name} := {name} + 1; END_IF;", st_to_bits(w, "a"));
+    let width = w.bit_width();
+    let (stem, init) = match op {
+        BitCount::Ones => ("POPCNT", 0),
+        BitCount::Leading => ("CLZ", width),
+        BitCount::Trailing => ("CTZ", width),
+    };
+    let name = format!("SAL_{stem}_{ty}");
+    let mut body = format!("    {name} := {init};\n");
+    for n in (0..width).rev() {
+        let k = if op == BitCount::Leading { width - 1 - n } else { n };
+        let next = if op == BitCount::Ones { format!("{name} + 1") } else { n.to_string() };
+        let _ = writeln!(body, "    IF (SHR({}, {k}) AND {bits}#1) <> {bits}#0 THEN {name} := {next}; END_IF;", st_to_bits(w, "a"));
     }
     let text = st_p111_function(&name, "LINT", &[("a", ty)], &body);
     (name, text)
@@ -184,15 +193,15 @@ impl StFn<'_> {
         Ok(self.st_p111_call(out, ind, helper, &values.join(", "), st_int_width(w)))
     }
 
-    /// `popCount` through `SAL_POPCNT_<T>` (one bit test per bit of the width; never faults).
+    /// Use a width-specific bit-count helper.
     // @sace-calls st_require_int
     // @sace-calls st_popcount_helper
     // @sace-calls st_p111_call
     // @sace-calls operands
-    pub fn st_pop_count(&mut self, out: &mut String, ind: usize, value: &MirExpr) -> Result<String, EmitError> {
-        let w = st_require_int(&value.ty, "popCount")?;
+    pub fn st_pop_count(&mut self, out: &mut String, ind: usize, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<String, EmitError> {
+        let w = st_require_int(&value.ty, "bit count")?;
         let values = self.operands(out, ind, &[value])?;
-        Ok(self.st_p111_call(out, ind, st_popcount_helper(w), &values.join(", "), "LINT"))
+        Ok(self.st_p111_call(out, ind, st_popcount_helper(op, w), &values.join(", "), "LINT"))
     }
 
     /// The `DINT` slot for `index` into an array of `size`: a constant in-range literal stays

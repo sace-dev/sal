@@ -263,3 +263,15 @@ fn p2_14_rotate_takes_its_expected_integer_type() {
     assert_eq!(value("function entry() returns UInt8\n  return rotateLeft(128, 1)\nend\n"), EvalValue::UInt8(1));
     assert_eq!(value("function entry() returns UInt8\n  let x: UInt8 = rotateRight(1, 1)\n  return x\nend\n"), EvalValue::UInt8(128));
 }
+
+#[test]
+fn zero_counts_use_the_operand_width() {
+    for (ty, x, leading, trailing) in [
+        ("Int8", -128, 0, 7), ("Int16", -1, 0, 0), ("Int32", 1, 31, 0),
+        ("Int", 0, 64, 64), ("UInt8", 0, 8, 8), ("UInt16", 16, 11, 4),
+        ("UInt32", 0, 32, 32), ("UInt64", 8, 60, 3),
+    ] {
+        let src = format!("function entry() returns Int\n let x: {ty} = {x}\n return leadingZeros(x) * 100 + trailingZeros(x)\nend\n");
+        assert_eq!(value(&src), EvalValue::Int(leading * 100 + trailing));
+    }
+}

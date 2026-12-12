@@ -139,13 +139,19 @@ pub(super) fn wgsl_array_set(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>
 // @sace-calls wgsl_emit_operands
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_scalar
-/// `popCount` of a 32-bit operand through `countOneBits`, as `i32`.
+/// `bit count` of a 32-bit operand through `countOneBits`, as `i32`.
 // @sace-calls wgsl_emit_operands
-pub(super) fn wgsl_pop_count(f: &mut WgslFn<'_, '_>, value: &MirExpr) -> Result<String, EmitError> {
-    let [v] = <[String; 1]>::try_from(wgsl_emit_operands(f, &[value])?).map_err(|_| unsupported(TARGET, "popCount operand"))?;
+pub(super) fn wgsl_pop_count(f: &mut WgslFn<'_, '_>, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<String, EmitError> {
+    use sal_mir::mir::BitCount;
+    let builtin = match op {
+        BitCount::Ones => "countOneBits",
+        BitCount::Leading => "countLeadingZeros",
+        BitCount::Trailing => "countTrailingZeros",
+    };
+    let [v] = <[String; 1]>::try_from(wgsl_emit_operands(f, &[value])?).map_err(|_| unsupported(TARGET, "bit count operand"))?;
     match value.ty.int_width().map(IntWidth::bit_width) {
-        Some(32) => Ok(format!("i32(countOneBits(u32({v})))")),
-        _ => Err(unsupported(TARGET, "popCount on a non-32-bit integer")),
+        Some(32) => Ok(format!("i32({builtin}(u32({v})))")),
+        _ => Err(unsupported(TARGET, "bit count on a non-32-bit integer")),
     }
 }
 

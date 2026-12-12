@@ -133,7 +133,7 @@ fn fold_expr(e: &mut MirExpr) {
         MirExprKind::Unary { op, operand } => fold_unary(*op, operand),
         MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => fold_bitwise(*op, lhs, rhs),
         MirExprKind::Rotate { left, value, count } => fold_rotate(*left, value, count),
-        MirExprKind::PopCount(value) => fold_popcount(value),
+        MirExprKind::BitCount(kind, value) => fold_popcount(*kind, value),
         MirExprKind::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
         MirExprKind::Cast(inner) => fold_cast(inner, &e.ty),
         _ => None,
@@ -285,10 +285,19 @@ fn fold_rotate(left: bool, value: &MirExpr, count: &MirExpr) -> Option<MirExprKi
     Some(MirExprKind::Int(from_bits(rotated, w)))
 }
 
-/// `popCount` of a constant: the set bits of its two's-complement `w`-bit pattern.
-fn fold_popcount(value: &MirExpr) -> Option<MirExprKind> {
+/// Count only the bits of the constant's declared width.
+fn fold_popcount(kind: crate::mir::BitCount, value: &MirExpr) -> Option<MirExprKind> {
     let (MirExprKind::Int(a), MirType::Int(w)) = (&value.kind, &value.ty) else { return None };
-    w.in_range(*a).then(|| MirExprKind::Int(i128::from(to_bits(*a, *w).count_ones())))
+    w.in_range(*a).then(|| {
+        use crate::mir::BitCount;
+        let u = to_bits(*a, *w);
+        let n = match kind {
+            BitCount::Ones => u.count_ones(),
+            BitCount::Leading => u.leading_zeros() - (128 - w.bit_width()),
+            BitCount::Trailing => u.trailing_zeros().min(w.bit_width()),
+        };
+        MirExprKind::Int(i128::from(n))
+    })
 }
 
 // @sace-calls fold_constants

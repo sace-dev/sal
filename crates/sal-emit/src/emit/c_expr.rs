@@ -214,10 +214,10 @@ impl FnCx<'_> {
                 let (Some(w), Some(cw)) = (value.ty.int_width(), count.ty.int_width()) else { return Err(unsupported(TARGET, "rotate operands")) };
                 (format!("{}({v}, {c})", shift_helper(self.uses, if *left { "rotl" } else { "rotr" }, w, cw)), true)
             }
-            MirExprKind::PopCount(value) => {
+            MirExprKind::BitCount(kind, value) => {
                 let (v, eff) = self.rv(value, pre)?;
-                let Some(w) = value.ty.int_width() else { return Err(unsupported(TARGET, "popCount operand")) };
-                (format!("{}({v})", popcount_helper(self.uses, w)), eff)
+                let Some(w) = value.ty.int_width() else { return Err(unsupported(TARGET, "bit count operand")) };
+                (format!("{}({v})", popcount_helper(self.uses, *kind, w)), eff)
             }
             MirExprKind::View { op, args } => self.view_expr(*op, args, pre)?,
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => return Err(unsupported(TARGET, "Own<T> boxes")),

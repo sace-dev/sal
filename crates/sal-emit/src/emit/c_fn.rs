@@ -91,7 +91,7 @@ fn scan_expr<'m>(e: &'m MirExpr, cx: &mut FnCx<'m>) {
             cx.mentioned.insert(n);
             Vec::new()
         }
-        MirExprKind::Field { base: a, .. } | MirExprKind::Unary { operand: a, .. } | MirExprKind::Cast(a) | MirExprKind::PopCount(a) | MirExprKind::OwnNew(a) | MirExprKind::Unbox { boxed: a, .. } | MirExprKind::DeepClone(a) => vec![&**a],
+        MirExprKind::Field { base: a, .. } | MirExprKind::Unary { operand: a, .. } | MirExprKind::Cast(a) | MirExprKind::BitCount(_, a) | MirExprKind::OwnNew(a) | MirExprKind::Unbox { boxed: a, .. } | MirExprKind::DeepClone(a) => vec![&**a],
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args.iter().filter_map(|arg| match arg {
             MirArg::Value(v) => Some(v),

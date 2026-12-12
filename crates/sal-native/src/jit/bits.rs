@@ -73,13 +73,18 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         Ok(if left { self.b.ins().rotl(v, c) } else { self.b.ins().rotr(v, c) })
     }
 
-    /// `popCount`: Cranelift `popcnt` at the value width, zero-extended to the `I64` result.
-    pub fn jit_pop_count(&mut self, value: &MirExpr) -> Result<Value, JitError> {
+    /// Emit a total bit count at the operand width, widened to Int.
+    pub fn jit_pop_count(&mut self, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<Value, JitError> {
+        use sal_mir::mir::BitCount;
         let MirType::Int(w) = value.ty else {
-            return self.err(format!("popCount of non-integer {:?}", value.ty));
+            return self.err(format!("bit count of non-integer {:?}", value.ty));
         };
         let v = self.scalar(value)?;
-        let n = self.b.ins().popcnt(v);
+        let n = match op {
+            BitCount::Ones => self.b.ins().popcnt(v),
+            BitCount::Leading => self.b.ins().clz(v),
+            BitCount::Trailing => self.b.ins().ctz(v),
+        };
         Ok(if w.bit_width() == 64 { n } else { self.b.ins().uextend(scalar_type(&MirType::Int(IntWidth::Int64)), n) })
     }
 }

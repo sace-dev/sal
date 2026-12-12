@@ -174,8 +174,8 @@ pub enum MirExprKind {
     ArrayGet { array: Box<MirExpr>, index: Box<MirExpr> },
     /// `rotateLeft` / `rotateRight`; traps when `count` is outside `0..bit_width`.
     Rotate { left: bool, value: Box<MirExpr>, count: Box<MirExpr> },
-    /// `popCount(v)`: set bits of the integer operand's two's-complement width (`Int64`, never traps).
-    PopCount(Box<MirExpr>),
+    /// Total bit count on the operand's own representation, returning Int64.
+    BitCount(BitCount, Box<MirExpr>),
     /// `own(v)`: move an owned `v` into a fresh box of type `Own(v.ty)`.
     OwnNew(Box<MirExpr>),
     /// `unbox(b)`: `take = false` peeks a borrowed box (the result borrows its children);
@@ -417,4 +417,12 @@ pub fn for_head(body: &[MirStmt]) -> (&[MirStmt], &[MirStmt]) {
         [MirStmt::Let { name, .. }, MirStmt::TrapIf { .. }] if name.starts_with("$spec.invariant")
     )).map_or(0, |i| i + 2);
     body.split_at(end)
+}
+
+/// Total counts on an integer's fixed-width bit pattern, returning Int.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitCount {
+    Ones,
+    Leading,
+    Trailing,
 }

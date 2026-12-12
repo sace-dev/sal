@@ -37,11 +37,11 @@ struct LeanRequest {
     allow_unproved: bool,
     entries: Vec<String>,
     out: Option<String>,
-    input: String,
+    input: Vec<String>,
 }
 
 fn lean_flags(args: &[String]) -> Result<LeanRequest, ExitCode> {
-    let mut req = LeanRequest { prove: LeanProveMode::Off, allow_unproved: false, entries: Vec::new(), out: None, input: String::new() };
+    let mut req = LeanRequest { prove: LeanProveMode::Off, allow_unproved: false, entries: Vec::new(), out: None, input: Vec::new() };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -59,15 +59,11 @@ fn lean_flags(args: &[String]) -> Result<LeanRequest, ExitCode> {
                 eprintln!("unknown `sal emit lean` flag `{flag}`");
                 return Err(ExitCode::FAILURE);
             }
-            path if req.input.is_empty() => req.input = path.to_string(),
-            extra => {
-                eprintln!("unexpected argument `{extra}`");
-                return Err(ExitCode::FAILURE);
-            }
+            path => req.input.push(path.to_owned()),
         }
     }
     if req.input.is_empty() {
-        eprintln!("usage: sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <file.sal>");
+        eprintln!("usage: sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...");
         return Err(ExitCode::FAILURE);
     }
     Ok(req)
@@ -75,7 +71,7 @@ fn lean_flags(args: &[String]) -> Result<LeanRequest, ExitCode> {
 
 /// The Lean namespace of a source file: its stem in `UpperCamelCase` (`SalExtract` if empty).
 pub(crate) fn lean_namespace(path: &str) -> String {
-    let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = Path::new(path).file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let mut out = String::new();
     let mut upper = true;
     for c in stem.chars() {
@@ -157,8 +153,13 @@ fn lean_write_or_print(out: Option<&str>, source: &str) -> ExitCode {
 // @sace-calls lean_write_or_print
 pub(crate) fn cmd_emit_lean(args: &[String]) -> ExitCode {
     let Ok(req) = lean_flags(args) else { return ExitCode::FAILURE };
-    let Ok((module, _)) = load_and_check(&req.input) else { return ExitCode::FAILURE };
-    let opts = LeanEmitOptions { namespace: lean_namespace(&req.input), source: req.input.clone(), allow_unproved: req.allow_unproved, ..LeanEmitOptions::default() };
+    let Ok(crate::source::Loaded { module, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
+    // Preserve single-file extraction names, but never derive a namespace from a directory.
+    let label = match req.input.as_slice() {
+        [path] if Path::new(path).is_file() => path.as_str(),
+        _ => "SalExtract.sal",
+    };
+    let opts = LeanEmitOptions { namespace: lean_namespace(label), source: label.replace(['\r', '\n'], " "), allow_unproved: req.allow_unproved, ..LeanEmitOptions::default() };
     let skipped = lean_skipped_laws(&module, &req.entries);
     if !skipped.is_empty() {
         eprintln!("note: skipped {} law(s) not named by --entry (not extracted or proved): {}", skipped.len(), skipped.join(", "));

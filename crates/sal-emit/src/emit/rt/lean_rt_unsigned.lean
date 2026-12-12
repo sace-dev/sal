@@ -102,4 +102,17 @@ def shlU64 (a : UInt64) (count : Int) : Except SalFault UInt64 := if countOk 64 
 def shrU64 (a : UInt64) (count : Int) : Except SalFault UInt64 := if countOk 64 count then .ok (a >>> UInt64.ofNat count.toNat) else .error .overflow
 def rotlCheckedU64 (a : UInt64) (count : Int) : Except SalFault UInt64 := if countOk 64 count then .ok (rotlU64 a count.toNat) else .error .overflow
 def rotrCheckedU64 (a : UInt64) (count : Int) : Except SalFault UInt64 := if countOk 64 count then .ok (rotrU64 a count.toNat) else .error .overflow
+
+-- Balanced division: a nonempty remainder needs slack for one extra item.
+theorem divBounds32 (n d : Nat) (hd : 0 < d) (lo : 32 * d < n + 32) (hi : n ≤ 32 * d) :
+    1 ≤ n / d ∧ (16 ≤ n → 16 ≤ n / d) ∧ n / d ≤ 32 ∧ (0 < n % d → n / d < 32) := by
+  have upper : n / d < 33 := (Nat.div_lt_iff_lt_mul hd).mpr (by omega)
+  refine ⟨(Nat.le_div_iff_mul_le hd).mpr (by omega), fun h =>
+    (Nat.le_div_iff_mul_le hd).mpr (by omega), by omega, fun h => ?_⟩
+  apply (Nat.div_lt_iff_lt_mul hd).mpr
+  have : n ≠ 32 * d := by
+    intro e
+    simp [e] at h
+  omega
+scoped grind_pattern divBounds32 => n / d
 end SalRt

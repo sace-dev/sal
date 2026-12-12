@@ -12,6 +12,10 @@ next `if` / `match` of the goal, then closes every case by simplification, or by
 -/
 set_option autoImplicit false
 
+-- Lean 4.36 can fail to generate fine-grained equations for repeated matches
+-- on the same Option inside a let. Use the single unfolding equation instead.
+set_option backward.eqns.nonrecursive false
+
 -- The range checks stay folded while `sal_ok` normalizes: unifying a `SalRt.bind` lemma
 -- against an `if` on one would otherwise evaluate its 64-bit bounds and exhaust the
 -- recursion limit. The closers unfold them by name (the kernel ignores the attribute).
@@ -24,6 +28,31 @@ attribute [local irreducible] SalRt.addOkI16 SalRt.addOkI32 SalRt.addOkI64 SalRt
   SalRt.negOkU16 SalRt.negOkU32 SalRt.negOkU64 SalRt.negOkU8 SalRt.subOkI16 SalRt.subOkI32
   SalRt.subOkI64 SalRt.subOkI8 SalRt.subOkU16 SalRt.subOkU32 SalRt.subOkU64 SalRt.subOkU8
 
+namespace SalRt
+
+theorem addOkU64_nat (a b : UInt64) :
+    addOkU64 a b = decide (a.toNat + b.toNat < 2^64) := by
+  apply Bool.eq_iff_iff.mpr; simp [addOkU64, inRangeU64, valU64]; omega
+
+theorem byteMask (i : Nat) : (255#32).getLsbD i = decide (i < 8) :=
+  Nat.testBit_two_pow_sub_one 8 i
+
+theorem wordMask (i : Nat) : (4294967295#64).getLsbD i = decide (i < 32) :=
+  Nat.testBit_two_pow_sub_one 32 i
+
+end SalRt
+
+-- Reason about one arbitrary bit. The only arithmetic left is on lane offsets.
+macro "sal_bits" : tactic =>
+  `(tactic| (
+    first | apply UInt32.toBitVec_inj.mp | apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [UInt32.toBitVec_shiftLeft, UInt32.toBitVec_shiftRight,
+      UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight,
+      SalRt.cvtU8U32_bits, SalRt.cvtU32U8_bits, SalRt.cvtU32U64_bits, SalRt.cvtU64U32_bits,
+      SalRt.byteMask, SalRt.wordMask, -BitVec.getLsbD_eq_getElem] <;> grind))
+
 macro "sal_ok" : tactic =>
   `(tactic| (
     repeat' (first
@@ -32,7 +61,11 @@ macro "sal_ok" : tactic =>
           Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq])
       | split)
     all_goals (first
-      | (simp_all; done)
+      | ((try simp_all) <;> sal_bits)
+      | (simp only [SalRt.bind_ite] at *
+         simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, UInt64.le_iff_toNat_le,
+           UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_div, UInt64.toNat_mod,
+           UInt64.toNat_inj.symm] <;> (open scoped SalRt in grind))
       | ((try simp_all [
           SalRt.modLtU8, SalRt.modLtU16, SalRt.modLtU32, SalRt.modLtU64, SalRt.modLtI8, SalRt.modLtI16,
           SalRt.modLtI32, SalRt.modLtI64, SalRt.modNonnegI8, SalRt.modNonnegI16, SalRt.modNonnegI32,
@@ -67,4 +100,7 @@ macro "sal_ok" : tactic =>
       | (simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64, SalRt.valU64, SalRt.inRangeU64,
           SalRt.addOkU64, SalRt.subOkU64] <;>
           grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat])
+      | ((try simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.valU8, SalRt.valU16, SalRt.valU32,
+          SalRt.addOkI64, SalRt.subOkI64]) <;>
+          grind [SalRt.cvtU8I64_toInt, SalRt.cvtU16I64_toInt, SalRt.cvtU32I64_toInt])
       | omega)))

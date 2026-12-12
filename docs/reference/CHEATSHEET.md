@@ -98,6 +98,8 @@ Phase 0 includes prototype collection and typed-outcome features. Phase 1 plans 
 
 Run from the workspace with `cargo run -q -p sal-cli --` followed by a command.
 
+`check`, `test`, `prove`, `emit` and `build` accept one or more files or directories (e.g. `sal check src/`, `sal build a.sal b.sal -o out.o`). `run` and `bench` take one file or directory. Each directory contributes its immediate `.sal` files. Write complete declarations in each file: SAL checks one symbol graph in canonical path order, with no file imports or folder namespaces. The default cache sits beside the first file in that order.
+
 | Command | Result |
 | --- | --- |
 | `check projection.sal` | Parse and check the declarations. |

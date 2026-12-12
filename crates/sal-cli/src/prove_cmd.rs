@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const PROVE_USAGE: &str = "usage: sal prove [--cache-dir <dir>] [--no-cache] [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--entry <fn>]... <file.sal>";
+const PROVE_USAGE: &str = "usage: sal prove [--cache-dir <dir>] [--no-cache] [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--entry <fn>]... <path>...";
 
 struct ProveRequest {
     cache_dir: Option<PathBuf>,
@@ -41,13 +41,13 @@ struct ProveRequest {
     json: bool,
     emit_facts: Option<PathBuf>,
     entries: Vec<String>,
-    input: String,
+    input: Vec<String>,
 }
 
 /// Parses `sal prove` flags.
 fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let mut req = ProveRequest { cache_dir: None, no_cache: false, solver: SolverChoice::Auto, jobs, timeout: Duration::from_secs(10), lean: false, json: false, emit_facts: None, entries: Vec::new(), input: String::new() };
+    let mut req = ProveRequest { cache_dir: None, no_cache: false, solver: SolverChoice::Auto, jobs, timeout: Duration::from_secs(10), lean: false, json: false, emit_facts: None, entries: Vec::new(), input: Vec::new() };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("`{arg}` needs a value"));
@@ -65,8 +65,7 @@ fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
             "--emit-facts" => req.emit_facts = Some(PathBuf::from(value()?)),
             "--entry" => req.entries.push(value()?),
             flag if flag.starts_with('-') => return Err(format!("unknown `sal prove` flag `{flag}`")),
-            path if req.input.is_empty() => req.input = path.to_string(),
-            extra => return Err(format!("unexpected argument `{extra}`")),
+            path => req.input.push(path.to_owned()),
         }
     }
     if req.input.is_empty() {
@@ -177,16 +176,19 @@ fn prove_write_facts(path: &Path, fir: &FirModule, report: &ProveReport, bytes: 
         }
     }
     let key = hmac_load_or_create_key().map_err(|e| format!("cannot sign facts: {e}"))?;
-    std::fs::write(path, sign_facts(&facts, &key)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(format!("wrote HMAC-signed facts for {} function(s) to {}", facts.functions.len(), path.display()))
+    std::fs::write(path, sign_facts(&facts, &key)).map_err(|e| format!("cannot write {}: {e}", path.display().to_string().replace(['\r', '\n'], " ")))?;
+    Ok(format!("wrote HMAC-signed facts for {} function(s) to {}", facts.functions.len(), path.display().to_string().replace(['\r', '\n'], " ")))
 }
 
 /// The proof cache of `req` (`None`: disabled), with a note when entries cannot be trusted.
-fn prove_cache(req: &ProveRequest, notes: &mut Vec<String>) -> Option<FsProofCache> {
+fn prove_cache(req: &ProveRequest, anchor: &Path, notes: &mut Vec<String>) -> Option<FsProofCache> {
     if req.no_cache {
         return None;
     }
-    let root = req.cache_dir.clone().unwrap_or_else(|| Path::new(&req.input).parent().unwrap_or_else(|| Path::new(".")).join(".sal-cache"));
+    let root = match &req.cache_dir {
+        Some(dir) => dir.clone(),
+        None => anchor.parent()?.join(".sal-cache"),
+    };
     match hmac_load_or_create_key() {
         Ok(k) => Some(FsProofCache::new(&root, Some(k))),
         Err(e) => {
@@ -216,7 +218,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         }
     };
     let start = Instant::now();
-    let Ok((module, _)) = load_and_check(&req.input) else { return ExitCode::FAILURE };
+    let Ok(crate::source::Loaded { module, anchor, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
     let entries: Vec<&str> = req.entries.iter().map(String::as_str).collect();
     let spec = match lower_module_to_spec_mir(&module, (!entries.is_empty()).then_some(entries.as_slice())) {
         Ok(s) => s,
@@ -229,7 +231,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let skipped: Vec<(String, String)> = skipped.into_iter().map(|(n, e)| (n, e.to_string())).collect();
     let plan = plan_solvers(req.solver, &detect_solver);
     let mut notes = plan.notes.clone();
-    let cache = prove_cache(&req, &mut notes);
+    let cache = prove_cache(&req, Path::new(&anchor), &mut notes);
     let keys = cache_keys(&fir, &format!("{}+{}+{LEAN_CHECK_ID}", plan.solver_id(), lean_prelude_id(&lean_rt_prelude_text())));
     let known = cache.as_ref().map(|c| cache_lookup(c, &keys)).map_or_else(Default::default, |(k, n)| {
         notes.extend(n);
@@ -251,7 +253,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     }
     let mut bytes = std::collections::BTreeSet::new();
     if req.lean && prove_lean_needed(&fir, &report) {
-        match lean_prove_isolated(&fir, &req.input) {
+        match lean_prove_isolated(&fir, "SalExtract.sal") {
             Ok(o) => {
                 bytes = o.bytes;
                 prove_apply_kernel(&fir, &o.theorems, &o.sites, &mut report);
@@ -260,7 +262,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
                     report.notes.push(format!("lean cannot extract (left unproved): {}", o.unsupported.join(", ")));
                 }
             }
-            Err(e) => report.notes.push(format!("lean did not prove the module: {}", e.lines().next().unwrap_or(""))),
+            Err(e) => report.notes.push(format!("lean did not prove the module: {}", e.lines().next().map_or("", |line| line))),
         }
     }
     if let Some(c) = &cache

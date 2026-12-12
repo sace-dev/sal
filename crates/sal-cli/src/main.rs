@@ -2,60 +2,42 @@
 //! `sal` CLI — check, run (Cranelift JIT), build (native `.o` via Cranelift or LLVM release / `.wasm`),
 //! benchmark, emit targets (including LLVM IR), and run `test` items and `law` property tests natively.
 
+use sal_codegen::emit::{CEmitOptions, emit_c_with_options};
+use sal_codegen::jit::compile_module_native_for_entry;
+use sal_codegen::mir::retain_reachable_items;
+use sal_codegen::{EmitTarget, emit_module};
+use std::env;
+use std::process::ExitCode;
+use std::time::Instant;
+
 mod build;
 mod lean_check;
 mod lean_cmd;
 mod prop_exec;
 mod prove_cmd;
 mod prove_lean;
+mod source;
 mod test_cmd;
-
-use sal_codegen::emit::{CEmitOptions, emit_c_with_options};
-use sal_codegen::jit::compile_module_native_for_entry;
-use sal_codegen::mir::retain_reachable_items;
-use sal_codegen::{EmitTarget, emit_module};
-use sal_core::{check_module, parse_module};
-use std::env;
-use std::fs;
-use std::process::ExitCode;
-use std::time::Instant;
 
 fn usage() {
     eprintln!(
         "SAL (Symbol-Addressed Language) Stage 0 CLI\n\n\
          USAGE:\n\
-           sal check <file.sal>\n\
-           sal run   <file.sal> <functionName> [intArgs...]\n\
-           sal bench <file.sal> <functionName> [intArgs...]\n\
-           sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <file.sal>\n\
-           sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <file.sal> -o <out_path>\n\
-           sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--fault=abort|flag] [--entry <fn>]... <file.sal>\n\
-           sal emit  llvm [--size] [--entry <fn>]... <file.sal>\n\
-           sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <file.sal>\n\
-           sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <file.sal>"
+           sal check <path>...\n\
+           sal run   <path> <functionName> [intArgs...]\n\
+           sal bench <path> <functionName> [intArgs...]\n\
+           sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...\n\
+           sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
+           sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
+           sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
+           sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
+           sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>..."
     );
 }
 
-pub(crate) fn load_and_check(path: &str) -> Result<(sal_core::Module, u128), ExitCode> {
-    let src = fs::read_to_string(path).map_err(|e| {
-        eprintln!("error reading `{path}`: {e}");
-        ExitCode::FAILURE
-    })?;
-    let t0 = Instant::now();
-    let module = parse_module(&src).map_err(|e| {
-        eprintln!("{path}: {e}");
-        ExitCode::FAILURE
-    })?;
-    if let Err(err) = check_module(&module) {
-        for d in err.diagnostics {
-            eprintln!("{path}:{}:{} [{}] {}", d.line, d.col, d.symbol, d.message);
-            if let Some(s) = d.suggestion {
-                eprintln!("  hint: {s}");
-            }
-        }
-        return Err(ExitCode::FAILURE);
-    }
-    Ok((module, t0.elapsed().as_micros()))
+// @sace-calls load_projection
+pub(crate) fn load_and_check(inputs: &[String]) -> Result<source::Loaded, ExitCode> {
+    source::load_projection(inputs)
 }
 
 fn parse_i64_args(raw: &[String]) -> Result<Vec<i64>, ExitCode> {
@@ -74,8 +56,8 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
         usage();
         return ExitCode::FAILURE;
     }
-    let (path, fn_name) = (&args[0], &args[1]);
-    let Ok((module, check_us)) = load_and_check(path) else {
+    let fn_name = &args[1];
+    let Ok(source::Loaded { module, check_us, .. }) = load_and_check(&args[..1]) else {
         return ExitCode::FAILURE;
     };
     let Ok(call_args) = parse_i64_args(&args[2..]) else {
@@ -125,11 +107,11 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-struct EmitRequest<'a> {
+struct EmitRequest {
     c_opts: CEmitOptions,
     used_c_flag: bool,
     entries: Vec<String>,
-    input: &'a str,
+    input: Vec<String>,
 }
 
 fn parse_fault_mode(val: &str, c_opts: &mut CEmitOptions) -> Result<(), ExitCode> {
@@ -151,11 +133,11 @@ fn parse_fault_mode(val: &str, c_opts: &mut CEmitOptions) -> Result<(), ExitCode
 
 // @sace-calls parse_entry_flag
 // @sace-calls parse_fault_mode
-fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest<'_>, ExitCode> {
+fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, ExitCode> {
     let mut c_opts = CEmitOptions::default();
     let mut used_c_flag = false;
     let mut entries = Vec::new();
-    let mut input: Option<&str> = None;
+    let mut input = Vec::new();
     let mut idx = 0;
     while idx < args.len() {
         let consumed = build::parse_entry_flag(args, idx, &mut entries)?;
@@ -181,11 +163,8 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest<'
         } else if arg.starts_with('-') {
             eprintln!("unknown option `{arg}`");
             return Err(ExitCode::FAILURE);
-        } else if input.is_none() {
-            input = Some(arg);
         } else {
-            eprintln!("unexpected argument `{arg}`");
-            return Err(ExitCode::FAILURE);
+            input.push(arg.to_owned());
         }
         idx += 1;
     }
@@ -193,10 +172,10 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest<'
         eprintln!("error: `--header` and `--fault` are only supported for target `c`");
         return Err(ExitCode::FAILURE);
     }
-    let Some(input) = input else {
+    if input.is_empty() {
         usage();
         return Err(ExitCode::FAILURE);
-    };
+    }
     Ok(EmitRequest { c_opts, used_c_flag, entries, input })
 }
 
@@ -224,7 +203,7 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     let Ok(req) = parse_emit_flags(target, &args[1..]) else {
         return ExitCode::FAILURE;
     };
-    let Ok((module, _)) = load_and_check(req.input) else {
+    let Ok(crate::source::Loaded { module, .. }) = load_and_check(&req.input) else {
         return ExitCode::FAILURE;
     };
     let module = if req.entries.is_empty() {
@@ -266,11 +245,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     match args[1].as_str() {
-        "check" => match load_and_check(&args[2]) {
-            Ok((module, us)) => {
+        "check" => match load_and_check(&args[2..]) {
+            Ok(source::Loaded { module, check_us: us, .. }) => {
                 println!(
                     "OK `{}` — {} symbol(s) verified (types + units + MVS + effects + linear) in {us} µs",
-                    args[2],
+                    args[2..].join(" ").replace(['\r', '\n'], " "),
                     module.items.len()
                 );
                 ExitCode::SUCCESS

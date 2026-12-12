@@ -200,9 +200,9 @@ impl FnCx<'_> {
                 self.fir_check(b, site_addr(e), SiteKind::RotateCount, 0, prim(FirPrim::CountOk(w), vec![c.clone()]))?;
                 prim(if *left { FirPrim::RotL(w) } else { FirPrim::RotR(w) }, vec![v, c])
             }
-            MirExprKind::PopCount(value) => {
+            MirExprKind::BitCount(kind, value) => {
                 let w = int_width(self, &value.ty)?;
-                prim(FirPrim::PopCount(w), vec![self.fir_lower_expr(value, b, env)?])
+                prim(FirPrim::BitCount(*kind, w), vec![self.fir_lower_expr(value, b, env)?])
             }
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
                 return Err(unsupported(&self.fn_name, "`Own` boxes"));

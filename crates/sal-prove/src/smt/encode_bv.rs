@@ -147,7 +147,20 @@ fn bv_prim(op: FirPrim, args: &[Leaf], bugs: EncoderBugs) -> Result<String, Enco
             let (first, second) = if matches!(op, FirPrim::RotL(_)) { ("bvshl", "bvlshr") } else { ("bvlshr", "bvshl") };
             format!("(bvor ({first} {a} {k}) ({second} {a} {back}))")
         }
-        (FirPrim::PopCount(w), [a]) => bv_popcount(a, w.bit_width()),
+        (FirPrim::BitCount(kind, w), [a]) => {
+            use sal_mir::mir::BitCount;
+            match kind {
+                BitCount::Ones => bv_popcount(a, w.bit_width()),
+                BitCount::Leading | BitCount::Trailing => {
+                    // Outermost test is the first bit scanned. No set bit yields N.
+                    let bits = w.bit_width();
+                    (0..bits).rev().fold(bv_lit(i128::from(bits), 64), |rest, n| {
+                        let i = if kind == BitCount::Leading { bits - 1 - n } else { n };
+                        format!("(ite (= ((_ extract {i} {i}) {a}) #b1) (_ bv{n} 64) {rest})")
+                    })
+                }
+            }
+        }
         (FirPrim::Cast { from, to }, [a]) if from.is_signed() == to.is_signed() || from.bit_width() != to.bit_width() => bv_resize(a, from, to.bit_width()),
         (FirPrim::Cast { .. }, [a]) => (*a).to_string(),
         (FirPrim::Cmp(c, Some(w)), [a, b]) => bv_cmp(c, w.is_signed(), a, b),

@@ -42,6 +42,12 @@ Keep 100% of Lean 4 proofs (0 `sorry`, 0 custom axioms) and extend `sal-batch-or
 ### Vendor-neutral post-quantum cryptography
 Isolate `stdlib::crypto` behind an internal `CryptoProvider` trait backed by open-source, formally verified `libcrux` (ML-KEM, ML-DSA, X25519, SHA-3/SHAKE256, ChaCha20-Poly1305) and pure-Rust `rustls` (prioritizing `X25519MLKEM768`) with fail-closed `CryptoPolicy` (`PostQuantumStrict` vs `HybridPreferred`).
 
+### Files are projections, never semantics (the symbol graph is the sole source of truth)
+SAL is a **symbol-addressed language**: every symbol's identity, logical `namespace`, `public`/`private` visibility, contract, and proof dependency lives exclusively in the symbol graph (`SalStore` / merged `Module`), **never** on filesystem layout, folder hierarchy, or file-relative imports:
+- **Multi-file CLI inputs are pure projection loaders.** Passing multiple `.sal` files or a directory (`sal check dir/`, `sal build a.sal b.sal ...`) deterministically loads those text projections into one flat symbol graph while retaining per-file `path:line:col` spans solely for human diagnostics.
+- **Projection-invariance law.** Splitting one `.sal` file across N files, or merging N `.sal` files into one, MUST produce the exact same checked symbol graph, `SAL-MIR`, Lean 4 / SMT verification obligations, proof-cache hashes, and native machine code. No compiler pass, visibility rule, name-resolution rule, or proof rule may ever inspect which `.sal` file a symbol was projected from.
+- **Package boundaries belong to Phase 2 `ContentKey`s.** Cross-package dependencies resolve by logical symbol `namespace`, public contract, and cryptographic `ContentKey` in `SalStore` — never by disk paths.
+
 ### Mechanical SACE guardrails without prompt bloat
 Keep `max_container_lines = 450`, `max_symbol_lines = 120`, and `min_spillover_lines = 70` enforced mechanically in `sace.toml`, rather than raising file caps or adding prose file-splitting instructions to `AGENTS.md`.
 
@@ -62,5 +68,6 @@ Keep `max_container_lines = 450`, `max_symbol_lines = 120`, and `min_spillover_l
 | **Building a whole-program cost/layout solver before Phase 4** | Premature before flagship workloads exist to profile. `SalStore v1` reserves `resource_facts` and `opt_deps` now; fusion, escape-arena planning, and layout solvers land in Phase 4 based on real profiles. |
 | **Default sticky fault flags on host C11/native hot paths** | Checking a sticky flag after every call penalizes hot loops. Cold hardware traps / `abort()` stay the zero-overhead default; recoverable flag modes are strictly opt-in for embedded/RTOS and PLC targets. |
 | **Vendor- or cloud-locked cryptography** | SAL will not tie users to AWS-LC, OpenSSL, or cloud KMS products. `CryptoProvider` keeps crypto open-source, portable, and swappable. |
+| **File-path `import`/`include`/`mod` syntax or folder-derived namespaces** | Turns SAL into a file-oriented language and breaks symbol-graph canonicality. `.sal` files are strictly text projections for Git/editors; visibility and namespacing live on symbols (`namespace`, `public`/`private`), and multi-file CLI inputs merge projections with zero semantic dependence on filenames or paths. |
 
 [Design philosophy](PHILOSOPHY.md) · [Roadmap](../ROADMAP.md) · [Documentation hub](../README.md)

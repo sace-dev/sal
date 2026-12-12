@@ -46,16 +46,22 @@ pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> St
     name
 }
 
-/// Registers `sal_popcnt_{T}`: the set bits of `a`'s `T`-wide pattern as `int64_t` (never traps;
-/// clang/gcc recognize the clear-lowest-bit loop as one `popcnt` / `cnt`).
+/// Register a portable width-specific bit counter.
 // @sace-calls c_width_suffix
 // @sace-calls c_width_type
 // @sace-calls unsigned_of
-pub fn popcount_helper(uses: &mut CUses, w: IntWidth) -> String {
-    let name = format!("sal_popcnt_{}", c_width_suffix(w));
+pub fn popcount_helper(uses: &mut CUses, op: sal_mir::mir::BitCount, w: IntWidth) -> String {
+    use sal_mir::mir::BitCount;
     let (t, ut) = (c_width_type(w), c_width_type(unsigned_of(w)));
+    let bits = w.bit_width();
+    let (stem, body) = match op {
+        BitCount::Ones => ("popcnt", "while (u) { u &= u - 1; c++; }".to_string()),
+        BitCount::Leading => ("clz", format!("while (c < {bits} && !(u & (UINT64_C(1) << ({bits} - 1)))) {{ u <<= 1; c++; }}")),
+        BitCount::Trailing => ("ctz", format!("while (c < {bits} && !(u & 1)) {{ u >>= 1; c++; }}")),
+    };
+    let name = format!("sal_{stem}_{}", c_width_suffix(w));
     uses.p111_helpers.insert(format!(
-        "static inline int64_t {name}({t} a) {{ uint64_t u = ({ut})a; int64_t c = 0; while (u) {{ u &= u - 1; c++; }} return c; }}"
+        "static inline int64_t {name}({t} a) {{ uint64_t u = ({ut})a; int64_t c = 0; {body} return c; }}"
     ));
     name
 }

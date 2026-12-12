@@ -23,6 +23,8 @@ const POP_ALL: &str = "function entry(k: Int32) returns Int
   let u64v: UInt64 = ~(k as UInt64)
   var r = popCount(i8v) + popCount(u8v) * 100 + popCount(i16v) * 10000 + popCount(u16v) * 1000000
   r = r + popCount(i32v) * 100000000 + popCount(u32v) * 10000000000
+  r = r + leadingZeros(i8v) * 100 + trailingZeros(i8v)
+  r = r + trailingZeros(i16v) * 10000 + leadingZeros(u64v) * 1000000
   return r + popCount(i64v) * 1000000000000 + popCount(u64v) * 100000000000000
 end
 ";
@@ -31,7 +33,7 @@ end
 const POP_32: &str = "function entry(k: Int32) returns Int32
   let u32v: UInt32 = 0x5555_5555
   let i32v: Int32 = k - 2147483647 - 1
-  return (popCount(u32v) + popCount(i32v) * 100) as Int32
+  return (popCount(u32v) + popCount(i32v) * 100 + leadingZeros(k) * 10000 + trailingZeros(k) * 1000000) as Int32
 end
 ";
 
@@ -43,14 +45,18 @@ fn ones(v: i64, bits: u32) -> i64 {
 }
 
 fn want_all(k: i32) -> i64 {
+    let byte = i8::try_from(k - 1).expect("in range");
+    let word = i16::try_from(k - 32_768).expect("in range");
+    let zeros = byte.leading_zeros() * 100 + byte.trailing_zeros() + word.trailing_zeros() * 10_000;
     let k = i64::from(k);
-    ones(k - 1, 8) + 4 * 100 + ones(k - 32_768, 16) * 10_000 + 16 * 1_000_000 + ones(k - 2_147_483_648, 32) * 100_000_000
+    i64::from(zeros + (!k).leading_zeros() * 1_000_000) + ones(k - 1, 8) + 4 * 100 + ones(k - 32_768, 16) * 10_000 + 16 * 1_000_000 + ones(k - 2_147_483_648, 32) * 100_000_000
         + 16 * 10_000_000_000 + ones(k - 1, 64) * 1_000_000_000_000 + ones(!k, 64) * 100_000_000_000_000
 }
 
 fn want_32(k: i32) -> i64 {
+    let zeros = k.leading_zeros() * 10_000 + k.trailing_zeros() * 1_000_000;
     let k = i64::from(k);
-    16 + ones(k - 2_147_483_648, 32) * 100
+    i64::from(zeros) + 16 + ones(k - 2_147_483_648, 32) * 100
 }
 
 fn emit(src: &str, target: EmitTarget) -> String {
@@ -131,7 +137,7 @@ fn popcount_kotlin_executes() {
 #[test]
 fn popcount_wgsl_subset() {
     let wgsl = emit(POP_32, EmitTarget::Wgsl);
-    assert!(wgsl.contains("countOneBits"), "{wgsl}");
+    assert!(wgsl.contains("countOneBits") && wgsl.contains("countLeadingZeros") && wgsl.contains("countTrailingZeros"), "{wgsl}");
     let wide = "function entry(k: Int32) returns Int32\n  let x: Int = (k as Int) - 1\n  return popCount(x) as Int32\nend\n";
     let err = emit_module(&check_sal(wide), EmitTarget::Wgsl).expect_err("a 64-bit popCount must not narrow");
     assert!(err.to_string().contains("64") || err.to_string().contains("WGSL"), "{err}");

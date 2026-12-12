@@ -94,7 +94,7 @@ fn scan_block(body: &[MirStmt], mutated: &mut BTreeSet<String>) {
 
 fn scan_expr(e: &MirExpr, mutated: &mut BTreeSet<String>) {
     let kids: Vec<&MirExpr> = match &e.kind {
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::PopCount(x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
+        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args
             .iter()

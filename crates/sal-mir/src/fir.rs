@@ -164,8 +164,8 @@ pub enum FirPrim {
     Shr(IntWidth),
     RotL(IntWidth),
     RotR(IntWidth),
-    /// Set bits of the width-bit two's-complement pattern, as an `Int64` in `0..=bits`.
-    PopCount(IntWidth),
+    /// Count over the width-bit two's-complement pattern, as an `Int64` in `0..=bits`.
+    BitCount(crate::mir::BitCount, IntWidth),
     Cast { from: IntWidth, to: IntWidth },
     Cmp(FirCmp, Option<IntWidth>),
     Not,

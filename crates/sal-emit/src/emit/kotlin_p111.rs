@@ -63,15 +63,19 @@ pub fn bitwise(op: BinOp, lhs: &MirExpr, rhs: &MirExpr, ty: &MirType, cx: &FnCx<
     Ok(format!("{wide}.{}()", kt_to_method(*w)))
 }
 
-/// `popCount`: the set bits of the value's `bits`-wide pattern as a `Long` (never traps).
-pub fn kt_pop_count(value: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+/// Kotlin widens narrow operands: strip sign extension and discount padding.
+pub fn kt_pop_count(op: sal_mir::mir::BitCount, value: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+    use sal_mir::mir::BitCount;
     let MirType::Int(w) = value.ty else {
-        return Err(unsupported(TARGET, format!("popCount of `{:?}`", value.ty)));
+        return Err(unsupported(TARGET, format!("bit count of `{:?}`", value.ty)));
     };
     let v = expr(value, cx)?;
-    Ok(match w.bit_width() {
-        64 => format!("({v}).toLong().countOneBits().toLong()"),
-        bits => format!("(({v}).toLong() and 0x{:X}L).countOneBits().toLong()", (1_u64 << bits) - 1),
+    let bits = w.bit_width();
+    let u = if bits == 64 { format!("({v}).toLong()") } else { format!("(({v}).toLong() and 0x{:X}L)", (1_u64 << bits) - 1) };
+    Ok(match op {
+        BitCount::Ones => format!("{u}.countOneBits().toLong()"),
+        BitCount::Leading => format!("({u}.countLeadingZeroBits() - {}).toLong()", 64 - bits),
+        BitCount::Trailing => format!("{u}.countTrailingZeroBits().coerceAtMost({bits}).toLong()"),
     })
 }
 

@@ -70,7 +70,17 @@ pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
         (FirPrim::Shr(w), Some((a, c)), _) => int(if (0..i128::from(w.bit_width())).contains(&c) { a >> c } else { 0 }, w),
         (FirPrim::RotL(w), Some((a, c)), _) => int(interp_rotl(a, c, w), w),
         (FirPrim::RotR(w), Some((a, c)), _) => int(interp_rotl(a, i128::from(w.bit_width()) - c.rem_euclid(i128::from(w.bit_width())), w), w),
-        (FirPrim::PopCount(w), _, Some(a)) => int(i128::from((a.cast_unsigned() & ((1u128 << w.bit_width()) - 1)).count_ones()), IntWidth::Int64),
+        (FirPrim::BitCount(kind, w), _, Some(a)) => {
+            use sal_mir::mir::BitCount;
+            let bits = w.bit_width();
+            let u = a.cast_unsigned() & ((1u128 << bits) - 1);
+            let n = match kind {
+                BitCount::Ones => u.count_ones(),
+                BitCount::Leading => u.leading_zeros() - (128 - bits),
+                BitCount::Trailing => u.trailing_zeros().min(bits),
+            };
+            int(i128::from(n), IntWidth::Int64)
+        }
         (FirPrim::Cast { to, .. }, _, Some(a)) => int(a, to),
         (FirPrim::Cmp(c, Some(_)), Some((a, b)), _) => pred(interp_cmp(c, a, b)),
         (FirPrim::Cmp(c, None), _, _) => match args {

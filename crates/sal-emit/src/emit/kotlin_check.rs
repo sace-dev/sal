@@ -82,7 +82,7 @@ fn visit_stmt<'a>(stmt: &'a MirStmt, visit: &mut dyn FnMut(KtNode<'a>)) {
 fn visit_expr<'a>(expr: &'a MirExpr, visit: &mut dyn FnMut(KtNode<'a>)) {
     visit(KtNode::Expr(expr));
     match &expr.kind {
-        MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::PopCount(e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => visit_expr(e, visit),
+        MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::BitCount(_, e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => visit_expr(e, visit),
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => {
             visit_expr(a, visit);
             visit_expr(b, visit);

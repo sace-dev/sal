@@ -143,19 +143,28 @@ impl WasmEmitter<'_> {
     }
 
     // @sace-calls emit_int_operand
-    /// `popCount(v)`: `i64.popcnt`, or `i32.popcnt` (after masking a sign-extended 8/16-bit
-    /// value to its width) widened with `i64.extend_i32_u`.
-    pub fn emit_pop_count(&mut self, value: &MirExpr) -> Result<WasmScalar, WasmError> {
-        let width = self.emit_int_operand(value, "popCount")?;
+    /// Emit a total bit count at the operand width, widened to Int.
+    pub fn emit_pop_count(&mut self, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<WasmScalar, WasmError> {
+        use sal_mir::mir::BitCount;
+        let width = self.emit_int_operand(value, "bit count")?;
         let bits = width.bit_width();
         if bits == 64 {
-            self.code.op(0x7B);
+            self.code.op(match op { BitCount::Ones => 0x7B, BitCount::Leading => 0x79, BitCount::Trailing => 0x7A });
         } else {
             if bits < 32 {
                 self.code.i32_const((1_i32 << bits) - 1);
                 self.code.op(0x71);
             }
-            self.code.op(0x69);
+            // A sentinel at bit N caps ctz(0); clz instead subtracts the padding.
+            if bits < 32 && op == BitCount::Trailing {
+                self.code.i32_const(1_i32 << bits);
+                self.code.op(0x72); // i32.or
+            }
+            self.code.op(match op { BitCount::Ones => 0x69, BitCount::Leading => 0x67, BitCount::Trailing => 0x68 });
+            if bits < 32 && op == BitCount::Leading {
+                self.code.i32_const(if bits == 8 { 24 } else { 16 });
+                self.code.op(0x6B); // i32.sub
+            }
             self.code.op(0xAD);
         }
         Ok(WasmScalar::Int(IntWidth::Int64))

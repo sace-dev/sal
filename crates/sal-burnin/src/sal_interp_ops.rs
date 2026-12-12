@@ -231,11 +231,15 @@ macro_rules! bitwise_types {
                 _ => Err(runtime("rotate requires an integer value")),
             }
         }
-        /// `popCount`: the set bits of the value's own width, as `Int` (never traps).
-        pub(super) fn pop_count(value: &Value) -> Eval {
+        /// Count directly on the typed value, as `Int` (never traps).
+        pub(super) fn pop_count(name: &str, value: &Value) -> Eval {
             match value {
-                $(Value::$kind(a) => Ok(Value::Int(i64::from(a.count_ones()))),)+
-                _ => Err(runtime("popCount requires an integer value")),
+                $(Value::$kind(a) => Ok(Value::Int(i64::from(match name {
+                    "leadingZeros" => a.leading_zeros(),
+                    "trailingZeros" => a.trailing_zeros(),
+                    _ => a.count_ones(),
+                }))),)+
+                _ => Err(runtime("bit count requires an integer value")),
             }
         }
     };

@@ -22,7 +22,7 @@ pub(super) fn range_visit_expr<'m>(e: &'m MirExpr, f: &mut dyn FnMut(Touch<'m>))
         MirExprKind::Field { base: x, .. }
         | MirExprKind::Unary { operand: x, .. }
         | MirExprKind::Cast(x)
-        | MirExprKind::PopCount(x)
+        | MirExprKind::BitCount(_, x)
         | MirExprKind::OwnNew(x)
         | MirExprKind::Unbox { boxed: x, .. }
         | MirExprKind::DeepClone(x) => range_visit_expr(x, f),

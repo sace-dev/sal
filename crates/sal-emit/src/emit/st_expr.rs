@@ -20,7 +20,7 @@ fn st_divides(e: &MirExpr) -> bool {
     match &e.kind {
         MirExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => true,
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => st_divides(a) || st_divides(b),
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::PopCount(x) => st_divides(x),
+        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) => st_divides(x),
         MirExprKind::Call { args, .. } => args.iter().any(|a| matches!(a, MirArg::Value(v) if st_divides(v))),
         MirExprKind::ArrayLit(items) | MirExprKind::Runtime { args: items, .. } => items.iter().any(st_divides),
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().any(|(_, v)| st_divides(v)),
@@ -322,7 +322,7 @@ impl StFn<'_> {
             MirExprKind::Variant { choice, tag, fields } if fields.is_empty() => self.variant(choice, *tag),
             MirExprKind::ArrayGet { array, index } => self.array_get(out, ind, array, index),
             MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, *left, value, count),
-            MirExprKind::PopCount(value) => self.st_pop_count(out, ind, value),
+            MirExprKind::BitCount(kind, value) => self.st_pop_count(out, ind, *kind, value),
             MirExprKind::Runtime { symbol, .. } => Err(unsupported(TARGET, format!("runtime builtin `{symbol}`"))),
             _ => Err(unsupported(TARGET, format!("expression of type `{:?}`", e.ty))),
         }

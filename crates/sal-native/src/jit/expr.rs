@@ -72,7 +72,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             MirExprKind::Unary { op, operand } => self.unary(*op, operand),
             MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
             MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count),
-            MirExprKind::PopCount(value) => self.jit_pop_count(value),
+            MirExprKind::BitCount(kind, value) => self.jit_pop_count(*kind, value),
             MirExprKind::ArrayGet { array, index } => {
                 let addr = self.array_elem_ptr(array, index)?;
                 Ok(self.load(&e.ty, addr))

@@ -140,12 +140,17 @@ impl FnLower<'_, '_> {
                 let ty = value.ty.clone();
                 MirExpr::new(ty, MirExprKind::Rotate { left: callee == "rotateLeft", value: Box::new(value), count: Box::new(count) })
             }
-            ("popCount", [v]) => {
+            ("popCount" | "leadingZeros" | "trailingZeros", [v]) => {
                 let value = self.lower_expr(&v.expr, None)?;
                 if !matches!(value.ty, MirType::Int(_)) {
-                    return self.err(format!("`popCount` expects an integer value, got {:?}", value.ty));
+                    return self.err(format!("`{callee}` expects an integer value, got {:?}", value.ty));
                 }
-                MirExpr::new(INT64, MirExprKind::PopCount(Box::new(value)))
+                let kind = match callee {
+                    "leadingZeros" => crate::mir::BitCount::Leading,
+                    "trailingZeros" => crate::mir::BitCount::Trailing,
+                    _ => crate::mir::BitCount::Ones,
+                };
+                MirExpr::new(INT64, MirExprKind::BitCount(kind, Box::new(value)))
             }
             ("assert", [c]) => {
                 let cond = self.lower_expr(&c.expr, Some(&MirType::Bool))?;

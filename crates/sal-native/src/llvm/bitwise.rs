@@ -78,16 +78,24 @@ impl FnEmitter<'_> {
         Ok(self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v}, {vt} {v}, {vt} {c})")))
     }
 
-    /// `popCount` through `llvm.ctpop.iN` (one `CNT` / `POPCNT`), zero-extended to `i64`.
-    pub(super) fn ll_pop_count(&mut self, value: &MirExpr) -> Result<String, LlvmError> {
+    /// Emit a total bit count at the operand width, widened to Int.
+    pub(super) fn ll_pop_count(&mut self, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<String, LlvmError> {
+        use sal_mir::mir::BitCount;
         if !matches!(value.ty, MirType::Int(_)) {
-            return self.err(format!("popCount of non-integer {:?}", value.ty));
+            return self.err(format!("bit count of non-integer {:?}", value.ty));
         }
         let v = self.scalar(value)?;
         let vt = llvm_ty(&value.ty);
-        let intrinsic = format!("llvm.ctpop.{vt}");
-        self.st.declare(&intrinsic, vt, vt);
-        let n = self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v})"));
+        let stem = match op {
+            BitCount::Ones => "ctpop",
+            BitCount::Leading => "ctlz",
+            BitCount::Trailing => "cttz",
+        };
+        // is_zero_poison must be false: zero maps to the operand width.
+        let (param, arg) = if op == BitCount::Ones { ("", "") } else { (", i1", ", i1 false") };
+        let intrinsic = format!("llvm.{stem}.{vt}");
+        self.st.declare(&intrinsic, vt, &format!("{vt}{param}"));
+        let n = self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v}{arg})"));
         Ok(if vt == "i64" { n } else { self.assign(&format!("zext {vt} {n} to i64")) })
     }
 }

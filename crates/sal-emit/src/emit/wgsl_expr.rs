@@ -354,7 +354,7 @@ pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<Stri
         }
         MirExprKind::ArrayGet { array, index } => wgsl_array_get(f, array, index),
         MirExprKind::Rotate { left, value, count } => wgsl_rotate(f, *left, value, count),
-        MirExprKind::PopCount(value) if e.ty != MirType::Int(IntWidth::Int64) => wgsl_pop_count(f, value),
+        MirExprKind::BitCount(kind, value) if e.ty != MirType::Int(IntWidth::Int64) => wgsl_pop_count(f, *kind, value),
         _ => Err(unsupported(TARGET, format!("expression of {} outside the WGSL subset", wgsl_described(&e.ty)))),
     }
 }

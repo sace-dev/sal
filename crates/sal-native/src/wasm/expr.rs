@@ -73,7 +73,7 @@ impl WasmEmitter<'_> {
                 emit_checked_wasm_cast(self, src, scalar);
             }
             MirExprKind::Rotate { left, value, count } => return self.emit_rotate(*left, value, count),
-            MirExprKind::PopCount(value) => return self.emit_pop_count(value),
+            MirExprKind::BitCount(kind, value) => return self.emit_pop_count(*kind, value),
             MirExprKind::Call { callee, args } => {
                 if self.emit_call(callee, args, None)?.is_none() {
                     self.code.i64_const(0);

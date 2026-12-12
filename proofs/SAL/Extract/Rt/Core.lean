@@ -70,4 +70,11 @@ def popcntNat : Nat → Nat → Nat
   | 0, _ => 0
   | bits + 1, n => n % 2 + popcntNat bits (n / 2)
 
+/-- Scan at most the operand width, including when every bit is zero. -/
+def countZeros (leading : Bool) : Nat → Nat → Nat
+  | 0, _ => 0
+  | bits + 1, n =>
+    if n.testBit (if leading then bits else 0) then 0
+    else 1 + countZeros leading bits (if leading then n else n / 2)
+
 end SalRt

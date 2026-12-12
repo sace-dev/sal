@@ -23,7 +23,7 @@ enum BuildTarget {
 
 struct BuildRequest {
     target: BuildTarget,
-    input: String,
+    input: Vec<String>,
     out: String,
     release: bool,
     size: bool,
@@ -35,7 +35,7 @@ struct BuildRequest {
 }
 
 const BUILD_USAGE: &str =
-    "usage: sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <file.sal> -o <out_path>";
+    "usage: sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>";
 
 /// Parse `--entry <fn>` / `--entry=<fn>` at `args[idx]`; returns how many arguments were consumed.
 pub(crate) fn parse_entry_flag(args: &[String], idx: usize, entries: &mut Vec<String>) -> Result<usize, ExitCode> {
@@ -68,7 +68,7 @@ fn parse_target(raw: &str) -> Result<BuildTarget, ExitCode> {
 
 fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
     let mut target = BuildTarget::Native;
-    let mut input: Option<String> = None;
+    let mut input = Vec::new();
     let mut out: Option<String> = None;
     let (mut release, mut size, mut entries) = (false, false, Vec::new());
     let (mut proofs, mut elide_smt) = (None, false);
@@ -113,19 +113,16 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         } else if arg.starts_with('-') {
             eprintln!("error: unknown option `{arg}` for `sal build`");
             return Err(ExitCode::FAILURE);
-        } else if input.is_none() {
-            input = Some(arg.to_string());
-            idx += 1;
         } else {
-            eprintln!("error: unexpected extra argument `{arg}`");
-            return Err(ExitCode::FAILURE);
+            input.push(arg.to_owned());
+            idx += 1;
         }
     }
 
-    let Some(input) = input else {
-        eprintln!("error: missing input `<file.sal>`\n{BUILD_USAGE}");
+    if input.is_empty() {
+        eprintln!("error: missing input `<path>...`\n{BUILD_USAGE}");
         return Err(ExitCode::FAILURE);
-    };
+    }
     let Some(out) = out else {
         eprintln!("error: missing output `-o <out_path>`\n{BUILD_USAGE}");
         return Err(ExitCode::FAILURE);
@@ -285,7 +282,7 @@ fn emit_wasm_bundle(module: &sal_core::Module, out: &str, check_us: u128) -> Exi
 }
 
 // @sace-calls emit_llvm_object
-/// Execute `sal build [--target native|wasm] [--release] [--size] [--entry <fn>]... <file.sal> -o <out_path>`.
+/// Execute `sal build [--target native|wasm] [--release] [--size] [--entry <fn>]... <path>... -o <out_path>`.
 ///
 /// Plain native builds stay on the millisecond Cranelift AOT path (optionally tree-shaken to the
 /// `--entry` roots); `--release` / `--size` lower through `SAL-MIR` to LLVM IR and run clang.
@@ -293,7 +290,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     let Ok(cfg) = parse_cli_flags(args) else {
         return ExitCode::FAILURE;
     };
-    let Ok((module, check_us)) = load_and_check(&cfg.input) else {
+    let Ok(crate::source::Loaded { module, check_us, .. }) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
     match cfg.target {
@@ -313,14 +310,14 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     }
 }
 
-const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <file.sal>";
+const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>...";
 
 // @sace-calls load_proved_facts
 // @sace-calls emit_module_llvm_ir_with
-/// Execute `sal emit llvm [--size] [--proofs <facts>] [--entry <fn>]... <file.sal>`: print the
+/// Execute `sal emit llvm [--size] [--proofs <facts>] [--entry <fn>]... <path>...`: print the
 /// `SAL-MIR` lowered LLVM IR (without the checks valid `--proofs` facts elide).
 pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
-    let mut cfg = BuildRequest { target: BuildTarget::Native, input: String::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false };
+    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false };
     let mut idx = 0;
     while idx < args.len() {
         let consumed = match parse_entry_flag(args, idx, &mut cfg.entries) {
@@ -338,19 +335,19 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
         } else if let ("--proofs", Some(val)) = (arg, args.get(idx + 1)) {
             cfg.proofs = Some(val.clone());
             idx += 1;
-        } else if arg.starts_with('-') || !cfg.input.is_empty() {
+        } else if arg.starts_with('-') {
             eprintln!("error: unexpected argument `{arg}`\n{EMIT_LLVM_USAGE}");
             return ExitCode::FAILURE;
         } else {
-            cfg.input = arg.to_string();
+            cfg.input.push(arg.to_owned());
         }
         idx += 1;
     }
     if cfg.input.is_empty() {
-        eprintln!("error: missing input `<file.sal>`\n{EMIT_LLVM_USAGE}");
+        eprintln!("error: missing input `<path>...`\n{EMIT_LLVM_USAGE}");
         return ExitCode::FAILURE;
     }
-    let Ok((module, _)) = load_and_check(&cfg.input) else {
+    let Ok(crate::source::Loaded { module, .. }) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
     let proved_facts = match load_proved_facts(&cfg, &module, true) {

@@ -96,4 +96,23 @@ theorem bitSetReadU64 (x k : UInt64) : ((x ||| (1 <<< k)) >>> k) &&& 1 = 1 := by
   apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i _
   simp [UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight]; intro; right; constructor <;> omega
 
+theorem cvtU8I64_toInt (a : UInt8) : (cvtU8I64 a).toInt = a.toNat := by
+  have h := a.toNat_lt
+  simp only [cvtU8I64, Int64.toInt_ofInt]; rw [Int.bmod_eq_of_le] <;> simp only [Int64.size] <;> omega
+theorem cvtU16I64_toInt (a : UInt16) : (cvtU16I64 a).toInt = a.toNat := by
+  have h := a.toNat_lt
+  simp only [cvtU16I64, Int64.toInt_ofInt]; rw [Int.bmod_eq_of_le] <;> simp only [Int64.size] <;> omega
+theorem cvtU32I64_toInt (a : UInt32) : (cvtU32I64 a).toInt = a.toNat := by
+  have h := a.toNat_lt
+  simp only [cvtU32I64, Int64.toInt_ofInt]; rw [Int.bmod_eq_of_le] <;> simp only [Int64.size] <;> omega
+
+-- Expose the bit representation without reducing a cast to modular arithmetic.
+theorem cvtU8U32_bits (a : UInt8) : (cvtU8U32 a).toBitVec = a.toBitVec.setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  simp [cvtU8U32]
+theorem cvtU32U8_bits (a : UInt32) : (cvtU32U8 a).toBitVec = a.toBitVec.setWidth 8 := by rfl
+theorem cvtU32U64_bits (a : UInt32) : (cvtU32U64 a).toBitVec = a.toBitVec.setWidth 64 := by
+  apply BitVec.eq_of_toNat_eq
+  simp [cvtU32U64_toNat]
+theorem cvtU64U32_bits (a : UInt64) : (cvtU64U32 a).toBitVec = a.toBitVec.setWidth 32 := by rfl
 end SalRt
