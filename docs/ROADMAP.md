@@ -13,9 +13,9 @@ Phase 0 gives you a checked compiler core and ten compilation paths, hardened ac
 | Stage A · Stress-suite bug-fix sweep | Complete | Closed all 8 P0 and targeted P1/P2 GPU, emitter, contract, keyword, and OOB trap bugs; verified live across all 5 hardware platforms. |
 | 1.0 · `SAL-MIR`, target tiers & formal models | Complete | Land structured typed `SAL-MIR` + LLVM IR `--release`/`--size`, per-symbol capability tiers, `SalStore v1` fields, and Quint/Lean models in parallel. |
 | 1.1 · Real programs, Stdlib v1 & native PQC | In progress | Write applications with `Slice<T>`/`StrSlice`, bitwise ops, `Option`/`Result`/`try`, proof-to-code oracle, collections, closures, direct ownership, solid FFI/debugging, and PQ-first Stdlib v1. |
-| 2 · Daily-driver tooling and native SACE | Planned | Navigate, build, and test symbol-addressed packages with zero-`#ifdef` `target(...)` overrides and dogfood SACE Core in SAL. |
-| 3 · Structured concurrency and platform bridges | Planned | Ship fibers/DST, `Atomic<T>`, `Mmio<T>`/`flags`, SIMD, AI low-precision types, WGSL workgroups, and packaged platform hosts. |
-| 4 · Optimization and public v0.1 | Planned | Evaluate complete applications with static range proofs, cross-symbol fusion, region planning, hardware matrix overrides, and packaged toolchains. |
+| 2 · Daily-driver tooling and native SACE | Planned | Navigate, build, and test symbol-addressed packages with refined bounded integer types (`UInt24`/`Int24`), zero-`#ifdef` `target(...)` overrides, and SACE Core in SAL. |
+| 3 · Structured concurrency and platform bridges | Planned | Ship fibers/DST, `Atomic<T>`, `Mmio<T>`/`flags`, `align(N)`, memory-space slices, SIMD, AI low-precision & composable `BlockQuant`, 4-backend GPU compute (`nvptx64`/`amdgcn`/`Metal`/`WGSL`), multi-GPU collectives, and packaged platform hosts. |
+| 4 · Optimization and public v0.1 | Planned | Ship Tensor Core / MFMA / `simdgroup_matrix` lowering, async HBM→SRAM pipelining (TMA), static GPU graphs, HBM arena planning + certified kernel fusion, roofline inspection, and packaged toolchains. |
 
 ## Verification track · Phases 0–4B shipped
 
@@ -24,6 +24,18 @@ These milestones are independent of the platform phases below.
 - Standalone `sal prove` checks contracts and safety obligations with Tier 0 reasoning and Z3/Bitwuzla SMT. Its content-addressed cache authenticates results with HMAC. No SACE server is required.
 - `sal emit lean --prove` checks generated proofs with the Lean 4.36 kernel. Laws can also name companion theorems with `proof lean A.B.name`. `sal test` property-tests laws; passing samples are not proofs.
 - `sal prove --lean --emit-facts f.facts` feeds `sal build --release --proofs f.facts`. Certified checks can disappear; stale or unmatched facts keep their checks. SMT-only elision requires an explicit opt-in. [Evidence and limits](explanation/SAFETY_DRIVES_SPEED.md)
+
+## Data-type roadmap (core stays small, hardware stays fast)
+
+| Category | Shipped (Phase 0–1.1) | Planned (Phase 2–3) |
+| --- | --- | --- |
+| Core scalars | `Bool`, `Unit`, `Int8/16/32/64`, `UInt8/16/32/64`, `Float32/64`, `Decimal` (128-bit exact) | `Int128`, `UInt128`, `Char` |
+| Bounded / domain ints | Contract `requires` bounds | **Refined bounded integer types** (`type UInt24 = UInt32 where self <= 0xFFFFFF`; stdlib `UInt24`, `Int24`, `UInt48`, `Port`) — zero extra backend primitives, exact `ByteBuf` wire packing |
+| Memory, views & ownership | `String`, `Bytes`, `Array<T, N>`, `Slice<T>`, `edit Slice<T>`, `StrSlice`, `List`, `Map`, `Set`, `Queue`, `Pool`, `Option`, `Result`, `Own<T>`, `Secret<T>`, `record`, `must record`, `choice`, physical `unit`s | `align(N)` cache/Tensor alignment, distinct memory spaces (`DeviceSlice<T>`, `WorkgroupSlice<T>`, `PinnedSlice<T>`), zero-copy strided `TensorView<T, Rank>` |
+| Hardware & concurrency | — | `Atomic<T>`, `Mmio<T>`, typed `flags` bitmasks |
+| CPU SIMD | LLVM auto-vectorization | `Vec2f`..`Vec4i`, generic `Simd<T, N>` (Apple NEON, x86 AVX2/AVX-512, ARM SVE, RISC-V RVV) |
+| AI / ML & quantization | `Float32`, `Float64` | `Float16`, `BFloat16`, `Float8E4M3`, `Float8E5M2`, `Float6` (`E2M3`/`E3M2`), `Float4` (`E2M1`), `PackedInt4`/`PackedInt2`, composable `BlockQuant<Elem, Scale, GroupSize>` (OCP `MXFP8`/`MXFP6`/`MXFP4`, Blackwell `NVFP4`, GPTQ/AWQ/GGUF), explicit mixed-precision accumulators (`Float32`/`Int32`) |
+| 256-bit+ / crypto / DSP | `Array<UInt8, 32>` & `record`s | Stdlib value `record`s (`UInt256`, `Hash256`, `Complex<T>`) — no compiler primitive bloat |
 
 ## Phase 0 Foundation and verification
 
@@ -66,14 +78,16 @@ Three disjoint tracks completed in parallel before Phase 1.1:
 ## Phase 2 · Daily-driver tooling and native SACE
 
 - **Integrated CLI, manifest and LSP.** Plug `SalAdapter` into the SACE host extension boundary. Support in-memory parsing, `validate_scoped`, canonical comment-preserving `.sal` projection, a canonical project/workspace manifest (stored in `SalStore`, projected for Git, declaring package name, targets, dependency `ContentKey`s, and C FFI link flags such as `-lsqlite3`), and commands to check, run, build, test, fmt, and inspect dependencies. Map diagnostics to symbol spans and suggest concrete fixes for common mistakes.
-- **Zero-`#ifdef` per-target implementations.** Allow one checked symbol contract to carry a portable `default` body plus optional `target(wgsl)` / `target(c, native, rust, swift)` overrides checked against the exact same contract.
+- **Named refined/bounded integer types.** Allow named domain-bounded aliases such as `type UInt24 = UInt32 where self <= 0xFFFFFF` and `type Int24 = Int32 where self >= -0x800000 and self <= 0x7FFFFF` (with common stdlib aliases `UInt24`, `Int24`, `UInt48`, `Port` and exact-width `ByteBuf` pack/unpack). Bounds propagate automatically into checker, SMT, and Lean proofs while lowering to native hardware widths (`UInt32`/`Int32`/`UInt64`) with zero backend multiplication.
+- **Zero-`#ifdef` per-target implementations.** Allow one checked symbol contract to carry a portable `default` body plus optional `target(wgsl)` / `target(nvptx)` / `target(amdgpu)` / `target(metal)` / `target(c, native, rust, swift)` overrides checked against the exact same contract.
 - **Symbol-addressed packages.** Layer package boundaries on top of Phase 1.1's projection-invariant multi-file loader: resolve cross-package dependencies reproducibly by logical `namespace`, BLAKE3/SHA3 `ContentKey`s, ML-DSA/SLH-DSA signed certificates, and public symbol contracts through the [SalStore v1 contract](reference/SYMBOL_STORE_CONTRACT.md) — never by disk paths.
 - **Flagship application.** Build the HTTP and database service and dogfood a tiny, pure, single-path **SACE Core** in SAL on Stdlib v1 (one pure commit engine shared by in-memory and SQLite backends, projection metadata separate from `SymId`, compiler/oracle as sole authority, verified against both SAL and a dynamic file-projected adapter with `--release` perf/DB-size gates). Complete its concurrent workload in Phase 3.
 
 ## Phase 3 · Structured concurrency and platform bridges
 
 - **Lightweight fibers & task-scoped regions.** Use Go/Loom-style fibers for calls with `effects [io, net]`. Parent scopes own child tasks, task-scoped scratch regions, cancellation, and joins. Use deterministic simulation testing (DST) to replay scheduling and injected faults.
-- **Hardware & AI/GPU data types.** Add `Atomic<T>`, `Mmio<T>` + typed `flags` bitmasks (`effects [hw]`), SIMD vectors (`Vec2f`..`Vec4i`, `Simd<T, N>`), AI low-precision types (`Float16`, `BFloat16`, `Float8E4M3`/`E5M2`, `BlockMXFP4`/`PackedInt4`), `Int128`/`UInt128`/`Char`, and WGSL workgroup compute primitives (`globalId`, `localId`, shared `workgroup` tiles, `workgroupBarrier`).
+- **Hardware, memory-space & AI/quantization data types.** Add `Int128`/`UInt128`/`Char`, `Atomic<T>`, `Mmio<T>` + typed `flags` bitmasks (`effects [hw]`), cache/Tensor alignment (`align(N)`), distinct memory-space slice types (`DeviceSlice<T>`, `WorkgroupSlice<T>`, `PinnedSlice<T>` — preventing host/device pointer confusion at compile time with zero-copy bridges on Apple Silicon unified memory), zero-copy strided `TensorView<T, Rank>`, CPU SIMD vectors (`Vec2f`..`Vec4i`, `Simd<T, N>` across NEON/AVX2/AVX-512/SVE/RVV), low-precision AI scalars (`Float16`, `BFloat16`, `Float8E4M3`/`E5M2`, `Float6`, `Float4`, `PackedInt4`/`PackedInt2`), composable block-scaled quantization (`BlockQuant<Elem, Scale, GroupSize>` covering OCP `MXFP8`/`MXFP6`/`MXFP4`, Blackwell `NVFP4`, GPTQ/AWQ/GGUF without hardcoding dozens of compiler primitives), and explicit mixed-precision accumulator contracts (`Float32`/`Int32`, IEEE-754 deterministic by default with opt-in `fast_math`).
+- **4-backend GPU compute stack & proved GPU safety.** Lower one verified SAL kernel across **LLVM `nvptx64`** (NVIDIA RTX 40/50 + A100/H100/H200/B200 via `libcuda`, zero CUDA C++ required), **LLVM `amdgcn`** (AMD Radeon + MI300X/MI325X/MI350 ROCm), **Apple Metal (`MSL`)**, and universal **WGSL / SPIR-V** (Intel, mobile, consoles, browsers). Provide workgroup compute primitives (`globalId`, `localId`, shared `workgroup` SRAM tiles, `workgroupBarrier`), compile-time proofs of tile bounds, MVS non-aliasing, and warp-uniform barrier reachability (eliding 100% of GPU inner-loop bounds traps), plus typed multi-GPU collective bindings (`AllReduce`, `AllGather`, `ReduceScatter`, `AllToAll` over `NCCL`/`RCCL`/`RDMA` behind `effects [net, hw]`, testable via DST).
 - **Compile-time guarantees.** Enforce decidable `guarantees` contracts such as `alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, and `deterministic`. Reject builds that can no longer establish a declared guarantee.
 - **Platform hosts.** Package WASM (`wasm-opt -Oz`), WebGPU, and JavaScript for browsers, Swift bindings for iOS, Kotlin bindings for Android, embedded C11/RTOS headers + PLC scan loops, and NDA-friendly static C11/LLVM libs + WGSL shaders for game consoles. [UI and HMI design](reference/UI_AND_HMI_ARCHITECTURE.md)
 - **Development hot-swap.** Integrate epoch-pinned dispatch with SACE. Active calls keep their entered version, and incompatible replacements leave existing dispatch intact.
@@ -82,9 +96,9 @@ Three disjoint tracks completed in parallel before Phase 1.1:
 
 Profile the flagship workload. Add optimizations selectively where measurements justify them.
 
-- **Storage, range proofs, and pipelines.** Add static value-range / interval proof check elimination, scratch-arena escape analysis, caller destination-passing, AoS-to-SoA layout specialization, and certified cross-symbol pure pipeline fusion over `SAL-MIR`.
-- **Inlining, suspension & matrix units.** Track inlining and region dependencies in an `OptDep` graph. Lower hot paths to stackless continuations using `may_suspend`, and map matrix contracts to hardware matrix overrides (`cooperative_matrix`, PTX `mma`, Apple `simdgroup_matrix`).
-- **Verification and release.** Prove selected compiler passes in Lean 4. Publish release packages, reproducible examples, and a supported target matrix.
+- **Storage, range proofs, branchless lowering & certified fusion.** Add static value-range / interval proof check elimination, branchless scalar `select` lowering (preventing x86 branch mispredicts and GPU warp divergence), scratch-arena escape analysis, caller destination-passing, AoS-to-SoA layout specialization, static HBM arena planning, and certified cross-symbol pure pipeline fusion over `SAL-MIR` (FlashAttention-style fusion keeping intermediates in SRAM/registers).
+- **Data-center GPU execution, matrix units & suspension.** Track inlining and region dependencies in an `OptDep` graph. Lower hot paths to stackless continuations using `may_suspend`, map matrix contracts to hardware matrix units (**NVIDIA PTX `mma`/`wgmma`**, **AMD `MFMA`**, **Apple `simdgroup_matrix`**, **Vulkan `VK_KHR_cooperative_matrix`**), support async double-buffered HBM→SRAM pipelining (`cp.async` / Hopper-Blackwell TMA), and emit static GPU execution graphs and persistent kernels to eliminate host launch overhead.
+- **Inspection, verification & release.** Add `sal build --inspect` (LLVM/PTX/AMDGCN/Metal dump, register count, shared-SRAM bytes, warp occupancy, and CPU↔GPU bit-exact differential testing). Prove selected compiler passes in Lean 4. Publish release packages, reproducible examples, and a supported target matrix.
 
 ## Longer-term research
 
