@@ -150,6 +150,8 @@ pub(super) fn join_env(a: &RangeEnv, b: &RangeEnv) -> RangeEnv {
 /// (with [`RangeCx::with_module`]) the callees re-walked under their call sites' facts.
 pub(super) struct RangeCx<'a> {
     pub(super) fns: &'a RangeEnv,
+    /// Exact live MIR expression addresses with a separately certified UInt8 bound.
+    pub(super) byte_casts: BTreeSet<usize>,
     pub(super) escaped: BTreeSet<String>,
     pub(super) mir: Option<&'a MirModule>,
     /// Context-sensitive callee walks above this one.
@@ -167,7 +169,7 @@ impl<'a> RangeCx<'a> {
                 escaped.insert(p.local.clone());
             }
         });
-        Self { fns, escaped, mir: None, depth: 0, memo: RefCell::default() }
+        Self { fns, escaped, byte_casts: BTreeSet::new(), mir: None, depth: 0, memo: RefCell::default() }
     }
 
     /// Also re-walk small callees of `mir` under each call site's argument facts.
@@ -197,7 +199,13 @@ impl<'a> RangeCx<'a> {
             MirExprKind::Int(n) => Some(IntRange::exact(*n)),
             MirExprKind::Zero => Some(IntRange::exact(0)),
             MirExprKind::Local(name) => env.get(name).copied(),
-            MirExprKind::Cast(inner) => self.eval(inner, env),
+            MirExprKind::Cast(inner) => {
+                let mut range = self.eval(inner, env)?;
+                if self.byte_casts.contains(&std::ptr::from_ref(e).addr()) {
+                    range = range.clamp(IntWidth::UInt8);
+                }
+                Some(range)
+            }
             MirExprKind::PopCount(x) => x.ty.int_width().map(|xw| IntRange { lo: 0, hi: i128::from(xw.bit_width()) }),
             MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),
             MirExprKind::Binary { op, lhs, rhs } => {

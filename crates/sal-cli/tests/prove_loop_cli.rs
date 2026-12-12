@@ -368,3 +368,66 @@ fn loop_body_casts_certify_by_induction_and_lose_their_runtime_check() {
     assert!(tampered.contains("proved body checks elided: none (facts signature verification failed)"), "{tampered}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// @sace-calls lean_available
+// @sace-calls scratch
+// @sace-calls sal
+// @sace-calls text
+// @sace-calls kind_row
+// @sace-calls run_driver
+#[test]
+fn only_inductive_field_equalities_bound_loop_casts() {
+    if !lean_available() {
+        return;
+    }
+    let dir = scratch("field");
+    let src = dir.join("field.sal");
+    let (facts, obj) = (dir.join("field.facts"), dir.join("field.o"));
+    let (s, f, o) = (src.to_str().expect("src"), facts.to_str().expect("facts"), obj.to_str().expect("obj"));
+    let program = "record Cell
+  cap: UInt64
+end
+function make(cap: UInt64) returns Cell
+  ensures result.cap == cap
+  return Cell(cap: cap)
+end
+function advance(c: Cell) returns Cell
+  ensures result.cap == c.cap
+  return Cell(cap: c.cap)
+end
+function probe(n: Int) returns Int
+  var c = make(16)
+  var value = 9223372036854775000
+  for i in 0..n
+    let x: UInt64 = 0x8000000000000000
+    let term = ((x % c.cap) as Int) + 2
+    let index = i as UInt64
+    value = value + (term + ((index - index) as Int))
+    c = advance(c)
+  end
+  return value
+end
+";
+    for changed in [false, true] {
+        let source = if changed { program.replace("== c.cap", "== 0x8000000000000001").replace("cap: c.cap", "cap: 0x8000000000000001") } else { program.to_string() };
+        std::fs::write(&src, source).expect("write sal");
+        let report = text(&sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", "--entry", "probe", "--emit-facts", f, s]));
+        for kind in ["CastOverflow in body", "AddOverflow in body"] {
+            assert!(kind_row(&report, "probe", kind).starts_with(if changed { "UNKNOWN" } else { "PROVED  kernel" }), "{report}");
+        }
+        if !changed {
+            let plain = text(&sal(&dir, &["emit", "llvm", "--entry", "probe", s]));
+            let ir = text(&sal(&dir, &["emit", "llvm", "--entry", "probe", "--proofs", f, s]));
+            assert!(!plain.contains("forfast"), "{plain}");
+            assert!(ir.contains("forfast") && ir.contains("forchecked") && ir.contains("with.overflow"), "{ir}");
+        }
+        let built = sal(&dir, &["build", "--release", "--proofs", f, "--entry", "probe", s, "-o", o]);
+        assert!(built.status.success(), "{}", text(&built));
+        for arg in ["1", "2", "9223372036854775807"] {
+            if let Some(status) = run_driver(&dir, &obj, "probe", arg) {
+                assert_eq!(status.success(), arg == "1" || (!changed && arg == "2"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

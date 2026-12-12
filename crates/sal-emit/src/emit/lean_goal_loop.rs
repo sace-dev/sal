@@ -155,6 +155,8 @@ fn cand_pure_args(e: &FirExpr) -> bool {
 // @sace-calls fir_slice
 // @sace-calls lean_loop_site_kind
 // @sace-calls lean_proof_name
+// @sace-calls byte_cast_goal
+// @sace-calls field_candidates
 /// The goals of every [`lean_loop_site_kind`] site in spine loop `n` (`lp`, with `scope` bound
 /// before it) of `f`, over the candidate conjuncts not in `dropped`.
 pub(super) fn lean_loop_goals(
@@ -191,7 +193,7 @@ pub(super) fn lean_loop_goals(
     let mut fresh = Fresh(fir_max_var(&f.body).max(clause_max).max(f.params.iter().map(|p| p.bind.var.0).max().unwrap_or(0)));
     let s0: Vec<FirBind> = state.iter().map(|b| fresh.bind(&b.ty, format!("{}0", b.hint))).collect();
     let allowed: BTreeSet<FirVar> = inner.iter().copied().chain(outer.iter().map(|b| b.var)).collect();
-    let kept: Vec<(usize, FirExpr)> = lean_loop_candidates(fir, &lp_parts, &s0, &allowed).into_iter().enumerate().filter(|(k, _)| !dropped.contains(k)).collect();
+    let kept: Vec<(usize, FirExpr)> = lean_loop_candidates(fir, &lp_parts, &s0, &allowed).into_iter().chain(field_candidates(fir, f, &lp_parts)).enumerate().filter(|(k, _)| !dropped.contains(k)).collect();
     let Some(fns) = lean_loop_fns(f, n, lp, &lp_parts, (&s0, &outer), &kept, &mut fresh) else { return };
     let conjuncts: Vec<(usize, Vec<String>)> = kept
         .iter()
@@ -205,6 +207,16 @@ pub(super) fn lean_loop_goals(
     for s in &sites {
         let cut = fir_cut_after(&fir_isolate(body, s.id), s.id, &FirExpr::Default(fns.step.ret.clone()));
         let site_fn = FirFn { name: format!("{LEAN_PROOF_NS}::{}::$sal_loop{n}_site{}", f.name, s.id.0), body: fir_slice(&cut, Some(s.id), &spine).0, ..fns.step.clone() };
+        if s.kind == SiteKind::CastOverflow {
+            let mut byte = site_fn.clone();
+            if byte_cast_goal(&mut byte.body, s.id) {
+                byte.name.push_str("_byte");
+                let name = lean_proof_name(&byte.name, "noFault");
+                let theorems = std::iter::once(name).chain(shared.iter().cloned()).collect();
+                set.byte_goals.push(LeanGoal { owner: f.name.clone(), sites: vec![s.id], theorems, loop_key: Some(key.to_string()) });
+                synth.push(Synth { f: byte, keep: vec!["noFault".to_string()] });
+            }
+        }
         let theorem = lean_proof_name(&site_fn.name, "noFault");
         synth.push(Synth { f: site_fn, keep: vec!["noFault".to_string()] });
         let theorems = std::iter::once(theorem).chain(shared.iter().cloned()).collect();
@@ -222,4 +234,85 @@ struct LeanLoopFns {
     step: FirFn,
     steps: Vec<FirFn>,
     bases: Vec<FirFn>,
+}
+
+/// Follow straight-line initializers through bindings and constructor helpers.
+/// This only proposes equalities: no initializer or helper is trusted. Both the
+/// original prefix and the full state transition must establish each candidate.
+fn initial_record(fir: &FirModule, expr: &FirExpr, defs: &BTreeMap<FirVar, FirExpr>, fuel: u32) -> Option<FirExpr> {
+    let fuel = fuel.checked_sub(1)?;
+    match expr {
+        FirExpr::Var(v) => initial_record(fir, defs.get(v)?, defs, fuel),
+        FirExpr::Check { then, .. } | FirExpr::Ret(then) => initial_record(fir, then, defs, fuel),
+        FirExpr::Let { binds, value, body } => {
+            let mut local = defs.clone();
+            if let [b] = binds.as_slice() {
+                local.insert(b.var, *value.clone());
+            }
+            initial_record(fir, body, &local, fuel)
+        }
+        FirExpr::Call { callee, args } => {
+            let f = fir.function(callee)?;
+            let params = f.params.iter().zip(args).map(|(p, x)| (p.bind.var, fir_inline_defs(x, defs, 8))).collect();
+            let mut record = initial_record(fir, &f.body, &BTreeMap::new(), fuel)?;
+            if let FirExpr::Ctor { fields, .. } = &mut record {
+                // Prefer projections of caller-supplied configuration to unrelated
+                // defaults (often counters) in a parameterized constructor.
+                fields.retain(|(_, x)| f.params.is_empty() || matches!(x, FirExpr::Var(v) if f.params.iter().any(|p| p.bind.var == *v)));
+            }
+            Some(fir_inline_defs(&record, &params, 1))
+        }
+        FirExpr::Ctor { .. } => Some(fir_inline_defs(expr, defs, 8)),
+        _ => None,
+    }
+}
+
+// @sace-calls initial_record
+/// Propose constant integer projections, including on loops without any preconditions.
+fn field_candidates(fir: &FirModule, f: &FirFn, lp: &LeanLoop<'_>) -> Vec<FirExpr> {
+    let mut defs = BTreeMap::new();
+    let mut cursor = &f.body;
+    loop {
+        match cursor {
+            FirExpr::Let { binds, value, body } => {
+                if let [b] = binds.as_slice() {
+                    defs.insert(b.var, *value.clone());
+                }
+                cursor = body;
+            }
+            FirExpr::Check { then, .. } | FirExpr::Ret(then) => cursor = then,
+            _ => break,
+        }
+    }
+    let mut out = Vec::new();
+    for (state, init) in lp.state.iter().zip(lp.init) {
+        if !matches!(state.ty, FirType::Record(_)) {
+            continue;
+        }
+        if let Some(FirExpr::Ctor { fields, .. }) = initial_record(fir, init, &defs, 16) {
+            for (field, value) in fields {
+                if let FirExpr::Lit(sal_mir::fir::FirLit::Int(_, w)) = value {
+                    let leaf = FirExpr::Field { base: Box::new(FirExpr::Var(state.var)), field };
+                    out.push(lean_cmp(FirCmp::Eq, w, leaf, value));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strengthen the actual isolated cast predicate, never infer a small value
+/// from cast safety alone. Skip sites not found on the straight-line spine.
+fn byte_cast_goal(expr: &mut FirExpr, id: sal_mir::fir::SiteId) -> bool {
+    match expr {
+        FirExpr::Let { value, body, .. } => byte_cast_goal(value, id) || byte_cast_goal(body, id),
+        FirExpr::Check { site, cond, .. } if *site == id => {
+            if let FirExpr::Prim { op: FirPrim::CastOk { to, .. }, .. } = &mut **cond {
+                *to = sal_core::numeric::IntWidth::UInt8;
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
 }

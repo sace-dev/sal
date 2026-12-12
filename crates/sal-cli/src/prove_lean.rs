@@ -26,6 +26,7 @@ pub(crate) struct LeanProveOutcome {
     pub theorems: Vec<String>,
     /// Sites proved by per-site goals.
     pub sites: BTreeSet<(String, SiteId)>,
+    pub bytes: BTreeSet<(String, SiteId)>,
     /// Functions and laws the Lean extraction rejects (left unproved).
     pub unsupported: Vec<String>,
     pub rounds: usize,
@@ -129,6 +130,11 @@ pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str) -> Result<LeanPr
             if !failed.is_empty() {
                 plan.dropped.entry(l.key.clone()).or_default().extend(failed);
                 unstable.insert(l.key.clone());
+            }
+        }
+        for g in &set.byte_goals {
+            if g.loop_key.as_ref().is_some_and(|k| !unstable.contains(k)) && g.theorems.iter().all(|t| proved.contains(t)) {
+                out.bytes.extend(g.sites.iter().map(|s| (g.owner.clone(), *s)));
             }
         }
         for g in &set.goals {

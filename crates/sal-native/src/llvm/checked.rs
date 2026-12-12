@@ -88,6 +88,22 @@ impl FnEmitter<'_> {
         if op.is_bitwise() {
             return self.bitwise(op, lhs, rhs, node);
         }
+        // (a - b) == c iff a == b + c modulo the operand width. The
+        // original subtraction must be certified; the auxiliary sum is
+        // deliberately wrapping. Evaluate all three operands once, in order.
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && matches!(lhs.ty, MirType::Int(_))
+            && let sal_mir::mir::MirExprKind::Binary { op: BinOp::Sub, lhs: a, rhs: b } = &lhs.kind
+            && self.ll_proved(lhs, SiteKind::SubOverflow)
+        {
+            let a = self.scalar(a)?;
+            let b = self.scalar(b)?;
+            let c = self.scalar(rhs)?;
+            let ty = llvm_ty(&lhs.ty);
+            let sum = self.assign(&format!("add {ty} {b}, {c}"));
+            let pred = if op == BinOp::Eq { "eq" } else { "ne" };
+            return Ok(self.bool_of(&format!("icmp {pred} {ty} {a}, {sum}")));
+        }
         let l = self.scalar(lhs)?;
         let r = self.scalar(rhs)?;
         match &lhs.ty {

@@ -322,3 +322,27 @@ fn non_negative_signed_division_is_unsigned_and_every_other_division_stays_signe
     ];
     range_check_cases("divrem_unsigned", DIVREM_SRC, cases);
 }
+
+// @sace-calls check_sal
+// @sace-calls facts
+// @sace-calls ir_with
+// @sace-calls run_with
+#[test]
+fn difference_comparisons_only_reassociate_certified_subtractions() {
+    let module = check_sal("function distance(a: Int, b: Int, c: Int) returns Bool
+  requires a >= b and b >= 0
+  return a - b == c
+end
+");
+    let (plain, _) = ir_with(&module, None, false);
+    assert!(plain.contains("ssub.with.overflow"), "{plain}");
+    let cert = facts(&module, FactTrust::Certified, &none);
+    let (proved, _) = ir_with(&module, Some(cert.clone()), false);
+    assert!(proved.contains("add i64") && !proved.contains("ssub.with.overflow"), "{proved}");
+    // The original subtraction fits but the auxiliary sum need not.
+    run_with("distance", &module, cert, &[
+        ("distance", &[7, 3, 4], RangeOutcome::V(1)),
+        ("distance", &[7, 3, i64::MAX], RangeOutcome::V(0)),
+        ("distance", &[1, 2, -1], RangeOutcome::Trap),
+    ]);
+}

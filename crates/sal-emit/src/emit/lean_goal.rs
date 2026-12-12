@@ -73,6 +73,8 @@ pub struct LeanLoopCandidates {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeanGoalSet {
     pub goals: Vec<LeanGoal>,
+    /// Optional, independent proofs of membership in 0..=255.
+    pub byte_goals: Vec<LeanGoal>,
     pub loops: Vec<LeanLoopCandidates>,
 }
 

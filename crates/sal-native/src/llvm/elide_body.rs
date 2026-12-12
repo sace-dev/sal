@@ -35,7 +35,7 @@ use sal_mir::mir::{MirError, MirExpr, MirFunction, MirModule, MirStmt, SiteNode,
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Executable-MIR nodes whose check is certified, with the certified kind.
-pub(crate) type ProvedNodes = BTreeSet<(SiteNode, SiteKind)>;
+pub(crate) type ProvedNodes = BTreeMap<(SiteNode, SiteKind), FactTrust>;
 
 /// A site as alignment compares it: its kind and, for a callee `requires`, callee and clause.
 type SiteSig = (SiteKind, Option<(String, u32)>);
@@ -51,6 +51,8 @@ pub(crate) struct BodyCert {
     requires_of: BTreeMap<String, u32>,
     /// Positions in `body` of the certified elidable sites.
     proved: BTreeSet<usize>,
+    /// Subset of certified casts also proved to fit UInt8.
+    bytes: BTreeSet<usize>,
     /// Positions in `body` of the certified callee `requires` sites.
     calls: BTreeSet<usize>,
 }
@@ -91,15 +93,18 @@ pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32]) -> Op
         prefix.push((SiteKind::Contract, None));
     }
     let body: Vec<&ObligationSite> = part(SitePart::Body).collect();
-    let certified = |s: &ObligationSite| facts.elide_sites.get(&s.id) == Some(&FactTrust::Certified);
+    let certified = |s: &ObligationSite| matches!(facts.elide_sites.get(&s.id), Some(FactTrust::Certified | FactTrust::CertifiedByte));
     let pick = |keep: &dyn Fn(SiteKind) -> bool| body.iter().enumerate().filter(|(_, s)| keep(s.kind) && certified(s)).map(|(k, _)| k).collect::<BTreeSet<usize>>();
     let (proved, calls) = (pick(&elidable), pick(&|k| k == SiteKind::Requires));
+    let bytes = body.iter().enumerate().filter(|(_, s)| {
+        s.kind == SiteKind::CastOverflow && facts.elide_sites.get(&s.id) == Some(&FactTrust::CertifiedByte)
+    }).map(|(k, _)| k).collect();
     let mut requires_of = BTreeMap::new();
     for (callee, i) in f.sites.iter().filter_map(|s| s.callee.as_ref()) {
         let n = requires_of.entry(callee.clone()).or_insert(0u32);
         *n = (*n).max(i.saturating_add(1));
     }
-    (!proved.is_empty() || !calls.is_empty()).then(|| BodyCert { prefix, body: body.into_iter().map(sig).collect(), requires_of, proved, calls })
+    (!proved.is_empty() || !calls.is_empty()).then(|| BodyCert { prefix, body: body.into_iter().map(sig).collect(), requires_of, proved, bytes, calls })
 }
 
 /// Name of the internal `requires`-free clone of `f` (`$` never occurs in a SAL name).
@@ -132,7 +137,12 @@ fn match_certs(fns: &[MirFunction], certs: &BTreeMap<String, BodyCert>, clones: 
             continue;
         }
         let at = |k: usize| sites.get(n + k);
-        out.nodes.extend(cert.proved.iter().filter_map(|&k| at(k)).map(|(s, node)| (*node, s.kind)));
+        for &k in &cert.proved {
+            if let Some((s, node)) = at(k) {
+                let fact = if cert.bytes.contains(&k) { FactTrust::CertifiedByte } else { FactTrust::Certified };
+                out.nodes.insert((*node, s.kind), fact);
+            }
+        }
         let mut certified: BTreeMap<SiteNode, (&str, BTreeSet<u32>)> = BTreeMap::new();
         for (s, node) in cert.calls.iter().filter_map(|&k| at(k)) {
             if let Some((callee, i)) = &s.callee {
@@ -189,12 +199,12 @@ pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&s
 impl FnEmitter<'_> {
     /// `true` when the `kind` check of expression `e` is certified (see the module docs).
     pub(super) fn ll_proved(&self, e: &MirExpr, kind: SiteKind) -> bool {
-        self.st.proved.contains(&(SiteNode { addr: std::ptr::from_ref(e).addr(), stmt: false }, kind))
+        self.st.proved.contains_key(&(SiteNode { addr: std::ptr::from_ref(e).addr(), stmt: false }, kind))
     }
 
     /// `true` when the `kind` check of statement `s` (an `arraySet`) is certified.
     pub(super) fn ll_proved_stmt(&self, s: &MirStmt, kind: SiteKind) -> bool {
-        self.st.proved.contains(&(SiteNode { addr: std::ptr::from_ref(s).addr(), stmt: true }, kind))
+        self.st.proved.contains_key(&(SiteNode { addr: std::ptr::from_ref(s).addr(), stmt: true }, kind))
     }
 }
 
@@ -231,7 +241,7 @@ mod elide_body_tests {
         let mir = mir()?;
         let (add, sub) = (SiteKind::AddOverflow, SiteKind::SubOverflow);
         let m = matched(&mir, &cert(&[SiteKind::Contract], &[add, sub], &[1]));
-        assert_eq!(m.nodes.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [sub], "{:?}", m.lines);
+        assert_eq!(m.nodes.keys().map(|(_, k)| *k).collect::<Vec<_>>(), [sub], "{:?}", m.lines);
         assert_eq!(m.lines, ["f: 1 body check(s)"]);
         // A certificate naming the right position with the wrong kind, a body one site short,
         // a missing `requires` prefix, or an unknown function elides nothing.

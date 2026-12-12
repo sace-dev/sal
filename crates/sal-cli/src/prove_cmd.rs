@@ -167,8 +167,15 @@ fn prove_facts(fir: &FirModule, report: &ProveReport) -> ProvedFacts {
 // @sace-calls hmac_load_or_create_key
 // @sace-calls sign_facts
 /// Writes the HMAC-signed facts of `report` to `path`; returns the report note.
-fn prove_write_facts(path: &Path, fir: &FirModule, report: &ProveReport) -> Result<String, String> {
-    let facts = prove_facts(fir, report);
+fn prove_write_facts(path: &Path, fir: &FirModule, report: &ProveReport, bytes: &std::collections::BTreeSet<(String, sal_mir::fir::SiteId)>) -> Result<String, String> {
+    let mut facts = prove_facts(fir, report);
+    for (owner, site) in bytes {
+        if let Some(trust) = facts.functions.get_mut(owner).and_then(|f| f.elide_sites.get_mut(site))
+            && *trust == FactTrust::Certified
+        {
+            *trust = FactTrust::CertifiedByte;
+        }
+    }
     let key = hmac_load_or_create_key().map_err(|e| format!("cannot sign facts: {e}"))?;
     std::fs::write(path, sign_facts(&facts, &key)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(format!("wrote HMAC-signed facts for {} function(s) to {}", facts.functions.len(), path.display()))
@@ -242,9 +249,11 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     if !skipped_laws.is_empty() {
         report.notes.push(format!("skipped {} law(s) not named by --entry (not proved): {}", skipped_laws.len(), skipped_laws.join(", ")));
     }
+    let mut bytes = std::collections::BTreeSet::new();
     if req.lean && prove_lean_needed(&fir, &report) {
         match lean_prove_isolated(&fir, &req.input) {
             Ok(o) => {
+                bytes = o.bytes;
                 prove_apply_kernel(&fir, &o.theorems, &o.sites, &mut report);
                 report.notes.push(format!("lean kernel proved {} theorem(s) and {} per-site goal(s) in {} ms ({} run(s))", o.theorems.len(), o.sites.len(), o.ms, o.rounds));
                 if !o.unsupported.is_empty() {
@@ -260,7 +269,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         report.notes.push(format!("proof cache not written: {e}"));
     }
     if let Some(path) = &req.emit_facts {
-        match prove_write_facts(path, &fir, &report) {
+        match prove_write_facts(path, &fir, &report, &bytes) {
             Ok(note) => report.notes.push(note),
             Err(e) => {
                 eprintln!("{e}");

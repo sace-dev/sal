@@ -256,7 +256,11 @@ impl FnEmitter<'_> {
             self.emit(&format!("br i1 {fits}, label %{fast_l}, label %{checked_l}"));
             self.start_block(&fast_l);
             self.ranges = plan.env;
-            let unroll4 = self.st.unroll_fast_loops;
+            // A loop-carried aggregate can have serial dependencies across
+            // iterations. On x86 let LLVM cost unrolling after SROA instead
+            // of forcing four copies and spilling the scalarized fields.
+            let carried_fields = head_env.keys().any(|k| k.contains('.') && assigned.contains(range::key_root(k)));
+            let unroll4 = self.st.unroll_fast_loops && !(cfg!(target_arch = "x86_64") && carried_fields);
             self.emit_for_loop(w, &slot, &hi, &exit, body, unroll4)?;
             self.start_block(&checked_l);
         }

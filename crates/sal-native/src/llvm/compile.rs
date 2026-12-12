@@ -86,7 +86,20 @@ pub(super) fn compile_mir_llvm_object_for_entries(
                 args.extend([OsStr::new("-ffunction-sections"), OsStr::new("-fdata-sections")]);
             }
             args.extend([ll_path.as_os_str(), OsStr::new("-o"), obj_path.as_os_str()]);
-            run_tool_capture(clang.as_os_str(), &args).map_err(|e| LlvmError::Tool(e.to_string()))
+            // On x86-64, late loop strength reduction can turn one shared
+            // index into several serial counters and split subtract/cmov
+            // pairs. Keep the middle-end's canonical induction variables.
+            let compile = |flags: &[&OsStr]| run_tool_capture(clang.as_os_str(), flags);
+            if cfg!(all(target_os = "linux", target_arch = "x86_64")) && opt == LlvmOptLevel::O3 {
+                let mut tuned = args.clone();
+                tuned.extend([OsStr::new("-mllvm"), OsStr::new("-disable-lsr")]);
+                match compile(&tuned) {
+                    // This is a backend option, not part of the stable clang interface.
+                    Err(e) if e.to_string().contains("disable-lsr") => {}
+                    result => return result.map_err(|e| LlvmError::Tool(e.to_string())),
+                }
+            }
+            compile(&args).map_err(|e| LlvmError::Tool(e.to_string()))
         })
         .and_then(|_| fs::read(&obj_path).map_err(|e| io_err("read object", &obj_path, &e)));
     let _ = fs::remove_dir_all(&dir);

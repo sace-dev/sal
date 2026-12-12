@@ -36,7 +36,45 @@ function wholeWrite(x: Int) returns Int\n  var b = Box(v: 1, w: 0)\n  b = Box(v:
 function fieldWrite(x: Int) returns Int\n  var b = Box(v: 1, w: 1)\n  b.v = x\n  return b.v * 2 + b.w\nend\n\
 function loopField(n: Int) returns Int\n  var b = Box(v: 0, w: 7)\n  for i in 0..n\n    b = Box(v: b.v * 2 + 1, w: b.w)\n  end\n  return b.v + b.w\nend\n\
 function loopInvariant(n: Int) returns Int\n  var b = Box(v: 0, w: 7)\n  var acc = 0\n  for i in 0..n\n    b = Box(v: b.v + 1, w: b.w)\n    acc = acc + b.w\n  end\n  return acc\nend\n\
-function staleChain(n: Int, big: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    var t = acc + 1\n    if i == 2\n      t = big\n    end\n    acc = t\n  end\n  return acc\nend\n";
+function staleChain(n: Int, big: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    var t = acc + 1\n    if i == 2\n      t = big\n    end\n    acc = t\n  end\n  return acc\nend\n\
+record Update
+  state: Ring
+end
+function update(r: Ring) returns Update
+  return Update(state: Ring(cap: r.cap, next: r.next + 1))
+end
+function clobber(edit r: Ring) returns Unit
+  r.cap = 0
+end
+function through(n: Int) returns Int
+  var r = Ring(cap: 16, next: 0)
+  var acc = 9223372036854775000
+  for i in 0..n
+    let u = update(r)
+    r = u.state
+    acc = acc + (slot(r, 15) as Int)
+  end
+  return acc
+end
+function lost(n: Int) returns Int
+  var r = Ring(cap: 16, next: 0)
+  var acc = 0
+  for i in 0..n
+    acc = acc + (slot(r, 15) as Int)
+    r.cap = 0
+  end
+  return acc
+end
+function escaped(n: Int) returns Int
+  var r = Ring(cap: 16, next: 0)
+  var acc = 0
+  for i in 0..n
+    acc = acc + (slot(r, 15) as Int)
+    clobber(edit r)
+  end
+  return acc
+end
+";
 
 /// `true` when `ir` has no overflow intrinsic and no trap branch.
 fn fields_trap_free(ir: &str) -> bool {
@@ -68,7 +106,19 @@ fn field_and_call_site_ranges_version_loops_and_never_outlive_a_write() {
     // `t` is reassigned in an arm, so `acc = t` is not `acc + 1`: no fast copy at all.
     let stale = range_fn_ir(&ir, "staleChain");
     assert!(!stale.contains("forfast"), "a reassigned temporary must not chain:\n{stale}");
+    let through = range_fn_ir(&ir, "through");
+    assert!(through.contains("forfast") && fields_trap_free(range_fast_copy(through)), "{through}");
+    assert!(through.contains("forchecked") && through.contains("with.overflow"), "{through}");
+    for name in ["lost", "escaped"] {
+        let f = range_fn_ir(&ir, name);
+        assert!(!f.contains("forfast") && !fields_trap_free(f), "{f}");
+    }
     let cases: &[RangeCase] = &[
+        ("through", &[53], RangeOutcome::V(9_223_372_036_854_775_795)),
+        ("through", &[54], RangeOutcome::Trap),
+        ("through", &[i64::MAX], RangeOutcome::Trap),
+        ("lost", &[2], RangeOutcome::Trap),
+        ("escaped", &[2], RangeOutcome::Trap),
         ("planSum", &[7], RangeOutcome::V(48)),
         ("planSum", &[1000], RangeOutcome::V(6858)),
         ("planSum", &[-3], RangeOutcome::V(0)),

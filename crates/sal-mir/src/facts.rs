@@ -25,6 +25,8 @@ pub const FACTS_SCHEMA: &str = "sal-proved-facts/1";
 pub enum FactTrust {
     /// Lean kernel or Tier 0: elided with no opt-in.
     Certified,
+    /// Certified cast safety plus a kernel proof that its operand fits UInt8.
+    CertifiedByte,
     /// Two independent SMT solvers: elided only with `--elide=smt`.
     SmtChecked,
 }
@@ -178,7 +180,11 @@ impl ProvedFacts {
             }
             out.push('\n');
             for (site, t) in &f.elide_sites {
-                let _ = writeln!(out, "site {} {}", site.0, if *t == FactTrust::Certified { "certified" } else { "smt" });
+                let _ = writeln!(out, "site {} {}", site.0, match t {
+                    FactTrust::Certified => "certified",
+                    FactTrust::CertifiedByte => "certified-byte",
+                    FactTrust::SmtChecked => "smt",
+                });
             }
         }
         out
@@ -212,6 +218,7 @@ impl ProvedFacts {
                     let id = SiteId(id.parse().map_err(|_| bad())?);
                     let trust = match *trust {
                         "certified" => FactTrust::Certified,
+                        "certified-byte" => FactTrust::CertifiedByte,
                         "smt" => FactTrust::SmtChecked,
                         _ => return Err(bad()),
                     };

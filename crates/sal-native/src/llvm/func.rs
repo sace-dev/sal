@@ -63,6 +63,10 @@ pub(super) fn emit_function(
     attrs: LlFnAttrs, fn_ranges: &RangeEnv,
 ) -> Result<String, LlvmError> {
     let small_ret = st.small_ret.get(&f.name).cloned();
+    let mut rcx = RangeCx::new(fn_ranges, &f.body).with_module(mir);
+    rcx.byte_casts = st.proved.iter().filter_map(|((node, kind), trust)| {
+        (!node.stmt && *kind == sal_mir::fir::SiteKind::CastOverflow && *trust == sal_mir::facts::FactTrust::CertifiedByte).then_some(node.addr)
+    }).collect();
     let mut e = FnEmitter {
         mir, st, f,
         allocas: String::new(), code: String::new(),
@@ -75,7 +79,7 @@ pub(super) fn emit_function(
         trap_blocks: BTreeMap::new(),
         terminated: false,
         loop_stack: Vec::new(),
-        rcx: RangeCx::new(fn_ranges, &f.body).with_module(mir),
+        rcx,
         ranges: RangeEnv::new(),
         view_bounds: Vec::new(),
     };
@@ -116,6 +120,11 @@ pub(super) fn emit_function(
     e.stmts(&f.body)?;
     if !e.terminated {
         e.emit_return(None)?;
+    }
+    // Merge scalar fields before packing the SSA result to avoid aggregate selects.
+    if let (Some(shape), Some(slot)) = (e.small_ret.clone(), e.sret.clone()) {
+        e.start_block("small_return");
+        e.ll_ret_small(&shape, &slot);
     }
     let linkage = if attrs.internal { "internal " } else { "" };
     let inline = if attrs.inline_once { "alwaysinline " } else { "" };
@@ -395,10 +404,8 @@ impl FnEmitter<'_> {
             let keep = if f.dec_frame == MirDecFrame::KeepReturn && value.is_some() { ret_val.clone() } else { "-1".to_string() };
             self.rt_call("i64", "sal_rt_dec_release_from", &[("i64", mark), ("i64", keep)]);
         }
-        match (self.small_ret.clone(), self.sret.clone()) {
-            (Some(shape), Some(slot)) => self.ll_ret_small(&shape, &slot),
-            _ => self.emit(&format!("ret {} {ret_val}", ret_llvm(&f.ret, false))),
-        }
+        if self.small_ret.is_some() { self.emit("br label %small_return"); }
+        else { self.emit(&format!("ret {} {ret_val}", ret_llvm(&f.ret, false))); }
         self.terminated = true;
         Ok(())
     }
