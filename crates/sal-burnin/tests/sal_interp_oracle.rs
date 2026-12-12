@@ -69,8 +69,19 @@ fn array_bounds_fuel_and_contract_faults() {
     );
     let loop_source = "function entry() returns Int\ndo\n while true\n end\n return 0\nend";
     assert_eq!(eval_sal_source(loop_source, "entry", 100).expect("entry"), EvalOutcome::Fault(SalFault::FuelExhausted));
+    let bounded = "function entry() returns Int\n var n = 0\n while n < 3\n invariant forall i in 0..n => exists j in i..n => j == i\n decreases 3 - n\n n = n + 1\n end\n return n\nend";
+    assert_eq!(eval_sal_int_entry(bounded).expect("bounded"), int(3));
+    for bad in [bounded.replace("3 - n", "1"), bounded.replace("forall i", "n < 3 and forall i")] {
+        assert_eq!(eval_sal_int_entry(&bad).expect("loop fault"), EvalOutcome::Fault(SalFault::Contract));
+    }
     let contract = "function entry() returns Int\n ensures result > 0\ndo\n return 0\nend";
     assert_eq!(eval_sal_int_entry(contract).expect("entry"), EvalOutcome::Fault(SalFault::Contract));
+    let countdown = "function entry() returns Int\n var i = 2\n while i >= 0\n decreases i\n i = i - 1\n end\n return i\nend";
+    assert_eq!(eval_sal_int_entry(countdown).expect("countdown"), int(-1));
+    for header in ["5..0\n invariant false", "0..2\n invariant i < 2"] {
+        let src = format!("function entry() returns Int\n for i in {header}\n continue\n end\n return 0\nend");
+        assert_eq!(eval_sal_int_entry(&src).expect("range"), EvalOutcome::Fault(SalFault::Contract));
+    }
 }
 
 const PYTHON_DECIMAL: &str = r"

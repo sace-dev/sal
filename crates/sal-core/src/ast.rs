@@ -2,7 +2,7 @@ mod expr;
 mod stmt;
 mod types;
 
-pub use expr::{BinOp, CallArg, Expr, UnaryOp};
+pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
 pub use types::{EffectSet, FnParamType, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
 

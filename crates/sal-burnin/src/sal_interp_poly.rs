@@ -37,7 +37,7 @@ impl Interpreter<'_> {
         };
         let sig = poly_builtin_sig(overload)?;
         Some(
-            self.generic_args(frame, &sig, args, type_args, hint)
+            self.generic_args(frame, &sig, args, type_args, hint, &mut std::collections::BTreeMap::new())
                 .and_then(|(values, _)| Ok(self.poly_apply(name, values)?)),
         )
     }

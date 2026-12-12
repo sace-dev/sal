@@ -143,6 +143,10 @@ fn typed_containers_store_typed_values() {
 
 #[test]
 fn slices_view_arrays_lists_and_strings_with_bounds_traps() {
+    let bump = "function bump(edit s: Slice<Int>) returns Unit\n sliceSet(edit s, 0, sliceGet(s, 0) + 10)\nend\n";
+    let body = " var a = [1, 2, 3]\n bump(subSliceEdit(asEditSlice(edit a), 1, 2))\n return arrayGet(a, 1)\n";
+    assert_eq!(value(&format!("{bump}{}", entry("Int", body))), EvalValue::Int(12));
+    assert_eq!(fault(&format!("{bump}{}", entry("Int", &body.replace("1, 2))", "1, 4))")))), SalFault::Bounds);
     let sum = "function sum(s: Slice<Int>) returns Int\n  var total = 0\n  for i in 0..sliceLength(s)\n    total = total + sliceGet(s, i)\n  end\n  return total\nend\n";
     let src = |ret: &str, body: &str| format!("{sum}{}", entry(ret, body));
     assert_eq!(value(&src("Int", "  let arr = [1, 2, 3, 4]\n  let s = asSlice(arr)\n  return sum(s) * 100 + sum(subSlice(s, 1, 3))\n")), EvalValue::Int(1005));

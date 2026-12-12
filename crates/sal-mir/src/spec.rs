@@ -323,6 +323,19 @@ fn spec_strip_old(e: &mut Expr, renames: &BTreeMap<String, String>) -> Result<()
 /// (fail closed) rather than risking a capture.
 fn spec_rename_vars(e: &mut Expr, renames: &BTreeMap<String, String>) -> Result<(), String> {
     match e {
+        Expr::Call { callee, args, .. } if matches!(callee.as_str(), "$spec.forall" | "$spec.exists") => {
+            let [lo, hi, pred] = args.as_mut_slice() else { return Err("missing quantifier operands".into()) };
+            spec_rename_vars(&mut lo.expr, renames)?;
+            spec_rename_vars(&mut hi.expr, renames)?;
+            let mut inner = renames.clone();
+            if let Some(name) = &pred.name {
+                if inner.values().any(|v| v == name) {
+                    return Err("quantifier would capture a snapshot parameter".into());
+                }
+                inner.remove(name);
+            }
+            spec_rename_vars(&mut pred.expr, &inner)
+        }
         Expr::Var(name, _) => {
             if let Some(new) = renames.get(name) {
                 name.clone_from(new);

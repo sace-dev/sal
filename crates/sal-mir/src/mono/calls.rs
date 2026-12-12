@@ -301,11 +301,12 @@ impl FnCx<'_> {
                 let TypeExpr::Array { elem, .. } = ty else { return Err(self.err("`arrayGet` on a non-array")) };
                 (rebuild(vec![with_expr(a, x), with_expr(i, ix)]), canon(&elem))
             }
-            ("arraySet", [a, i, v]) => {
+            ("arraySet" | "sliceSet", [a, i, v]) => {
                 let (x, ty) = self.expr(&a.expr, None)?;
                 let (ix, _) = self.expr(&i.expr, None)?;
                 let elem = match ty {
                     TypeExpr::Array { elem, .. } => Some(canon(&elem)),
+                    TypeExpr::Generic { name, args } if name == "Slice" => args.first().map(canon),
                     _ => None,
                 };
                 let (vx, _) = self.expr(&v.expr, elem.as_ref())?;

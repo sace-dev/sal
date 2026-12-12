@@ -1,8 +1,48 @@
 //! `SAL-MIR` traversal helpers: direct child expressions / bodies of every node, the reachable
-//! call and aggregate-type collector used by `--entry` tree-shaking, and `Decimal` use scans.
+//! call and aggregate-type collector used by `--entry` tree-shaking, `Decimal` use scans, and
+//! call redirection by node identity.
 
 use super::{MirArg, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirPattern, MirStmt, MirType, ViewOp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Mutable [`stmt_parts`].
+fn stmt_parts_mut(stmt: &mut MirStmt) -> (Vec<&mut MirExpr>, Vec<&mut Vec<MirStmt>>) {
+    match stmt {
+        MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
+        MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body, else_body]),
+        MirStmt::While { cond, body } => (vec![cond], vec![body]),
+        MirStmt::ForRange { start, end, body, .. } => (vec![start, end], vec![body]),
+        MirStmt::ArraySet { index, value, .. } => (vec![index, value], Vec::new()),
+        MirStmt::Match { scrutinee, arms } => (vec![scrutinee], arms.iter_mut().map(|a| &mut a.body).collect()),
+        MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::Drop(_) => (Vec::new(), Vec::new()),
+    }
+}
+
+// @sace-calls stmt_parts_mut
+// @sace-calls redirect_expr
+/// Renames the callee of every call expression in `body` whose node address (as
+/// [`super::obligation_site_nodes`] anchors it on this very body) is a key of `to`. Renaming
+/// moves no node, so other address-keyed facts about `body` stay valid. Returns the count.
+pub fn redirect_calls(body: &mut [MirStmt], to: &BTreeMap<usize, String>) -> usize {
+    let mut n = 0;
+    for stmt in body {
+        let (exprs, bodies) = stmt_parts_mut(stmt);
+        n += exprs.into_iter().map(|e| redirect_expr(e, to)).sum::<usize>();
+        n += bodies.into_iter().map(|b| redirect_calls(b, to)).sum::<usize>();
+    }
+    n
+}
+
+// @sace-calls expr_children_mut
+fn redirect_expr(e: &mut MirExpr, to: &BTreeMap<usize, String>) -> usize {
+    let addr = std::ptr::from_ref::<MirExpr>(e).addr();
+    let mut n = 0;
+    if let (Some(name), MirExprKind::Call { callee, .. }) = (to.get(&addr), &mut e.kind) {
+        callee.clone_from(name);
+        n += 1;
+    }
+    n + expr_children_mut(e).into_iter().map(|c| redirect_expr(c, to)).sum::<usize>()
+}
 
 /// Direct sub-expressions of `e` (call `edit` places are not expressions).
 pub(super) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {

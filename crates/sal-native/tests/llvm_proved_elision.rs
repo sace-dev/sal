@@ -2,16 +2,22 @@
 //! `TRAP_CONTRACT` branch disappears from the IR; stale facts (any `FIR` change to the
 //! function or a callee), exported `requires`, unproved call sites and SMT-only facts without
 //! `--elide=smt` keep every check. The elided build still computes the same results.
+//!
+//! Certified *body* sites (arithmetic, cast, division, bounds) lose their trap too, matched to
+//! executable `SAL-MIR` site by site; stale, forged-hash, SMT-only and unproved sibling sites
+//! keep theirs and still abort. Range-proved non-negative signed `/` / `%` is unsigned.
 
 mod common;
 
-use common::check_sal;
+use common::range_cases::{RangeCase, RangeOutcome, range_c_harness, range_check_cases, range_fn_ir, range_run_native};
+use common::{TempDir, check_sal};
 use sal_core::ast::Module;
 use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
-use sal_mir::fir::{FirModule, SiteKind, lower_module_to_fir};
+use sal_mir::fir::{FirModule, SiteKind, SitePart, lower_module_to_fir};
+use sal_native::aot::link_c_harness_with_libs;
 use sal_native::llvm::elide::elide_proved_contracts;
-use sal_native::llvm::find_clang;
-use sal_native::{LlvmBuildOptions, compile_module_llvm_object, compile_module_native};
+use sal_native::llvm::{emit_module_llvm_ir_with, find_clang};
+use sal_native::{LlvmBuildOptions, compile_module_llvm_object, compile_module_native, emit_module_llvm_ir};
 
 const SRC: &str = "function clampSmall(x: Int) returns Int\n  ensures result <= 999 and result >= -999\n  if x > 999\n    return 999\n  end\n  if x < -999\n    return -999\n  end\n  return x\nend\n\
 function half(x: Int) returns Int\n  requires x >= 0\n  return x / 2\nend\n\
@@ -146,4 +152,173 @@ fn every_entry_spelling_keeps_the_exported_requires() {
     }
     let (_, unknown) = elide_proved_contracts(&module, &all, Some(&["sal_ns_9nowhere"]), false);
     assert!(unknown.elided.is_empty(), "an entry naming no function elides nothing: {unknown:?}");
+}
+
+// ── Certified body-check elision (`sal_native::llvm::elide_body`) ──────────────────────────
+
+/// One body site kind per function, with no `requires`: operand ranges prove nothing, so
+/// every check stays unless the facts certify it.
+const BODY_SRC: &str = "function subAt(a: Int, b: Int) returns Int\n  return a - b\nend\n\
+function addAt(a: Int, b: Int) returns Int\n  return a + b\nend\n\
+function castAt(a: Int) returns Int\n  let n = a as Int32\n  return n as Int\nend\n\
+function divAt(a: Int, b: Int) returns Int\n  return a / b\nend\n\
+function getAt(i: Int) returns Int\n  let xs = [10, 20, 30, 40]\n  return arrayGet(xs, i)\nend\n\
+function sumTimes(a: Int, b: Int) returns Int\n  let s = a + b\n  return s * b\nend\n";
+
+/// Two exported `requires`, two `ensures`, an `assert`, an `if` and three arithmetic sites
+/// (`*`, `+`, `-`), then a loop: the facts certify every site but `+` and `-`.
+const MIX_SRC: &str = "function mix(a: Int, b: Int) returns Int\n  requires a >= -1000000\n  requires b <= 1000000\n\
+  ensures result != 7 or a == 3\n  ensures result != 8 or a == 3\n  assert(a != 5)\n  var t = a * 3\n  if t > 100\n    t = t + b\n  end\n\
+  var k = 0\n  for i in 0..2\n    k = k + i\n  end\n  return t - b + k - 1\nend\n";
+
+const TRAP: &str = "call void @.sal.trap(";
+
+/// IR and body-elision report of `module` built with `facts`.
+fn ir_with(module: &Module, facts: Option<ProvedFacts>, elide_smt: bool) -> (String, Vec<String>) {
+    let options = LlvmBuildOptions { proved_facts: facts, elide_smt, ..LlvmBuildOptions::default() };
+    emit_module_llvm_ir_with(module, &options).unwrap_or_else(|e| panic!("LLVM IR: {e}"))
+}
+
+/// Runs `cases` on a native `-O3` build of `module` with `facts` (`false`: no clang).
+fn run_with(label: &str, module: &Module, facts: ProvedFacts, cases: &[RangeCase]) -> bool {
+    if find_clang().is_none() {
+        eprintln!("skipping `{label}` native runs: no clang found");
+        return false;
+    }
+    let options = LlvmBuildOptions { proved_facts: Some(facts), ..LlvmBuildOptions::default() };
+    let art = compile_module_llvm_object(module, &options).unwrap_or_else(|e| panic!("{label}: LLVM: {e}"));
+    let dir = TempDir::new(label);
+    let (obj, exe) = (dir.path().join("m.o"), dir.path().join("m"));
+    std::fs::write(&obj, &art.object_bytes).expect("write object");
+    link_c_harness_with_libs(&obj, &[], &[], &range_c_harness(cases), &exe).unwrap_or_else(|e| panic!("link {label}: {e}"));
+    for (idx, (name, args, expected)) in cases.iter().enumerate() {
+        assert_eq!(range_run_native(&exe, idx), *expected, "{label}: {name}{args:?}");
+    }
+    true
+}
+
+#[test]
+fn certified_body_sites_lose_their_traps_and_compute_the_same_results() {
+    let module = check_sal(BODY_SRC);
+    let (before, _) = ir_with(&module, None, false);
+    let (after, report) = ir_with(&module, Some(facts(&module, FactTrust::Certified, &none)), false);
+    for name in ["subAt", "addAt", "castAt", "divAt", "getAt", "sumTimes"] {
+        assert!(range_fn_ir(&before, name).contains(TRAP), "{name} is checked without facts");
+        assert!(!range_fn_ir(&after, name).contains(TRAP), "{name}: every certified site is elided:\n{}", range_fn_ir(&after, name));
+        assert!(report.iter().any(|l| l.starts_with(&format!("{name}: ")) && l.ends_with("body check(s)")), "{report:?}");
+    }
+    assert!(range_fn_ir(&after, "divAt").contains("sdiv i64"), "a signed operand of unknown sign stays `sdiv`");
+    let cases: &[RangeCase] = &[
+        ("subAt", &[10, 3], RangeOutcome::V(7)),
+        ("addAt", &[2, 3], RangeOutcome::V(5)),
+        ("castAt", &[70_000], RangeOutcome::V(70_000)),
+        ("castAt", &[-70_000], RangeOutcome::V(-70_000)),
+        ("divAt", &[-7, 2], RangeOutcome::V(-3)),
+        ("getAt", &[2], RangeOutcome::V(30)),
+        ("sumTimes", &[2, 3], RangeOutcome::V(15)),
+    ];
+    run_with("body_certified", &module, facts(&module, FactTrust::Certified, &none), cases);
+}
+
+#[test]
+fn stale_smt_only_and_unproved_sibling_sites_keep_their_traps() {
+    let module = check_sal(BODY_SRC);
+    let old = facts(&module, FactTrust::Certified, &none);
+    let edited = check_sal(&BODY_SRC.replace("  return a - b\n", "  return a - b - 0\n"));
+    let (stale, report) = ir_with(&edited, Some(old.clone()), false);
+    assert!(range_fn_ir(&stale, "subAt").contains("llvm.ssub.with.overflow"), "stale facts elide nothing in `subAt`");
+    assert!(!report.iter().any(|l| l.starts_with("subAt")) && !range_fn_ir(&stale, "addAt").contains(TRAP), "{report:?}");
+    let mut forged = old;
+    if let Some(f) = forged.functions.get_mut("addAt") {
+        f.fir_hash[31] ^= 1;
+    }
+    assert!(range_fn_ir(&ir_with(&module, Some(forged), false).0, "addAt").contains(TRAP), "a flipped hash bit elides nothing");
+    let (smt, report) = ir_with(&module, Some(facts(&module, FactTrust::SmtChecked, &none)), true);
+    assert!(report.is_empty(), "SMT-only facts never elide a body check, even with `--elide=smt`: {report:?}");
+    for name in ["subAt", "addAt", "castAt", "divAt", "getAt"] {
+        assert!(range_fn_ir(&smt, name).contains(TRAP), "{name}");
+    }
+    // `sumTimes`: only `a + b` is certified; `s * b` keeps its trap and aborts on overflow.
+    let partial = facts(&module, FactTrust::Certified, &|f, k| f == "sumTimes" && k == SiteKind::MulOverflow);
+    let f = range_fn_ir(&ir_with(&module, Some(partial.clone()), false).0, "sumTimes").to_string();
+    assert!(!f.contains("llvm.sadd.with.overflow") && f.contains("llvm.smul.with.overflow"), "{f}");
+    run_with("body_sibling", &module, partial, &[("sumTimes", &[1, 2], RangeOutcome::V(6)), ("sumTimes", &[1, i64::MAX / 2], RangeOutcome::Trap)]);
+}
+
+#[test]
+fn executable_sites_align_with_the_spec_body_and_only_the_certified_one_goes() {
+    let module = check_sal(MIX_SRC);
+    let fir = fir_of(&module);
+    let f = fir.functions.iter().find(|f| f.name == "mix").expect("mix");
+    let all = facts(&module, FactTrust::Certified, &none);
+    let (elided, report) = elide_proved_contracts(&module, &all, None, false);
+    assert_eq!(report.elided, ["mix ensures 0", "mix ensures 1"], "exported `requires` stay");
+    // Executable sites = each kept `requires` clause's sites then its `Contract` trap, then
+    // exactly the spec body sites (callee `requires` sites aside), kind for kind.
+    let mir = sal_mir::mir::lower_module_to_mir(&elided, None).expect("mir");
+    let exec: Vec<SiteKind> = sal_mir::mir::obligation_sites(mir.function("mix").expect("mix")).into_iter().map(|s| s.kind).collect();
+    let part = |p: SitePart| f.sites.iter().filter(move |s| s.part == p && s.kind != SiteKind::Requires).map(|s| s.kind);
+    let mut expected: Vec<SiteKind> = Vec::new();
+    for i in 0..2 {
+        expected.extend(part(SitePart::Requires(i)));
+        expected.push(SiteKind::Contract);
+    }
+    expected.extend(part(SitePart::Body));
+    assert_eq!(exec, expected, "executable vs spec sites");
+    assert!(expected.contains(&SiteKind::Assert) && expected.iter().filter(|k| **k == SiteKind::AddOverflow).count() >= 2);
+    let keep = |name: &str, k: SiteKind| name == "mix" && matches!(k, SiteKind::AddOverflow | SiteKind::SubOverflow);
+    let one = facts(&module, FactTrust::Certified, &keep);
+    let (ir, report) = ir_with(&module, Some(one.clone()), false);
+    let mix = range_fn_ir(&ir, "mix");
+    assert!(!mix.contains("llvm.smul.with.overflow") && mix.contains("llvm.sadd.with.overflow") && mix.contains("llvm.ssub.with.overflow"), "{mix}");
+    assert!(report.iter().any(|l| l == "mix: 1 body check(s)"), "{report:?}");
+    let cases: &[RangeCase] = &[
+        ("mix", &[10, 1], RangeOutcome::V(29)),
+        ("mix", &[50, 1], RangeOutcome::V(150)),
+        ("mix", &[3_074_457_345_618_258_602, 1_000_000], RangeOutcome::Trap),
+        ("mix", &[0, i64::MIN], RangeOutcome::Trap),
+        ("mix", &[5, 0], RangeOutcome::Trap),
+        ("mix", &[-2_000_000, 0], RangeOutcome::Trap),
+    ];
+    run_with("body_mix", &module, one, cases);
+}
+
+// ── Range-proved non-negative signed `/` and `%`: unsigned `udiv` / `urem` ─────────────────
+
+const DIVREM_SRC: &str = "function remLoop(n: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    acc = acc + (i % 7) + (i / 3)\n  end\n  return acc\nend\n\
+function remPos(x: Int) returns Int\n  if x < 0\n    return 0\n  end\n  return (x % 8) + (x / 5)\nend\n\
+function remAny(x: Int) returns Int\n  return x % 7\nend\n\
+function divAny(x: Int, y: Int) returns Int\n  return x / y\nend\n\
+function remBy(x: Int, y: Int) returns Int\n  return x % y\nend\n";
+
+#[test]
+fn non_negative_signed_division_is_unsigned_and_every_other_division_stays_signed_and_checked() {
+    let ir = emit_module_llvm_ir(&check_sal(DIVREM_SRC), None).expect("emit DIVREM_SRC");
+    for name in ["remLoop", "remPos"] {
+        let f = range_fn_ir(&ir, name);
+        assert!(f.contains("urem i64") && f.contains("udiv i64") && !f.contains("srem") && !f.contains("sdiv"), "{name}:\n{f}");
+        assert!(!f.contains("i32 2)"), "{name}: a positive constant divisor needs no zero guard:\n{f}");
+    }
+    assert!(range_fn_ir(&ir, "remAny").contains("srem i64"), "`x % 7` of unknown sign stays `srem`");
+    for name in ["divAny", "remBy"] {
+        let f = range_fn_ir(&ir, name);
+        assert!(f.contains("sdiv i64") || f.contains("srem i64"), "{name}:\n{f}");
+        assert!(f.contains("i32 2)") && f.contains("i32 1)"), "{name} keeps the zero and `MIN / -1` traps:\n{f}");
+    }
+    let cases: &[RangeCase] = &[
+        ("remLoop", &[10], RangeOutcome::V(36)),
+        ("remPos", &[83], RangeOutcome::V(19)),
+        ("remPos", &[-83], RangeOutcome::V(0)),
+        ("remAny", &[-1], RangeOutcome::V(-1)),
+        ("remAny", &[-7], RangeOutcome::V(0)),
+        ("divAny", &[-7, 3], RangeOutcome::V(-2)),
+        ("remBy", &[-7, 3], RangeOutcome::V(-1)),
+        ("divAny", &[7, -3], RangeOutcome::V(-2)),
+        ("remBy", &[7, -3], RangeOutcome::V(1)),
+        ("divAny", &[i64::MIN, -1], RangeOutcome::Trap),
+        ("remBy", &[i64::MIN, -1], RangeOutcome::Trap),
+        ("divAny", &[5, 0], RangeOutcome::Trap),
+        ("remBy", &[5, 0], RangeOutcome::Trap),
+    ];
+    range_check_cases("divrem_unsigned", DIVREM_SRC, cases);
 }

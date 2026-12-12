@@ -303,7 +303,9 @@ impl<'f> Encoder<'f> {
                 self.path.truncate(mark);
                 Ok(Enc { ok: smt_and(&[c.ok, cv, r.ok]), ..r })
             }
-            FirExpr::ForRange { var, start, end, state, init, body } => self.enc_loop(var, start, end, state, init, body),
+            FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => Err("specification loop or quantifier".into()),
+            FirExpr::ForRange { invariants, .. } if !invariants.is_empty() => Err("specification loop or quantifier".into()),
+            FirExpr::ForRange { var, start, end, state, init, body, .. } => self.enc_loop(var, start, end, state, init, body),
             FirExpr::Ret(x) => self.expr(x),
         }
     }

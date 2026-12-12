@@ -127,14 +127,35 @@ impl FnCx<'_> {
         mut env: Env,
         tail: &Tail<'_>,
     ) -> Result<FirExpr, FirError> {
-        if fir_has_exit(body) {
-            return Err(unsupported(&self.fn_name, "`return`, `break` or `continue` inside a `for` loop"));
-        }
         let var_ty = self.ty(ty)?;
         let s = self.fir_lower_expr(start, b, &mut env)?;
         let s = b.atom(self, s, var_ty.clone(), "$start");
         let e = self.fir_lower_expr(end, b, &mut env)?;
         let e = b.atom(self, e, var_ty.clone(), "$end");
+        // The only short-circuit range with a reserved result is a bounded predicate.
+        if let [prefix @ .., MirStmt::Assign { place, .. }, MirStmt::If { then_body, else_body, .. }] = body
+            && matches!(then_body.as_slice(), [MirStmt::Break]) && else_body.is_empty()
+            && (place.local.starts_with("$forall") || place.local.starts_with("$exists"))
+        {
+            let iv = self.fresh(var_ty, var);
+            let mut inner = env.clone();
+            inner.insert(var.clone(), (iv.var, iv.ty.clone()));
+            let names = std::slice::from_ref(&place.local);
+            let pred = self.fir_seq(&[&body[..=prefix.len()]], inner, &Tail::Join(names))?;
+            let (lo, hi, body) = (Box::new(s), Box::new(e), Box::new(pred));
+            let value = if place.local.starts_with("$forall") {
+                FirExpr::Forall { var: iv, lo, hi, body }
+            } else {
+                FirExpr::Exists { var: iv, lo, hi, body }
+            };
+            let (binds, env) = self.fir_rebind(names, env)?;
+            let after = self.fir_seq(rest, env, tail)?;
+            return Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) });
+        }
+        let (clauses, body) = split_clauses(body)?;
+        if fir_has_exit(body) {
+            return Err(unsupported(&self.fn_name, "early exit inside a `for` loop"));
+        }
         let state_names = fir_assigned_outer(std::iter::once(body));
         let mut init = Vec::new();
         for n in &state_names {
@@ -144,8 +165,9 @@ impl FnCx<'_> {
         let (state, mut body_env) = self.fir_rebind(&state_names, env.clone())?;
         let iv = self.fresh(var_ty, var);
         body_env.insert(var.clone(), (iv.var, iv.ty.clone()));
+        let invariants = self.fir_clauses(&clauses, &body_env)?;
         let body_e = self.fir_seq(&[body], body_env, &Tail::Join(&state_names))?;
-        let fold = FirExpr::ForRange { var: iv, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
+        let fold = FirExpr::ForRange { var: iv, invariants, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
         let (outs, env) = self.fir_rebind(&state_names, env)?;
         let after = self.fir_seq(rest, env, tail)?;
         Ok(FirExpr::Let { binds: outs, value: Box::new(fold), body: Box::new(after) })
@@ -157,7 +179,8 @@ pub(super) fn fir_has_exit(stmts: &[MirStmt]) -> bool {
     stmts.iter().any(|s| match s {
         MirStmt::Return(_) | MirStmt::Break | MirStmt::Continue => true,
         MirStmt::If { then_body, else_body, .. } => fir_has_exit(then_body) || fir_has_exit(else_body),
-        MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => fir_has_exit(body),
+        // Nested loops handle their own exits, including generated quantifier breaks.
+        MirStmt::While { .. } | MirStmt::ForRange { .. } => false,
         MirStmt::Match { arms, .. } => arms.iter().any(|a| fir_has_exit(&a.body)),
         _ => false,
     })
@@ -223,4 +246,69 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
     }
     let mut seen = BTreeSet::new();
     assigned.into_iter().filter(|n| !declared.contains(n) && seen.insert(n.clone())).collect()
+}
+
+// A clause comprises its expression preamble and one final named binding.
+// The following runtime trap and measure bookkeeping are represented by
+// the loop specification itself, never by assignments to user state.
+type Clause<'a> = (&'a String, &'a [MirStmt]);
+
+fn split_clauses(mut stmts: &[MirStmt]) -> Result<(Vec<Clause<'_>>, &[MirStmt]), FirError> {
+    let mut clauses = Vec::new();
+    while let Some((i, name)) = stmts.iter().enumerate().find_map(|(i, s)| match s {
+        MirStmt::Let { name, .. } if name.starts_with("$spec.") || name.starts_with("$guard") => Some((i, name)),
+        _ => None,
+    }) {
+        if name.starts_with("$guard") { break; }
+        let (prefix, rest) = stmts.split_at(i + 1);
+        clauses.push((name, prefix));
+        let [MirStmt::TrapIf { .. }, rest @ ..] = rest else {
+            return Err(unsupported("loop", "malformed invariant check"));
+        };
+        if name.starts_with("$spec.decreases") {
+            let [MirStmt::Assign { .. }, MirStmt::Assign { .. }, rest @ ..] = rest else {
+                return Err(unsupported("loop", "malformed measure check"));
+            };
+            stmts = rest;
+            break;
+        }
+        stmts = rest;
+    }
+    Ok((clauses, stmts))
+}
+
+impl FnCx<'_> {
+    fn fir_clauses(&mut self, clauses: &[Clause<'_>], env: &Env) -> Result<Vec<FirExpr>, FirError> {
+        clauses.iter().map(|(name, prefix)| {
+            self.fir_seq(&[prefix], env.clone(), &Tail::Join(std::slice::from_ref(*name)))
+        }).collect()
+    }
+
+    pub(super) fn fir_while(&mut self, stmts: &[MirStmt], rest: &[&[MirStmt]], env: Env, tail: &Tail<'_>) -> Result<FirExpr, FirError> {
+        let (clauses, guarded) = split_clauses(stmts)?;
+        let Some((i, guard)) = guarded.iter().enumerate().find_map(|(i, s)| match s {
+            MirStmt::Let { name, .. } if name.starts_with("$guard") => Some((i, name)),
+            _ => None,
+        }) else { return Err(unsupported(&self.fn_name, "`while` loops without specifications")) };
+        let (condition, guarded) = guarded.split_at(i + 1);
+        let [MirStmt::If { then_body, else_body, .. }, body @ ..] = guarded else {
+            return Err(unsupported(&self.fn_name, "malformed while guard"));
+        };
+        let (measures, body) = split_clauses(body)?;
+        if !matches!(then_body.as_slice(), [MirStmt::Break]) || !else_body.is_empty() || fir_has_exit(body) {
+            return Err(unsupported(&self.fn_name, "early exit in while"));
+        }
+        let names = fir_assigned_outer(std::iter::once(body));
+        let init = names.iter().map(|n| env.get(n).map(|(v, _)| FirExpr::Var(*v))
+            .ok_or_else(|| unsupported(&self.fn_name, format!("missing loop state {n}")))).collect::<Result<_, _>>()?;
+        let (state, inner) = self.fir_rebind(&names, env.clone())?;
+        let invariants = self.fir_clauses(&clauses, &inner)?;
+        let decreases = self.fir_clauses(&measures, &inner)?.pop().map(Box::new);
+        let cond = self.fir_seq(&[condition], inner.clone(), &Tail::Join(std::slice::from_ref(guard)))?;
+        let body = self.fir_seq(&[body], inner, &Tail::Join(&names))?;
+        let value = FirExpr::While { cond: Box::new(cond), invariants, decreases, body: Box::new(body), state, init };
+        let (binds, env) = self.fir_rebind(&names, env)?;
+        let after = self.fir_seq(rest, env, tail)?;
+        Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) })
+    }
 }

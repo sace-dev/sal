@@ -68,4 +68,32 @@ def castU64U16 (a : UInt64) : Except SalFault UInt16 := if inRangeU16 (valU64 a)
 def cvtU64U32 (a : UInt64) : UInt32 := UInt32.ofNat a.toNat
 def castU64U32 (a : UInt64) : Except SalFault UInt32 := if inRangeU32 (valU64 a) then .ok (cvtU64U32 a) else .error .cast
 
+/-- `cvtU64I64` is exact below `2^63`, for `grind`. -/
+theorem cvtU64I64_toInt (a : UInt64) (h : a.toNat < 2 ^ 63) : (cvtU64I64 a).toInt = a.toNat := by
+  simp only [cvtU64I64, Int64.toInt_ofInt]; rw [Int.bmod_eq_of_le] <;> simp only [Int64.size] <;> omega
+
+/-- `cvtU32U64` zero-extends, for `grind`. -/
+theorem cvtU32U64_toNat (a : UInt32) : (cvtU32U64 a).toNat = a.toNat := by
+  have := UInt32.toNat_lt a
+  simp only [cvtU32U64, UInt64.toNat_ofNat']; omega
+
+-- ── remainder and bitwise laws (kernel-proved; `sal_ok` rewrites with them) ──
+/-- `a % b < b` for a nonzero unsigned divisor (`ringSlot`-style slot bounds). -/
+theorem modLtU8 (a b : UInt8) (h : b ≠ 0) : a % b < b := UInt8.mod_lt a (UInt8.pos_iff_ne_zero.mpr h)
+theorem modLtU16 (a b : UInt16) (h : b ≠ 0) : a % b < b := UInt16.mod_lt a (UInt16.pos_iff_ne_zero.mpr h)
+theorem modLtU32 (a b : UInt32) (h : b ≠ 0) : a % b < b := UInt32.mod_lt a (UInt32.pos_iff_ne_zero.mpr h)
+theorem modLtU64 (a b : UInt64) (h : b ≠ 0) : a % b < b := UInt64.mod_lt a (UInt64.pos_iff_ne_zero.mpr h)
+/-- `x` has no bit outside `x ||| y` (raising flags keeps every old flag). -/
+theorem andNotOrSelfU32 (x y : UInt32) : x &&& ~~~(x ||| y) = 0 := by
+  apply UInt32.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i _; simp; intro h1 _ h2; simp_all
+theorem andNotOrSelfU64 (x y : UInt64) : x &&& ~~~(x ||| y) = 0 := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i _; simp; intro h1 _ h2; simp_all
+/-- A raised bit `k` reads back as `1` (shift counts are taken modulo the width, as in Lean). -/
+theorem bitSetReadU32 (x k : UInt32) : ((x ||| (1 <<< k)) >>> k) &&& 1 = 1 := by
+  apply UInt32.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i _
+  simp [UInt32.toBitVec_shiftLeft, UInt32.toBitVec_shiftRight]; intro; right; constructor <;> omega
+theorem bitSetReadU64 (x k : UInt64) : ((x ||| (1 <<< k)) >>> k) &&& 1 = 1 := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i _
+  simp [UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight]; intro; right; constructor <;> omega
+
 end SalRt

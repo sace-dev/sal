@@ -155,7 +155,7 @@ pub(super) fn verify_own_expr(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), Mir
                 verify_expr(ctx, a)?;
             }
             if let Some(src) = sliced_array(*op, args)
-                && place_root(src).is_none_or(|root| root.starts_with('$'))
+                && place_root(src).is_none_or(|root| root.starts_with('$') && !root.starts_with("$view_array"))
             {
                 return Err(verr(scope, "`asSlice` of an array must borrow a named local place, not a temporary its view could outlive"));
             }

@@ -283,6 +283,9 @@ impl FnCx<'_> {
             }
             MirStmt::ForRange { var, ty, start, end, body } => self.fir_for((var, ty), start, end, body, &mut b, rest, env, tail)?,
             MirStmt::ArraySet { place, index, value } => {
+                if matches!(place.ty, MirType::Slice(_)) {
+                    return Err(unsupported(&self.fn_name, "mutable slice stores"));
+                }
                 let i = self.fir_lower_expr(index, &mut b, &mut env)?;
                 let i = b.atom(self, i, self.ty(&index.ty)?, "$idx");
                 let v = self.fir_lower_expr(value, &mut b, &mut env)?;
@@ -295,7 +298,8 @@ impl FnCx<'_> {
                 self.fir_assign_place(place, updated, &mut b, &mut env)?;
                 self.fir_seq(rest, env, tail)?
             }
-            MirStmt::While { .. } => return Err(unsupported(&self.fn_name, "`while` loops")),
+            // @sace-calls fir_while
+            MirStmt::While { body, .. } => self.fir_while(body, rest, env, tail)?,
             MirStmt::Break | MirStmt::Continue => return Err(unsupported(&self.fn_name, "`break` / `continue`")),
             MirStmt::Drop(_) => return Err(unsupported(&self.fn_name, "`Own` boxes")),
         };

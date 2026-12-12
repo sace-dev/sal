@@ -111,6 +111,29 @@ impl<'m> FnCx<'m> {
             Expr::Unary { op, expr, span } => self.unary(*op, expr, *span, exp),
             Expr::Binary { op, lhs, rhs, span } => self.binary(*op, lhs, rhs, *span, exp),
             Expr::FieldAccess { base, field, span } => self.field_access(base, field, *span),
+            Expr::Call { callee, args, span, .. } if callee.starts_with("$spec.") => {
+                let mut args = args.clone();
+                let ty = match args.as_mut_slice() {
+                    [lo, hi, predicate] => {
+                        let ((l, ty), (h, _)) = self.operands(&lo.expr, &hi.expr, None)?;
+                        lo.expr = l;
+                        hi.expr = h;
+                        let var = predicate.name.as_deref().ok_or_else(|| self.err("missing binder"))?;
+                        self.push_scope();
+                        self.bind(var, ty);
+                        let body = self.expr(&predicate.expr, Some(&named("Bool")));
+                        self.pop_scope();
+                        predicate.expr = body?.0;
+                        named("Bool")
+                    }
+                    [value] => {
+                        value.expr = self.expr(&value.expr, None)?.0;
+                        TypeExpr::unit()
+                    }
+                    _ => return Err(self.err("invalid spec operands")),
+                };
+                Ok((Expr::Call { callee: callee.clone(), args, span: *span, type_args: vec![] }, ty))
+            }
             Expr::Call { callee, args, span, type_args } => self.call(callee, type_args, args, *span, exp),
             Expr::MethodCall { receiver, method, args, span } => self.member_call(receiver, method, args, *span),
             Expr::Old { expr, span } => {
@@ -328,8 +351,13 @@ impl<'m> FnCx<'m> {
     fn branch_expr(&mut self, e: &Expr, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
         let mut inferred = exp.cloned();
         let mut first = None;
-        let mut note = |ty: Option<TypeExpr>, inferred: &mut Option<TypeExpr>| {
+        let mut literal = None;
+        let mut note = |body: &[Stmt], ty: Option<TypeExpr>, inferred: &mut Option<TypeExpr>| {
             if let Some(ty) = ty {
+                if matches!(body.last(), Some(Stmt::Expr { expr, .. }) if expr.is_untyped_numeric()) {
+                    literal.get_or_insert(ty);
+                    return;
+                }
                 inferred.get_or_insert_with(|| ty.clone());
                 first.get_or_insert(ty);
             }
@@ -338,9 +366,9 @@ impl<'m> FnCx<'m> {
             Expr::If { cond, then_body, else_body, span } => {
                 let (c, _) = self.expr(cond, Some(&named("Bool")))?;
                 let (then_body, t1) = self.value_block(then_body, inferred.as_ref())?;
-                note(t1, &mut inferred);
+                note(&then_body, t1, &mut inferred);
                 let (else_body, t2) = self.value_block(else_body, inferred.as_ref())?;
-                note(t2, &mut inferred);
+                note(&else_body, t2, &mut inferred);
                 Expr::If { cond: Box::new(c), then_body, else_body, span: *span }
             }
             Expr::Match { scrutinee, arms, span } => {
@@ -348,14 +376,14 @@ impl<'m> FnCx<'m> {
                 let mut out = Vec::with_capacity(arms.len());
                 for arm in arms {
                     let (arm, ty) = self.arm(arm, &st, Some(inferred.as_ref()))?;
+                    note(&arm.body, ty, &mut inferred);
                     out.push(arm);
-                    note(ty, &mut inferred);
                 }
                 Expr::Match { scrutinee: Box::new(s), arms: out, span: *span }
             }
             _ => return self.expr(e, exp),
         };
-        Ok((out, first.unwrap_or_else(never_ty)))
+        Ok((out, first.or(literal).unwrap_or_else(never_ty)))
     }
 
     /// One `match` arm: the rewritten pattern binds payload locals for its body (shadowing any

@@ -51,7 +51,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     }
 
     /// The pointer base word of an array-backed view.
-    fn view_base(&mut self, addr: Value) -> Value {
+    pub(super) fn view_base(&mut self, addr: Value) -> Value {
+        let list = self.load_word(addr, 16);
+        let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, list, 0);
+        self.trap_if(bad, TRAP_BOUNDS);
         let w = self.load_word(addr, 0);
         if self.env.ptr_ty == types::I64 { w } else { self.b.ins().ireduce(self.env.ptr_ty, w) }
     }
@@ -156,7 +159,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         match (op, args.as_slice()) {
             (ViewOp::SliceLength | ViewOp::StrLength, [view]) => {
                 let addr = self.agg_ptr(view)?;
-                Ok(self.load_word(addr, if *op == ViewOp::SliceLength { 8 } else { 16 }))
+                let len = self.load_word(addr, if *op == ViewOp::SliceLength { 8 } else { 16 });
+                let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, len, 0);
+                self.trap_if(neg, TRAP_BOUNDS);
+                Ok(len)
             }
             (ViewOp::StrByteAt, [view, index]) => {
                 let (addr, idx) = self.view_index(view, index, 2)?;

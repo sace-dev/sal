@@ -132,7 +132,14 @@ fn checks(e: &FirExpr, out: &mut Vec<(u32, FaultKind)>) {
             checks(scrutinee, out);
             arms.iter().for_each(|a| checks(&a.body, out));
         }
-        FirExpr::ForRange { start, end, init, body, .. } => {
+        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => [lo, hi, body].into_iter().for_each(|x| checks(x, out)),
+        FirExpr::While { cond, invariants, decreases, body, init, .. } => {
+            checks(cond, out);
+            for x in init.iter().chain(invariants).chain(decreases.as_deref()) { checks(x, out); }
+            checks(body, out);
+        }
+        FirExpr::ForRange { start, end, init, body, invariants, .. } => {
+            invariants.iter().for_each(|x| checks(x, out));
             [start, end, body].into_iter().for_each(|x| checks(x, out));
             init.iter().for_each(|x| checks(x, out));
         }
@@ -346,4 +353,33 @@ fn namespaced_functions_keep_their_contracts() {
             assert_eq!((w.requires.len(), w.ensures.len(), spec.requires_count("bank::withdraw")), (1, 1, 1), "{entries:?}");
         }
     }
+}
+
+#[test]
+fn quantified_contracts_and_loop_specs_are_alpha_normal() {
+    let src = r"
+function bounded(n: Int) returns Int
+  requires forall outer in 0..n => exists inner in outer..n => inner == outer
+  var idx = 0
+  while idx < n
+    invariant idx <= n
+    invariant forall t in 0..idx => t < n
+    decreases n - idx
+    idx = idx + 1
+  end
+  for j in 0..n
+    invariant j >= 0
+    idx = idx + 0
+  end
+  return idx
+end
+";
+    let printed = print_named(src, "bounded");
+    for form in ["(forall ", "(exists ", "(while ", "(decreases ", "(for "] {
+        assert!(printed.contains(form), "{form} missing: {printed}");
+    }
+    assert_eq!(printed.matches("(invariant ").count(), 3);
+    let renamed = src.replace("outer", "a").replace("inner", "b").replace("idx", "cursor");
+    assert_eq!(printed, print_named(&renamed, "bounded"));
+    assert_ne!(printed, print_named(&src.replace("n - idx", "n"), "bounded"));
 }

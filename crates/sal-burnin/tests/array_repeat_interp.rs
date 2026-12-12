@@ -28,3 +28,9 @@ function bump(edit s: S, i: Int)\n  requires i >= 0 and i < 8\n  arraySet(edit s
 function entry() returns Int\n  var s = S(counts: [0; 8])\n  for k in 0..20\n    bump(edit s, k % 3)\n  end\n  return arrayGet(s.counts, 0) * 100 + arrayGet(s.counts, 2) * 10 + arrayGet(s.counts, 7)\nend\n";
     assert_eq!(int(src), 7 * 100 + 6 * 10);
 }
+
+#[test]
+fn projected_stores_and_temporary_views() {
+    let src = "record Pages\n  rows: Array<Array<Int, 2>, 2>\nend\nfunction nestedPut() returns Int\n  var p = Pages(rows: [[1, 2], [3, 4]])\n  var a = [[5, 6], [7, 8]]\n  var b = [p, p]\n  let i: UInt32 = 1\n  arraySet(edit a[i], 0, 9)\n  arraySet(edit p.rows[i], 0, arrayGet(arrayGet(p.rows, i), 0) + 1)\n  arraySet(edit b[i].rows[0], 1, 5)\n  return a[1][0] * 100 + p.rows[1][0] * 10 + b[1].rows[0][1]\nend\nfunction pairTemp() returns Array<Int, 2>\n  return [10, 20]\nend\nfunction tempView() returns Int\n  return sliceGet(asSlice([1, 2, 3]), 1) + sliceGet(asSlice(pairTemp()), 0)\nend\nfunction branchWidth() returns Int\n  let x: UInt8 = 42\n  let y = if true\n    250\n  else\n    x\n  end\n  let z = match 0\n  case 0\n    1\n  else\n    x\n  end\n  return rotateLeft(y + z, 1) as Int\nend\nfunction entry() returns Int\n  return nestedPut() + tempView() + branchWidth()\nend\n";
+    assert_eq!(int(src), 945 + 12 + 247);
+}

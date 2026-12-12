@@ -22,6 +22,9 @@ pub(super) struct CallAliasTracker {
 
 impl<'a> FnChecker<'a> {
     fn check_call_effects(&mut self, sig: &FnSig, span: Span) {
+        if self.spec == Some(super::loops::SpecContext::Pure) && (!sig.effects.effects.is_empty() || sig.params.iter().any(|p| p.mode == ParamMode::Edit)) {
+            self.push(span, "specification expressions must be pure (no effects or edit)".to_string(), None);
+        }
         if !sig.effects.is_subset_of(&self.sig.effects) {
             let missing: Vec<&String> = sig
                 .effects
@@ -70,6 +73,21 @@ impl<'a> FnChecker<'a> {
         param: &Param,
         expected: Option<&TypeExpr>,
     ) -> Option<TypeExpr> {
+        // Exclusive views exist only for the dynamic extent of an edit argument.
+        if param.mode == ParamMode::Edit && arg.mode != ParamMode::Take
+            && let Expr::Call { callee, args, type_args, span } = &arg.expr
+            && matches!(callee.as_str(), "asEditSlice" | "subSliceEdit")
+            && !self.table.functions.contains_key(callee) && !self.locals.contains_key(callee)
+        {
+            if self.in_contract {
+                self.push(*span, "cannot edit a slice in a contract", None);
+            }
+            let ty = self.check_poly_builtin(callee, type_args, args, *span, expected).flatten();
+            if let (Some(actual), Some(want)) = (&ty, expected) {
+                self.check_arg_assignable(sig, arg, param, actual, want);
+            }
+            return ty;
+        }
         if arg.mode != param.mode {
             self.push(
                 arg.span,
@@ -131,7 +149,17 @@ impl<'a> FnChecker<'a> {
         }
         if param.mode == ParamMode::Edit {
             match arg.expr.root_var().map(|root| (root, self.locals.get(root).map(|b| b.mutable))) {
-                Some((_, Some(true))) => {}
+                Some((root, Some(true))) => {
+                    if let Some(b) = self.locals.get(root)
+                        && matches!(&b.ty, TypeExpr::Generic { name, .. } if name == "Slice")
+                        && (self.slice_borrows.contains_key(&b.id) || self.in_contract)
+                    {
+                        self.push(arg.span, "only an edit Slice parameter can be reborrowed for mutation", None);
+                    }
+                }
+                None if matches!(&arg.expr, Expr::Call { callee, .. }
+                    if matches!(callee.as_str(), "asEditSlice" | "subSliceEdit")
+                        && !self.table.functions.contains_key(callee) && !self.locals.contains_key(callee)) => {}
                 Some((root, Some(false))) => self.push(
                     arg.span,
                     format!("cannot pass immutable binding `{root}` as `edit`"),
@@ -179,6 +207,9 @@ impl<'a> FnChecker<'a> {
         // @sace-calls check_try_with_must_args, collect_expr_root_vars
         let seed = std::mem::take(&mut self.call_seed);
         self.check_call_effects(sig, span);
+        if self.spec == Some(super::loops::SpecContext::Pure) && !seed.is_empty() {
+            self.push(span, "a specification cannot call a closure with edit captures", None);
+        }
         if args.len() != sig.params.len() {
             self.push(
                 span,
@@ -291,6 +322,9 @@ impl<'a> FnChecker<'a> {
         // @sace-calls check_container_call
         if let Some(res) = self.check_container_call(callee, type_args, args, span, expected) {
             return res;
+        }
+        if matches!(callee, "asEditSlice" | "subSliceEdit") {
+            self.push(span, "an exclusive slice must be passed directly to an edit parameter", None);
         }
         if let Some(res) = self.check_poly_builtin(callee, type_args, args, span, expected) {
             return res;

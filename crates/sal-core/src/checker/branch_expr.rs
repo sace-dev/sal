@@ -22,6 +22,7 @@ pub(crate) fn is_never(ty: &TypeExpr) -> bool {
 pub(super) struct BranchValues {
     expected: Option<TypeExpr>,
     types: Vec<(TypeExpr, Span)>,
+    literals: Vec<(Expr, Span)>,
     failed: bool,
 }
 
@@ -52,6 +53,14 @@ pub(super) fn check_branch_body(
         return true;
     }
     if let Stmt::Expr { expr, span } = tail {
+        // Delay plain integer tails until all live siblings (including pattern
+        // bindings) have been checked. No variable lookups or effects are deferred.
+        if matches!(expr, Expr::IntLit(..))
+            || matches!(expr, Expr::Unary { op: crate::ast::UnaryOp::Neg, expr, .. } if matches!(expr.as_ref(), Expr::IntLit(..)))
+        {
+            values.literals.push((expr.clone(), *span));
+            return false;
+        }
         // A `must` result is judged once, at the whole expression's sink position.
         // @sace-calls check_expr_for_sink
         let ty = checker.check_expr_for_sink(expr, values.expected.as_ref());
@@ -106,6 +115,7 @@ fn branch_expr_type(
     let mut values = BranchValues {
         expected: expected.cloned(),
         types: Vec::new(),
+        literals: Vec::new(),
         failed: false,
     };
     let (keyword, all_diverged) = match expr {
@@ -126,6 +136,11 @@ fn branch_expr_type(
         }
         _ => return checker.check_expr_expected(expr, expected),
     };
+    let sibling = values.types.first().map(|(ty, _)| ty.clone());
+    for (literal, span) in values.literals {
+        let ty = checker.check_expr_for_sink(&literal, sibling.as_ref().or(expected))?;
+        values.types.push((ty, span));
+    }
     if all_diverged {
         checker.diverged_expr = true;
         return Some(TypeExpr::named(NEVER));

@@ -118,6 +118,11 @@ fn node_available() -> bool {
 
 /// Runs every case on every available backend; returns the LLVM IR for codegen checks.
 pub fn run_all_backends(label: &str, src: &str, cases: &[Case]) -> Report {
+    run_backends(label, src, cases, true)
+}
+
+/// Runs every case on every available backend; returns the LLVM IR for codegen checks.
+pub fn run_backends(label: &str, src: &str, cases: &[Case], include_lean: bool) -> Report {
     let module = checked(src);
     let dir = temp_dir(label);
     let jit = compile_module_native(&module).unwrap_or_else(|e| panic!("{label}: JIT: {e}"));
@@ -145,9 +150,9 @@ pub fn run_all_backends(label: &str, src: &str, cases: &[Case]) -> Report {
     } else {
         eprintln!("{label}: skipping WASM (no node)");
     }
-    if lean_available() {
+    if include_lean && lean_available() {
         run_lean(label, &dir, &module, cases);
-    } else {
+    } else if include_lean {
         eprintln!("{label}: skipping Lean (no Lean 4.36 toolchain; set SAL_LEAN)");
     }
     let _ = std::fs::remove_dir_all(&dir);

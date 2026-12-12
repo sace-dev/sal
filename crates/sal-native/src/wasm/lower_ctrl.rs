@@ -181,6 +181,10 @@ impl WasmEmitter<'_> {
         self.code.block_void();
         let exit = self.code.depth();
         self.code.loop_void();
+        self.locals.insert(var.to_string(), Binding::Scalar { idx: counter, scalar });
+        // @sace-calls for_head
+        let (checks, body) = sal_mir::mir::for_head(body);
+        self.emit_block(checks)?;
         self.code.local_get(counter);
         self.code.local_get(hi);
         self.code.op(lt_op);
@@ -188,7 +192,6 @@ impl WasmEmitter<'_> {
         self.code.br_if(1);
         self.code.block_void();
         let cont = self.code.depth();
-        self.locals.insert(var.to_string(), Binding::Scalar { idx: counter, scalar });
         self.loop_stack.push((exit, cont));
         let res = self.emit_block(body);
         self.loop_stack.pop();

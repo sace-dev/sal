@@ -39,8 +39,8 @@ impl ViewOp {
     #[must_use]
     pub fn from_builtin(name: &str) -> Option<Self> {
         Some(match name {
-            "asSlice" => Self::AsSlice,
-            "subSlice" => Self::SubSlice,
+            "asSlice" | "asEditSlice" => Self::AsSlice,
+            "subSlice" | "subSliceEdit" => Self::SubSlice,
             "sliceGet" => Self::SliceGet,
             "sliceLength" => Self::SliceLength,
             "asStrSlice" => Self::AsStrSlice,

@@ -3,9 +3,11 @@
 //! benchmark, emit targets (including LLVM IR), and run `test` items and `law` property tests natively.
 
 mod build;
+mod lean_check;
 mod lean_cmd;
 mod prop_exec;
 mod prove_cmd;
+mod prove_lean;
 mod test_cmd;
 
 use sal_codegen::emit::{CEmitOptions, emit_c_with_options};

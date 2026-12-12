@@ -12,10 +12,18 @@ Phase 0 gives you a checked compiler core and ten compilation paths, hardened ac
 | 0 · Foundation and verification | Complete | Check, run, build, and emit prototype programs across 10 targets. |
 | Stage A · Stress-suite bug-fix sweep | Complete | Closed all 8 P0 and targeted P1/P2 GPU, emitter, contract, keyword, and OOB trap bugs; verified live across all 5 hardware platforms. |
 | 1.0 · `SAL-MIR`, target tiers & formal models | Complete | Land structured typed `SAL-MIR` + LLVM IR `--release`/`--size`, per-symbol capability tiers, `SalStore v1` fields, and Quint/Lean models in parallel. |
-| 1.1 · Real programs, Stdlib v1 & native PQC | Planned | Write applications with `Slice<T>`/`StrSlice`, bitwise ops, `Option`/`Result`/`try`, proof-to-code oracle, collections, closures, direct ownership, solid FFI/debugging, and PQ-first Stdlib v1. |
+| 1.1 · Real programs, Stdlib v1 & native PQC | In progress | Write applications with `Slice<T>`/`StrSlice`, bitwise ops, `Option`/`Result`/`try`, proof-to-code oracle, collections, closures, direct ownership, solid FFI/debugging, and PQ-first Stdlib v1. |
 | 2 · Daily-driver tooling and native SACE | Planned | Navigate, build, and test symbol-addressed packages with zero-`#ifdef` `target(...)` overrides and dogfood SACE Core in SAL. |
 | 3 · Structured concurrency and platform bridges | Planned | Ship fibers/DST, `Atomic<T>`, `Mmio<T>`/`flags`, SIMD, AI low-precision types, WGSL workgroups, and packaged platform hosts. |
 | 4 · Optimization and public v0.1 | Planned | Evaluate complete applications with static range proofs, cross-symbol fusion, region planning, hardware matrix overrides, and packaged toolchains. |
+
+## Verification track · Phases 0–4B shipped
+
+These milestones are independent of the platform phases below.
+
+- Standalone `sal prove` checks contracts and safety obligations with Tier 0 reasoning and Z3/Bitwuzla SMT. Its content-addressed cache authenticates results with HMAC. No SACE server is required.
+- `sal emit lean --prove` checks generated proofs with the Lean 4.36 kernel. Laws can also name companion theorems with `proof lean A.B.name`. `sal test` property-tests laws; passing samples are not proofs.
+- `sal prove --lean --emit-facts f.facts` feeds `sal build --release --proofs f.facts`. Certified checks can disappear; stale or unmatched facts keep their checks. SMT-only elision requires an explicit opt-in. [Evidence and limits](explanation/SAFETY_DRIVES_SPEED.md)
 
 ## Phase 0 Foundation and verification
 
@@ -41,6 +49,8 @@ Three disjoint tracks completed in parallel before Phase 1.1:
 
 ## Phase 1.1 · Real programs, Stdlib v1 & native PQC
 
+- **Worth kernel follow-up.** Indexed `arraySet(edit a[i], j, v)` now updates plain nested arrays without a row copy on LLVM. Temporary arrays can feed `asSlice` within an expression. Integer branch tails use sibling or contextual widths.
+- **Borrowed buffers and specifications.** Track `edit Slice<T>` (`asEditSlice`, `sliceSet`) and aggregate-element `Slice` views in `sal emit c` separately from native unboxed `List<T>` under direct ownership. The specification track covers spec-only `forall`, `while` clauses (`invariant`, `decreases`) and companion `proof lean` blocks. Syntax support alone does not certify a loop.
 - **Everyday syntax, namespaces, control flow, tests & proof-to-code oracle.** Keep purity as the default and public contracts explicit. Add `var`, `for x in ...` loops, `break`, `continue`, ranges (`0..n`), expression-valued `match` and `if` (with internal `Never` diverging type), disjoint field-path MVS aliasing (`edit bank.low, edit bank.high`), bitwise operators (`&`, `|`, `^`, `<<`, `>>`, rotates), and 32-bit array indices/`arraySet`/literals. Drop standalone `do` in function bodies while keeping `end`-closed blocks. Add logical **namespaces / components** with `public`/`private` visibility (stored on symbols, never disk folders) to prevent name collisions in flat stores, plus built-in `test "name" ... end` declarations, `assert`/`assertEq`, and a `sal test` runner. Pair the executable Lean `BatchChecker`/`BatchPolicy` conformance oracle + Quint trace replay directly against the final Phase 1 checker. [Syntax sketches](../README.md#phase-1-planned)
 - **Generics, recursive types, `Result`/`try`, structural traits & deterministic containers.** Use Gleam-style lowercase opaque type parameters and explicit behavior arguments. Lower `Option<T>`, `Result<T, E>`, ergonomic `try` with concrete typed error mapping/context wrapping (`mapErr` / `withContext` over typed `choice` + `Own<E>`, no dynamic trait-object boxing), unique value-semantic recursive types (`Own<T>` / indirect variants with iterative stack-safe drop for `JsonValue`, ASTs, and trees), structural `Eq`/`Hash`/`Ord` on `record`/`choice`/`unit`, typed `List`/`Map`/`Set`/`Queue`/`Pool` (with `Map` and `Set` deterministic by default via insertion-ordered O(1) tables for hashing, JSON, projections, and DST), struct/niche packing, and zero-copy borrowed **`Slice<T>`** and **`StrSlice`** once through `SAL-MIR` (incrementally migrating WASM and source emitters onto `SAL-MIR`) before Stdlib v1. Specialize for concrete types and cache by symbol, types, and dependency contracts.
 - **Checked closures.** Check `read`, `edit`, and `take` captures with effect/`may_suspend` polymorphism and linear `must` conservation.
@@ -57,7 +67,7 @@ Three disjoint tracks completed in parallel before Phase 1.1:
 
 - **Integrated CLI, manifest and LSP.** Plug `SalAdapter` into the SACE host extension boundary. Support in-memory parsing, `validate_scoped`, canonical comment-preserving `.sal` projection, a canonical project/workspace manifest (stored in `SalStore`, projected for Git, declaring package name, targets, dependency `ContentKey`s, and C FFI link flags such as `-lsqlite3`), and commands to check, run, build, test, fmt, and inspect dependencies. Map diagnostics to symbol spans and suggest concrete fixes for common mistakes.
 - **Zero-`#ifdef` per-target implementations.** Allow one checked symbol contract to carry a portable `default` body plus optional `target(wgsl)` / `target(c, native, rust, swift)` overrides checked against the exact same contract.
-- **Symbol-addressed packages.** Resolve dependencies reproducibly by BLAKE3/SHA3 `ContentKey`s, ML-DSA/SLH-DSA signed certificates, and public symbol contracts through the [SalStore v1 contract](reference/SYMBOL_STORE_CONTRACT.md).
+- **Symbol-addressed packages.** Support multi-file `sal build` with package imports, not just namespaces inside one projection. Resolve dependencies reproducibly by BLAKE3/SHA3 `ContentKey`s, ML-DSA/SLH-DSA signed certificates, and public symbol contracts through the [SalStore v1 contract](reference/SYMBOL_STORE_CONTRACT.md).
 - **Flagship application.** Build the HTTP and database service and dogfood a tiny, pure, single-path **SACE Core** in SAL on Stdlib v1 (one pure commit engine shared by in-memory and SQLite backends, projection metadata separate from `SymId`, compiler/oracle as sole authority, verified against both SAL and a dynamic file-projected adapter with `--release` perf/DB-size gates). Complete its concurrent workload in Phase 3.
 
 ## Phase 3 · Structured concurrency and platform bridges
@@ -78,8 +88,6 @@ Profile the flagship workload. Add optimizations selectively where measurements 
 
 ## Longer-term research
 
-- Discharge selected `requires` and `ensures` contracts via a first-class standalone `sal prove` (tiered in-process solver + persistent Bitwuzla/Z3 workers + standalone content-addressed proof cache by body and callee-contract hashes, with zero SACE dependency; optional SACE adapter). Use proved bounds to remove redundant checks where refinement supports it, paired with built-in `property` tests in `sal test`.
-- Compile pure SAL mechanically into Lean 4 as a first-class standalone target (`sal emit --target lean`, zero SACE dependency; optional SACE proof-edge attachment), discharging contract and overflow obligations with Lean 4 kernel-checked `bv_decide`/`omega`/`grind` tactics and supporting custom inductive proofs directly against extracted functions. Keep executable examples, differential checks, and tests at OS boundaries.
 - Bootstrap a SAL compiler stored as symbols. Compare successive compiler stages for a fixed point before retiring the Rust bootstrap compiler.
 
 [Documentation hub](README.md) · [Architecture decisions](explanation/ARCHITECTURE_DECISIONS.md)

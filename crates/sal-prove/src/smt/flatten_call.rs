@@ -42,7 +42,9 @@ fn fir_size(e: &FirExpr, limit: usize) -> usize {
             FirExpr::Field { base, .. } => stack.push(base),
             FirExpr::With { base, value, .. } => stack.extend([&**base, &**value]),
             FirExpr::Check { cond, then, .. } => stack.extend([&**cond, &**then]),
-            FirExpr::ForRange { start, end, init, body, .. } => {
+            FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => return limit,
+            FirExpr::ForRange { start, end, init, body, invariants, .. } => {
+                stack.extend(invariants);
                 stack.extend([&**start, &**end, &**body]);
                 stack.extend(init);
             }

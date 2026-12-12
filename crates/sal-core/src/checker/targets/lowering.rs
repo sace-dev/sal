@@ -51,7 +51,7 @@ fn lowers_builtin(target: TargetId, name: &str) -> bool {
 fn poly_builtin_rejects(callee: &str) -> &'static [TargetId] {
     match callee {
         "isSome" | "isNone" | "isOk" | "isErr" | "unwrapOr" | "unwrapOrResult" | "okOr"
-        | "withContext" | "hash" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => DEVICE,
+        | "withContext" | "hash" | "asEditSlice" | "subSliceEdit" | "sliceSet" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => DEVICE,
         _ => NOT_NATIVE,
     }
 }

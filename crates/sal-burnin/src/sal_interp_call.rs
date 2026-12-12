@@ -30,6 +30,8 @@ impl Interpreter<'_> {
     // @sace-calls call_local_closure
     // @sace-calls sync_closures
     // @sace-calls return_closures
+    // @sace-calls slice_set
+    // @sace-calls items
     pub(super) fn call(
         &mut self,
         frame: &mut Frame,
@@ -38,6 +40,8 @@ impl Interpreter<'_> {
         type_args: &[TypeExpr],
         hint: Option<&TypeExpr>,
     ) -> Flow {
+        // @sace-calls eval_spec
+        if name.starts_with("$spec.") { return self.eval_spec(frame, name, args); }
         // Type arguments written in a generic body (`listNew<a>()`) name this instantiation's.
         let type_args: Vec<TypeExpr> = type_args.iter().map(|ty| ty.substitute(&frame.subst)).collect();
         let type_args = type_args.as_slice();
@@ -65,12 +69,22 @@ impl Interpreter<'_> {
                     }
                 }
                 Item::Fn(f) if f.sig.name == name => {
-                    let (mut values, subst) = self.generic_args(frame, &f.sig, args, type_args, hint)?;
+                    let mut windows = BTreeMap::new();
+                    let (mut values, subst) = self.generic_args(frame, &f.sig, args, type_args, hint, &mut windows)?;
                     sync_closures(frame, &mut values);
                     let (mut value, mut params) = self.invoke(f, values, subst)?;
                     return_closures(frame, args, &f.sig.params, &mut params, None, &mut value);
                     for (arg, param) in args.iter().zip(&f.sig.params) {
-                        if param.mode == ParamMode::Edit {
+                        if let Some(window) = windows.get(&param.name) {
+                            let Some(Value::List(items)) = params.get(&param.name) else {
+                                return Err(runtime("missing edit slice").into());
+                            };
+                            let dest = window.items(frame)?;
+                            if items.len() != dest.len() {
+                                return Err(runtime("edit slice was resized").into());
+                            }
+                            dest.clone_from_slice(items);
+                        } else if param.mode == ParamMode::Edit {
                             *frame.place(&arg.expr)? = params
                                 .get(&param.name)
                                 .ok_or_else(|| runtime("missing edit parameter"))?
@@ -88,6 +102,9 @@ impl Interpreter<'_> {
         }
         if let Some(result) = self.std_ctor(frame, name, args, hint) {
             return result;
+        }
+        if name == "sliceSet" {
+            return self.slice_set(frame, args);
         }
         if let Some(result) = self.poly_call(frame, name, args, type_args, hint) {
             return result;
@@ -152,19 +169,22 @@ impl Interpreter<'_> {
     /// explicit type arguments, then the expected result type, then each argument's declared
     /// type or evaluated value bind the type parameters, left to right as in the checker, so
     /// later untyped literals take the instantiated type.
+    // @sace-calls edit_window
+    // @sace-calls items
     // @sace-calls argument
     // @sace-calls bind_type
     // @sace-calls bind_value
     // @sace-calls static_type
-    pub(super) fn generic_args(
+    pub(super) fn generic_args<'a>(
         &mut self,
         frame: &mut Frame,
         sig: &FnSig,
-        args: &[CallArg],
+        args: &'a [CallArg],
         type_args: &[TypeExpr],
         hint: Option<&TypeExpr>,
+        windows: &mut BTreeMap<String, super::window::Window<'a>>,
     ) -> Flow<(Vec<Value>, Subst)> {
-        if sig.type_params.is_empty() {
+        if sig.type_params.is_empty() && !sig.params.iter().any(|p| p.mode == ParamMode::Edit) {
             return Ok((self.arguments(frame, sig, args)?, Subst::new()));
         }
         let mut subst: Subst = sig.type_params.iter().cloned().zip(type_args.iter().cloned()).collect();
@@ -176,7 +196,14 @@ impl Interpreter<'_> {
             if let Some(declared) = static_type(frame, &arg.expr) {
                 bind_type(&param.ty, &declared, &mut subst);
             }
-            let value = self.argument(frame, arg, param, &param.ty.substitute(&subst))?;
+            let value = if param.mode == ParamMode::Edit && matches!(&param.ty, TypeExpr::Generic { name, .. } if name == "Slice") {
+                let window = self.edit_window(frame, &arg.expr)?;
+                let value = Value::List(window.items(frame)?.to_vec());
+                windows.insert(param.name.clone(), window);
+                value
+            } else {
+                self.argument(frame, arg, param, &param.ty.substitute(&subst))?
+            };
             self.bind_value(&param.ty, &value, &mut subst);
             values.push(value);
         }

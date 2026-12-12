@@ -85,7 +85,16 @@ pub fn fir_callees(e: &FirExpr, out: &mut Vec<String>) {
                 fir_callees(x, out);
             }
         }
-        FirExpr::ForRange { start, end, init, body, .. } => {
+        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => {
+            for x in [lo, hi, body] { fir_callees(x, out); }
+        }
+        FirExpr::While { cond, invariants, decreases, body, init, .. } => {
+            fir_callees(cond, out);
+            for x in init.iter().chain(invariants).chain(decreases.as_deref()) { fir_callees(x, out); }
+            fir_callees(body, out);
+        }
+        FirExpr::ForRange { start, end, init, body, invariants, .. } => {
+            for x in invariants { fir_callees(x, out); }
             fir_callees(start, out);
             fir_callees(end, out);
             for x in init {

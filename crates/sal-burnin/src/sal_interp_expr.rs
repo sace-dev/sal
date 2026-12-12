@@ -21,7 +21,6 @@ use sal_core::{BinOp, Expr, Item, MatchArm, Stmt, TypeExpr, UnaryOp};
 
 impl<'a> Interpreter<'a> {
     pub(super) fn expr(&mut self, frame: &mut Frame, expr: &Expr, hint: Option<&TypeExpr>) -> Flow {
-        // @sace-calls get
         // @sace-calls step
         // @sace-calls unit_base
         // @sace-calls cast
@@ -131,7 +130,8 @@ impl<'a> Interpreter<'a> {
             Expr::Try { expr, .. } => return try_value(self.expr(frame, expr, None)?),
             Expr::If { cond, then_body, else_body, .. } => {
                 let branch = if boolean(self.expr(frame, cond, None)?)? { then_body } else { else_body };
-                return self.branch_value(frame, branch, Bindings::new(), hint);
+                let width = sibling_width(frame, [then_body, else_body].into_iter().map(Vec::as_slice));
+                return self.branch_value(frame, branch, Bindings::new(), hint.or(width.as_ref()));
             }
             Expr::Match { scrutinee, arms, .. } => return self.match_value(frame, scrutinee, arms, hint),
             // @sace-calls array_lit
@@ -172,7 +172,9 @@ impl<'a> Interpreter<'a> {
             .iter()
             .find_map(|arm| pattern(&arm.pattern, &value).map(|bindings| (arm, bindings)))
             .ok_or_else(|| runtime("nonexhaustive match"))?;
-        self.branch_value(frame, &arm.body, bindings, hint)
+        // @sace-calls sibling_width
+        let width = sibling_width(frame, arms.iter().map(|a| a.body.as_slice()));
+        self.branch_value(frame, &arm.body, bindings, hint.or(width.as_ref()))
     }
     /// Runs one branch of an `if`/`match` expression in its own scope; a `return`
     /// inside it unwinds through the enclosing expression as `Exit::Return`.
@@ -283,17 +285,32 @@ impl<'a> Interpreter<'a> {
 
     /// `arraySet(edit array, index, value)`: evaluates index then value, traps when out of bounds.
     // @sace-calls array_slot
+    // @sace-calls array_target
     fn array_set(&mut self, frame: &mut Frame, args: &[CallArg]) -> Flow {
         let [array, index, value] = args else {
             return Err(runtime("arraySet expects 3 arguments").into());
         };
+        use sal_core::ast::ArrayProjection;
+        let (base, path) = array.expr.array_place();
+        let mut steps = Vec::new();
+        for step in path {
+            match step {
+                ArrayProjection::Field(field) => steps.push(ArrayStep::Field(field)),
+                ArrayProjection::Index(arg) => {
+                    let slot = array_slot(&self.expr(frame, &arg.expr, None)?).ok_or(SalFault::Bounds)?;
+                    steps.push(ArrayStep::Index(slot));
+                    // Validate now, not after evaluating the next operand.
+                    array_target(frame, base, &steps)?;
+                }
+            }
+        }
         let slot = array_slot(&self.expr(frame, &index.expr, None)?);
-        let hint = match (frame.place(&array.expr)?, slot) {
+        let hint = match (array_target(frame, base, &steps)?, slot) {
             (Value::List(values), Some(i)) => values.get(i).and_then(type_of),
             _ => None,
         };
         let value = self.expr(frame, &value.expr, hint.as_ref())?;
-        let Value::List(values) = frame.place(&array.expr)? else {
+        let Value::List(values) = array_target(frame, base, &steps)? else {
             return Err(runtime("arraySet requires an array").into());
         };
         *slot.and_then(|i| values.get_mut(i)).ok_or(SalFault::Bounds)? = value;
@@ -368,4 +385,43 @@ fn try_value(value: Value) -> Flow {
 /// Element position for any integer index value; negative or huge indices have none.
 fn array_slot(index: &Value) -> Option<usize> {
     usize::try_from(index.integer()?).ok()
+}
+
+enum ArrayStep<'a> {
+    Field(&'a str),
+    Index(usize),
+}
+
+fn array_target<'a>(frame: &'a mut Frame, base: &Expr, steps: &[ArrayStep<'_>]) -> Flow<&'a mut Value> {
+    let mut place = frame.place(base)?;
+    for step in steps {
+        place = match (step, place) {
+            (ArrayStep::Index(i), Value::List(xs)) => xs.get_mut(*i).ok_or(SalFault::Bounds)?,
+            (ArrayStep::Field(name), Value::Record(_, fields)) => fields.get_mut(*name).ok_or_else(|| runtime("unknown field"))?,
+            _ => return Err(runtime("invalid array destination").into()),
+        };
+    }
+    Ok(place)
+}
+
+#[path = "sal_interp_window.rs"]
+mod window;
+
+/// Recover an integer width from a sibling without executing an untaken branch.
+fn sibling_width<'b>(frame: &Frame, mut bodies: impl Iterator<Item = &'b [Stmt]>) -> Option<TypeExpr> {
+    bodies.find_map(|body| {
+        let (Stmt::Expr { expr, .. }, init) = body.split_last()? else { return None };
+        let ty = match expr {
+            Expr::Var(name, _) => {
+                if let Some(Stmt::Let { ty, .. }) = init.iter().rev().find(|s| matches!(s, Stmt::Let { name: n, .. } if n == name)) {
+                    ty.clone()?
+                } else {
+                    type_of(frame.get(name).ok()?)?
+                }
+            }
+            Expr::Cast { ty, .. } => ty.clone(),
+            _ => return None,
+        };
+        sal_core::IntWidth::from_type_name(type_name(&ty)).map(|_| ty)
+    })
 }

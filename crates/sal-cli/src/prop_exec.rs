@@ -48,12 +48,13 @@ pub(crate) struct LawTally {
 /// Runs laws through their JIT harnesses (the first native error is kept and reported).
 pub(crate) struct JitLawExecutor<'m> {
     module: &'m LawHarnessModule,
+    over_budget: Option<String>,
     error: Option<String>,
 }
 
 impl<'m> JitLawExecutor<'m> {
     pub(crate) const fn new(module: &'m LawHarnessModule) -> Self {
-        Self { module, error: None }
+        Self { module, over_budget: None, error: None }
     }
 }
 
@@ -61,11 +62,18 @@ impl CaseExecutor for JitLawExecutor<'_> {
     // @sace-calls harness
     // @sace-calls run
     fn run_law(&mut self, law_name: &str, words: &[i64]) -> ExecOutcome {
+        if self.over_budget.as_deref() == Some(law_name) {
+            return ExecOutcome::Discard;
+        }
         let outcome = match self.module.harness(law_name) {
             Some(h) => self.module.run(h, words).map_err(|e| e.to_string()),
             None => Err(format!("no harness for law `{law_name}`")),
         };
         match outcome {
+            Ok(LawCallOutcome::BudgetExceeded) => {
+                self.over_budget = Some(law_name.to_owned());
+                ExecOutcome::Discard
+            }
             Ok(LawCallOutcome::Pass) => ExecOutcome::Pass,
             Ok(LawCallOutcome::Discard) => ExecOutcome::Discard,
             Ok(LawCallOutcome::EnsuresFalse(i)) => ExecOutcome::Fail { trap_code: Some(TRAP_CONTRACT), site_id: Some(i) },
@@ -168,7 +176,7 @@ pub(crate) fn run_module_laws(module: &Module, input: &str, opts: &PropOptions) 
         regressions: opts.cache.then(|| RegressionStore::for_source(Path::new(input))),
         ..PropConfig::default()
     };
-    let mut exec = JitLawExecutor { module: &harnesses, error: None };
+    let mut exec = JitLawExecutor::new(&harnesses);
     let mut tally = LawTally::default();
     for entry in harnesses.entries() {
         let harness = match entry {
@@ -183,6 +191,11 @@ pub(crate) fn run_module_laws(module: &Module, input: &str, opts: &PropOptions) 
         if let Some(err) = exec.error.take() {
             eprintln!("native error while testing law `{}`: {err}", harness.law);
             return Err(ExitCode::FAILURE);
+        }
+        if exec.over_budget.take().is_some() && !matches!(report.status, LawStatus::Failed(_)) {
+            tally.skipped += 1;
+            println!("SKIP law   {}: case iteration budget exceeded", harness.law);
+            continue;
         }
         prop_print_report(&report, harness, input, opts, &mut tally);
     }

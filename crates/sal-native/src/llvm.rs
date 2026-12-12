@@ -26,13 +26,16 @@ mod checked;
 mod compile;
 mod control;
 pub mod elide;
+mod elide_body;
 mod expr;
 mod func;
 mod inline;
 mod own;
 mod range;
+mod range_field;
 mod range_loop;
 mod range_refine;
+mod range_visit;
 mod small_ret;
 mod view;
 
@@ -118,14 +121,46 @@ pub fn emit_module_llvm_ir(module: &Module, entries: Option<&[&str]>) -> Result<
     emit_mir_llvm_ir_for_entries(&mir, LlvmOptLevel::O3, entries)
 }
 
+// @sace-calls elide_proved
+// @sace-calls link_proved
+/// `SAL-MIR` of `module` with the contract clauses `options.proved_facts` prove dropped and the
+/// calls they certify sent to `requires`-free clones, the executable nodes whose body checks
+/// they certify, and one report line per certified function.
+fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<(MirModule, elide_body::ProvedNodes, Vec<String>), LlvmError> {
+    let Some(facts) = options.proved_facts.as_ref() else {
+        return Ok((lower_module_to_mir(module, entries)?, elide_body::ProvedNodes::new(), Vec::new()));
+    };
+    let el = elide::elide_proved(module, facts, entries, options.elide_smt);
+    let mut mir = lower_module_to_mir(&el.module, entries)?;
+    let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries)?;
+    Ok((mir, proved, lines))
+}
+
 /// Lower, emit, and compile a checked module into a native object with `clang` (first dropping
-/// the contract checks `options.proved_facts` prove).
-// @sace-calls elide_proved_contracts
+/// the contract checks `options.proved_facts` prove, and the body checks they certify).
+// @sace-calls lower_with_proofs
 pub fn compile_module_llvm_object(module: &Module, options: &LlvmBuildOptions) -> Result<LlvmArtifact, LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    let elided = options.proved_facts.as_ref().map(|f| elide::elide_proved_contracts(module, f, entries.as_deref(), options.elide_smt).0);
-    let mir = lower_module_to_mir(elided.as_ref().unwrap_or(module), entries.as_deref())?;
-    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref())
+    let (mir, proved, _) = lower_with_proofs(module, options, entries.as_deref())?;
+    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref(), proved)
+}
+
+// @sace-calls lower_with_proofs
+/// One line per function whose body checks `options.proved_facts` certify: `"<fn>: <n> body
+/// check(s)"` when [`compile_module_llvm_object`] drops them, or why it drops none.
+pub fn proved_body_report(module: &Module, options: &LlvmBuildOptions) -> Result<Vec<String>, LlvmError> {
+    let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
+    Ok(lower_with_proofs(module, options, entries.as_deref())?.2)
+}
+
+// @sace-calls lower_with_proofs
+// @sace-calls emit_ir_proved
+/// The LLVM IR text [`compile_module_llvm_object`] compiles, and one line per function whose
+/// certified body checks are elided (`"<fn>: <n> body check(s)"`, or why none are).
+pub fn emit_module_llvm_ir_with(module: &Module, options: &LlvmBuildOptions) -> Result<(String, Vec<String>), LlvmError> {
+    let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
+    let (mir, proved, lines) = lower_with_proofs(module, options, entries.as_deref())?;
+    Ok((emit_ir_proved(&mir, options.opt, entries.as_deref(), proved)?, lines))
 }
 
 /// Module-wide IR state shared by every function: string constants and declarations.
@@ -141,6 +176,8 @@ pub(crate) struct ModState {
     /// Some function slices a `List` (see [`sal_mir::mir::module_slices_lists`]); otherwise
     /// `sliceGet` never calls into the runtime.
     pub(super) list_slices: bool,
+    /// Nodes of the emitted module whose body check is certified (see [`elide_body`]).
+    pub(super) proved: elide_body::ProvedNodes,
 }
 
 impl ModState {
@@ -299,6 +336,18 @@ pub fn emit_mir_llvm_ir(mir: &MirModule, opt: LlvmOptLevel) -> Result<String, Ll
     emit_mir_llvm_ir_for_entries(mir, opt, None)
 }
 
+// @sace-calls emit_ir_proved
+/// Emit a complete LLVM IR module for `mir`, marking non-entry helpers `internal` when `entries`
+/// is `Some` (small plain aggregates returned by `internal` helpers travel as SSA values, and
+/// [`inline::ll_force_inline`] picks the `alwaysinline` helpers for `opt`).
+pub fn emit_mir_llvm_ir_for_entries(
+    mir: &MirModule,
+    opt: LlvmOptLevel,
+    entries: Option<&[&str]>,
+) -> Result<String, LlvmError> {
+    emit_ir_proved(mir, opt, entries, elide_body::ProvedNodes::new())
+}
+
 // @sace-calls callable_symbol
 // @sace-calls from_entries
 // @sace-calls fn_is_internal
@@ -308,18 +357,12 @@ pub fn emit_mir_llvm_ir(mir: &MirModule, opt: LlvmOptLevel) -> Result<String, Ll
 // @sace-calls small_agg_ret
 // @sace-calls ll_force_inline
 // @sace-calls module_slices_lists
-/// Emit a complete LLVM IR module for `mir`, marking non-entry helpers `internal` when `entries`
-/// is `Some` (small plain aggregates returned by `internal` helpers travel as SSA values, and
-/// [`inline::ll_force_inline`] picks the `alwaysinline` helpers for `opt`).
-pub fn emit_mir_llvm_ir_for_entries(
-    mir: &MirModule,
-    opt: LlvmOptLevel,
-    entries: Option<&[&str]>,
-) -> Result<String, LlvmError> {
+/// [`emit_mir_llvm_ir_for_entries`] without the runtime checks of the `proved` nodes of `mir`.
+pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proved: elide_body::ProvedNodes) -> Result<String, LlvmError> {
     let exported = entries.map(|roots| EntryExports::from_entries(roots, mir.functions.iter().map(|f| f.name.as_str())));
     let fn_ranges = range::module_fn_ranges(mir);
     let list_slices = sal_mir::mir::module_slices_lists(mir);
-    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, ..ModState::default() };
+    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, proved, ..ModState::default() };
     for ext in &mir.externs {
         let rsig = ret_sig_llvm(&ext.ret, true);
         st.declare(&callable_symbol(&ext.name, true), &rsig, &param_list(mir, &ext.params, &ext.ret, false, false));

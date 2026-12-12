@@ -45,8 +45,7 @@ pub(super) fn wasm_supports(mir: &MirModule, ty: &MirType) -> bool {
         MirType::Choice(n) => mir.choices.get(n).is_some_and(|c| {
             c.variants.iter().all(|v| v.fields.iter().all(|f| wasm_supports(mir, &f.ty)))
         }),
-        MirType::Array(elem, _) => wasm_supports(mir, elem),
-        MirType::Slice(elem) => scalar_of(elem).is_some(),
+        MirType::Array(elem, _) | MirType::Slice(elem) => wasm_supports(mir, elem),
         other => scalar_of(other).is_some(),
     }
 }

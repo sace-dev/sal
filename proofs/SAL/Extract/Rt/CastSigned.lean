@@ -68,4 +68,29 @@ def castI64U32 (a : Int64) : Except SalFault UInt32 := if inRangeU32 (valI64 a) 
 def cvtI64U64 (a : Int64) : UInt64 := UInt64.ofNat a.toInt.toNat
 def castI64U64 (a : Int64) : Except SalFault UInt64 := if inRangeU64 (valI64 a) then .ok (cvtI64U64 a) else .error .cast
 
+/-- `cvtI64U64` as `Nat`: exact (`Int.toNat` clamps negatives to 0), for `grind`. -/
+theorem cvtI64U64_toNat (a : Int64) : (cvtI64U64 a).toNat = a.toInt.toNat := by
+  have := Int64.toInt_lt a
+  simp only [cvtI64U64, UInt64.toNat_ofNat']; omega
+
+-- ── remainder bounds (kernel-proved; `sal_ok` rewrites with them) ──
+/-- Truncating `a % b < b` for a positive divisor, whatever the sign of `a`. -/
+theorem modLtI8 (a b : Int8) (hb : 0 < b) : a % b < b := by
+  rw [Int8.lt_iff_toInt_lt, Int8.toInt_mod] at *; exact Int.tmod_lt_of_pos _ hb
+theorem modLtI16 (a b : Int16) (hb : 0 < b) : a % b < b := by
+  rw [Int16.lt_iff_toInt_lt, Int16.toInt_mod] at *; exact Int.tmod_lt_of_pos _ hb
+theorem modLtI32 (a b : Int32) (hb : 0 < b) : a % b < b := by
+  rw [Int32.lt_iff_toInt_lt, Int32.toInt_mod] at *; exact Int.tmod_lt_of_pos _ hb
+theorem modLtI64 (a b : Int64) (hb : 0 < b) : a % b < b := by
+  rw [Int64.lt_iff_toInt_lt, Int64.toInt_mod] at *; exact Int.tmod_lt_of_pos _ hb
+/-- A non-negative dividend leaves a non-negative truncating remainder. -/
+theorem modNonnegI8 (a b : Int8) (ha : 0 ≤ a) : 0 ≤ a % b := by
+  rw [Int8.le_iff_toInt_le, Int8.toInt_mod] at *; simp at *; exact Int.tmod_nonneg _ ha
+theorem modNonnegI16 (a b : Int16) (ha : 0 ≤ a) : 0 ≤ a % b := by
+  rw [Int16.le_iff_toInt_le, Int16.toInt_mod] at *; simp at *; exact Int.tmod_nonneg _ ha
+theorem modNonnegI32 (a b : Int32) (ha : 0 ≤ a) : 0 ≤ a % b := by
+  rw [Int32.le_iff_toInt_le, Int32.toInt_mod] at *; simp at *; exact Int.tmod_nonneg _ ha
+theorem modNonnegI64 (a b : Int64) (ha : 0 ≤ a) : 0 ≤ a % b := by
+  rw [Int64.le_iff_toInt_le, Int64.toInt_mod] at *; simp at *; exact Int.tmod_nonneg _ ha
+
 end SalRt

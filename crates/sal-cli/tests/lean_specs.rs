@@ -1,0 +1,148 @@
+//! End-to-end checks through the CLI kernel judge and proof-fact mapping.
+
+use std::process::Command;
+
+fn check(tag: &str, source: &str, valid: bool) {
+    if std::env::var_os("SAL_LEAN").is_none() {
+        eprintln!("set SAL_LEAN to run Lean 4.36 specification tests");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("sal-lean-specs-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let src = dir.join("spec.sal");
+    std::fs::write(&src, source).expect("source");
+    let emitted = dir.join("spec.lean");
+    let run = Command::new(env!("CARGO_BIN_EXE_sal")).args(["emit", "lean", "--prove", "-o"])
+        .arg(&emitted).arg(&src).output().expect("emit");
+    let msg = format!("{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert_eq!(run.status.success(), valid, "{msg}");
+    let result = Command::new(env!("CARGO_BIN_EXE_sal")).args(["prove", "--json", "--solver", "rust", "--lean"])
+        .env("SAL_CACHE_KEY_FILE", dir.join("cache.key")).arg(&src).output().expect("prove");
+    let rows = String::from_utf8_lossy(&result.stdout);
+    let post: Vec<_> = rows.lines().filter(|l| l.contains("Ensures")).collect();
+    assert!(!post.is_empty(), "{msg}\n{rows}\n{}", String::from_utf8_lossy(&result.stderr));
+    if tag == "loops" || tag == "broken" {
+        assert_eq!(post.len(), 4, "{rows}");
+        for row in rows.lines().filter(|l| l.contains("\"obligation\"")) {
+            assert_eq!(row.contains("\"trust\":\"kernel\""), valid, "{rows}");
+        }
+    }
+    for row in post {
+        assert!(if valid { row.contains("\"trust\":\"kernel\"") } else {
+            row.contains("\"status\":\"unknown\"") || row.contains("\"status\":\"refuted\"")
+        }, "{msg}\n{rows}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bounded_laws() {
+    check("laws", r"
+law inRange(n: Int)
+  ensures forall i in 0..n => i >= 0 and i < n
+end
+law witness(n: UInt32)
+  requires n > 0
+  ensures exists i in 0..n => i == 0
+end
+law zeros()
+  ensures forall i in 0..4 => arrayGet([0, 0, 0, 0], i) == 0
+end
+", true);
+}
+
+#[test]
+fn false_law() {
+    check("false", "law wrong(n: Int)\n ensures forall i in 0..n => i < n - 1\nend\n", false);
+}
+
+#[test]
+fn total_loops() {
+    check("loops", r"
+function count(n: Int) returns Int
+ requires n >= 0
+ ensures result == n
+ var k = 0
+ while k < n
+   invariant 0 <= k and k <= n
+   decreases n - k
+   k = k + 1
+ end
+ return k
+end
+function scan(a: Array<Int, 4>) returns Int
+ requires forall i in 0..4 => arrayGet(a, i) == 0
+ ensures result == 4
+ ensures forall i in 0..result => arrayGet(a, i) == 0
+ var k = 0
+ while k < 4
+   invariant 0 <= k and k <= 4
+   invariant forall i in 0..k => arrayGet(a, i) == 0
+   decreases 4 - k
+   assert(arrayGet(a, k) == 0)
+   k = k + 1
+ end
+ return k
+end
+function countFor(n: Int) returns Int
+ requires n >= 0
+ ensures result == n
+ var k = 0
+ for i in 0..n
+   invariant i == k
+   k = k + 1
+ end
+ return k
+end
+", true);
+}
+
+#[test]
+fn reject_broken_base_step_rank_and_exit() {
+    check("broken", r"
+function badBase(n: Int) returns Int
+ requires n >= 0
+ ensures result == n
+ var k = 0
+ while k < n
+   invariant 0 < k and k <= n
+   decreases n - k
+   k = k + 1
+ end
+ return k
+end
+function badStep(n: Int) returns Int
+ requires n >= 0
+ ensures result == n
+ var k = 0
+ while k < n
+   invariant 0 == k and k <= n
+   decreases n - k
+   k = k + 1
+ end
+ return k
+end
+function stalled(n: Int) returns Int
+ requires n >= 0
+ ensures result == n
+ var k = 0
+ while k < n
+   invariant 0 <= k and k <= n
+   decreases n
+   k = k + 1
+ end
+ return k
+end
+function weak(n: Int) returns Int
+ requires n >= 0
+ ensures result == 5
+ var k = 0
+ while k < 5
+   invariant 0 <= k and k <= 10
+   decreases 10 - k
+   k = k + 1
+ end
+ return k
+end
+", false);
+}

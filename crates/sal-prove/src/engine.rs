@@ -112,10 +112,48 @@ pub fn prove_module(input: ProveInput<'_>, exec: Option<&mut dyn CaseExecutor>, 
 /// proof the pre-filter contradicts is still a soundness error.
 #[must_use]
 pub fn prove_module_cached(input: ProveInput<'_>, known: &Verdicts, mut exec: Option<&mut dyn CaseExecutor>, opts: &ProveOptions) -> ProveReport {
+    // A JIT case cannot be interrupted by the between-case budget. Even one
+    // sampled UInt64 bound can require 2^64 iterations. Leave these laws to proof.
+    fn iterates(e: &sal_mir::fir::FirExpr) -> bool {
+        use sal_mir::fir::FirExpr as E;
+        match e {
+            E::While { .. } | E::Forall { .. } | E::Exists { .. } => true,
+            E::ForRange { start, end, init, invariants, body, .. } =>
+                !invariants.is_empty() || iterates(start) || iterates(end) || init.iter().any(iterates) || iterates(body),
+            E::Let { value: a, body: b, .. } | E::With { base: a, value: b, .. } | E::Check { cond: a, then: b, .. } =>
+                iterates(a) || iterates(b),
+            E::Ite { cond, then_e, else_e } => iterates(cond) || iterates(then_e) || iterates(else_e),
+            E::Match { scrutinee, arms } => iterates(scrutinee) || arms.iter().any(|a| iterates(&a.body)),
+            E::Ctor { fields, .. } => fields.iter().any(|(_, x)| iterates(x)),
+            E::Field { base, .. } | E::Ret(base) => iterates(base),
+            E::Tuple(xs) | E::Array(xs) | E::Prim { args: xs, .. } | E::Call { args: xs, .. } | E::Requires { args: xs, .. } =>
+                xs.iter().any(iterates),
+            E::Lit(_) | E::Var(_) | E::Default(_) => false,
+        }
+    }
+    let bounded_case = |l: &&PrefilterLaw| {
+        let Some(law) = input.fir.laws.iter().find(|law| law.name == l.name) else { return false };
+        let mut seen = BTreeSet::new();
+        let mut calls = Vec::new();
+        for c in law.requires.iter().chain(&law.ensures) {
+            if iterates(&c.body) { return false; }
+            sal_mir::facts::fir_callees(&c.body, &mut calls);
+        }
+        while let Some(name) = calls.pop() {
+            if !seen.insert(name.clone()) { continue; }
+            if let Some(f) = input.fir.function(&name) {
+                for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|c| &c.body)) {
+                    if iterates(e) { return false; }
+                    sal_mir::facts::fir_callees(e, &mut calls);
+                }
+            }
+        }
+        true
+    };
     let start = Instant::now();
     let obligations = enumerate_obligations(input.fir);
     let open_law = |l: &&PrefilterLaw| obligations.iter().any(|o| o.owner == l.name && !known.contains_key(&o.id()));
-    let laws: Vec<PrefilterLaw> = input.laws.iter().filter(open_law).cloned().collect();
+    let laws: Vec<PrefilterLaw> = input.laws.iter().filter(open_law).filter(bounded_case).cloned().collect();
     let findings = exec.as_deref_mut().map(|e| run_prefilter_laws(e, &laws, opts.prefilter_cases, opts.prefilter_budget)).unwrap_or_default();
     let pre = prefilter_verdicts(input.fir, &obligations, &findings);
     let mut report = ProveReport { skipped: input.skipped.to_vec(), ..ProveReport::default() };

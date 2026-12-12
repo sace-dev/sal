@@ -169,7 +169,7 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::PopCount(w) => format!("SalRt.popcnt{} {}", int_tag(w), one()?),
         FirPrim::Cast { from, to } if from == to => one()?,
         FirPrim::Cast { from, to } => format!("SalRt.cvt{}{} {}", int_tag(from), int_tag(to), one()?),
-        FirPrim::Cmp(c, _) => two().map(|(a, b)| format!("decide ({a} {} {b})", lean_cmp(c)))?,
+        FirPrim::Cmp(c, _) => two().map(|(a, b)| format!("_root_.Decidable.decide ({a} {} {b})", lean_cmp(c)))?,
         FirPrim::AddOk(w) => two().map(|(a, b)| format!("SalRt.addOk{} {a} {b}", int_tag(w)))?,
         FirPrim::SubOk(w) => two().map(|(a, b)| format!("SalRt.subOk{} {a} {b}", int_tag(w)))?,
         FirPrim::MulOk(w) => two().map(|(a, b)| format!("SalRt.mulOk{} {a} {b}", int_tag(w)))?,

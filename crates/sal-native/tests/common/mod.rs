@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod range_cases;
+
 use sal_native::aot::{link_c_harness, link_c_harness_with_libs};
 use sal_native::runtime::reset_runtime_state;
 use sal_native::compile_module_object;

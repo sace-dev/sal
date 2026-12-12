@@ -17,6 +17,12 @@ use std::process::Command;
 const SRC: &str = "record P\n  x: Int\n  y: Int\n  tag: Array<Int, 4>\nend\n\
 record Grid\n  cells: Array<Array<Int, 32>, 72>\n  n: Int\nend\n\
 record Holder\n  g: Grid\n  ps: Array<P, 16>\nend\n\
+record Store\n  pageEntries: Array<Array<Int, 32>, 128>\nend\n\
+function put(edit store: Store, p: Int, slot: Int, val: Int)\n  arraySet(edit store.pageEntries[p], slot, val)\nend\n\
+function putOld(edit store: Store, p: Int, slot: Int, val: Int)\n  var row = arrayGet(store.pageEntries, p)\n  arraySet(edit row, slot, val)\n  arraySet(edit store.pageEntries, p, row)\nend\n\
+function putTag(edit ps: Array<P, 16>, i: Int, j: Int)\n  arraySet(edit ps[i].tag, j, 9)\nend\n\
+function put3(edit a: Array<Array<Array<Int, 4>, 8>, 8>, i: Int, j: Int, k: Int)\n  arraySet(edit a[i][j], k, 7)\nend\n\
+function putOrdered(edit a: Array<Array<Int, 32>, 72>, i: Int, j: Int)\n  arraySet(edit a[i], c_note(j), 12345)\nend\n\
 extern function c_note(k: Int) returns Int\n\
 function sumP(p: P) returns Int\n  return p.x + p.y + arrayGet(p.tag, 3)\nend\n\
 function rowSum(r: Array<Int, 32>) returns Int\n  return arrayGet(r, 0) + arrayGet(r, 31)\nend\n\
@@ -45,7 +51,9 @@ fn memcpy_sizes(ir: &str) -> Vec<String> {
 #[test]
 fn nested_reads_and_element_arguments_emit_no_memcpy() {
     let module = check_sal(SRC);
-    for entry in ZERO_COPY {
+    let before = emit_module_llvm_ir(&module, Some(&["putOld"])).expect("emit row-copy baseline");
+    assert_eq!(memcpy_sizes(&before), ["256", "256", "256"]);
+    for entry in ZERO_COPY.into_iter().chain(["put", "putTag", "put3", "putOrdered"]) {
         let ir = emit_module_llvm_ir(&module, Some(&[entry])).unwrap_or_else(|e| panic!("{entry}: {e}"));
         assert!(memcpy_sizes(&ir).is_empty(), "{entry}: expected zero `llvm.memcpy`:\n{ir}");
     }
@@ -66,9 +74,10 @@ const HOST_C: &str = r#"#include <signal.h>
 extern int64_t get2(const int64_t *, int64_t, int64_t), get3(const int64_t *, int64_t, int64_t, int64_t);
 extern int64_t selfIdx(const int64_t *, const int64_t *, int64_t), sideIdx(const int64_t *, int64_t);
 extern int64_t ordered(const int64_t *, int64_t, int64_t);
+extern void putOrdered(int64_t *, int64_t, int64_t);
 static int64_t grid[72 * 32], cube[8 * 8 * 4];
 int64_t c_note(int64_t k) { if (write(1, "note\n", 5) < 0) _Exit(98); return k; }
-static void on_trap(int sig) { _Exit(128 + sig); }
+static void on_trap(int sig) { for (int i = 0; i < 72 * 32; i++) if (grid[i] != i) _Exit(97); _Exit(128 + sig); }
 int main(int argc, char **argv) {
   signal(SIGILL, on_trap); signal(SIGABRT, on_trap); signal(SIGTRAP, on_trap);
   for (int i = 0; i < 72 * 32; i++) grid[i] = i;
@@ -86,6 +95,10 @@ int main(int argc, char **argv) {
     case 6: r = get3(cube, 0, 8, 0); break;
     case 7: r = ordered(grid, 72, 0); break;
     case 8: r = ordered(grid, 0, 32); break;
+    case 10: putOrdered(grid, 72, 0); break;
+    case 11: putOrdered(grid, 0, 32); break;
+    case 12: putOrdered(grid, 71, 31); return grid[71 * 32 + 31] == 12345 ? 0 : 96;
+    case 13: putOrdered(grid, -1, 0); break;
     case 9: r = selfIdx(a, b, 8); break;
   }
   printf("%lld\n", (long long)r);
@@ -113,12 +126,13 @@ fn bounds_checks_trap_in_source_order_at_o3_and_oz() {
         // get2(71, 31) = 71*32+31; get3 = 7*(7*32+7*4+3); selfIdx: a[b[2]] = a[5]; sideIdx(3):
         // grid[4][5]; ordered(2, 5) logs the note, then reads grid[2][5].
         assert_eq!(String::from_utf8_lossy(&ok.stdout), format!("note\n{} {} 75 {} {}\n", 71 * 32 + 31, 7 * (7 * 32 + 7 * 4 + 3), 4 * 32 + 5, 2 * 32 + 5), "{opt:?}");
-        for case in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        assert!(run("12").status.success());
+        for case in ["10", "11", "13", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
             let out = run(case);
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.code().is_none_or(|c| c >= 128), "{opt:?} case {case}: must trap, got {:?} printing {stdout}", out.status);
             // The outer (inner-array) bounds check runs before the index that calls out to C.
-            assert_eq!(stdout, if case == "8" { "note\n" } else { "" }, "{opt:?} case {case}: trap order");
+            assert_eq!(stdout, if matches!(case, "8" | "11") { "note\n" } else { "" }, "{opt:?} case {case}: trap order");
         }
     }
 }

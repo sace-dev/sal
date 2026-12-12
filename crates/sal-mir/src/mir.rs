@@ -43,6 +43,7 @@ pub mod props;
 mod reach;
 mod refs;
 mod scope;
+mod specs;
 pub mod sites;
 mod stmt;
 mod ty;
@@ -50,8 +51,8 @@ mod verify_expr;
 mod verify_own;
 
 pub use opt::{fold_constants, optimize_mir};
-pub use refs::{body_slices_arrays, module_slices_lists};
-pub use sites::{ObligationSite, SiteId, SiteKind, SitePart, obligation_sites};
+pub use refs::{body_slices_arrays, module_slices_lists, redirect_calls};
+pub use sites::{ObligationSite, SiteId, SiteKind, SiteNode, SitePart, obligation_site_nodes, obligation_sites};
 pub use reach::{EntryExports, NS_PREFIX, demangle_symbol, extern_symbol, mangle_symbol, retain_reachable_items};
 pub use ty::ViewOp;
 pub use verify::verify_mir;
@@ -221,7 +222,7 @@ pub enum MirStmt {
     Break,
     /// Continue the innermost `While` (re-test) / `ForRange` (step, then re-test).
     Continue,
-    /// Bounds-checked `arraySet(edit place, index, value)`.
+    /// Bounds-checked `arraySet` or `sliceSet` (the place type selects the bounds site).
     ArraySet { place: MirPlace, index: MirExpr, value: MirExpr },
     Match { scrutinee: MirExpr, arms: Vec<MirArm> },
     /// Trap with `code` (see `TRAP_*`) when `cond` is true.
@@ -407,3 +408,13 @@ pub fn lower_test_fns_to_mir(module: &Module) -> Result<(MirModule, Vec<String>)
 }
 
 mod verify;
+
+/// MIR evaluates each range invariant into a reserved local followed by its trap.
+/// Execute that prefix before testing the bound, including on an empty range.
+#[must_use]
+pub fn for_head(body: &[MirStmt]) -> (&[MirStmt], &[MirStmt]) {
+    let end = body.windows(2).rposition(|pair| matches!(pair,
+        [MirStmt::Let { name, .. }, MirStmt::TrapIf { .. }] if name.starts_with("$spec.invariant")
+    )).map_or(0, |i| i + 2);
+    body.split_at(end)
+}

@@ -102,4 +102,42 @@ impl FnLower<'_, '_> {
         };
         Ok(MirExpr::new(*elem, MirExprKind::ArrayGet { array: Box::new(arr), index: Box::new(index) }))
     }
+
+    /// Portable, checked read-modify-write. Each frozen index is evaluated once
+    /// and its ArrayGet traps before the next index. LLVM can fold these single-use
+    /// row temporaries into the backing address. Other targets use plain MIR.
+    pub(super) fn array_destination(&mut self, expr: &sal_core::Expr) -> Result<(super::MirPlace, Vec<MirStmt>), MirError> {
+        use sal_core::ast::ArrayProjection;
+        let (base, path) = expr.array_place();
+        let mut place = self.lower_place(base)?;
+        let mut read = MirExpr::new(place.ty.clone(), MirExprKind::Local(place.local.clone()));
+        let mut stores = Vec::new();
+        for step in path {
+            match step {
+                ArrayProjection::Field(field) => {
+                    let Some(f) = self.m.tys.record_field(&place.ty, field) else {
+                        return self.err(format!("unknown array field `.{field}`"));
+                    };
+                    place.ty = f.ty.clone();
+                    place.fields.push(field.to_owned());
+                    read = MirExpr::new(place.ty.clone(), MirExprKind::Field { base: Box::new(read), field: field.to_owned() });
+                }
+                ArrayProjection::Index(arg) => {
+                    let MirType::Array(elem, _) = place.ty.clone() else { return self.err("expected array projection") };
+                    if self.owning(&elem) {
+                        return self.err("cannot project an owning array element for edit");
+                    }
+                    let idx = self.lower_index(&arg.expr)?;
+                    let index = self.spill_value(idx);
+                    let name = self.fresh("$row");
+                    let value = MirExpr::new(*elem.clone(), MirExprKind::ArrayGet { array: Box::new(read), index: Box::new(index.clone()) });
+                    self.pre.push(MirStmt::Let { name: name.clone(), ty: *elem.clone(), value });
+                    read = MirExpr::new(*elem.clone(), MirExprKind::Local(name.clone()));
+                    stores.push(MirStmt::ArraySet { place, index, value: read.clone() });
+                    place = super::MirPlace { local: name, ty: *elem, fields: Vec::new() };
+                }
+            }
+        }
+        Ok((place, stores))
+    }
 }

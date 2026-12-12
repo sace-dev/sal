@@ -1,18 +1,20 @@
 //! Checked arithmetic, comparisons, short-circuit logic, and checked casts in LLVM IR.
 //!
 //! Integer `add`/`sub`/`mul` use `llvm.{s,u}{add,sub,mul}.with.overflow.iN`; division guards
-//! `b == 0` (`TRAP_DIV_ZERO`) and signed `MIN / -1` / `MIN % -1` (`TRAP_OVERFLOW`);
+//! `b == 0` (`TRAP_DIV_ZERO`) and signed `MIN / -1` / `MIN % -1` (`TRAP_OVERFLOW`), and a signed
+//! division of range-proved `a >= 0` by `b > 0` is unsigned (`udiv` / `urem`);
 //! narrowing and float-to-int casts guard range, NaN, and infinity.
 //! Every failure branches to the shared `@.sal.trap(code)` stub. A guard is omitted only when
 //! the sound operand ranges of [`super::range`] prove it can never fire (the operation is then
-//! emitted with `nsw` / `nuw`, or as a plain `trunc` / `sext` / `zext` for casts).
+//! emitted with `nsw` / `nuw`, or as a plain `trunc` / `sext` / `zext` for casts), or when the
+//! proofs certify its site (see [`super::elide_body`]: the plain wrapping instruction).
 
 use super::expr::{float_const, int_const};
 use super::func::FnEmitter;
 use super::range::{IntRange, binop_range};
 use super::{LlvmError, llvm_ty};
 use crate::jit::checked_cast::{float_to_int_bounds_f32, float_to_int_bounds_f64};
-use sal_mir::mir::{MirExpr, MirType, TRAP_CAST, TRAP_DIV_ZERO, TRAP_OVERFLOW};
+use sal_mir::mir::{MirExpr, MirType, SiteKind, TRAP_CAST, TRAP_DIV_ZERO, TRAP_OVERFLOW};
 use cranelift_codegen::ir::condcodes::FloatCC;
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -44,7 +46,8 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls expr_range
-    pub fn unary(&mut self, op: UnaryOp, operand: &MirExpr) -> Result<String, LlvmError> {
+    /// `op operand` (`proved`: the proofs certify that a signed negation cannot overflow).
+    pub fn unary(&mut self, op: UnaryOp, operand: &MirExpr, proved: bool) -> Result<String, LlvmError> {
         let v = self.scalar(operand)?;
         let ty = llvm_ty(&operand.ty);
         match (op, &operand.ty) {
@@ -60,6 +63,9 @@ impl FnEmitter<'_> {
                 if self.expr_range(operand).is_some_and(|r| r.lo > w.min_val()) {
                     return Ok(self.assign(&format!("sub nsw {ty} 0, {v}")));
                 }
+                if proved {
+                    return Ok(self.assign(&format!("sub {ty} 0, {v}")));
+                }
                 let min = int_const(w.min_val(), &operand.ty);
                 let c = self.assign(&format!("icmp eq {ty} {v}, {min}"));
                 self.trap_if(&c, TRAP_OVERFLOW);
@@ -74,12 +80,13 @@ impl FnEmitter<'_> {
     // @sace-calls int_binop
     // @sace-calls logical
     // @sace-calls bitwise
-    pub fn binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, LlvmError> {
+    /// `lhs op rhs`, the operands of expression `node`.
+    pub fn binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, node: &MirExpr) -> Result<String, LlvmError> {
         if matches!(op, BinOp::And | BinOp::Or) {
             return self.logical(op, lhs, rhs);
         }
         if op.is_bitwise() {
-            return self.bitwise(op, lhs, rhs);
+            return self.bitwise(op, lhs, rhs, node);
         }
         let l = self.scalar(lhs)?;
         let r = self.scalar(rhs)?;
@@ -104,17 +111,21 @@ impl FnEmitter<'_> {
             }
             MirType::Int(w) => {
                 let operands = self.expr_range(lhs).zip(self.expr_range(rhs));
-                self.int_binop(op, *w, &l, &r, operands)
+                self.int_binop(op, *w, (&l, &r), operands, node)
             }
-            _ => self.int_binop(op, IntWidth::Int64, &l, &r, None),
+            _ => self.int_binop(op, IntWidth::Int64, (&l, &r), None, node),
         }
     }
 
     // @sace-calls contains
     // @sace-calls fits
     // @sace-calls binop_range
-    /// Integer `op` on `l` / `r`; `operands` are their proved ranges when known.
-    fn int_binop(&mut self, op: BinOp, w: IntWidth, l: &str, r: &str, operands: Option<(IntRange, IntRange)>) -> Result<String, LlvmError> {
+    // @sace-calls ll_proved
+    // @sace-calls int_divrem
+    /// Integer `op` on `l` / `r` (expression `node`); `operands` are their proved ranges when
+    /// known. A check the proofs certify for `node` is dropped: the plain wrapping instruction
+    /// equals the checked one whenever it cannot fault (no `nsw` / `nuw`, so never poison).
+    fn int_binop(&mut self, op: BinOp, w: IntWidth, (l, r): (&str, &str), operands: Option<(IntRange, IntRange)>, node: &MirExpr) -> Result<String, LlvmError> {
         let ty = int_ty(w);
         let signed = w.is_signed();
         if let Some(pred) = icmp_pred(op, signed) {
@@ -131,6 +142,14 @@ impl FnEmitter<'_> {
                     let no_wrap = if signed { "nsw" } else { "nuw" };
                     return Ok(self.assign(&format!("{base} {no_wrap} {ty} {l}, {r}")));
                 }
+                let site = match op {
+                    BinOp::Add => SiteKind::AddOverflow,
+                    BinOp::Sub => SiteKind::SubOverflow,
+                    _ => SiteKind::MulOverflow,
+                };
+                if self.ll_proved(node, site) {
+                    return Ok(self.assign(&format!("{base} {ty} {l}, {r}")));
+                }
                 let intrinsic = format!("llvm.{}{base}.with.overflow.{ty}", if signed { 's' } else { 'u' });
                 let pair = format!("{{ {ty}, i1 }}");
                 self.st.declare(&intrinsic, &pair, &format!("{ty}, {ty}"));
@@ -140,30 +159,43 @@ impl FnEmitter<'_> {
                 self.trap_if(&overflow, TRAP_OVERFLOW);
                 Ok(value)
             }
-            BinOp::Div | BinOp::Rem => {
-                let nonzero = operands.is_some_and(|(_, b)| !b.contains(0));
-                let no_min_neg1 = operands.is_some_and(|(a, b)| !a.contains(w.min_val()) || !b.contains(-1));
-                if !nonzero {
-                    let zero = self.assign(&format!("icmp eq {ty} {r}, 0"));
-                    self.trap_if(&zero, TRAP_DIV_ZERO);
-                }
-                if signed && !no_min_neg1 {
-                    let min = int_const(w.min_val(), &MirType::Int(w));
-                    let is_min = self.assign(&format!("icmp eq {ty} {l}, {min}"));
-                    let is_m1 = self.assign(&format!("icmp eq {ty} {r}, -1"));
-                    let both = self.assign(&format!("and i1 {is_min}, {is_m1}"));
-                    self.trap_if(&both, TRAP_OVERFLOW);
-                }
-                let instr = match (op, signed) {
-                    (BinOp::Div, true) => "sdiv",
-                    (BinOp::Div, false) => "udiv",
-                    (_, true) => "srem",
-                    (_, false) => "urem",
-                };
-                Ok(self.assign(&format!("{instr} {ty} {l}, {r}")))
-            }
+            BinOp::Div | BinOp::Rem => Ok(self.int_divrem(op, w, (l, r), operands, node)),
             _ => self.err(format!("unsupported integer operator `{op}`")),
         }
+    }
+
+    // @sace-calls contains
+    // @sace-calls ll_proved
+    /// Integer `/` / `%` of expression `node`: the zero guard (`TRAP_DIV_ZERO`) and the signed
+    /// `MIN / -1` guard (`TRAP_OVERFLOW`) are omitted when the operand ranges or the proofs rule
+    /// them out. A signed division whose ranges prove `lhs >= 0` and `rhs > 0` (so neither guard
+    /// can fire) is emitted as unsigned `udiv` / `urem`: truncating signed and unsigned division
+    /// agree on such operands, and the unsigned form needs no sign fix-up (a power-of-two `%`
+    /// becomes one mask, a constant divisor one unsigned magic multiply).
+    fn int_divrem(&mut self, op: BinOp, w: IntWidth, (l, r): (&str, &str), operands: Option<(IntRange, IntRange)>, node: &MirExpr) -> String {
+        let (ty, signed) = (int_ty(w), w.is_signed());
+        let (zero_site, min_site) = if op == BinOp::Div { (SiteKind::DivZero, SiteKind::DivOverflow) } else { (SiteKind::RemZero, SiteKind::RemOverflow) };
+        let nonzero = operands.is_some_and(|(_, b)| !b.contains(0)) || self.ll_proved(node, zero_site);
+        let no_min_neg1 = operands.is_some_and(|(a, b)| !a.contains(w.min_val()) || !b.contains(-1)) || self.ll_proved(node, min_site);
+        if !nonzero {
+            let zero = self.assign(&format!("icmp eq {ty} {r}, 0"));
+            self.trap_if(&zero, TRAP_DIV_ZERO);
+        }
+        if signed && !no_min_neg1 {
+            let min = int_const(w.min_val(), &MirType::Int(w));
+            let is_min = self.assign(&format!("icmp eq {ty} {l}, {min}"));
+            let is_m1 = self.assign(&format!("icmp eq {ty} {r}, -1"));
+            let both = self.assign(&format!("and i1 {is_min}, {is_m1}"));
+            self.trap_if(&both, TRAP_OVERFLOW);
+        }
+        let unsigned = !signed || operands.is_some_and(|(a, b)| a.lo >= 0 && b.lo > 0);
+        let instr = match (op, unsigned) {
+            (BinOp::Div, false) => "sdiv",
+            (BinOp::Div, true) => "udiv",
+            (_, false) => "srem",
+            (_, true) => "urem",
+        };
+        self.assign(&format!("{instr} {ty} {l}, {r}"))
     }
 
     fn decimal_binop(&mut self, op: BinOp, l: String, r: String) -> Result<String, LlvmError> {
@@ -235,7 +267,7 @@ impl FnEmitter<'_> {
                 let instr = if sw.is_signed() { "sitofp" } else { "uitofp" };
                 self.assign(&format!("{instr} {st} {v} to {dt}"))
             }
-            (MirType::Float32 | MirType::Float64, MirType::Int(dw)) => self.float_to_int(v, src, *dw),
+            (MirType::Float32 | MirType::Float64, MirType::Int(dw)) => self.float_to_int(v, src, *dw, in_range),
             (MirType::Float32, MirType::Float64) => self.assign(&format!("fpext float {v} to double")),
             (MirType::Float64, MirType::Float32) => self.assign(&format!("fptrunc double {v} to float")),
             (MirType::Bool, MirType::Int(_)) => self.narrow_i64(v, dst),
@@ -305,7 +337,12 @@ impl FnEmitter<'_> {
         if dw.bit_width() < 64 { self.assign(&format!("trunc i64 {v64} to {dt}")) } else { v64 }
     }
 
-    fn float_to_int(&mut self, v: &str, src: &MirType, dw: IntWidth) -> String {
+    /// `fptosi` / `fptoui` of `v`, guarded against NaN and out-of-range values unless `in_range`.
+    fn float_to_int(&mut self, v: &str, src: &MirType, dw: IntWidth, in_range: bool) -> String {
+        let instr = if dw.is_signed() { "fptosi" } else { "fptoui" };
+        if in_range {
+            return self.assign(&format!("{instr} {} {v} to {}", llvm_ty(src), int_ty(dw)));
+        }
         let (cc, lo, hi) = if *src == MirType::Float32 {
             let (cc, lo, hi) = float_to_int_bounds_f32(dw);
             (cc, f64::from(lo), f64::from(hi))
@@ -319,7 +356,6 @@ impl FnEmitter<'_> {
         let ok = self.assign(&format!("and i1 {lo_ok}, {hi_ok}"));
         let bad = self.assign(&format!("xor i1 {ok}, true"));
         self.trap_if(&bad, TRAP_CAST);
-        let instr = if dw.is_signed() { "fptosi" } else { "fptoui" };
         self.assign(&format!("{instr} {ft} {v} to {}", int_ty(dw)))
     }
 }

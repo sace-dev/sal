@@ -45,6 +45,19 @@ fn needs_grouping_after_minus(expr: &Expr) -> bool {
 fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
     // @sace-calls needs_grouping_after_minus
     // @sace-calls render_branch_expr
+    if let Expr::Call { callee, args, .. } = expr
+        && let Some(word) = callee.strip_prefix("$spec.")
+    {
+        match args.as_slice() {
+            [lo, hi, body] => {
+                let var = body.name.as_deref().unwrap_or_default();
+                let text = format!("{word} {var} in {}..{} => {}", render_expr(&lo.expr), render_expr(&hi.expr), render_expr(&body.expr));
+                return if minimum == 0 { text } else { format!("({text})") };
+            }
+            [value] => return format!("{word} {}", render_expr(&value.expr)),
+            _ => {}
+        }
+    }
     let precedence = match expr {
         Expr::Binary { op, .. } => binary_precedence(*op),
         Expr::Unary { .. } | Expr::Try { .. } => UNARY_PRECEDENCE,
@@ -214,31 +227,15 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
     // Multi-line `if`/`match` expressions continue at the statement's indentation.
     let render_expr = |e: &Expr| render_expr(e).replace('\n', &format!("\n{pad}"));
     match stmt {
-        Stmt::Let {
-            mutable,
-            name,
-            ty,
-            value,
-            ..
-        } => {
+        Stmt::Let { mutable, name, ty, value, .. } => {
             let m = if *mutable { "mut " } else { "" };
             let t = ty.as_ref().map(|t| format!(": {}", render_type(t, false))).unwrap_or_default();
             let _ = writeln!(out, "{pad}let {m}{name}{t} = {}", render_expr(value));
         }
         Stmt::Assign { target, value, .. } => {
-            let _ = writeln!(
-                out,
-                "{pad}{} = {}",
-                render_expr(target),
-                render_expr(value)
-            );
+            let _ = writeln!(out, "{pad}{} = {}", render_expr(target), render_expr(value));
         }
-        Stmt::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => {
+        Stmt::If { cond, then_body, else_body, .. } => {
             let _ = writeln!(out, "{pad}if {}", render_expr(cond));
             format_if_tail(out, then_body, else_body, indent);
             let _ = writeln!(out, "{pad}end");
@@ -263,9 +260,7 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
         Stmt::Continue(_) => {
             let _ = writeln!(out, "{pad}continue");
         }
-        Stmt::Match {
-            scrutinee, arms, ..
-        } => {
+        Stmt::Match { scrutinee, arms, .. } => {
             let _ = writeln!(out, "{pad}match {}", render_expr(scrutinee));
             format_match_arms(out, arms, indent);
             let _ = writeln!(out, "{pad}end");

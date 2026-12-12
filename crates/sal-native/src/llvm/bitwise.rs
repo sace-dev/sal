@@ -14,15 +14,16 @@
 
 use super::func::FnEmitter;
 use super::{LlvmError, llvm_ty};
-use sal_mir::mir::{MirExpr, MirType, TRAP_OVERFLOW};
+use sal_mir::mir::{MirExpr, MirType, SiteKind, TRAP_OVERFLOW};
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 use std::cmp::Ordering;
 
 impl FnEmitter<'_> {
     // @sace-calls checked_count
-    /// `&`, `|`, `^`, `<<`, `>>` on integer operands (left operand evaluated first).
-    pub(super) fn bitwise(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, LlvmError> {
+    // @sace-calls ll_proved
+    /// `&`, `|`, `^`, `<<`, `>>` on integer operands (left operand evaluated first) of `node`.
+    pub(super) fn bitwise(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, node: &MirExpr) -> Result<String, LlvmError> {
         let MirType::Int(w) = lhs.ty else {
             return self.err(format!("bitwise `{op}` on non-integer {:?}", lhs.ty));
         };
@@ -38,20 +39,20 @@ impl FnEmitter<'_> {
             BinOp::Shr => "lshr",
             _ => return self.err(format!("`{op}` is not a bitwise operator")),
         };
-        let r = if matches!(op, BinOp::Shl | BinOp::Shr) { self.checked_count(&r, rhs, w)? } else { r };
+        let r = if matches!(op, BinOp::Shl | BinOp::Shr) { self.checked_count(&r, rhs, w, self.ll_proved(node, SiteKind::ShiftCount))? } else { r };
         Ok(self.assign(&format!("{instr} {lt} {l}, {r}")))
     }
 
     // @sace-calls expr_range
-    /// Trap unless `0 <= count < bits(w)`, then return the count in the value's width.
-    fn checked_count(&mut self, count: &str, count_expr: &MirExpr, w: IntWidth) -> Result<String, LlvmError> {
+    /// Trap unless `0 <= count < bits(w)` (or `proved`), then return the count in the value's width.
+    fn checked_count(&mut self, count: &str, count_expr: &MirExpr, w: IntWidth, proved: bool) -> Result<String, LlvmError> {
         let count_ty = &count_expr.ty;
         let MirType::Int(cw) = count_ty else {
             return self.err(format!("shift / rotate count of type {count_ty:?}"));
         };
         let (ct, vt) = (llvm_ty(count_ty), llvm_ty(&MirType::Int(w)));
         let bits = i128::from(w.bit_width());
-        if !self.expr_range(count_expr).is_some_and(|r| r.lo >= 0 && r.hi < bits) {
+        if !proved && !self.expr_range(count_expr).is_some_and(|r| r.lo >= 0 && r.hi < bits) {
             let bad = self.assign(&format!("icmp uge {ct} {count}, {}", w.bit_width()));
             self.trap_if(&bad, TRAP_OVERFLOW);
         }
@@ -64,13 +65,13 @@ impl FnEmitter<'_> {
 
     // @sace-calls checked_count
     /// `rotateLeft` (`left`) / `rotateRight` through the funnel-shift intrinsics.
-    pub(super) fn rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr) -> Result<String, LlvmError> {
+    pub(super) fn rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr, proved: bool) -> Result<String, LlvmError> {
         let MirType::Int(w) = value.ty else {
             return self.err(format!("rotate of non-integer {:?}", value.ty));
         };
         let v = self.scalar(value)?;
         let c = self.scalar(count)?;
-        let c = self.checked_count(&c, count, w)?;
+        let c = self.checked_count(&c, count, w, proved)?;
         let vt = llvm_ty(&value.ty);
         let intrinsic = format!("llvm.{}.{vt}", if left { "fshl" } else { "fshr" });
         self.st.declare(&intrinsic, vt, &format!("{vt}, {vt}, {vt}"));

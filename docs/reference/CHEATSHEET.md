@@ -38,16 +38,18 @@ Look up SAL syntax, types, and CLI commands. A `.sal` file is a text projection.
 | Skip `do` | `do` is optional before a function or `test` body. `function f() returns Int` can go straight to the body on the next line. |
 | Loop over a range | `for index in 0..limit … end` runs `index` from `0` up to, but not including, `limit`. Both bounds share one integer type. `index` is immutable. |
 | Leave a loop | `break` and `continue` inside `while` or `for`. They cannot abandon an unconsumed `must` value. |
-| Branch to a value | `let sign = if x > 0`, then `1` / `else` / `-1` / `end`. `match` also works as a value. Each branch's last line is its value. Expression `if` needs `else`, and all branches share one type. |
+| Branch to a value | `let sign = if x > 0`, then `1` / `else` / `-1` / `end`. `match` also works as a value. Each branch's last line is its value. Expression `if` needs `else`, and all branches share one type. Bare integers take the width of a typed sibling or the expected result, with range checks. |
 | Build an array | `let xs = [1, 2, 3]` or `let ys: Array<UInt8, 2> = [250, 5]`. Literals need at least one element and the declared size. |
 | Repeat one value | `var counts = [0; 128]` or `[blank; 8]` builds `Array<T, N>` from one value evaluated once. `N` is a positive integer literal of at most 65536. The value must be plain data, so `String`, `Bytes`, containers, `Own`, `must` values, and closures are rejected. Native code fills zero values with one `memset`. |
 | Read or write an element | `arrayGet(xs, index)` and `arraySet(edit xs, index, value)`. Indices can be `Int`, `Int32`, or `UInt32`. Out-of-range access traps. The index and value are read before the store, so `arraySet(edit s.counts, i, arrayGet(s.counts, i) + 1)` is allowed for plain-data elements. |
+| Update nested arrays | `arraySet(edit a[i], j, value)`, `arraySet(edit s.pages[p], off, value)` or `arraySet(edit rows[i].cells, j, value)`. Use a mutable plain-data root. Each outer index is checked before the next operand. Reads may overlap the destination, but nested edits of the root are forbidden. |
+| Borrow a temporary array | `sliceGet(asSlice([1, 2, 3]), 0)` or `sum(asSlice(makeArr()))`. To keep the view in a binding, name the array first. |
 | Edit disjoint fields | `move(edit bank.low, edit bank.high, 5)` is allowed. Overlapping paths such as `bank` and `bank.low` still conflict. `take` moves only whole variables. |
 | Group names | `namespace bank.core … end`. Blocks nest. Refer to members from outside as `bank::core::open`, `bank::core::Account`, or `bank::core::Outcome::Applied`. |
 | Hide a declaration | Prefix an item with `private` so only its namespace can use it. Items are `public` by default. |
 | Write a test | `test "adds totals" … end`, with `assert(condition)` and `assertEq(actual, expected)` in the body. Tests take no arguments and are not callable. |
 
-`namespace`, `public`, `private`, and `test` are keywords only at the start of a declaration. Elsewhere they work as ordinary names. Native, WebAssembly, and source targets report the newer forms as pending lowering. The checker and reference interpreter support them today.
+`namespace`, `public`, `private`, and `test` are keywords only at the start of a declaration. Elsewhere they work as ordinary names. Check target capabilities before exporting: backend support varies.
 
 ```sal
 namespace bank

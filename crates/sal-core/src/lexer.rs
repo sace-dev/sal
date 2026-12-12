@@ -50,6 +50,7 @@ pub enum TokenKind {
     Str(String),
 
     // Punctuation & operators
+    FatArrow, // =>
     EqEq,     // ==
     NotEq,    // !=
     LtEq,     // <=

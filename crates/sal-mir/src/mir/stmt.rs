@@ -176,6 +176,8 @@ impl FnLower<'_, '_> {
         self.scopes.push(BTreeMap::new());
         let var = self.bind(var, ty.clone());
         let mut lowered = Vec::new();
+        // @sace-calls lower_clauses
+        let body = self.lower_clauses(body, out, &mut lowered, &mut Vec::new())?;
         let res = self.lower_stmts_into(body, &mut lowered);
         self.close_scope(&mut lowered);
         self.loop_depths.pop();
@@ -193,12 +195,23 @@ impl FnLower<'_, '_> {
     /// `while cond body` inside its own (already pushed) condition scope: owned condition
     /// temporaries are dropped before the exit `break` and at the end of every iteration.
     fn lower_while(&mut self, cond: &Expr, body: &[Stmt], out: &mut Vec<MirStmt>) -> Result<(), MirError> {
+        let mut checks = Vec::new();
+        let mut measures = Vec::new();
+        let body = self.lower_clauses(body, out, &mut checks, &mut measures)?;
         let cond = self.lower_cond(cond)?;
         if lowered_ends(&self.pre) {
             self.flush(out);
             return Ok(());
         }
-        let mut cond_pre = std::mem::take(&mut self.hoisted);
+        let cond = if checks.is_empty() && measures.is_empty() {
+            cond
+        } else {
+            let name = self.fresh("$guard");
+            self.pre.push(MirStmt::Let { name: name.clone(), ty: MirType::Bool, value: cond });
+            MirExpr::new(MirType::Bool, MirExprKind::Local(name))
+        };
+        let mut cond_pre = checks;
+        cond_pre.append(&mut self.hoisted);
         cond_pre.append(&mut self.pre);
         let mut body = self.lower_block(body)?;
         if cond_pre.is_empty() {
@@ -210,6 +223,7 @@ impl FnLower<'_, '_> {
         exit.push(MirStmt::Break);
         let mut full = cond_pre;
         full.push(MirStmt::If { cond: not(cond), then_body: exit, else_body: Vec::new() });
+        full.append(&mut measures);
         let ends = lowered_ends(&body);
         full.append(&mut body);
         if !ends {

@@ -19,7 +19,7 @@ pub const TIER0_UNROLL: i128 = 64;
 
 /// Version of the Tier 0 prover: part of every proof-cache key (bump it with any change to
 /// what Tier 0 proves, so stale proofs are never reused).
-pub const TIER0_VERSION: &str = "sal-tier0/1";
+pub const TIER0_VERSION: &str = "sal-tier0/2";
 
 /// Abstract steps per owner before Tier 0 gives up (every site stays unknown).
 const TIER0_FUEL: u64 = 400_000;

@@ -232,7 +232,7 @@ fn verify_stmt(ctx: &mut FnCtx<'_>, stmt: &MirStmt) -> Result<(), MirError> {
             verify_place(ctx, place)?;
             verify_expr(ctx, index)?;
             verify_expr(ctx, value)?;
-            let MirType::Array(elem, _) = &place.ty else { return Err(verr(scope, format!("`array_set` on non-array {:?}", place.ty))); };
+            let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else { return Err(verr(scope, format!("`array_set` on non-array {:?}", place.ty))); };
             if !is_index_type(&index.ty) || value.ty != **elem {
                 return Err(verr(scope, format!("`array_set` index {:?} / value {:?} invalid for {:?}", index.ty, value.ty, place.ty)));
             }

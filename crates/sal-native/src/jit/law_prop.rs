@@ -24,6 +24,8 @@ pub enum LawCallOutcome {
     EnsuresFalse(u32),
     /// Evaluating the law trapped with this `TRAP_*` code.
     Trapped(u8),
+    /// The case consumed its loop iteration budget; no verdict was reached.
+    BudgetExceeded,
 }
 
 /// JIT-compiled harnesses of every law of a module.
@@ -44,7 +46,20 @@ pub struct LawHarnessModule {
 pub fn compile_law_harnesses_native(sal_mod: &Module) -> Result<LawHarnessModule, JitError> {
     let start = Instant::now();
     let (mir, entries) = lower_law_harnesses_to_mir(sal_mod).map_err(mir_error)?;
-    let compiled = if mir.functions.is_empty() { None } else { Some(JitBuildState::prepare(mir)?.finish(start)?) };
+    let compiled = if mir.functions.is_empty() {
+        None
+    } else {
+        use cranelift_codegen::ir::{AbiParam, types};
+        use cranelift_module::{Linkage, Module as _};
+        let mut build = JitBuildState::prepare(mir)?;
+        // Only property modules declare this import. Ordinary JIT and AOT loops are unchanged.
+        let mut sig = build.jit_module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        build.jit_module.declare_function("$sal_law_step", Linkage::Import, &sig)
+            .map_err(|e| JitError::Module(e.to_string()))?;
+        Some(build.finish(start)?)
+    };
     Ok(LawHarnessModule { compiled, entries, compile_micros: start.elapsed().as_micros() })
 }
 
@@ -89,7 +104,9 @@ impl LawHarnessModule {
             let (expected, actual) = (harness.word_array_len(), words.len());
             return Err(JitError::ArityMismatch { name: harness.law.clone(), expected, actual });
         }
+        law_step(100_000);
         match compiled.call_word_array(&harness.function, words)? {
+            WordCall::Trapped(u8::MAX) => Ok(LawCallOutcome::BudgetExceeded),
             WordCall::Trapped(code) => Ok(LawCallOutcome::Trapped(code)),
             WordCall::Returned(LAW_PROP_PASS) => Ok(LawCallOutcome::Pass),
             WordCall::Returned(LAW_PROP_DISCARD) => Ok(LawCallOutcome::Discard),
@@ -102,4 +119,22 @@ impl LawHarnessModule {
             }),
         }
     }
+}
+
+/// Shared across nested loops and callees on the thread executing a single case.
+/// A positive argument refills the budget; a zero argument consumes a step.
+pub(super) extern "C" fn law_step(refill: i64) -> i64 {
+    thread_local! {
+        static REMAINING: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    REMAINING.with(|left| {
+        if refill > 0 {
+            left.set(refill);
+        } else if left.get() == 0 {
+            return 1;
+        } else {
+            left.set(left.get() - 1);
+        }
+        0
+    })
 }

@@ -19,6 +19,9 @@ extern function unwrapOrResult<a, e>(val: Result<a, e>, default: a) returns a
 extern function okOr<a, e>(opt: Option<a>, err: e) returns Result<a, e>
 extern function withContext<a, e, e2>(res: Result<a, e>, newErr: e2) returns Result<a, e2>
 extern function hash<a>(value: a) returns UInt64
+extern function asEditSlice<a>(edit arr: Array<a, 1>) returns Slice<a>
+extern function subSliceEdit<a>(edit s: Slice<a>, start: Int, stop: Int) returns Slice<a>
+extern function sliceSet<a>(edit s: Slice<a>, index: Int, value: a) returns Unit
 extern function asSlice<a>(arr: List<a>) returns Slice<a>
 extern function subSlice<a>(s: Slice<a>, start: Int, stop: Int) returns Slice<a>
 extern function sliceGet<a>(s: Slice<a>, index: Int) returns a
@@ -31,7 +34,8 @@ extern function strSliceEquals(a: StrSlice, b: StrSlice) returns Bool
 ";
 
 /// Every polymorphic helper and borrowed-view builtin name a program may call.
-pub const POLY_BUILTINS: [&str; 19] = [
+pub const POLY_BUILTINS: [&str; 22] = [
+    "asEditSlice", "subSliceEdit", "sliceSet",
     "own", "unbox", "isSome", "isNone", "isOk", "isErr", "unwrapOr", "okOr", "withContext", "hash",
     "asSlice", "subSlice", "sliceGet", "sliceLength", "asStrSlice", "strSubSlice", "strSliceByteAt",
     "strSliceLength", "strSliceEquals",

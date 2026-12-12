@@ -29,7 +29,7 @@ impl<'a> FnChecker<'a> {
         };
         match self.slice_borrows.get(&binding.id) {
             Some(borrow) => borrow.origins.clone(),
-            None if as_storage => vec![(name.to_string(), binding.id)],
+            None if as_storage || (binding.mutable && matches!(&binding.ty, TypeExpr::Generic { name, .. } if name == "Slice")) => vec![(name.to_string(), binding.id)],
             None => Vec::new(),
         }
     }
@@ -42,7 +42,11 @@ impl<'a> FnChecker<'a> {
             Expr::Var(name, _) => self.place_origins(name, false),
             Expr::Call { callee, args, .. } => match (callee.as_str(), args.first()) {
                 ("asSlice" | "asStrSlice", Some(arg)) => {
-                    arg.expr.root_var().map(|root| self.place_origins(root, true)).unwrap_or_default()
+                    // A temporary array dies before every binding or branch result.
+                    match arg.expr.root_var() {
+                        Some(root) if self.locals.contains_key(root) => self.place_origins(root, true),
+                        _ => vec![("temporary array".to_string(), u64::MAX)],
+                    }
                 }
                 ("subSlice" | "strSubSlice", Some(arg)) => self.view_origins(&arg.expr),
                 _ => Vec::new(),
@@ -60,6 +64,10 @@ impl<'a> FnChecker<'a> {
     // @sace-calls view_origins
     pub(super) fn note_slice_binding(&mut self, name: &str, value: &Expr) {
         let origins = self.view_origins(value);
+        if origins.iter().any(|(_, id)| *id == u64::MAX) {
+            self.push(value.span(), "a slice binding needs a variable or field, not a temporary value", None);
+            return;
+        }
         if let Some(binding) = self.locals.get(name) {
             self.slice_borrows.insert(binding.id, SliceBorrow { name: name.to_string(), origins });
         }
@@ -79,6 +87,9 @@ impl<'a> FnChecker<'a> {
         let Expr::Var(name, _) = target else { return };
         let Some((id, scope)) = self.locals.get(name).map(|b| (b.id, b.scope)) else { return };
         if !self.slice_borrows.contains_key(&id) {
+            if self.locals.get(name).is_some_and(|b| matches!(&b.ty, TypeExpr::Generic { name, .. } if name == "Slice")) {
+                self.push(span, "cannot rebind a slice parameter; use sliceSet to write elements", None);
+            }
             return;
         }
         let extra = self.view_origins(value);
@@ -174,6 +185,7 @@ impl<'a> FnChecker<'a> {
     // @sace-calls probe_type
     pub(super) fn adjust_slice_sig(&mut self, sig: &mut FnSig, args: &[CallArg]) {
         if let ("asSlice" | "asStrSlice", [arg]) = (sig.name.as_str(), args)
+            && !(sig.name == "asSlice" && matches!(self.probe_type(&arg.expr), Some(TypeExpr::Array { .. })))
             && !arg.expr.root_var().is_some_and(|root| self.locals.contains_key(root))
         {
             self.push(
@@ -183,14 +195,14 @@ impl<'a> FnChecker<'a> {
             );
         }
         match (sig.name.as_str(), args) {
-            ("asSlice", [arg]) => {
+            ("asSlice" | "asEditSlice", [arg]) => {
                 if let Some(TypeExpr::Array { size, .. }) = self.probe_type(&arg.expr)
                     && let Some(param) = sig.params.first_mut()
                 {
                     param.ty = TypeExpr::Array { elem: Box::new(TypeExpr::named("a")), size };
                 }
             }
-            ("sliceGet" | "strSliceByteAt", [_, index]) => {
+            ("sliceGet" | "strSliceByteAt", [_, index]) | ("sliceSet", [_, index, _]) => {
                 if let Some(TypeExpr::Named(n)) = self.probe_type(&index.expr)
                     && matches!(n.as_str(), "Int32" | "UInt32")
                     && let Some(param) = sig.params.get_mut(1)

@@ -324,7 +324,11 @@ pub(super) fn check_assert_builtin_call(
     }
     if let [cond] = args {
         let bool_ty = TypeExpr::named("Bool");
-        if let Some(ty) = checker.check_expr_expected(&cond.expr, Some(&bool_ty))
+        let saved = checker.spec;
+        checker.spec = saved.or(Some(super::loops::SpecContext::Predicate));
+        let actual = checker.check_expr_expected(&cond.expr, Some(&bool_ty));
+        checker.spec = saved;
+        if let Some(ty) = actual
             && !checker.table.types_equal(&ty, &bool_ty)
         {
             checker.push(cond.span, format!("`assert` expects a `Bool` condition, got `{ty}`"), None);

@@ -170,7 +170,38 @@ pub enum Expr {
     },
 }
 
+/// One step of an indexed arraySet destination, in source order.
+#[derive(Clone, Copy)]
+pub enum ArrayProjection<'a> {
+    Field(&'a str),
+    Index(&'a CallArg),
+}
+
 impl Expr {
+    /// Split only arraySet places, without treating an ordinary arrayGet result
+    /// as a borrowable place for other calls or assignments.
+    #[must_use]
+    pub fn array_place(&self) -> (&Self, Vec<ArrayProjection<'_>>) {
+        let mut base = self;
+        let mut path = Vec::new();
+        loop {
+            match base {
+                Self::FieldAccess { base: parent, field, .. } => {
+                    path.push(ArrayProjection::Field(field));
+                    base = parent;
+                }
+                Self::Call { callee, args, .. } if callee == "arrayGet" => {
+                    let [parent, index] = args.as_slice() else { break };
+                    path.push(ArrayProjection::Index(index));
+                    base = &parent.expr;
+                }
+                _ => break,
+            }
+        }
+        path.reverse();
+        (base, path)
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Self::IntLit(_, s)

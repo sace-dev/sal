@@ -126,6 +126,16 @@ impl FnLower<'_, '_> {
             let mark = self.pre.len();
             let v = self.lower_expr(&a.expr, hint)?;
             let v = self.read_value(v);
+            let v = if op == ViewOp::AsSlice && matches!(v.ty, MirType::Array(..)) && super::array_get::path_root(&v).is_none_or(|n| n.starts_with('$')) {
+                // Unlike general expression spills, this slot is backing storage.
+                let name = self.fresh("$view_array");
+                let ty = v.ty.clone();
+                let storage = self.spill_stmt(&name, v);
+                self.pre.push(storage);
+                MirExpr::new(ty, MirExprKind::Local(name))
+            } else {
+                v
+            };
             self.spill_exprs(mark, vals.iter_mut());
             vals.push(v);
         }

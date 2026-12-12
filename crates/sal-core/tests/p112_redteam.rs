@@ -67,7 +67,8 @@ fn p0_4_branch_and_assignment_slices_cannot_outlive_their_storage() {
 
 #[test]
 fn p0_5_slices_borrow_places_and_mutators_check_every_root() {
-    rejects("function f() returns Int\n  return sliceGet(asSlice([1, 2]), 0)\nend\n", "not a temporary value");
+    ok("function f() returns Int\n  return sliceGet(asSlice([1, 2]), 0)\nend\n");
+    rejects("function f() returns Int\n  let s = asSlice([1, 2])\n  return sliceGet(s, 0)\nend\n", "not a temporary value");
     rejects("function f(a: String, b: String) returns Int effects [alloc]\n  let s = asStrSlice(stringConcat(a, b))\n  return strSliceLength(s)\nend\n", "not a temporary value");
     rejects("function f(xs: List<Int>) returns Int\n  let s = asSlice(xs as List<Int>)\n  return sliceLength(s)\nend\n", "not a temporary value");
     let list = "function f() returns Int effects [alloc]\n  let xs: List<Int> = listNew()\n  let s = asSlice(xs)\n  STEP\n  return sliceLength(s)\nend\n";

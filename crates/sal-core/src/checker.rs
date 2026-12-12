@@ -105,7 +105,7 @@ pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), Chec
             }
         }
         Item::Fn(f) => {
-            check_fn(f, table, &mut diags);
+            check_fn(false, f, table, &mut diags);
         }
         // @sace-calls reject_generic_sig
         Item::ExternFn(sig) => {
@@ -114,7 +114,7 @@ pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), Chec
         }
         // A test is checked as a parameterless function returning `Unit`.
         // @sace-calls as_fn
-        Item::Test(t) => check_fn(&t.as_fn(), table, &mut diags),
+        Item::Test(t) => check_fn(false, &t.as_fn(), table, &mut diags),
         // @sace-calls check_law
         Item::Law(l) => check_law(l, table, &mut diags),
     }
@@ -219,6 +219,7 @@ pub(super) struct FnChecker<'a> {
     pub(super) diags: &'a mut Vec<Diagnostic>,
     pub(super) in_ensures: bool,
     pub(super) in_contract: bool,
+    spec: Option<loops::SpecContext>,
     pub(super) depth: usize,
     /// Each enclosing loop; `must` bindings at or above its watermark are loop-local.
     pub(super) loop_stack: Vec<loops::LoopFrame>,
@@ -244,7 +245,7 @@ impl<'a> FnChecker<'a> {
 }
 
 // @sace-calls scoped_for_sig
-fn check_fn(f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
+fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     check_sig(&f.sig.name, &f.sig, table, diags);
     // Opaque type parameters are in scope (and possibly linear) throughout a generic body.
     let scoped;
@@ -281,6 +282,7 @@ fn check_fn(f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
         diags,
         in_ensures: false,
         in_contract: false,
+        spec: law.then_some(loops::SpecContext::Predicate),
         depth: 0,
         loop_stack: Vec::new(),
         diverged_expr: false,
@@ -413,6 +415,6 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     let (resolved, more) = resolve::resolve_item(&item, &table.index);
     diags.extend(more);
     if let Item::Fn(f) = resolved.as_ref() {
-        check_fn(f, table, diags);
+        check_fn(true, f, table, diags);
     }
 }

@@ -9,121 +9,11 @@
 
 mod common;
 
-use common::{TempDir, check_sal, lock_and_reset};
+use common::check_sal;
+use common::range_cases::{RangeCase, RangeOutcome, range_check_cases, range_fast_copy, range_fn_ir};
 use sal_mir::mir::{MirExprKind, MirModule, MirStmt, MirType, lower_module_to_mir};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
-use sal_native::llvm::{emit_mir_llvm_ir, find_clang};
-use sal_native::{JitError, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, emit_module_llvm_ir};
-use std::fmt::Write as _;
-use std::fs;
-use std::process::Command;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RangeOutcome {
-    V(i64),
-    Trap,
-}
-
-type RangeCase = (&'static str, &'static [i64], RangeOutcome);
-
-fn range_c_harness(cases: &[RangeCase]) -> String {
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| if *a == i64::MIN { "INT64_MIN".to_string() } else { format!("{a}LL") }).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let params = if params.is_empty() { "void".to_string() } else { params };
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  signal(SIGILL, on_trap); signal(SIGABRT, on_trap);\n\
-         \x20 signal(SIGFPE, on_trap);\n#ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n\
-         \x20 int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn range_run_native(exe: &std::path::Path, idx: usize) -> RangeOutcome {
-    let out = Command::new(exe).arg(idx.to_string()).output().expect("run native case");
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return RangeOutcome::V(text.trim().parse().unwrap_or_else(|_| panic!("bad output `{text}`")));
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => RangeOutcome::Trap,
-        other => panic!("{} case {idx} crashed ({other:?}): {}", exe.display(), String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
-/// Check every case on the Cranelift JIT, then on native LLVM `-O3` / `-Oz` builds.
-fn range_check_cases(label: &str, src: &str, cases: &[RangeCase]) {
-    let module = check_sal(src);
-    let jit = compile_module_native(&module).expect("Cranelift JIT");
-    for (name, args, expected) in cases {
-        let _guard = lock_and_reset();
-        let got = match jit.call_i64(name, args) {
-            Ok(v) => RangeOutcome::V(v),
-            Err(JitError::RuntimeTrap { .. }) => RangeOutcome::Trap,
-            Err(e) => panic!("{label}/{name}({args:?}) JIT error: {e}"),
-        };
-        assert_eq!(&got, expected, "{label}/{name}({args:?}): JIT");
-    }
-    if find_clang().is_none() {
-        eprintln!("skipping `{label}` LLVM execution: no clang found");
-        return;
-    }
-    let dir = TempDir::new(label);
-    let c_main = range_c_harness(cases);
-    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
-        let art = compile_module_llvm_object(&module, &LlvmBuildOptions { opt, ..LlvmBuildOptions::default() })
-            .unwrap_or_else(|e| panic!("{label}: LLVM {opt:?}: {e}"));
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        fs::write(&obj, &art.object_bytes).expect("write object");
-        let archive = dir.path().join("libsal_rt.a");
-        let (libs, flags) = if art.needs_sal_runtime() {
-            (vec![archive.as_path()], build_runtime_staticlib(&archive).expect("build libsal_rt.a"))
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        link_c_harness_with_libs(&obj, &libs, &flags, &c_main, &exe).unwrap_or_else(|e| panic!("link {label}/{opt:?}: {e}"));
-        for (idx, (name, args, expected)) in cases.iter().enumerate() {
-            assert_eq!(range_run_native(&exe, idx), *expected, "{label}: {opt:?} {name}{args:?}");
-        }
-    }
-}
-
-/// The IR text of `define ... @"name"(...) { ... }`.
-fn range_fn_ir<'a>(ir: &'a str, name: &str) -> &'a str {
-    let head = format!("@\"{name}\"(");
-    let start = ir
-        .lines()
-        .scan(0usize, |pos, line| {
-            let at = *pos;
-            *pos += line.len() + 1;
-            Some((at, line))
-        })
-        .find(|(_, line)| line.starts_with("define ") && line.contains(&head))
-        .map(|(at, _)| at)
-        .unwrap_or_else(|| panic!("no definition of `{name}` in:\n{ir}"));
-    let len = ir[start..].find("\n}\n").map_or(ir.len() - start, |end| end + 3);
-    &ir[start..start + len]
-}
-
-/// The fast loop copy of a versioned `for`: from its `forfast` block to the `forchecked` block.
-fn range_fast_copy(f: &str) -> &str {
-    let start = f.find("\nforfast").unwrap_or_else(|| panic!("no fast copy:\n{f}"));
-    let end = f.find("\nforchecked").unwrap_or_else(|| panic!("no checked copy:\n{f}"));
-    &f[start..end]
-}
+use sal_native::llvm::emit_mir_llvm_ir;
+use sal_native::{LlvmOptLevel, emit_module_llvm_ir};
 
 const LOOP_RANGE_SAL: &str = "\
 function bigSteps(n: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    acc = acc + 1000000000000000000\n  end\n  return acc\nend\n\
@@ -134,6 +24,9 @@ function bump(edit v: Int) returns Unit\n  v = v + 4611686018427387904\nend\n\
 function escaped(k: Int) returns Int\n  var x = 1\n  bump(edit x)\n  return x * k\nend\n\
 function rec(n: Int) returns Int\n  if n <= 0\n    return 1\n  end\n  return rec(n - 1) * 2\nend\n";
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
+// @sace-calls range_fast_copy
 #[test]
 fn bounded_accumulators_get_guarded_fast_loops_and_huge_bounds_still_trap() {
     let ir = emit_module_llvm_ir(&check_sal(LOOP_RANGE_SAL), None).expect("emit LOOP_RANGE_SAL");
@@ -199,6 +92,8 @@ fn range_unassign_then_arm(mir: &mut MirModule, func: &str) -> bool {
     then_body.len() < before
 }
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
 #[test]
 fn br_zero_store_is_skipped_only_when_every_path_writes_it() {
     let module = check_sal(BR_ZERO_SAL);
@@ -235,6 +130,8 @@ function guardedI(mask: Int, slot: Int) returns Int\n  return guarded(mask as UI
 function unguardedI(mask: Int, bit: Int) returns Int\n  return unguarded(mask as UInt16, bit as UInt16)\nend\n\
 function wrongSideI(mask: Int, bit: Int) returns Int\n  return wrongSide(mask as UInt16, bit as UInt16)\nend\n";
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
 #[test]
 fn branch_conditions_refine_ranges_and_unguarded_shifts_still_trap() {
     let ir = emit_module_llvm_ir(&check_sal(REFINE_SAL), None).expect("emit REFINE_SAL");
@@ -275,6 +172,8 @@ function totalDemo(k: Int) returns Int\n  let xs = [1, 2, 3, k]\n  return total(
 function shiftedDemo(k: Int) returns Int\n  let xs = [1, 2, 3, k]\n  return shifted(asSlice(xs))\nend\n\
 function fromMinusDemo(k: Int) returns Int\n  let xs = [1, 2, 3, 4]\n  return fromMinus(asSlice(xs), k)\nend\n";
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
 #[test]
 fn slice_length_loops_elide_only_proved_slice_bounds_checks() {
     let ir = emit_module_llvm_ir(&check_sal(VIEW_LOOP_SAL), None).expect("emit VIEW_LOOP_SAL");
@@ -300,10 +199,11 @@ function once(n: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    acc = acc
 function flat(x: Int) returns Int\n  return x * 3\nend\n\
 function twice(n: Int) returns Int\n  var acc = 0\n  while acc < n\n    acc = acc + 2\n  end\n  return acc\nend\n\
 function four(n: Int) returns Int\n  var acc = 1\n  while acc < n\n    acc = acc * 2\n  end\n  return acc\nend\n\
+function five(n: Int) returns Int\n  var acc = 1\n  while acc < n\n    acc = acc * 3\n  end\n  return acc\nend\n\
 function shared(n: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    acc = acc + i * i\n  end\n  return acc\nend\n\
 function down(n: Int) returns Int\n  for i in 0..n\n    if i == 3\n      return root(n - 1)\n    end\n  end\n  return 0\nend\n\
-function root(x: Int) returns Int\n  return once(x) + flat(x) + twice(x) + twice(x + 1) + down(x) + shared(x) + four(x) + four(x + 1)\nend\n\
-function other(x: Int) returns Int\n  return shared(x + 2) + four(x) + four(x + 3)\nend\n";
+function root(x: Int) returns Int\n  return once(x) + flat(x) + twice(x) + twice(x + 1) + down(x) + shared(x) + four(x) + four(x + 1) + five(x) + five(x + 1) + five(x + 2)\nend\n\
+function other(x: Int) returns Int\n  return shared(x + 2) + four(x) + four(x + 3) + five(x) + five(x + 4)\nend\n";
 
 #[test]
 fn few_call_site_loop_helpers_are_always_inlined_at_o3() {
@@ -311,13 +211,13 @@ fn few_call_site_loop_helpers_are_always_inlined_at_o3() {
     let entries = Some(&["root", "other"][..]);
     let ir = emit_module_llvm_ir(&module, entries).expect("emit ONCE_SAL");
     let head = |name: &str| range_fn_ir(&ir, name).lines().next().unwrap_or_default().to_string();
-    // One site, two sites in one caller, and one site in each of two exports (the
-    // multi-export cliff) are all force-inlined.
-    for name in ["once", "twice", "shared"] {
+    // One site, two sites in one caller, one site in each of two exports (the multi-export
+    // cliff), and four sites (`extendCone`'s count) are all force-inlined.
+    for name in ["once", "twice", "shared", "four"] {
         assert!(head(name).contains("internal") && head(name).contains("alwaysinline"), "{name}:\n{ir}");
     }
-    for name in ["flat", "four", "down", "root", "other"] {
-        assert!(!head(name).contains("alwaysinline"), "{name}: loop-free, four call sites, recursion, or an entry:\n{ir}");
+    for name in ["flat", "five", "down", "root", "other"] {
+        assert!(!head(name).contains("alwaysinline"), "{name}: loop-free, five call sites, recursion, or an entry:\n{ir}");
     }
     let mir = lower_module_to_mir(&module, entries).expect("lower ONCE_SAL");
     let oz = sal_native::llvm::emit_mir_llvm_ir_for_entries(&mir, LlvmOptLevel::Oz, entries).expect("emit -Oz");
@@ -325,7 +225,7 @@ fn few_call_site_loop_helpers_are_always_inlined_at_o3() {
     // `--size` force-inlines only tiny loop-free helpers, whose call sequence (by-pointer
     // aggregates, a call, a reload) outweighs their body; loops stay out of line.
     assert!(oz_head("flat").contains("alwaysinline"), "tiny accessor inlined at -Oz:\n{oz}");
-    for name in ["once", "twice", "shared", "four", "down", "root", "other"] {
+    for name in ["once", "twice", "shared", "four", "five", "down", "root", "other"] {
         assert!(!oz_head(name).contains("alwaysinline"), "{name}: a loop, recursion, or an entry at -Oz:\n{oz}");
     }
     assert!(!emit_module_llvm_ir(&module, None).expect("emit").contains("alwaysinline"), "exported helpers stay callable");
@@ -343,6 +243,8 @@ function remAny(x: Int) returns Int\n  return arrayGet(table(), x % 32)\nend\n\
 function bitTooHigh(x: Int) returns Int\n  return arrayGet(table(), x & 32)\nend\n\
 function orTooHigh(x: Int) returns Int\n  return arrayGet(table(), (x & 31) | 32)\nend\n";
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
 #[test]
 fn masks_shifts_and_remainders_bound_indices_but_out_of_range_masks_still_trap() {
     let ir = emit_module_llvm_ir(&check_sal(MASK_SAL), None).expect("emit MASK_SAL");
@@ -381,6 +283,8 @@ function encodeBad(d: Dir) returns Int\n  return match d\n    case North\n      
 function encodeI(k: Int) returns Int\n  return encode(pick(k))\nend\n\
 function encodeBadI(k: Int) returns Int\n  return encodeBad(pick(k))\nend\n";
 
+// @sace-calls range_check_cases
+// @sace-calls range_fn_ir
 #[test]
 fn affine_enum_encodings_lower_to_arithmetic() {
     let ir = emit_module_llvm_ir(&check_sal(AFFINE_SAL), None).expect("emit AFFINE_SAL");

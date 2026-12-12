@@ -76,6 +76,7 @@ impl Parser {
     // @sace-calls parse_array_lit
     // @sace-calls qualified_tail
     // @sace-calls parse_args
+    // @sace-calls parse_quantifier
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         match self.peek_kind().clone() {
             TokenKind::Int(n) => {
@@ -122,6 +123,9 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 let sp = self.advance().span;
+                if matches!(name.as_str(), "forall" | "exists") && matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                    return self.parse_quantifier(&name, sp);
+                }
                 let name = self.qualified_tail(name)?;
                 // @sace-calls parse_call_type_args
                 let type_args = self.parse_call_type_args()?;
@@ -179,6 +183,22 @@ impl Parser {
         false
     }
 
+    // Brackets are the postfix spelling of arrayGet. Preserve the argument
+    // tree so existing visitors, formatters and alias checks see both operands.
+    fn parse_index_suffix(&mut self, base: Expr, height: &mut usize) -> Result<Expr, ParseError> {
+        let span = self.advance().span;
+        self.enter_depth()?;
+        let index = self.parse_expr()?;
+        self.exit_depth();
+        self.consume(&TokenKind::RBracket, "`]`")?;
+        *height = (*height).max(self.last_expr_height).saturating_add(1);
+        self.check_depth(self.depth.saturating_add(*height))?;
+        let read = |expr: Expr| crate::ast::CallArg {
+            mode: crate::ast::ParamMode::Read, name: None, span: expr.span(), expr,
+        };
+        Ok(Expr::Call { callee: "arrayGet".to_string(), args: vec![read(base), read(index)], type_args: Vec::new(), span })
+    }
+
     fn parse_postfix(&mut self, initial: Option<Expr>) -> Result<Expr, ParseError> {
         let mut expr = match initial {
             Some(e) => {
@@ -192,6 +212,8 @@ impl Parser {
             match self.peek_kind() {
                 // Suffix bodies live in out-of-line helpers so this frame, which sits on
                 // every nested-parenthesis recursion, stays small (see the depth tests).
+                // @sace-calls parse_index_suffix
+                TokenKind::LBracket => expr = self.parse_index_suffix(expr, &mut height)?,
                 // @sace-calls parse_dot_suffix
                 TokenKind::Dot => expr = self.parse_dot_suffix(expr, &mut height)?,
                 // @sace-calls at_indirect_call

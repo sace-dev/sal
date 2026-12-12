@@ -189,6 +189,16 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls trap_if
     /// Bounds-checked address of element `index` (of type `index_ty`) in the array at `base`.
     pub fn checked_elem_ptr(&mut self, base: Value, arr_ty: &MirType, index: Value, index_ty: &MirType) -> Result<Value, JitError> {
+        if let MirType::Slice(elem) = arr_ty {
+            let idx = self.widen_i64(index, index_ty);
+            let len = self.load_word(base, 8);
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, len, 0);
+            let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+            let bad = self.b.ins().bor(neg, oob);
+            self.trap_if(bad, TRAP_BOUNDS);
+            let ptr = self.view_base(base);
+            return Ok(self.index_addr(ptr, idx, self.mir().size_of(elem)));
+        }
         let MirType::Array(elem, len) = arr_ty else {
             return self.err(format!("element access on non-array {arr_ty:?}"));
         };
@@ -217,7 +227,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls clif_store_scalar
     /// `arraySet(edit place, index, value)`: index, then value, then bounds check and store.
     pub fn lower_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), JitError> {
-        let MirType::Array(elem, _) = &place.ty else {
+        let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else {
             return self.err(format!("`arraySet` on non-array {:?}", place.ty));
         };
         let i = self.scalar(index)?;

@@ -7,7 +7,7 @@ use std::process::Command;
 
 mod worth_authz_spec;
 
-/// Every theorem the milestone must prove (relative to the `AuthzKernel` namespace).
+/// Every theorem the milestone must prove (relative to `AuthzKernel.«$SalProof»`).
 const EXPECTED: &[&str] = &[
     "holdsBuiltin.noFault",
     "holdsCustom.noFault",
@@ -86,7 +86,7 @@ fn worth_authz_kernel_is_proved_by_lean_with_std_axioms_under_15s() {
     assert!(!stdout.contains("unproved obligations"), "{stdout}");
     let lean = std::fs::read_to_string(&out).expect("lean file");
     for t in EXPECTED {
-        assert!(lean.contains(&format!("theorem {t} ")), "missing theorem {t}");
+        assert!(lean.contains(&format!("theorem «$SalProof».{t} ")), "missing theorem {t}");
     }
     for banned in ["sorry", "native_decide", "bv_decide", "axiom "] {
         assert!(!lean.split_once("namespace AuthzKernel").map_or("", |(_, g)| g).contains(banned), "emitted `{banned}`");

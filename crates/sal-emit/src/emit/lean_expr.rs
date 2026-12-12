@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::lean_names::{LeanVars, lean_bind_local, lean_decl_name, lean_ident, lean_temp, lean_var_name};
+use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_ident, lean_ref, lean_temp, lean_var_name};
 use super::lean_ops::{lean_literal_match, lean_prim, lean_type_of};
 use super::lean_types::{int_lean, int_tag, lean_ctor, lean_default, lean_pattern, lean_type};
 use super::{EmitError, lean_unsupported};
@@ -17,12 +17,13 @@ pub(super) const LEAN_M: &str = "Except SalRt.SalFault";
 
 /// Per-function emission state.
 pub(super) struct LeanExprCx<'a> {
-    pub(super) fir: &'a FirModule,
+    pub(super) fir: &'a LeanFir<'a>,
     pub(super) vars: LeanVars,
 }
 
 /// `true` for the structural-equality helpers mono synthesizes (`__sal_eq_<T>`): Lean's derived
-/// `DecidableEq` is exactly structural equality, so they are emitted as `decide (a = b)`.
+/// `DecidableEq` is exactly structural equality, so they are emitted as `decide (a = b)` (always
+/// `_root_.Decidable.decide`: a user function `decide` must not capture it).
 pub(super) fn lean_is_eq_helper(callee: &str) -> bool {
     callee.starts_with("__sal_eq_")
 }
@@ -39,7 +40,9 @@ fn lean_children(e: &FirExpr) -> Vec<&FirExpr> {
         FirExpr::Field { base, .. } | FirExpr::Ret(base) => vec![base],
         FirExpr::With { base, value, .. } => vec![base, value],
         FirExpr::Check { cond, then, .. } => vec![cond, then],
-        FirExpr::ForRange { start, end, init, body, .. } => [&**start, &**end, &**body].into_iter().chain(init.iter()).collect(),
+        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => vec![lo, hi, body],
+        FirExpr::While { cond, invariants, decreases, body, init, .. } => [&**cond, &**body].into_iter().chain(init).chain(invariants).chain(decreases.as_deref()).collect(),
+        FirExpr::ForRange { start, end, init, body, invariants, .. } => [&**start, &**end, &**body].into_iter().chain(init.iter()).chain(invariants).collect(),
         FirExpr::Lit(_) | FirExpr::Var(_) | FirExpr::Default(_) => Vec::new(),
     }
 }
@@ -56,16 +59,32 @@ pub(super) fn lean_callees(e: &FirExpr, out: &mut BTreeSet<String>) {
 
 /// `true` when `e` can raise a fault by itself (a check, a `requires` call, a loop).
 pub(super) fn lean_has_checks(e: &FirExpr) -> bool {
-    matches!(e, FirExpr::Check { .. } | FirExpr::Requires { .. } | FirExpr::ForRange { .. })
+    matches!(e, FirExpr::Check { .. } | FirExpr::Requires { .. } | FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } | FirExpr::ForRange { .. })
         || lean_children(e).into_iter().any(lean_has_checks)
 }
 
-/// `true` when `e` is a plain Lean term (no fault, no call other than structural equality).
-fn lean_is_pure(e: &FirExpr) -> bool {
+/// The literal a call to a constant helper returns: a function with no parameters, no
+/// `requires` and a literal body (`pageSize()`). Such calls are emitted as the literal, so a
+/// proof never sequences a constant through `SalRt.bind` into a checked operation (which
+/// overflows the kernel's recursion depth).
+pub(super) fn lean_const_call<'f>(fir: &'f FirModule, e: &FirExpr) -> Option<&'f FirLit> {
+    let FirExpr::Call { callee, args } = e else { return None };
+    let f = fir.function(callee).filter(|f| args.is_empty() && f.params.is_empty() && f.requires.is_empty())?;
+    let mut body = &f.body;
+    while let FirExpr::Ret(x) = body {
+        body = x;
+    }
+    if let FirExpr::Lit(l) = body { Some(l) } else { None }
+}
+
+// @sace-calls lean_const_call
+/// `true` when `e` is a plain Lean term (no fault, no call other than structural equality and
+/// constant helpers).
+fn lean_is_pure(fir: &FirModule, e: &FirExpr) -> bool {
     match e {
-        FirExpr::Call { callee, .. } if !lean_is_eq_helper(callee) => false,
-        FirExpr::Requires { .. } | FirExpr::Check { .. } | FirExpr::ForRange { .. } => false,
-        _ => lean_children(e).into_iter().all(lean_is_pure),
+        FirExpr::Call { callee, .. } if !lean_is_eq_helper(callee) => lean_const_call(fir, e).is_some(),
+        FirExpr::Requires { .. } | FirExpr::Check { .. } | FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } | FirExpr::ForRange { .. } => false,
+        _ => lean_children(e).into_iter().all(|x| lean_is_pure(fir, x)),
     }
 }
 
@@ -142,7 +161,7 @@ fn lean_bind_pattern(cx: &mut LeanExprCx<'_>, binds: &[FirBind]) -> String {
 
 /// The Lean type of the value bound by `binds`.
 // @sace-calls lean_type
-fn lean_binds_type(fir: &FirModule, binds: &[FirBind]) -> Result<String, EmitError> {
+fn lean_binds_type(fir: &LeanFir<'_>, binds: &[FirBind]) -> Result<String, EmitError> {
     match binds {
         [one] => lean_type(fir, &one.ty),
         many => lean_type(fir, &FirType::Tuple(many.iter().map(|b| b.ty.clone()).collect())),
@@ -165,6 +184,7 @@ fn lean_array_lit(xs: &[String]) -> String {
 // @sace-calls lean_array_lit
 // @sace-calls lean_bind_pattern
 // @sace-calls lean_binds_type
+// @sace-calls lean_const_call
 // @sace-calls lean_ctor
 // @sace-calls lean_default
 // @sace-calls lean_expr_arg
@@ -199,8 +219,9 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
             lean_expr_arg(cx, else_e)?
         )),
         FirExpr::Match { scrutinee, arms } => lean_match(cx, scrutinee, arms, false),
+        FirExpr::Call { .. } if let Some(lit) = lean_const_call(cx.fir, e) => lean_pure(cx, &FirExpr::Lit(*lit)),
         FirExpr::Call { callee, args } if lean_is_eq_helper(callee) => match lean_args(cx, args)?.as_slice() {
-            [a, b] => Ok(format!("decide ({a} = {b})")),
+            [a, b] => Ok(format!("_root_.Decidable.decide ({a} = {b})")),
             _ => Err(lean_unsupported(format!("`{callee}` with {} arguments", args.len()))),
         },
         FirExpr::Ctor { ty, variant, fields } => {
@@ -221,17 +242,19 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
             let xs = lean_args(cx, args)?;
             lean_prim(cx, *op, args, &xs)
         }
-        FirExpr::Call { .. } | FirExpr::Requires { .. } | FirExpr::Check { .. } | FirExpr::ForRange { .. } => {
+        FirExpr::Call { .. } | FirExpr::Requires { .. } | FirExpr::Check { .. } | FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } | FirExpr::ForRange { .. } => {
             Err(lean_unsupported("a faulting operation in a pure operand position"))
         }
     }
 }
 
 /// `e` as an `Except SalRt.SalFault _` computation (its value is the function's result).
+// @sace-calls annotated_loop
+// @sace-calls lean_quant
 // @sace-calls lean_arg
 // @sace-calls lean_args
 // @sace-calls lean_condition
-// @sace-calls lean_decl_name
+// @sace-calls lean_ref
 // @sace-calls lean_fault
 // @sace-calls lean_for_range
 // @sace-calls lean_indent
@@ -242,7 +265,7 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
 // @sace-calls lean_unsupported
 // @sace-calls lean_wrap
 pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, EmitError> {
-    if lean_is_pure(e) {
+    if lean_is_pure(cx.fir, e) {
         return Ok(format!(".ok {}", lean_arg(&lean_pure(cx, e)?)));
     }
     match e {
@@ -259,19 +282,23 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
             Ok(format!("{pre}if {c} then\n  {}\nelse .error {}", lean_indent(&lean_wrap(&t), 2), lean_fault(*fault)))
         }
         FirExpr::Match { scrutinee, arms } => lean_match(cx, scrutinee, arms, true),
-        FirExpr::Call { callee, args } => Ok([lean_decl_name(callee)].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" ")),
+        FirExpr::Call { callee, args } => Ok([lean_ref(cx.fir, callee)].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" ")),
         FirExpr::Requires { callee, clause, args } => {
-            let head = format!("{}.requires_{clause}", lean_decl_name(callee));
+            let head = format!("{}.requires_{clause}", lean_ref(cx.fir, callee));
             Ok([head].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" "))
         }
-        FirExpr::ForRange { var, start, end, state, init, body } => lean_for_range(cx, var, (start, end), state, init, body),
+        FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } =>
+            lean_quant(cx, var, lo, hi, body, matches!(e, FirExpr::Forall { .. })),
+        FirExpr::ForRange { var, start, end, state, init, body, invariants } if invariants.is_empty() =>
+            lean_for_range(cx, var, (start, end), state, init, body),
+        FirExpr::While { .. } | FirExpr::ForRange { .. } => lean_loop::annotated_loop(cx, e),
         _ => Err(lean_unsupported("a faulting operand inside a constructor or operator")),
     }
 }
 
 /// A (non-pure) `Let`: `let v : T := e` for a pure value, `SalRt.bind (e : M T) fun v =>` otherwise.
 fn lean_let(cx: &mut LeanExprCx<'_>, binds: &[FirBind], value: &FirExpr, body: &FirExpr) -> Result<String, EmitError> {
-    if lean_is_pure(value) {
+    if lean_is_pure(cx.fir, value) {
         if binds.is_empty() {
             return lean_monadic(cx, body);
         }
@@ -298,7 +325,7 @@ fn lean_let(cx: &mut LeanExprCx<'_>, binds: &[FirBind], value: &FirExpr, body: &
 // @sace-calls lean_pure
 // @sace-calls lean_temp
 fn lean_condition(cx: &mut LeanExprCx<'_>, cond: &FirExpr) -> Result<(String, String), EmitError> {
-    if lean_is_pure(cond) {
+    if lean_is_pure(cx.fir, cond) {
         return Ok((String::new(), lean_pure(cx, cond)?));
     }
     let c = lean_monadic(cx, cond)?;
@@ -389,3 +416,23 @@ fn lean_for_range(
         lean_indent(&format!("{head}{body}"), 4)
     ))
 }
+
+fn lean_quant(cx: &mut LeanExprCx<'_>, var: &FirBind, lo: &FirExpr, hi: &FirExpr, body: &FirExpr, all: bool) -> Result<String, EmitError> {
+    let FirType::Int(w) = var.ty else { return Err(lean_unsupported("non-integer quantifier")) };
+    let ty = int_lean(w);
+    let bits = super::lean_types::int_bits(w);
+    let (l, h) = (lean_expr_arg(cx, lo)?, lean_expr_arg(cx, hi)?);
+    let v = lean_bind_local(&mut cx.vars, var);
+    let p = lean_indent(&lean_monadic(cx, body)?, 4);
+    let (val, cast, fit) = if w.is_signed() {
+        (format!("{ty}.toInt"), format!("{ty}.ofInt"),
+         format!("have := {ty}.le_toInt {l}; have := {ty}.toInt_lt {h}; apply {ty}.toInt_ofInt_of_le <;> omega"))
+    } else {
+        (format!("(fun a : {ty} => (a.toNat : Int))"), format!("(fun i => {ty}.ofNat i.toNat)"),
+         format!("have := {ty}.toNat_lt {h}; change ((«$i».toNat % 2^{bits} : Nat) : Int) = «$i»; rw [Nat.mod_eq_of_lt (show «$i».toNat < 2^{bits} by omega)]; omega"))
+    };
+    Ok(format!("«$SalProof».«$vc».quant {val} {cast} {l} {h}\n  (fun {v} =>\n    {p}) {all} (by intro; simp) (by intro «$i» «$a» «$b»; {fit})"))
+}
+
+#[path = "lean_loop.rs"]
+pub(super) mod lean_loop;

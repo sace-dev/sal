@@ -14,7 +14,7 @@ mod swift;
 mod wgsl;
 
 pub use c::CEmitOptions;
-pub use lean::{LeanEmitOptions, LeanEmitted, emit_lean, emit_lean_from_module, lean_rt_prelude_text};
+pub use lean::{LEAN_PROOF_NS, LeanEmitOptions, LeanEmitted, LeanGoal, LeanGoalPlan, LeanGoalSet, LeanLoopCandidates, emit_lean, emit_lean_from_module, emit_lean_goals, lean_proof_name, lean_rt_prelude_text};
 pub use sal_mir::targets::EmitTarget;
 
 use common::{check_call_aliasing, check_choice_no_payload, escape_quoted_str, unsupported};

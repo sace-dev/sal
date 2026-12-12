@@ -1,6 +1,9 @@
 #[path = "sal_interp_expr.rs"]
 mod expr;
 
+#[path = "sal_interp_specs.rs"]
+mod specs;
+
 use super::heap::Heap;
 use super::ops::{make_int, type_name, type_of};
 use super::{Eval, EvalOutcome, EvalValue, SalFault, Value, runtime};
@@ -316,7 +319,9 @@ impl<'a> Interpreter<'a> {
                     self.block(frame, branch, ret, Bindings::new())?
                 }
                 Stmt::While { cond, body, .. } => {
-                    while boolean(self.expr(frame, cond, None)?)? {
+                    let mut previous = None;
+                    // @sace-calls check_loop_head
+                    while let Some(body) = self.check_loop_head(frame, cond, body, &mut previous)? {
                         match loop_pass(self.block(frame, body, ret, Bindings::new()))? {
                             Pass::Next => {}
                             Pass::Stop => break,
@@ -366,29 +371,25 @@ impl<'a> Interpreter<'a> {
         body: &[Stmt],
         ret: &TypeExpr,
     ) -> Flow<Option<Value>> {
-        let (start, end) = bounds;
-        let (first, last) = if start.is_untyped_numeric() && !end.is_untyped_numeric() {
-            let last = self.expr(frame, end, None)?;
-            (self.expr(frame, start, type_of(&last).as_ref())?, last)
-        } else {
-            let first = self.expr(frame, start, None)?;
-            let last = self.expr(frame, end, type_of(&first).as_ref())?;
-            (first, last)
-        };
-        let (Some(ty), Some(mut index), Some(stop)) = (type_of(&first), first.integer(), last.integer())
-        else {
-            return Err(runtime("`for` range bounds must be integers").into());
-        };
+        // @sace-calls range_limits
+        let (ty, mut index, stop) = self.range_limits(frame, bounds)?;
         while index < stop {
             self.step()?;
             let value = make_int(index, type_name(&ty)).ok_or(SalFault::Overflow)?;
             let scope = Bindings::from([(var.to_string(), value)]);
             match loop_pass(self.block(frame, body, ret, scope))? {
                 Pass::Next => {}
-                Pass::Stop => break,
+                Pass::Stop => return Ok(None),
                 Pass::Return(value) => return Ok(Some(value)),
             }
             index += 1;
+        }
+        let count = body.iter().take_while(|stmt| matches!(stmt,
+            Stmt::Expr { expr: Expr::Call { callee, .. }, .. } if callee == "$spec.invariant"
+        )).count();
+        if count > 0 {
+            let value = make_int(index, type_name(&ty)).ok_or(SalFault::Overflow)?;
+            self.block(frame, &body[..count], ret, Bindings::from([(var.to_string(), value)]))?;
         }
         Ok(None)
     }

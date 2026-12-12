@@ -112,6 +112,12 @@ impl PlaceUses {
     fn collect_arg(&mut self, arg: &CallArg) {
         match place_of(&arg.expr) {
             Some(path) if arg.mode == ParamMode::Edit => self.writes.push(path),
+            None if arg.mode == ParamMode::Edit => {
+                if let Some(path) = place_of(arg.expr.array_place().0) {
+                    self.writes.push(path);
+                }
+                self.collect(&arg.expr);
+            }
             _ => self.collect(&arg.expr),
         }
     }
@@ -199,7 +205,9 @@ pub(super) fn record_arg_access(
     mode: ParamMode,
     tracker: &mut CallAliasTracker,
 ) {
-    record_access_exempt(checker, sig_name, arg, mode, 0, tracker);
+    let exempt = usize::from(matches!(sig_name, "sliceSet" | "subSliceEdit") && mode == ParamMode::Read
+        && !checker.table.functions.contains_key(sig_name));
+    record_access_exempt(checker, sig_name, arg, mode, exempt, tracker);
 }
 
 /// Aliasing for a call that edits `target` after copying its `read` `operands` out
@@ -208,11 +216,11 @@ pub(super) fn record_arg_access(
 /// reported.
 // @sace-calls direct_accesses
 // @sace-calls record_access_exempt
-pub(super) fn record_copy_out_call(
+pub(super) fn record_copy_out_call<'a>(
     checker: &mut FnChecker<'_>,
     sig_name: &str,
     target: &CallArg,
-    operands: [&CallArg; 2],
+    operands: impl IntoIterator<Item = &'a CallArg>,
     copy_out: bool,
 ) {
     // `arg_accesses` lists the direct accesses first, then the closure captures they carry.

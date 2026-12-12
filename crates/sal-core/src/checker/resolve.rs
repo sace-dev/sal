@@ -195,6 +195,15 @@ impl Resolver<'_> {
         match expr {
             Expr::Var(name, span) if !self.locals.contains(name.as_str()) => self.name(name, *span, Lookup::Value),
             Expr::Call { callee, args, span, type_args } => {
+                if callee.starts_with("$spec.") {
+                    let mut saved = self.locals.clone();
+                    for arg in args {
+                        if let Some(name) = &arg.name { self.locals.insert(name.clone()); }
+                        self.expr(&mut arg.expr);
+                    }
+                    std::mem::swap(&mut self.locals, &mut saved);
+                    return;
+                }
                 // A function-valued local shadows every declaration of the same name.
                 if !self.locals.contains(callee.as_str()) { self.name(callee, *span, Lookup::Callee); }
                 type_args.iter_mut().for_each(|ty| self.ty(ty));
@@ -208,9 +217,7 @@ impl Resolver<'_> {
                 self.ty(ty);
                 self.expr(expr);
             }
-            Expr::Unary { expr, .. }
-            | Expr::Old { expr, .. }
-            | Expr::Try { expr, .. }
+            Expr::Unary { expr, .. } | Expr::Old { expr, .. } | Expr::Try { expr, .. }
             | Expr::FieldAccess { base: expr, .. } => self.expr(expr),
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
@@ -232,11 +239,7 @@ impl Resolver<'_> {
             Expr::ArrayLit { elements, .. } => elements.iter_mut().for_each(|e| self.expr(e)),
             // @sace-calls closure_expr
             Expr::Closure { params, ret_type, body, .. } => self.closure_expr(params, ret_type, body),
-            Expr::Var(..)
-            | Expr::IntLit(..)
-            | Expr::FloatLit(..)
-            | Expr::BoolLit(..)
-            | Expr::StrLit(..) => {}
+            Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
         }
     }
 
@@ -265,9 +268,7 @@ impl Resolver<'_> {
         for stmt in stmts {
             match stmt {
                 Stmt::Let { name, ty, value, .. } => {
-                    if let Some(ty) = ty {
-                        self.ty(ty);
-                    }
+                    if let Some(ty) = ty { self.ty(ty); }
                     self.expr(value);
                     self.locals.insert(name.clone());
                 }

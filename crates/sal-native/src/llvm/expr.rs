@@ -3,7 +3,7 @@
 
 use super::func::FnEmitter;
 use super::{LlvmError, by_pointer, callable_symbol, global, llvm_ty, ret_llvm, ret_sig_llvm, scalar_llvm, scalar_param_llvm};
-use sal_mir::mir::{MirArg, MirChoice, MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, TRAP_OVERFLOW, ViewOp};
+use sal_mir::mir::{MirArg, MirChoice, MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, SiteKind, TRAP_OVERFLOW, ViewOp};
 
 /// Integer constant text for `n` in the storage width of `ty` (two's-complement wrapped).
 #[allow(clippy::cast_possible_truncation)]
@@ -37,7 +37,9 @@ impl FnEmitter<'_> {
     // @sace-calls bytes_literal
     // @sace-calls own_scalar
     // @sace-calls view_scalar
-    /// Emit a scalar expression and return its SSA operand.
+    // @sace-calls ll_proved
+    /// Emit a scalar expression and return its SSA operand (without the checks the proofs
+    /// certify for this node, see [`super::elide_body`]).
     pub fn scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
             MirExprKind::Int(n) => Ok(int_const(*n, &e.ty)),
@@ -66,16 +68,17 @@ impl FnEmitter<'_> {
                 let addr = self.field_addr(base, field)?;
                 Ok(self.load(&e.ty, &addr))
             }
-            MirExprKind::Unary { op, operand } => self.unary(*op, operand),
-            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count),
+            MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.ll_proved(e, SiteKind::NegOverflow)),
+            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.ll_proved(e, SiteKind::RotateCount)),
             MirExprKind::PopCount(value) => self.ll_pop_count(value),
             MirExprKind::ArrayGet { array, index } => {
-                let addr = self.array_get_addr(array, index)?;
+                let addr = self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds))?;
                 Ok(self.load(&e.ty, &addr))
             }
-            MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
+            MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e),
             MirExprKind::Cast(inner) => {
-                let in_range = e.ty.int_width().zip(self.expr_range(inner)).is_some_and(|(dw, r)| r.fits(dw));
+                let fits = e.ty.int_width().zip(self.expr_range(inner)).is_some_and(|(dw, r)| r.fits(dw));
+                let in_range = fits || self.ll_proved(e, SiteKind::CastOverflow);
                 let v = self.scalar(inner)?;
                 self.cast(&v, &inner.ty, &e.ty, in_range)
             }
@@ -224,6 +227,7 @@ impl FnEmitter<'_> {
 
     // @sace-calls array_get_addr
     // @sace-calls slice_get_addr
+    // @sace-calls ll_proved
     /// Address of an aggregate value (an existing place when possible, else a fresh temporary).
     pub fn agg_ptr(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
@@ -232,7 +236,7 @@ impl FnEmitter<'_> {
                 None => self.err(format!("unknown local `{name}`")),
             },
             MirExprKind::Field { base, field } => self.field_addr(base, field),
-            MirExprKind::ArrayGet { array, index } => self.array_get_addr(array, index),
+            MirExprKind::ArrayGet { array, index } => self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds)),
             MirExprKind::View { op: ViewOp::SliceGet, .. } => self.slice_get_addr(e),
             _ => {
                 let tmp = self.alloca(&e.ty);

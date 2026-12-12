@@ -123,10 +123,11 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
         }
     }
     // @sace-calls check_not_borrowed
-    if let Some(root) = array.expr.root_var() {
+    let (base, path) = array.expr.array_place();
+    if let Some(root) = base.root_var() {
         checker.check_not_borrowed(root, array.span, "mutate");
     }
-    match array.expr.root_var().map(|root| (root, checker.locals.get(root).map(|b| b.mutable))) {
+    match base.root_var().map(|root| (root, checker.locals.get(root).map(|b| b.mutable))) {
         Some((_, Some(true))) => {}
         Some((root, Some(false))) => checker.push(
             array.span,
@@ -144,7 +145,21 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
     let arr_ty = checker.check_expr(&array.expr);
     let copy_out = matches!(&arr_ty, Some(TypeExpr::Array { elem, .. })
         if !checker.table.holds_heap_handle(elem) && !checker.table.is_must_type(elem) && !holds_fn(checker.table, elem));
-    record_copy_out_call(checker, "arraySet", array, [index, value], copy_out);
+    let mut operands: Vec<_> = path.iter().filter_map(|step| match step {
+        crate::ast::ArrayProjection::Index(arg) => Some(*arg),
+        crate::ast::ArrayProjection::Field(_) => None,
+    }).collect();
+    if operands.is_empty() {
+        record_copy_out_call(checker, "arraySet", array, [index, value], copy_out);
+    } else {
+        // Reserve the entire indexed root, including while computing outer indices.
+        let target = CallArg { expr: base.clone(), mode: ParamMode::Edit, name: None, span: array.span };
+        if checker.probe_type(base).is_some_and(|ty| checker.table.is_must_type(&ty) || checker.table.holds_heap_handle(&ty) || holds_fn(checker.table, &ty)) {
+            checker.push(array.span, "indexed arraySet requires a plain-data root", None);
+        }
+        operands.extend([index, value]);
+        record_copy_out_call(checker, "arraySet", &target, operands, copy_out);
+    }
     let arr_ty = arr_ty?;
     let TypeExpr::Array { elem, .. } = arr_ty else {
         checker.push(array.span, format!("`arraySet` expects fixed `Array<Item, size>`, got `{arr_ty}`"), None);

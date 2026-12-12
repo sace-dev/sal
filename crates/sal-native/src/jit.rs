@@ -263,6 +263,8 @@ impl JitBuildState {
         let frontend_config = isa.frontend_config();
         let ptr_ty = isa.pointer_type();
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+        // @sace-calls law_step
+        builder.symbol("$sal_law_step", law_prop::law_step as *const u8);
         let mut registered_symbols = BTreeSet::new();
         for (name, ptr) in crate::runtime::runtime_symbols() {
             builder.symbol(name, ptr);

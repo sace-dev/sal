@@ -106,9 +106,10 @@ impl FnLower<'_, '_> {
             // MVS: an effectful index (e.g. `mutate(edit arr)`) must not change the array value
             // already read; see `array_get` for when the snapshot is provably unobservable.
             ("arrayGet", [a, i]) => self.lower_array_get(a, i)?,
-            ("arraySet", [a, i, v]) => {
-                let place = self.lower_place(&a.expr)?;
-                let MirType::Array(elem, _) = place.ty.clone() else { return self.err(format!("`arraySet` expects an Array place, got {:?}", place.ty)) };
+            ("arraySet" | "sliceSet", [a, i, v]) => {
+                // @sace-calls array_destination
+                let (place, stores) = self.array_destination(&a.expr)?;
+                let (MirType::Array(elem, _) | MirType::Slice(elem)) = place.ty.clone() else { return self.err(format!("`arraySet` expects an Array place, got {:?}", place.ty)) };
                 let index = self.lower_index(&i.expr)?;
                 let mark = self.pre.len();
                 let value = self.lower_expr(&v.expr, Some(&elem))?;
@@ -118,9 +119,13 @@ impl FnLower<'_, '_> {
                 }
                 let index = self.spill_at(mark, index);
                 if self.owning(&elem) {
+                    if matches!(place.ty, MirType::Slice(_)) {
+                        return self.err("sliceSet of owning elements is unsupported");
+                    }
                     self.set_owned_elem(place, index, value)?;
                 } else {
                     self.pre.push(MirStmt::ArraySet { place, index, value });
+                    self.pre.extend(stores.into_iter().rev());
                 }
                 unit()
             }

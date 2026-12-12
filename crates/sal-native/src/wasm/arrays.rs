@@ -45,14 +45,32 @@ impl WasmEmitter<'_> {
 
     // @sace-calls trap_exit
     /// Traps unless `0 <= idx < len` (unsigned compare), then returns the element place.
-    fn checked_elem_loc(&mut self, base: &MemLoc, elem: &MirType, len: usize, idx: u32) -> MemLoc {
+    pub(super) fn checked_elem_loc(&mut self, base: &MemLoc, elem: &MirType, len: Option<usize>, idx: u32) -> MemLoc {
         let stride = self.mir.size_of(elem).cast_signed();
-        self.code.local_get(idx);
-        self.code.i64_const(i64::try_from(len).unwrap_or(i64::MAX));
-        self.code.op(0x5A);
         let exit = self.trap_exit();
+        if let Some(len) = len {
+            self.code.local_get(idx);
+            self.code.i64_const(i64::try_from(len).unwrap_or(i64::MAX));
+        } else {
+            self.slice_word(base, 16);
+            self.code.op(0x50); // i64.eqz
+            self.code.op(0x45); // i32.eqz
+            trap_if_top(&mut self.code, exit);
+            self.slice_word(base, 8);
+            self.code.i64_const(0);
+            self.code.op(0x53); // i64.lt_s
+            trap_if_top(&mut self.code, exit);
+            self.code.local_get(idx);
+            self.slice_word(base, 8);
+        }
+        self.code.op(0x5A);
         trap_if_top(&mut self.code, exit);
-        self.push_mem_addr(base);
+        if len.is_some() {
+            self.push_mem_addr(base);
+        } else {
+            self.slice_word(base, 0);
+            self.code.op(0xA7);
+        }
         self.code.local_get(idx);
         self.code.op(0xA7);
         self.code.i32_const(stride);
@@ -73,7 +91,7 @@ impl WasmEmitter<'_> {
         };
         let base = self.agg_loc(array)?;
         let idx = self.emit_index(index)?;
-        Ok(self.checked_elem_loc(&base, elem, *len, idx))
+        Ok(self.checked_elem_loc(&base, elem, Some(*len), idx))
     }
 
     // @sace-calls place_ref
@@ -84,8 +102,10 @@ impl WasmEmitter<'_> {
     /// `arraySet(edit place, index, value)`: evaluates the index and value left to right, then
     /// bounds-checks and stores in place (through `edit` pointers and record fields too).
     pub fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), WasmError> {
-        let PlaceRef::Mem { ty: MirType::Array(elem, len), loc: base } = self.place_ref(place)? else {
-            return self.fail("`arraySet` expects a fixed-size array place");
+        let (elem, len, base) = match self.place_ref(place)? {
+            PlaceRef::Mem { ty: MirType::Array(elem, len), loc } => (elem, Some(len), loc),
+            PlaceRef::Mem { ty: MirType::Slice(elem), loc } => (elem, None, loc),
+            _ => return self.fail("expected an array or slice place"),
         };
         let idx = self.emit_index(index)?;
         if is_mem(&elem) {

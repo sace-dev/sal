@@ -130,7 +130,9 @@ impl SymbolTable {
         for param in &sig.params {
             if let Some(why) = self.type_wf_violation(&param.ty) {
                 out.push((param.name.clone(), why));
-            } else if param.mode != ParamMode::Read && !self.type_may_escape(&param.ty) {
+            } else if param.mode != ParamMode::Read && !self.type_may_escape(&param.ty)
+                && !(param.mode == ParamMode::Edit && matches!(&param.ty, TypeExpr::Generic { name, .. } if name == "Slice"))
+            {
                 out.push((
                     param.name.clone(),
                     format!("borrowed view `{}` can only be a `read` parameter, not `{}`", param.ty, param.mode),

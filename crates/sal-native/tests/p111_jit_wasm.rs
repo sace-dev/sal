@@ -65,6 +65,7 @@ function trapRotU8() returns Int\n  let x: UInt8 = 1\n  let n: UInt8 = 8\n  retu
 function trapRotNeg() returns Int\n  let n = -1\n  return rotateRight(5, n)\nend\n";
 
 const ARRAYS: &str = "\
+record Pages\n  rows: Array<Array<Int, 2>, 2>\nend\nfunction nestedPut() returns Int\n  var p = Pages(rows: [[1, 2], [3, 4]])\n  var a = [[5, 6], [7, 8]]\n  var b = [p, p]\n  let i: UInt32 = 1\n  arraySet(edit a[i], 0, 9)\n  arraySet(edit p.rows[i], 0, arrayGet(arrayGet(p.rows, i), 0) + 1)\n  arraySet(edit b[i].rows[0], 1, 5)\n  return a[1][0] * 100 + p.rows[1][0] * 10 + b[1].rows[0][1]\nend\nfunction pairTemp() returns Array<Int, 2>\n  return [10, 20]\nend\nfunction tempView() returns Int\n  return sliceGet(asSlice([1, 2, 3]), 1) + sliceGet(asSlice(pairTemp()), 0)\nend\nfunction branchWidth() returns Int\n  let x: UInt8 = 42\n  let y = if true\n    250\n  else\n    x\n  end\n  let z = match 0\n  case 0\n    1\n  else\n    x\n  end\n  return rotateLeft(y + z, 1) as Int\nend\n\
 record Holder\n  vals: Array<Int, 3>\n  tag: Int\nend\n\
 record Account\n  balance: Int\nend\n\
 record Bank\n  low: Account\n  high: Account\nend\n\
@@ -97,6 +98,7 @@ const CASES: &[(&str, Option<i64>)] = &[
     ("rot64", Some(i64::MIN)),
     ("trapShl64", None), ("trapShlNeg", None), ("trapShlU8", None), ("trapShrI16", None), ("trapRotU8", None),
     ("trapRotNeg", None),
+    ("nestedPut", Some(945)), ("tempView", Some(12)), ("branchWidth", Some(247)),
     ("arraySum", Some(65)), ("arrayU8", Some(250)), ("arrayEdit", Some(85)), ("arrayInRecord", Some(934)),
     ("trapArrGet", None), ("trapArrNeg", None), ("trapArrSet", None), ("disjointEdit", Some(70_037)),
     ("namespaced", Some(425)), ("assertOk", Some(1)), ("trapAssertEq", None), ("trapAssert", None),

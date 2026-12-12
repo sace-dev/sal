@@ -84,9 +84,9 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
 
 - **What SAL makes impossible:** Aliasing between a `read` aggregate and anything the callee writes. Callers hand over their own storage as `ptr noalias readonly nocapture nonnull dereferenceable(N)`, and a callee that mutates copies first. A second guarantee covers helpers outside the `--entry` tree: they are `internal`, so their call sites are all known.
 - **Optimization unlocked** (`crates/sal-native/src/llvm/inline.rs`):
-  1. **`-O3`:** non-recursive `internal` loop helpers with at most 3 MIR call sites are `alwaysinline`. Before, only single-call-site helpers qualified, so a second export calling the same kernel loop (`benchSignalHotLoop` + `oracleCone` → `extendCone`) kept it out of line.
+  1. **`-O3`:** non-recursive `internal` loop helpers with at most 4 MIR call sites (`extendCone` has four: two in its oracle, the hot loop and the cone bench) are `alwaysinline`. Before, only single-call-site helpers qualified, so a second export calling the same kernel loop (`benchSignalHotLoop` + `oracleCone` → `extendCone`) kept it out of line.
   2. **`-Oz`:** tiny loop-free helpers (≤ 24 MIR nodes) are `alwaysinline`. `minsize` all but disables LLVM's inliner, so each by-pointer accessor call (`stampAtMost`, `flagAt`, `pagedPlace`) cost a stack temporary, stores, a call and a reload, which is more bytes than the helper's body. Plain `-Os` would also fix the kernel, but it is 11% larger over 120 generated all-exported programs, so `--size` stays `-Oz`.
-- **Proof & verification:** `llvm_range_elision.rs` (`few_call_site_loop_helpers_are_always_inlined_at_o3`: one site, two sites, and one site in each of two exports inline; four sites, recursion, entries and `-Oz` loops do not) and `llvm_readonly_params.rs` (no caller-side staging copy, exactly one callee-private copy, writes through a `read` parameter rejected, JIT / LLVM `-O3` / `-Oz` agree).
+- **Proof & verification:** `llvm_range_elision.rs` (`few_call_site_loop_helpers_are_always_inlined_at_o3`: one site, two sites, one site in each of two exports, and four sites inline; five sites, recursion, entries and `-Oz` loops do not) and `llvm_readonly_params.rs` (no caller-side staging copy, exactly one callee-private copy, writes through a `read` parameter rejected, JIT / LLVM `-O3` / `-Oz` agree).
 - **Measured evidence (`worth-signal`, Apple Silicon, 1M iterations, median of 7, local `timer.c`; `rustc -O3 -C panic=abort` measures `306 ns/iter` in the same harness):** The bench beside `oracleCone` went from `515` to `371 ns/iter`, the same as the bench alone. Beside all 12 oracles it went from `447` to `368 ns/iter`. The `--size` bench `__TEXT` went from `4,164 B` to `3,136 B`, below `--release` at `3,428 B`, and its speed from `975` to `767 ns/iter`. The `--size` build of all 13 exports went from `9,092 B` to `8,104 B`; Rust `-Oz` is `13,416 B`.
 
 ---
@@ -117,3 +117,96 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
   2. **No defensive snapshot.** `arrayGet(a, idx)` snapshots its array ahead of an effectful index, because MVS accepts `arrayGet(a, bump(edit a))`. `sal-mir/src/mir/array_get.rs` now skips that copy when `a` is a non-owning plain local path, and neither the lowered index nor its preamble writes `a`'s root (`expr_writes` / `stmts_write`). Reading such a path has no effect and cannot trap, so it observes the same bytes after the index. The snapshot stays in two cases: when the index edits the array (directly, or through a closure's `edit` capture), and for a nested array read ahead of an effectful index. In the second case the inner bounds check must precede the index on every backend, and C leaves operand order unspecified.
 - **Proof & verification:** `crates/sal-native/tests/llvm_zerocopy_index.rs` checks zero `llvm.memcpy` for 2-D / 3-D reads, field-of-element, element arguments, records holding 2-D arrays and self-indexing. The only copy left in `sideIdx` / `ordered` is the 256 B row snapshot. The same file checks that, at `-O3` and `-Oz`, out-of-range and negative outer and inner indices trap, and that an out-of-range outer index traps *before* an index that calls into C. `crates/sal-cli/tests/zerocopy_index_parity.rs` runs all of these, plus `edit`-in-index, closure-`edit`-in-index (the value from before the write) and mutation after a read, on the JIT, LLVM `-O3` / `-Oz`, AOT, WASM and Lean.
 - **Measured evidence:** Pre-optimization IR, measured with `sal emit llvm`. The self-indexing `arrayGet(a, arrayGet(b, i))` went from a `64 B` copy to none. An index that edits another local (`arrayGet(arrayGet(grid, bump(edit c)), bump(edit c))` over `Array<Array<Int, 32>, 72>`) went from `18,688 B` to `256 B`. `worth-signal`'s `pagedFind` / `pagedEntry` / `pagedLength` had **0** `memcpy` before and after this change (pre-optimization, `-O3` and `-Oz`), because projection (1) already covered them. The kernel's remaining large copies are semantic: `pagedPush` copies a row into a `var`, edits it and writes it back, 6 × 256 B. A follow-up could alias immutable `let row = arrayGet(a, i)` bindings whose root is never written.
+
+---
+
+## 12. Per-Obligation Lean Proofs + Inductive Loop Call Sites → Certified `requires` Elision Inside `for` Loops
+
+- **What SAL makes impossible:** A call site certified on a guess, or a single unprovable function costing every other function its certificate. A `requires` clause is only dropped when Lean's kernel proves it at every call site. Inside a loop, that means proving it for every iteration, not only the first.
+- **Optimization unlocked** (`crates/sal-emit/src/emit/lean_goal*.rs`, `lean_fir.rs`, `crates/sal-cli/src/prove_lean.rs`):
+  1. **Isolation.** `sal prove --lean` extracts each `requires` call site and each `ensures` clause as its own theorem over a sliced `FIR` body. The slice keeps the code up to the site, cuts what follows, and drops dead `let`s and unrelated checks. A function that fails to extract or to prove becomes `Unknown`, so the rest of the module is still certified. It is reported as `lean cannot extract (left unproved): …`.
+  2. **Loop call sites.** A callee `requires` inside `for i in start..end` is proved by induction over Houdini-style candidate invariants. The candidates are the callee's `requires` clauses plus `leaf <= i - start` and `leaf <= leaf0 + (i - start)` for each loop-carried leaf. Each conjunct gets a `Base` theorem (entry state) and a `Step` theorem (one iteration preserves it). Conjuncts that fail are dropped until the rest is inductive. The site theorem `f::sal_loop<n>_site<s>` is certified only if every remaining `Base` and `Step` kernel-checks, and otherwise fails closed.
+  3. **Prelude.** It adds kernel-proved remainder and bitwise lemmas (`modLt*`, `modNonneg*`, `andNotOrSelf*`, `bitSetRead*`) and cast lemmas (`cvtI64U64_toNat`, `cvtU64I64_toInt`, `cvtU32U64_toNat`). Zero-argument constant helpers (`pageSize()`) are emitted as their literal. The check predicates (`addOk*`, `inRange*`, …) are `local irreducible` inside `sal_ok`, so obligations near `UInt64::MAX` no longer blow up `simp`'s or the kernel's recursion depth.
+- **Proof & verification:** `crates/sal-cli/tests/prove_loop_cli.rs` (4 tests):
+  - Loop call sites are proved at kernel trust and elided.
+  - A broken base case and a step broken on iteration 2 stay `UNKNOWN`, keep their check, and trap at runtime on exactly those iterations.
+  - An exported callee keeps its `requires`, and calling it with a bad argument still aborts.
+  - One unextractable or unprovable function never poisons the module.
+  - Modulo, bitwise, constant-call and `UInt64::MAX` obligations prove in the kernel. `emit lean --prove` uses only the std axioms, and the `prove --lean` law set is 21/21.
+
+  `burnin/lean_verify.sh`: `AXIOM_AUDIT PASS` over 169 modules and 7,736 declarations, axioms `{propext, Classical.choice, Quot.sound}`, 0 violations, `leanchecker --fresh` replays all 187 modules, and the oracle is 21/21. No `sorry`, `bv_decide` or `native_decide`.
+- **Measured evidence (`worth-signal` court, Apple Silicon):**
+  - Court functions plus laws: **184/184 obligations at `kernel` trust in 7.3 s**. Before, 180 were proved and 4 were unknown.
+  - With the four benches as extra entries: 228 obligations, 213 proved (203 `kernel`). Every `requires` call site of `benchCheck`, `benchWindow` and `benchSwapRemove`, and all but one in `benchMarks` (`markStep requires 0`, which needs a relational invariant), is certified, and those checks are elided. The remaining unknowns are the benches' own accumulator additions; entry 13 removes those at runtime.
+
+---
+
+## 13. Record-Field + Call-Site Ranges and Inductive Loop Heads → Guarded Fast Loops Over Struct-Returning Kernels
+
+- **What SAL makes impossible:** Aliased writes to a record local's fields. Under MVS, a local's fields change only through writes rooted at that local, or by lending it as an `edit` / `arraySet` / `Drop` place, and such locals are never tracked. A call also cannot change its caller's locals except through `edit` places.
+- **Optimization unlocked** (`crates/sal-native/src/llvm/range.rs`, `range_field.rs`, `range_loop.rs`):
+  1. **Field paths.** An integer field of a record local is keyed by its path (`plan.last`, `ring.cap`). These ranges are forgotten when the whole local is written, when the field or a prefix of it is written, when a `match` binding rebinds it, and when the local escapes to `edit`.
+  2. **Calls.** Functions get module summaries for integer results and for the integer fields of record results. A small callee (≤ 40 statements, ≤ 2 calls deep, memoized) is also re-walked with its call site's argument facts. So `swapRemovePlan(i % 7, 7).last` is exactly `6`, `boolCode` is in `0..=1`, `logBoundCode` is in `0..=2`, and `ringSlot(ring, s)` with `ring.capacity == 16` is in `0..=15`.
+  3. **Inductive loop heads.** A loop head keeps a fact only when it covers both the entry value and every value one iteration can end with, which the analysis checks by walking the body. A body that `continue`s or `break`s keeps only the facts of locals it never binds. So `ring.capacity` survives `ring = pushed.ring`.
+  4. **Accumulators.** The guarded fast copy (entry 2) now also accepts accumulators written in `if` / `match` arms, several writes per iteration, resets to a known range (`logged = 0`), and separate up and down drift, so an unsigned counter starting at `0` qualifies. A `let` temporary that is reassigned anywhere in the body never chains. The runtime guard is exact: `nearMax` starts 807 below `Int::MAX` in steps of 6, gets `end <= 133`, and 135 iterations take the checked copy and trap.
+  5. **Inlining.** The `-O3` `alwaysinline` cap for loop helpers rises from 3 to 4 call sites (entry 8). `-Oz` is unchanged.
+- **Proof & verification:** `crates/sal-native/tests/llvm_range_fields.rs` runs every case on the JIT and on LLVM `-O3` / `-Oz`:
+  - Field-return and call-site ranges version `planSum` and `slotSum` with trap-free fast copies.
+  - `if`-arm and reset accumulators work (`condSum`), and loop-invariant fields too (`loopInvariant`).
+  - An `edit`-lent record, a whole-local write, a field write, a loop-carried field and a reassigned temporary all keep their overflow checks and trap.
+  - A mutation that lets a reassigned temporary chain fails the test.
+
+  `crates/sal-native/tests/llvm_range_elision.rs` keeps every earlier negative (huge bounds, escaped locals, recursion, unguarded shifts) and pins the 4-site inline cap. The full workspace suite passes, apart from macOS-only baseline failures.
+- **Measured evidence (`worth-signal`, Apple Silicon, solo, median of 7, `--proofs` from entry 12; SAL time ÷ `rustc -O` / ÷ `rustc -O -C overflow-checks=on`):**
+
+  | bench | before Phase 4A | after |
+  |---|---|---|
+  | `marks` | `1.93×` / `2.13×` | **`0.44×` / `0.48×`** |
+  | `check` | `0.91×` / `1.13×` | **`0.75×` / `0.92×`** |
+  | `swap_remove` | `1.24×` / `0.99×` | **`0.96×` / `0.77×`** |
+  | `window` | `1.35×` / `1.18×` | `1.18×` / `1.02×` |
+  | `hot_loop` | `0.49×` / `0.49×` | `0.44×` / `0.44×` |
+  | `cone` | `0.46×` / `0.43×` | `0.45×` / `0.46×` |
+
+  The fast copies of `benchMarks`, `benchCheck` and `benchSwapRemove` have **0** trap branches in pre-optimization IR. `benchWindow`'s own trap branches went from 7 to 5. It still trails `rustc -O`: its remaining checks are the `next - oldest` and `oldest + 1` checks inside `ringPush`, and `catchup.missed as Int`. Bounding `missed` needs the relation `missed <= lag`, which intervals cannot express. Eliding proved arithmetic sites from facts would remove the first two.
+
+---
+
+## 14. Exact Site Identity + Inductive Loop Goals for Every Check → Certified Body-Check Elision, Per-Call-Site `requires`, Unsigned Division
+
+- **What SAL makes impossible:** A runtime check dropped because a *similar* check was proved. Every obligation has one `SiteId`, numbered by a single walk (`crates/sal-mir/src/mir/sites.rs`) over the spec `FIR` that Lean proves and over the executable `SAL-MIR` that LLVM emits. A body check is elided only when the two walks agree site for site, kind for kind.
+- **Optimization unlocked** (`crates/sal-native/src/llvm/elide_body.rs`, `checked.rs`, `crates/sal-emit/src/emit/lean_goal_loop.rs`):
+  1. **Body sites.** Elision now covers the overflow traps of `+` / `-` / `*` / unary `-`, narrowing and float casts, `/` and `%` zero and `MIN / -1`, shift and rotate counts, and array and slice bounds, not only `requires` / `ensures` clauses. A function qualifies only when its facts' `FIR` hash is current, the HMAC verifies, and it has no runtime `ensures` left. Its executable sites must then equal its kept `requires` clauses' sites (each followed by its `Contract` trap) plus its spec body sites, in order. Any mismatch elides nothing in that function. A certified site (Lean kernel or Tier 0; `SmtChecked` never) is emitted as the plain instruction (`add`, `sdiv`, `trunc`, an unchecked GEP). Sites are keyed by `SAL-MIR` node identity (`SiteNode`), so an unproved sibling of the same kind keeps its trap.
+  2. **Loop goals for every check.** The inductive loop goals of entry 12 now cover arithmetic, cast, division, shift and bounds sites inside `for` loops, not only callee `requires`. The site is proved for one isolated iteration under the Houdini invariant (`Base` + `Step` kernel-checked), the same argument as for call sites. So `catchup.missed as Int`, `next - oldest` and the `% n` of `benchCheck` certify.
+  3. **Unsigned division.** A signed `/` or `%` whose ranges prove `lhs >= 0` and `rhs > 0` is emitted as `udiv` / `urem` with neither guard. Truncating signed and unsigned division agree there.
+  4. **CLI.** `sal build --proofs` and `sal emit llvm --proofs` print `proved body checks elided: f: N body check(s)`, or why a function was refused. A forged facts file prints `none (facts signature verification failed)`.
+  5. **Per-call-site `requires`.** Entry 12 drops a callee's `requires` only when *every* call site proves it, so one unproved caller put the check back for all of them. Exporting all six benches from one object (`allx`) did exactly that: `benchSignalHotLoop`'s unproved calls kept `settleStamps`, `ringPush`, `ringCatchup` and `ringSlot` checked inside `benchCheck` and `benchWindow`. Now a callee that keeps `requires` gets an internal clone `f$proved` with none, provided `--entry` resolves and each kept clause's own well-definedness is `Certified`. An aligned call node whose `requires i of f` site is `Certified` for every kept clause calls the clone (the call nodes are matched like body sites, callee and clause included). Every other call keeps the checked `f`. The clone reuses `f`'s body certificate without the prefix, since its callers now certify the `requires` its body proofs assume.
+- **Proof & verification:** `crates/sal-native/tests/llvm_proved_elision.rs` (11 tests), `llvm_proved_calls.rs` (2) and `crates/sal-cli/tests/prove_loop_cli.rs` (5):
+  - Certified `Sub`, `Add`, `Cast`, `DivZero` and `ArrayBounds` sites lose their trap and compute the same results on LLVM.
+  - Stale hashes, a forged `FIR` hash, `SmtOnly` trust, a mismatched `SiteKind` and an unproved sibling site keep their traps and still abort.
+  - A function with 2 `requires`, 2 `ensures`, an `assert`, an `if` and 3 arithmetic ops has exactly prefix + body executable sites, and only its one certified site goes.
+  - `(-7)/3 = -2`, `(-7)%3 = -1`, `7/(-3) = -2` and `7%(-3) = 1` stay `sdiv` / `srem`. An unknown-sign `-1 % 7 == -1` stays signed. `MIN / -1` and `x / 0` still trap.
+  - End to end with real Lean: a loop-body cast bounded by `x <= i` is `PROVED kernel` and disappears from the IR. The same cast with no invariant stays `UNKNOWN` and aborts on its first iteration. A tampered facts file elides nothing.
+  - A certified call site calls `need$proved` (no `Contract` trap, certified body check gone) while an unproved sibling call still calls the checked `need` and aborts on `-1`. An exported callee keeps its own check. SMT-only call facts, stale caller facts, an SMT-only clause well-definedness fact, or no `--entry` create no clone. Making the well-definedness gate always pass fails the test.
+
+  No `.lean` file changed. The `worth-signal` court is still **184/184 at `kernel` trust**. With the six benches as extra entries it is 263/391 proved (224 `kernel`), up from 258 (209 `kernel`).
+- **Measured evidence (`worth-signal`, Apple Silicon, solo, median of 7, `--proofs`; SAL time ÷ `rustc -O` / ÷ `rustc -O -C overflow-checks=on`):**
+
+  | bench | before | after |
+  |---|---|---|
+  | `window` | `1.17×` / `1.02×` | **`1.05×` / `0.92×`** |
+  | `check` | `0.75×` / `0.93×` | `0.75×` / `0.93×` |
+  | `swap_remove` | `0.96×` / `0.77×` | `0.96×` / `0.77×` |
+  | `marks` | `0.45×` / `0.48×` | `0.45×` / `0.49×` |
+  | `hot_loop` | `0.45×` / `0.43×` | `0.43×` / `0.43×` |
+  | `cone` | `0.45×` / `0.44×` | `0.47×` / `0.45×` |
+
+  One object exporting all six benches (`allx`), before → after per-call-site `requires`: `check` `0.97×` / `1.20×` → **`0.74×` / `0.93×`** (`0.91` → `0.71` ns), `window` `1.37×` / `1.18×` → **`1.06×` / `0.92×`** (`1.09` → `0.83` ns). `allx` now matches solo. `swap_remove`, `marks`, `hot_loop` and `cone` are unchanged.
+
+  `benchWindow` sheds four checks (`0.93` → `0.83` ns/iteration). It is still latency-bound on its `oldest` recurrence (`add`, `cmp`, `cinc`: 3 cycles), which `rustc` has too. A hand-written IR with *every* trap removed runs at `0.99×` `rustc -O`. Only a hand-shortened 2-cycle recurrence reaches `0.91×`, so check elision cannot take `window` to `0.85×`. `check` and `swap_remove` already compile to essentially `rustc`'s machine code. LLVM had already turned their non-negative `srem` into `urem`, so the unsigned-division rule is neutral on these benches.
+
+## 15. Exclusive indexed edits → one LLVM leaf store
+
+- **Safety rule.** In `arraySet(edit store.pageEntries[p], slot, val)`, the checker reserves the mutable root against nested edits. Plain reads can still compute the new value before the store. Outer indices are evaluated once and checked in source order.
+- **Optimization.** The portable MIR reads a checked row and writes it back after the leaf update. LLVM recognizes the matching source and destination, frozen index and final use, then addresses the leaf directly with checked `getelementptr` operations. This removes the need to copy a row out and back in the `worth-signal` `pagedPush` pattern.
+- **Evidence.** In `crates/sal-native/tests/llvm_zerocopy_index.rs`, a store of 128 rows × 32 `Int` values has 256-byte rows. The explicit row-copy version emits **three** 256-byte `llvm.memcpy` calls (read, stage, write); the indexed version emits **zero**. The `-O3` and `-Oz` harness checks that a bad outer index traps before the inner call and a bad inner index leaves memory unchanged.

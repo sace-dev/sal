@@ -12,6 +12,18 @@ next `if` / `match` of the goal, then closes every case by simplification, or by
 -/
 set_option autoImplicit false
 
+-- The range checks stay folded while `sal_ok` normalizes: unifying a `SalRt.bind` lemma
+-- against an `if` on one would otherwise evaluate its 64-bit bounds and exhaust the
+-- recursion limit. The closers unfold them by name (the kernel ignores the attribute).
+attribute [local irreducible] SalRt.addOkI16 SalRt.addOkI32 SalRt.addOkI64 SalRt.addOkI8 SalRt.addOkU16
+  SalRt.addOkU32 SalRt.addOkU64 SalRt.addOkU8 SalRt.divOkI16 SalRt.divOkI32 SalRt.divOkI64 SalRt.divOkI8
+  SalRt.divOkU16 SalRt.divOkU32 SalRt.divOkU64 SalRt.divOkU8 SalRt.inRangeI16 SalRt.inRangeI32
+  SalRt.inRangeI64 SalRt.inRangeI8 SalRt.inRangeU16 SalRt.inRangeU32 SalRt.inRangeU64 SalRt.inRangeU8
+  SalRt.mulOkI16 SalRt.mulOkI32 SalRt.mulOkI64 SalRt.mulOkI8 SalRt.mulOkU16 SalRt.mulOkU32
+  SalRt.mulOkU64 SalRt.mulOkU8 SalRt.negOkI16 SalRt.negOkI32 SalRt.negOkI64 SalRt.negOkI8
+  SalRt.negOkU16 SalRt.negOkU32 SalRt.negOkU64 SalRt.negOkU8 SalRt.subOkI16 SalRt.subOkI32
+  SalRt.subOkI64 SalRt.subOkI8 SalRt.subOkU16 SalRt.subOkU32 SalRt.subOkU64 SalRt.subOkU8
+
 macro "sal_ok" : tactic =>
   `(tactic| (
     repeat' (first
@@ -22,6 +34,9 @@ macro "sal_ok" : tactic =>
     all_goals (first
       | (simp_all; done)
       | ((try simp_all [
+          SalRt.modLtU8, SalRt.modLtU16, SalRt.modLtU32, SalRt.modLtU64, SalRt.modLtI8, SalRt.modLtI16,
+          SalRt.modLtI32, SalRt.modLtI64, SalRt.modNonnegI8, SalRt.modNonnegI16, SalRt.modNonnegI32,
+          SalRt.modNonnegI64, SalRt.andNotOrSelfU32, SalRt.andNotOrSelfU64, SalRt.bitSetReadU32, SalRt.bitSetReadU64,
           SalRt.countOk, SalRt.indexOk, SalRt.subSliceOk, SalRt.valI8, SalRt.inRangeI8,
           SalRt.addOkI8, SalRt.subOkI8, SalRt.mulOkI8, SalRt.negOkI8, SalRt.nonZeroI8,
           SalRt.divOkI8, SalRt.valI16, SalRt.inRangeI16, SalRt.addOkI16, SalRt.subOkI16,
@@ -48,4 +63,8 @@ macro "sal_ok" : tactic =>
           SalRt.cvtU64I8, SalRt.cvtU64I16, SalRt.cvtU64I32, SalRt.cvtU64I64, SalRt.cvtU64U8,
           SalRt.cvtU64U16, SalRt.cvtU64U32
           ]) <;> grind)
+      | grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat]
+      | (simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64, SalRt.valU64, SalRt.inRangeU64,
+          SalRt.addOkU64, SalRt.subOkU64] <;>
+          grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat])
       | omega)))

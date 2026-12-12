@@ -75,6 +75,10 @@ impl FnLower<'_, '_> {
                 let ty = f.ty.clone();
                 Ok(MirExpr::new(ty, MirExprKind::Field { base: Box::new(base), field: field.clone() }))
             }
+            // @sace-calls lower_quantifier
+            Expr::Call { callee, args, .. } if matches!(callee.as_str(), "$spec.forall" | "$spec.exists") => {
+                self.lower_quantifier(callee == "$spec.forall", args)
+            }
             Expr::Call { callee, args, type_args, .. } => self.lower_call(callee, args, type_args, hint),
             Expr::Old { expr: inner, .. } => {
                 if inner.is_untyped_numeric() {
@@ -118,7 +122,7 @@ impl FnLower<'_, '_> {
     }
 
     /// Lower an assignable / `edit` place rooted at a local.
-    pub(super) fn lower_place(&self, e: &Expr) -> Result<MirPlace, MirError> {
+    pub(super) fn lower_place(&mut self, e: &Expr) -> Result<MirPlace, MirError> {
         match e {
             Expr::Var(name, _) => match self.lookup(name) {
                 Some((local, ty)) => Ok(MirPlace { local: local.clone(), fields: Vec::new(), ty: ty.clone() }),
@@ -132,6 +136,14 @@ impl FnLower<'_, '_> {
                 place.ty = f.ty.clone();
                 place.fields.push(field.clone());
                 Ok(place)
+            }
+            Expr::Call { callee, .. } if matches!(callee.as_str(), "asEditSlice" | "subSliceEdit") => {
+                let view = self.lower_expr(e, None)?;
+                let ty = view.ty.clone();
+                let local = self.fresh("$view");
+                let stmt = self.spill_stmt(&local, view);
+                self.pre.push(stmt);
+                Ok(MirPlace { local, fields: Vec::new(), ty })
             }
             _ => self.err("expression is not an assignable place"),
         }

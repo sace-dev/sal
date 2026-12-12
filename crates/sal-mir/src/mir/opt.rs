@@ -95,6 +95,7 @@ fn fold_stmt(stmt: MirStmt, out: &mut Vec<MirStmt>) {
                 && w.in_range(*a)
                 && w.in_range(*b)
                 && a >= b
+                && super::for_head(&body).0.is_empty()
             {
                 return;
             }

@@ -1,14 +1,12 @@
 //! `sal build` subcommand — standalone native `.o` (Cranelift AOT dev builds, or LLVM `--release`
 //! `-O3` / `--size` `-Oz` builds via `SAL-MIR`) and WebAssembly 1.0 `.wasm` + `.mjs` builds, plus
-//! `sal emit llvm` textual LLVM IR.
+//! `sal emit llvm` textual LLVM IR (with `--proofs`, exactly the IR `sal build --release
+//! --proofs` compiles).
 
 use crate::load_and_check;
 use sal_codegen::aot::{RuntimeLinkInfo, ensure_runtime_staticlib_for_object};
 use sal_codegen::mir::retain_reachable_items;
-use sal_codegen::{
-    LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_object,
-    compile_module_wasm, lower_module_to_mir,
-};
+use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_object, compile_module_wasm};
 use sal_codegen::llvm::elide::elide_proved_contracts;
 use sal_mir::facts::ProvedFacts;
 use sal_prove::cache::hmac::hmac_load_key;
@@ -190,10 +188,13 @@ fn emit_native_object(module: &sal_core::Module, out: &str, check_us: u128) -> E
 
 // @sace-calls hmac_load_key
 // @sace-calls verify_signed_facts
-/// The proved facts of `--proofs`, after printing what they elide. An unreadable file is an
-/// error; a file whose HMAC does not verify under the per-user key (unsigned, tampered,
-/// forged, foreign, or from another prover build) is rejected whole: nothing is elided.
-fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module) -> Result<Option<ProvedFacts>, ExitCode> {
+// @sace-calls proved_body_report
+/// The proved facts of `--proofs`, after printing what they elide (to stderr when `quiet`, so
+/// stdout keeps only IR). An unreadable file is an error; a file whose HMAC does not verify
+/// under the per-user key (unsigned, tampered, forged, foreign, or from another prover build)
+/// is rejected whole: nothing is elided.
+fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module, quiet: bool) -> Result<Option<ProvedFacts>, ExitCode> {
+    let say = |s: String| if quiet { eprintln!("{s}") } else { println!("{s}") };
     let Some(path) = &cfg.proofs else { return Ok(None) };
     let text = fs::read_to_string(path).map_err(|e| {
         eprintln!("error reading proofs `{path}`: {e}");
@@ -204,7 +205,8 @@ fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module) -> Result<Op
         Ok(f) => f,
         Err(e) => {
             eprintln!("warning: proofs `{path}` failed facts signature verification ({e}): no contract check elided");
-            println!("  proved contract checks elided: none (facts signature verification failed)");
+            say("  proved contract checks elided: none (facts signature verification failed)".to_string());
+            say("  proved body checks elided: none (facts signature verification failed)".to_string());
             return Ok(None);
         }
     };
@@ -213,13 +215,16 @@ fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module) -> Result<Op
     for n in &report.notes {
         eprintln!("note: {n}");
     }
-    println!("  proved contract checks elided: {}", if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") });
-    Ok(Some(facts))
+    say(format!("  proved contract checks elided: {}", if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") }));
+    let options = LlvmBuildOptions { entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts: Some(facts), elide_smt: cfg.elide_smt, ..LlvmBuildOptions::default() };
+    let body = sal_codegen::llvm::proved_body_report(module, &options).unwrap_or_default();
+    say(format!("  proved body checks elided: {}", if body.is_empty() { "none".to_string() } else { body.join(", ") }));
+    Ok(options.proved_facts)
 }
 
 // @sace-calls load_proved_facts
 fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u128) -> ExitCode {
-    let proved_facts = match load_proved_facts(cfg, module) {
+    let proved_facts = match load_proved_facts(cfg, module, false) {
         Ok(f) => f,
         Err(code) => return code,
     };
@@ -308,12 +313,17 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     }
 }
 
-/// Execute `sal emit llvm [--size] [--entry <fn>]... <file.sal>`: print the `SAL-MIR` lowered LLVM IR.
+const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <file.sal>";
+
+// @sace-calls load_proved_facts
+// @sace-calls emit_module_llvm_ir_with
+/// Execute `sal emit llvm [--size] [--proofs <facts>] [--entry <fn>]... <file.sal>`: print the
+/// `SAL-MIR` lowered LLVM IR (without the checks valid `--proofs` facts elide).
 pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
-    let (mut size, mut entries, mut input) = (false, Vec::new(), None);
+    let mut cfg = BuildRequest { target: BuildTarget::Native, input: String::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false };
     let mut idx = 0;
     while idx < args.len() {
-        let consumed = match parse_entry_flag(args, idx, &mut entries) {
+        let consumed = match parse_entry_flag(args, idx, &mut cfg.entries) {
             Ok(n) => n,
             Err(code) => return code,
         };
@@ -322,31 +332,35 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
             idx += consumed;
             continue;
         }
-        if arg == "--size" {
-            size = true;
-        } else if arg.starts_with('-') || input.is_some() {
-            eprintln!("error: unexpected argument `{arg}`\nusage: sal emit llvm [--size] [--entry <fn>]... <file.sal>");
+        if arg == "--size" || arg == "--elide=smt" || arg == "--elide=certified" {
+            cfg.size |= arg == "--size";
+            cfg.elide_smt |= arg == "--elide=smt";
+        } else if let ("--proofs", Some(val)) = (arg, args.get(idx + 1)) {
+            cfg.proofs = Some(val.clone());
+            idx += 1;
+        } else if arg.starts_with('-') || !cfg.input.is_empty() {
+            eprintln!("error: unexpected argument `{arg}`\n{EMIT_LLVM_USAGE}");
             return ExitCode::FAILURE;
         } else {
-            input = Some(arg);
+            cfg.input = arg.to_string();
         }
         idx += 1;
     }
-    let Some(path) = input else {
-        eprintln!("error: missing input `<file.sal>`\nusage: sal emit llvm [--size] [--entry <fn>]... <file.sal>");
+    if cfg.input.is_empty() {
+        eprintln!("error: missing input `<file.sal>`\n{EMIT_LLVM_USAGE}");
+        return ExitCode::FAILURE;
+    }
+    let Ok((module, _)) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
-    let Ok((module, _)) = load_and_check(path) else {
-        return ExitCode::FAILURE;
+    let proved_facts = match load_proved_facts(&cfg, &module, true) {
+        Ok(f) => f,
+        Err(code) => return code,
     };
-    let roots: Vec<&str> = entries.iter().map(String::as_str).collect();
-    let opt = if size { LlvmOptLevel::Oz } else { LlvmOptLevel::O3 };
-    let entry_slice = (!roots.is_empty()).then_some(roots.as_slice());
-    let emitted = lower_module_to_mir(&module, entry_slice)
-        .map_err(sal_codegen::LlvmError::from)
-        .and_then(|mir| sal_codegen::llvm::emit_mir_llvm_ir_for_entries(&mir, opt, entry_slice));
-    match emitted {
-        Ok(ir) => {
+    let opt = if cfg.size { LlvmOptLevel::Oz } else { LlvmOptLevel::O3 };
+    let options = LlvmBuildOptions { opt, entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts, elide_smt: cfg.elide_smt };
+    match sal_codegen::llvm::emit_module_llvm_ir_with(&module, &options) {
+        Ok((ir, _)) => {
             print!("{ir}");
             ExitCode::SUCCESS
         }

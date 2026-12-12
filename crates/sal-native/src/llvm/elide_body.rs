@@ -1,0 +1,248 @@
+//! Certified body-check elision: drop the runtime check of an arithmetic, cast, shift, rotate
+//! or bounds site of a function body whose obligation the prover discharged, and send a call
+//! whose callee `requires` are certified at that very site to a `requires`-free clone.
+//!
+//! Facts name sites by their spec numbering (`crate::llvm::elide`: the function's own
+//! `requires` clauses, its contract-free body, then its `ensures` clauses). The backend emits
+//! *executable* `SAL-MIR`, where every contract clause still checked at runtime is inlined.
+//! A certificate is matched to executable MIR exactly, never by kind alone:
+//!
+//! * only a function with no `ensures` left at runtime qualifies (its executable body then
+//!   lowers exactly like the spec body; `ensures` checks would interleave with returns);
+//! * its executable sites must be, in order, the sites of every `requires` clause still
+//!   checked (each followed by its `Contract` trap) and then the spec body sites, with equal
+//!   kinds (and, for a callee `requires` site, equal callee and clause) at every position and
+//!   equal counts; anything else elides nothing in the function;
+//! * a site is elided only when its fact is [`FactTrust::Certified`] (Lean kernel or Tier 0,
+//!   never SMT-only), the function's `FIR` hash matches (checked by the caller), and its kind
+//!   is one the backend can drop ([`elidable`]).
+//!
+//! The function's own `requires` still hold on entry: every clause is either checked by that
+//! verified prefix or was dropped only because every call site proves it.
+//!
+//! **Per-call-site `requires`.** A callee `f` that keeps `requires` checks (some call site is
+//! unproved) gets an internal clone `f$proved` with no `requires` ([`link_proved`]) when every
+//! kept clause's own well-definedness is certified. An aligned call node of `f` whose
+//! `requires i of f` site is certified for every kept clause `i` calls the clone; every other
+//! call keeps calling the checked `f`. The clone's body certificate is `f`'s without its prefix
+//! (its body proofs assume the `requires` that its callers now certify).
+
+use super::func::FnEmitter;
+use super::elide::Elided;
+use sal_mir::facts::{FactTrust, FnFacts};
+use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart};
+use sal_mir::mir::{MirError, MirExpr, MirFunction, MirModule, MirStmt, SiteNode, lower_module_to_mir, obligation_site_nodes, redirect_calls};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Executable-MIR nodes whose check is certified, with the certified kind.
+pub(crate) type ProvedNodes = BTreeSet<(SiteNode, SiteKind)>;
+
+/// A site as alignment compares it: its kind and, for a callee `requires`, callee and clause.
+type SiteSig = (SiteKind, Option<(String, u32)>);
+
+/// The certified body sites of one function, in its spec numbering.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BodyCert {
+    /// Expected executable sites before the body: each `requires` clause still checked.
+    prefix: Vec<SiteSig>,
+    /// Spec body sites in order.
+    body: Vec<SiteSig>,
+    /// `requires` clauses of each callee, to number executable call sites like the spec does.
+    requires_of: BTreeMap<String, u32>,
+    /// Positions in `body` of the certified elidable sites.
+    proved: BTreeSet<usize>,
+    /// Positions in `body` of the certified callee `requires` sites.
+    calls: BTreeSet<usize>,
+}
+
+/// Site kinds whose runtime check the backend can drop.
+const fn elidable(kind: SiteKind) -> bool {
+    matches!(
+        kind,
+        SiteKind::AddOverflow
+            | SiteKind::SubOverflow
+            | SiteKind::MulOverflow
+            | SiteKind::DivZero
+            | SiteKind::DivOverflow
+            | SiteKind::RemZero
+            | SiteKind::RemOverflow
+            | SiteKind::NegOverflow
+            | SiteKind::CastOverflow
+            | SiteKind::ShiftCount
+            | SiteKind::RotateCount
+            | SiteKind::ArrayBounds
+            | SiteKind::SliceBounds
+    )
+}
+
+fn sig(s: &ObligationSite) -> SiteSig {
+    (s.kind, s.callee.clone())
+}
+
+// @sace-calls elidable
+// @sace-calls sig
+/// The certificate of `f` (current `facts`) when `kept_requires` clauses are still checked at
+/// runtime and no `ensures` is; `None` when it certifies nothing.
+pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32]) -> Option<BodyCert> {
+    let part = |p: SitePart| f.sites.iter().filter(move |s| s.part == p);
+    let mut prefix = Vec::new();
+    for &i in kept_requires {
+        prefix.extend(part(SitePart::Requires(i)).map(sig));
+        prefix.push((SiteKind::Contract, None));
+    }
+    let body: Vec<&ObligationSite> = part(SitePart::Body).collect();
+    let certified = |s: &ObligationSite| facts.elide_sites.get(&s.id) == Some(&FactTrust::Certified);
+    let pick = |keep: &dyn Fn(SiteKind) -> bool| body.iter().enumerate().filter(|(_, s)| keep(s.kind) && certified(s)).map(|(k, _)| k).collect::<BTreeSet<usize>>();
+    let (proved, calls) = (pick(&elidable), pick(&|k| k == SiteKind::Requires));
+    let mut requires_of = BTreeMap::new();
+    for (callee, i) in f.sites.iter().filter_map(|s| s.callee.as_ref()) {
+        let n = requires_of.entry(callee.clone()).or_insert(0u32);
+        *n = (*n).max(i.saturating_add(1));
+    }
+    (!proved.is_empty() || !calls.is_empty()).then(|| BodyCert { prefix, body: body.into_iter().map(sig).collect(), requires_of, proved, calls })
+}
+
+/// Name of the internal `requires`-free clone of `f` (`$` never occurs in a SAL name).
+pub(crate) fn clone_name(f: &str) -> String {
+    format!("{f}$proved")
+}
+
+/// Certified nodes, redirected calls (call node address → clone), and one report line per
+/// function.
+#[derive(Debug, Default)]
+struct Matched {
+    nodes: ProvedNodes,
+    calls: BTreeMap<usize, String>,
+    lines: Vec<String>,
+}
+
+// @sace-calls obligation_site_nodes
+// @sace-calls clone_name
+/// Matches every certificate against the executable function of the same name in `fns`
+/// (see the module docs), recording certified nodes and calls that may skip their callee's
+/// kept `requires` (`clones`: callee → kept clauses).
+fn match_certs(fns: &[MirFunction], certs: &BTreeMap<String, BodyCert>, clones: &BTreeMap<String, BTreeSet<u32>>, out: &mut Matched) {
+    for f in fns {
+        let Some(cert) = certs.get(&f.name) else { continue };
+        let sites = obligation_site_nodes(f, &|c| cert.requires_of.get(c).copied().unwrap_or(0));
+        let n = cert.prefix.len();
+        let aligned = sites.len() == n + cert.body.len() && sites.iter().map(|s| sig(&s.0)).eq(cert.prefix.iter().chain(&cert.body).cloned());
+        if !aligned {
+            out.lines.push(format!("{}: executable sites do not match the proved body, no body check elided", f.name));
+            continue;
+        }
+        let at = |k: usize| sites.get(n + k);
+        out.nodes.extend(cert.proved.iter().filter_map(|&k| at(k)).map(|(s, node)| (*node, s.kind)));
+        let mut certified: BTreeMap<SiteNode, (&str, BTreeSet<u32>)> = BTreeMap::new();
+        for (s, node) in cert.calls.iter().filter_map(|&k| at(k)) {
+            if let Some((callee, i)) = &s.callee {
+                certified.entry(*node).or_insert((callee.as_str(), BTreeSet::new())).1.insert(*i);
+            }
+        }
+        let mut redirected = 0usize;
+        for (node, (callee, ok)) in certified {
+            if clones.get(callee).is_some_and(|kept| kept.is_subset(&ok)) {
+                out.calls.insert(node.addr, clone_name(callee));
+                redirected += 1;
+            }
+        }
+        let checks = cert.proved.len();
+        match (checks, redirected) {
+            (0, 0) => {}
+            (_, 0) => out.lines.push(format!("{}: {checks} body check(s)", f.name)),
+            _ => out.lines.push(format!("{}: {checks} body check(s), {redirected} call(s) skip proved `requires`", f.name)),
+        }
+    }
+}
+
+// @sace-calls match_certs
+// @sace-calls lower_module_to_mir
+// @sace-calls redirect_calls
+// @sace-calls clone_name
+/// Matches `el`'s certificates against `mir` (lowered from `el.module` for `entries`), adds the
+/// `requires`-free clone of every callee a certified call site now calls, and redirects those
+/// calls. Returns the certified nodes and one report line per function.
+pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&str]>) -> Result<(ProvedNodes, Vec<String>), MirError> {
+    let mut m = Matched::default();
+    match_certs(&mir.functions, &el.certs, &el.clones, &mut m);
+    let wanted: BTreeSet<String> = m.calls.values().cloned().collect();
+    if let (false, Some(unchecked)) = (wanted.is_empty(), &el.unchecked) {
+        let free = lower_module_to_mir(unchecked, entries)?;
+        let start = mir.functions.len();
+        for f in el.clones.keys().filter(|f| wanted.contains(&clone_name(f))) {
+            if let Some(body) = free.function(f) {
+                mir.functions.push(MirFunction { name: clone_name(f), ..body.clone() });
+            }
+        }
+        let certs = el.certs.iter().filter(|(f, _)| el.clones.contains_key(*f)).map(|(f, c)| (clone_name(f), BodyCert { prefix: Vec::new(), ..c.clone() })).collect();
+        match_certs(&mir.functions[start..], &certs, &el.clones, &mut m);
+    }
+    // Only clones that exist may be called (a clone's own calls may name one nobody else wanted).
+    let present: BTreeSet<&str> = mir.functions.iter().map(|f| f.name.as_str()).collect();
+    m.calls.retain(|_, c| present.contains(c.as_str()));
+    for f in &mut mir.functions {
+        redirect_calls(&mut f.body, &m.calls);
+    }
+    Ok((m.nodes, m.lines))
+}
+
+impl FnEmitter<'_> {
+    /// `true` when the `kind` check of expression `e` is certified (see the module docs).
+    pub(super) fn ll_proved(&self, e: &MirExpr, kind: SiteKind) -> bool {
+        self.st.proved.contains(&(SiteNode { addr: std::ptr::from_ref(e).addr(), stmt: false }, kind))
+    }
+
+    /// `true` when the `kind` check of statement `s` (an `arraySet`) is certified.
+    pub(super) fn ll_proved_stmt(&self, s: &MirStmt, kind: SiteKind) -> bool {
+        self.st.proved.contains(&(SiteNode { addr: std::ptr::from_ref(s).addr(), stmt: true }, kind))
+    }
+}
+
+#[cfg(test)]
+mod elide_body_tests {
+    use super::{BodyCert, Matched, SiteKind, match_certs};
+    use sal_mir::mir::{MirModule, lower_module_to_mir};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// `a + b`, then `- c`, behind one exported `requires`.
+    const SRC: &str = "function f(a: Int, b: Int, c: Int) returns Int\n  requires a >= c\n  let s = a + b\n  return s - c\nend\n";
+
+    fn mir() -> Result<MirModule, String> {
+        let module = sal_core::parse_module(SRC).map_err(|e| e.to_string())?;
+        sal_core::check_module(&module).map_err(|e| e.to_string())?;
+        lower_module_to_mir(&module, None).map_err(|e| e.to_string())
+    }
+
+    fn cert(prefix: &[SiteKind], body: &[SiteKind], proved: &[usize]) -> BTreeMap<String, BodyCert> {
+        let sigs = |k: &[SiteKind]| k.iter().map(|&k| (k, None)).collect();
+        let proved = proved.iter().copied().collect::<BTreeSet<_>>();
+        let c = BodyCert { prefix: sigs(prefix), body: sigs(body), proved, ..BodyCert::default() };
+        BTreeMap::from([("f".to_string(), c)])
+    }
+
+    fn matched(mir: &MirModule, certs: &BTreeMap<String, BodyCert>) -> Matched {
+        let mut m = Matched::default();
+        match_certs(&mir.functions, certs, &BTreeMap::new(), &mut m);
+        m
+    }
+
+    #[test]
+    fn only_an_exactly_aligned_certificate_elides() -> Result<(), String> {
+        let mir = mir()?;
+        let (add, sub) = (SiteKind::AddOverflow, SiteKind::SubOverflow);
+        let m = matched(&mir, &cert(&[SiteKind::Contract], &[add, sub], &[1]));
+        assert_eq!(m.nodes.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [sub], "{:?}", m.lines);
+        assert_eq!(m.lines, ["f: 1 body check(s)"]);
+        // A certificate naming the right position with the wrong kind, a body one site short,
+        // a missing `requires` prefix, or an unknown function elides nothing.
+        for bad in [cert(&[SiteKind::Contract], &[add, add], &[1]), cert(&[SiteKind::Contract], &[add], &[0]), cert(&[], &[add, sub], &[1])] {
+            let m = matched(&mir, &bad);
+            assert!(m.nodes.is_empty() && m.lines.iter().all(|l| l.contains("do not match")), "{:?}", m.lines);
+        }
+        let mut other = cert(&[SiteKind::Contract], &[add, sub], &[1]);
+        other.insert("g".to_string(), other.get("f").cloned().unwrap_or_default());
+        other.remove("f");
+        assert!(matched(&mir, &other).nodes.is_empty());
+        Ok(())
+    }
+}

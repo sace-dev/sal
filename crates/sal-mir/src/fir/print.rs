@@ -125,6 +125,60 @@ impl Printer {
     }
 
     // @sace-calls fir_print_expr
+    fn print_iteration(&mut self, e: &FirExpr, depth: usize) {
+        let (state, init, invariants, body) = match e {
+            FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } => {
+                let op = if matches!(e, FirExpr::Forall { .. }) { "forall" } else { "exists" };
+                let v = self.bind(var);
+                let _ = write!(self.out, "({op} {v}");
+                for x in [lo, hi, body] {
+                    self.out.push(' ');
+                    self.fir_print_expr(x, depth + 1);
+                }
+                self.out.push(')');
+                return;
+            }
+            FirExpr::ForRange { var, start, end, invariants, state, init, body } => {
+                let v = self.bind(var);
+                let _ = write!(self.out, "(for {v} ");
+                self.fir_print_expr(start, depth + 1);
+                self.out.push(' ');
+                self.fir_print_expr(end, depth + 1);
+                (state, init, invariants, body)
+            }
+            FirExpr::While { state, init, invariants, body, .. } => {
+                self.out.push_str("(while");
+                (state, init, invariants, body)
+            }
+            _ => return,
+        };
+        self.out.push_str(" (state");
+        for (s, i) in state.iter().zip(init) {
+            let s = self.bind(s);
+            let _ = write!(self.out, " ({s} ");
+            self.fir_print_expr(i, depth + 1);
+            self.out.push(')');
+        }
+        self.out.push(')');
+        for inv in invariants {
+            self.out.push_str(" (invariant ");
+            self.fir_print_expr(inv, depth + 1);
+            self.out.push(')');
+        }
+        if let FirExpr::While { cond, decreases, .. } = e {
+            self.out.push(' ');
+            self.fir_print_expr(cond, depth + 1);
+            if let Some(x) = decreases {
+                self.out.push_str(" (decreases ");
+                self.fir_print_expr(x, depth + 1);
+                self.out.push(')');
+            }
+        }
+        self.nl(depth + 1);
+        self.fir_print_expr(body, depth + 1);
+        self.out.push(')');
+    }
+
     fn atom_list(&mut self, args: &[FirExpr], depth: usize) {
         for a in args {
             self.out.push(' ');
@@ -224,24 +278,8 @@ impl Printer {
                 self.fir_print_expr(then, depth);
                 self.out.push(')');
             }
-            FirExpr::ForRange { var, start, end, state, init, body } => {
-                let v = self.bind(var);
-                let _ = write!(self.out, "(for {v} ");
-                self.fir_print_expr(start, depth + 1);
-                self.out.push(' ');
-                self.fir_print_expr(end, depth + 1);
-                self.out.push_str(" (state");
-                for (s, i) in state.iter().zip(init) {
-                    let s = self.bind(s);
-                    let _ = write!(self.out, " ({s} ");
-                    self.fir_print_expr(i, depth + 1);
-                    self.out.push(')');
-                }
-                self.out.push(')');
-                self.nl(depth + 1);
-                self.fir_print_expr(body, depth + 1);
-                self.out.push(')');
-            }
+            // @sace-calls print_iteration
+            FirExpr::ForRange { .. } | FirExpr::While { .. } | FirExpr::Forall { .. } | FirExpr::Exists { .. } => self.print_iteration(e, depth),
             FirExpr::Ret(v) => {
                 self.out.push_str("(ret ");
                 self.fir_print_expr(v, depth + 1);
@@ -346,7 +384,19 @@ pub(super) fn fir_collect_types(f: &FirFn, out: &mut Vec<FirType>) {
             FirExpr::Call { args, .. } | FirExpr::Requires { args, .. } | FirExpr::Tuple(args) | FirExpr::Array(args) | FirExpr::Prim { args, .. } => {
                 stack.extend(args);
             }
-            FirExpr::ForRange { var, start, end, state, init, body } => {
+            FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } => {
+                out.push(var.ty.clone());
+                stack.extend([lo.as_ref(), hi.as_ref(), body.as_ref()]);
+            }
+            FirExpr::While { cond, invariants, decreases, body, state, init } => {
+                out.extend(state.iter().map(|b| b.ty.clone()));
+                stack.extend([cond.as_ref(), body.as_ref()]);
+                stack.extend(invariants);
+                stack.extend(decreases.as_deref());
+                stack.extend(init);
+            }
+            FirExpr::ForRange { var, start, end, state, init, body, invariants } => {
+                stack.extend(invariants);
                 out.push(var.ty.clone());
                 out.extend(state.iter().map(|b| b.ty.clone()));
                 stack.extend([start.as_ref(), end.as_ref(), body.as_ref()]);

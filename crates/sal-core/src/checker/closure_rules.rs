@@ -30,7 +30,7 @@ const MAX_FN_HOLDER_DEPTH: usize = 64;
 const SUSPEND_EFFECTS: [&str; 2] = ["io", "net"];
 
 /// Constructors and container / array builtins whose arguments are stored beyond the call.
-const STORING_CALLS: [&str; 13] = [
+const STORING_CALLS: [&str; 14] = ["sliceSet",
     "Some", "Ok", "Err", "own", "listPush", "listSet", "mapSet", "mapInsert", "setInsert", "queuePush", "poolAlloc",
     "poolSet", "arraySet",
 ];

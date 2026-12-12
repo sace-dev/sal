@@ -122,7 +122,16 @@ impl<'a> Tier0<'a> {
                 Self::refine(env, cond, true);
                 self.walk(then, env)
             }
-            FirExpr::ForRange { var, start, end, state, init, body } => self.walk_loop(var, start, end, state, init, body, env),
+            // An unsupported spec invalidates even provisional site proofs for this owner.
+            FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => {
+                self.fuel = 0;
+                Abs::Top
+            }
+            FirExpr::ForRange { invariants, .. } if !invariants.is_empty() => {
+                self.fuel = 0;
+                Abs::Top
+            }
+            FirExpr::ForRange { var, start, end, state, init, body, .. } => self.walk_loop(var, start, end, state, init, body, env),
             FirExpr::Ret(x) => self.walk(x, env),
         }
     }

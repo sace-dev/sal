@@ -86,7 +86,13 @@ impl<'m> CaptureWalk<'m> {
 
     /// A written or moved place captures its root variable.
     fn place(&mut self, target: &Expr, mode: ParamMode) {
-        match target.root_var() {
+        let (base, path) = target.array_place();
+        for step in path {
+            if let sal_core::ast::ArrayProjection::Index(arg) = step {
+                self.expr(&arg.expr);
+            }
+        }
+        match base.root_var() {
             Some(root) => self.note(root, mode),
             None => self.expr(target),
         }
@@ -132,7 +138,7 @@ impl<'m> CaptureWalk<'m> {
         });
         for (i, arg) in args.iter().enumerate() {
             let mode = match declared.and_then(|params| params.get(i)) {
-                _ if callee == Some("arraySet") && i == 0 => ParamMode::Edit,
+                _ if matches!(callee, Some("arraySet" | "sliceSet" | "asEditSlice" | "subSliceEdit")) && i == 0 => ParamMode::Edit,
                 Some(param) if arg.mode == ParamMode::Read => param.mode,
                 _ => arg.mode,
             };

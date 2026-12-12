@@ -63,13 +63,21 @@ fn typed_containers_check_elements_keys_and_ids() {
 
 #[test]
 fn slices_never_escape() {
+    let prefix = "function touch(edit s: Slice<Int>) returns Int\n sliceSet(edit s, 0, 1)\n return 1\nend\nfunction f(edit s: Slice<Int>) returns Int\n";
+    ok(&format!("{prefix} return touch(subSliceEdit(edit s, 1, sliceLength(s)))\nend"));
+    for bounds in ["touch(edit s), 2", "1, touch(edit s)"] {
+        rejects(&format!("{prefix} return touch(subSliceEdit(edit s, {bounds}))\nend"), "aliasing");
+    }
+    ok("function bump(edit s: Slice<Int>) returns Unit\n sliceSet(edit s, 0, sliceGet(s, 0) + 1)\nend\nfunction f() returns Int\n var a = [1, 2]\n bump(subSliceEdit(asEditSlice(edit a), 0, 1))\n return arrayGet(a, 0)\nend\n");
+    rejects("function f() returns Int\n var a = [1, 2]\n var s = asSlice(a)\n sliceSet(edit s, 0, 3)\n return 0\nend\n", "only an edit Slice");
+    rejects("function f(edit s: Slice<Int>) returns Int\n let t = s\n sliceSet(edit s, 0, 3)\n return sliceGet(t, 0)\nend\n", "borrows it");
     ok("function sum(s: Slice<Int>) returns Int\n  var total = 0\n  for i in 0..sliceLength(s)\n    total = total + sliceGet(s, i)\n  end\n  return total\nend\nfunction f() returns Int\n  let arr = [1, 2, 3]\n  let s = asSlice(arr)\n  let t = subSlice(s, 1, 3)\n  let idx: Int32 = 0\n  return sum(t) + sliceGet(s, idx)\nend\n");
     ok("function f(text: String) returns Int effects [alloc]\n  let a = asStrSlice(text)\n  let b = strSubSlice(a, 0, 2)\n  let same = strSliceEquals(a, b) or a == b\n  return strSliceLength(b) + strSliceByteAt(a, 0)\nend\n");
     rejects("function f(s: Slice<Int>) returns Slice<Int>\n  return s\nend\n", "cannot return borrowed view");
     rejects("function f(s: StrSlice) returns Option<StrSlice>\n  return None\nend\n", "nested inside another type");
     rejects("record R\n  s: Slice<Int>\nend\n", "cannot hold a borrowed");
     rejects("choice C\n  A(s: StrSlice)\nend\n", "cannot hold a borrowed");
-    rejects("function f(edit s: Slice<Int>) returns Int\n  return 0\nend\n", "only be a `read` parameter");
+    rejects("function f(take s: Slice<Int>) returns Int\n  return 0\nend\n", "only be a `read` parameter");
     rejects("function f() returns Int effects [alloc]\n  let xs: List<StrSlice> = listNew()\n  return 0\nend\n", "nested inside another type");
     rejects("function id(x: a) returns a\n  return x\nend\nfunction f(s: Slice<Int>) returns Int\n  let t = id(s)\n  return 0\nend\n", "cannot be instantiated with borrowed view");
 }

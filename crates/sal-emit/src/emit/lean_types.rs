@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::lean_names::{LeanVars, lean_bind_local, lean_decl_name, lean_ident};
+use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_decl_name, lean_ident, lean_ref};
 use super::{EmitError, lean_unsupported};
 use sal_core::numeric::IntWidth;
 use sal_mir::fir::{FirChoice, FirModule, FirPattern, FirRecord, FirType};
@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Lean core type names a SAL record or choice may not take (they would shadow the prelude).
-const LEAN_CORE_TYPES: &[&str] = &[
+pub(super) const LEAN_CORE_TYPES: &[&str] = &[
     "Array", "Bool", "Except", "Int", "Int8", "Int16", "Int32", "Int64", "List", "Nat", "Option", "Prod",
     "SalRt", "String", "UInt8", "UInt16", "UInt32", "UInt64", "Unit",
 ];
@@ -99,17 +99,17 @@ pub(super) fn choice_kind<'a>(fir: &'a FirModule, name: &str) -> Result<ChoiceKi
 /// The Lean type of `ty`.
 // @sace-calls choice_kind
 // @sace-calls int_lean
-// @sace-calls lean_decl_name
-pub(super) fn lean_type(fir: &FirModule, ty: &FirType) -> Result<String, EmitError> {
+// @sace-calls lean_ref
+pub(super) fn lean_type(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitError> {
     Ok(match ty {
         FirType::Unit => "Unit".to_string(),
         FirType::Bool => "Bool".to_string(),
         FirType::Int(w) => int_lean(*w).to_string(),
-        FirType::Record(n) => lean_decl_name(n),
+        FirType::Record(n) => lean_ref(fir, n),
         FirType::Choice(n) => match choice_kind(fir, n)? {
             ChoiceKind::Option(t) => format!("(Option {})", lean_type(fir, t)?),
             ChoiceKind::Result(t, e) => format!("(SalRt.SalResult {} {})", lean_type(fir, t)?, lean_type(fir, e)?),
-            ChoiceKind::User(_) => lean_decl_name(n),
+            ChoiceKind::User(_) => lean_ref(fir, n),
         },
         FirType::Array(t, _) | FirType::Slice(t) => format!("(Array {})", lean_type(fir, t)?),
         FirType::Tuple(ts) if ts.is_empty() => "Unit".to_string(),
@@ -122,7 +122,7 @@ pub(super) fn lean_type(fir: &FirModule, ty: &FirType) -> Result<String, EmitErr
 
 /// SAL's zero value of `ty` (`FIR` `Default`): `0`, `false`, tag 0 with zero payloads, and
 /// fixed arrays of zeros.
-pub(super) fn lean_default(fir: &FirModule, ty: &FirType) -> Result<String, EmitError> {
+pub(super) fn lean_default(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitError> {
     Ok(match ty {
         FirType::Unit => "()".to_string(),
         FirType::Bool => "false".to_string(),
@@ -134,7 +134,7 @@ pub(super) fn lean_default(fir: &FirModule, ty: &FirType) -> Result<String, Emit
             let parts = ts.iter().map(|t| lean_default(fir, t)).collect::<Result<Vec<_>, _>>()?;
             format!("({})", parts.join(", "))
         }
-        FirType::Record(_) | FirType::Choice(_) => format!("(default : {})", lean_type(fir, ty)?),
+        FirType::Record(_) | FirType::Choice(_) => format!("(_root_.Inhabited.default : {})", lean_type(fir, ty)?),
     })
 }
 
@@ -210,10 +210,11 @@ fn lean_type_order(fir: &FirModule) -> Result<Vec<String>, EmitError> {
 
 /// `structure` + zero-value `Inhabited` instance for record `r`.
 // @sace-calls lean_decl_name
+// @sace-calls lean_ref
 // @sace-calls lean_default
 // @sace-calls lean_ident
 // @sace-calls lean_type
-fn lean_record_decl(fir: &FirModule, r: &FirRecord, out: &mut String) -> Result<(), EmitError> {
+fn lean_record_decl(fir: &LeanFir<'_>, r: &FirRecord, out: &mut String) -> Result<(), EmitError> {
     let name = lean_decl_name(&r.name);
     let _ = writeln!(out, "structure {name} where");
     let mut zeros = Vec::new();
@@ -223,17 +224,19 @@ fn lean_record_decl(fir: &FirModule, r: &FirRecord, out: &mut String) -> Result<
     }
     let _ = writeln!(out, "  deriving Repr, DecidableEq\n");
     let args: String = zeros.iter().map(|z| format!(" {z}")).collect();
-    let _ = writeln!(out, "instance : Inhabited {name} := ⟨{name}.mk{args}⟩\n");
+    let r_ref = lean_ref(fir, &r.name);
+    let _ = writeln!(out, "instance : Inhabited {r_ref} := ⟨{r_ref}.mk{args}⟩\n");
     Ok(())
 }
 
 /// `inductive` (variants in tag order) + tag-0 zero-value `Inhabited` instance for choice `c`.
 // @sace-calls lean_decl_name
+// @sace-calls lean_ref
 // @sace-calls lean_default
 // @sace-calls lean_ident
 // @sace-calls lean_type
 // @sace-calls lean_unsupported
-fn lean_choice_decl(fir: &FirModule, c: &FirChoice, out: &mut String) -> Result<(), EmitError> {
+fn lean_choice_decl(fir: &LeanFir<'_>, c: &FirChoice, out: &mut String) -> Result<(), EmitError> {
     let name = lean_decl_name(&c.name);
     let mut variants: Vec<_> = c.variants.iter().collect();
     variants.sort_by_key(|v| v.tag);
@@ -247,11 +250,12 @@ fn lean_choice_decl(fir: &FirModule, c: &FirChoice, out: &mut String) -> Result<
     }
     let _ = writeln!(out, "  deriving Repr, DecidableEq\n");
     let first = variants.first().ok_or_else(|| lean_unsupported(format!("choice `{}` without variants", c.name)))?;
-    let mut zero = format!("{name}.{}", lean_ident(&first.name));
+    let c_ref = lean_ref(fir, &c.name);
+    let mut zero = format!("{c_ref}.{}", lean_ident(&first.name));
     for (_, ty) in &first.fields {
         let _ = write!(zero, " {}", lean_default(fir, ty)?);
     }
-    let _ = writeln!(out, "instance : Inhabited {name} := ⟨{zero}⟩\n");
+    let _ = writeln!(out, "instance : Inhabited {c_ref} := ⟨{zero}⟩\n");
     Ok(())
 }
 
@@ -260,7 +264,7 @@ fn lean_choice_decl(fir: &FirModule, c: &FirChoice, out: &mut String) -> Result<
 // @sace-calls lean_record_decl
 // @sace-calls lean_type_order
 // @sace-calls lean_unsupported
-pub(super) fn lean_type_decls(fir: &FirModule, out: &mut String) -> Result<(), EmitError> {
+pub(super) fn lean_type_decls(fir: &LeanFir<'_>, out: &mut String) -> Result<(), EmitError> {
     for name in lean_type_order(fir)? {
         if LEAN_CORE_TYPES.contains(&name.as_str()) {
             return Err(lean_unsupported(format!("a type named `{name}` (shadows a Lean core type)")));
@@ -278,7 +282,7 @@ pub(super) fn lean_type_decls(fir: &FirModule, out: &mut String) -> Result<(), E
 // @sace-calls choice_kind
 // @sace-calls lean_type
 // @sace-calls lean_unsupported
-fn lean_result_types(fir: &FirModule, n: &str) -> Result<(String, String), EmitError> {
+fn lean_result_types(fir: &LeanFir<'_>, n: &str) -> Result<(String, String), EmitError> {
     match choice_kind(fir, n)? {
         ChoiceKind::Result(t, e) => Ok((lean_type(fir, t)?, lean_type(fir, e)?)),
         _ => Err(lean_unsupported(format!("`{n}` is not a Result"))),
@@ -287,26 +291,26 @@ fn lean_result_types(fir: &FirModule, n: &str) -> Result<(String, String), EmitE
 
 /// A record or choice constructor applied to its (rendered) fields in declaration order.
 // @sace-calls choice_kind
-// @sace-calls lean_decl_name
+// @sace-calls lean_ref
 // @sace-calls lean_ident
 // @sace-calls lean_result_types
 // @sace-calls lean_type
 // @sace-calls lean_unsupported
-pub(super) fn lean_ctor(fir: &FirModule, ty: &FirType, variant: Option<&(String, i64)>, fields: &[(String, String)]) -> Result<String, EmitError> {
+pub(super) fn lean_ctor(fir: &LeanFir<'_>, ty: &FirType, variant: Option<&(String, i64)>, fields: &[(String, String)]) -> Result<String, EmitError> {
     let (decl_fields, head, close) = match (ty, variant) {
         (FirType::Record(n), None) => {
             let r = fir.records.get(n).ok_or_else(|| lean_unsupported(format!("undeclared record `{n}`")))?;
-            (&r.fields, format!("{}.mk", lean_decl_name(n)), "")
+            (&r.fields, format!("{}.mk", lean_ref(fir, n)), "")
         }
         (FirType::Choice(n), Some((vname, tag))) => {
             let c = fir.choices.get(n).ok_or_else(|| lean_unsupported(format!("undeclared choice `{n}`")))?;
             let v = c.variants.iter().find(|v| v.tag == *tag).ok_or_else(|| lean_unsupported(format!("variant `{vname}`")))?;
             let (head, close) = match (choice_kind(fir, n)?, tag) {
-                (ChoiceKind::Option(_), 0) => return Ok(format!("(none : {})", lean_type(fir, ty)?)),
-                (ChoiceKind::Option(_), _) => ("some".to_string(), ""),
+                (ChoiceKind::Option(_), 0) => return Ok(format!("(_root_.Option.none : {})", lean_type(fir, ty)?)),
+                (ChoiceKind::Option(_), _) => ("_root_.Option.some".to_string(), ""),
                 (ChoiceKind::Result(..), 0) => (format!("(SalRt.SalResult.ok (β := {})", lean_result_types(fir, n)?.1), ")"),
                 (ChoiceKind::Result(..), _) => (format!("(SalRt.SalResult.err (α := {})", lean_result_types(fir, n)?.0), ")"),
-                (ChoiceKind::User(_), _) => (format!("{}.{}", lean_decl_name(n), lean_ident(vname)), ""),
+                (ChoiceKind::User(_), _) => (format!("{}.{}", lean_ref(fir, n), lean_ident(vname)), ""),
             };
             (&v.fields, head, close)
         }
@@ -325,10 +329,10 @@ pub(super) fn lean_ctor(fir: &FirModule, ty: &FirType, variant: Option<&(String,
 /// A pattern on choice `choice`, binding its payload variables in `vars`.
 // @sace-calls choice_kind
 // @sace-calls lean_bind_local
-// @sace-calls lean_decl_name
+// @sace-calls lean_ref
 // @sace-calls lean_ident
 // @sace-calls lean_unsupported
-pub(super) fn lean_pattern(fir: &FirModule, vars: &mut LeanVars, choice: &str, p: &FirPattern) -> Result<String, EmitError> {
+pub(super) fn lean_pattern(fir: &LeanFir<'_>, vars: &mut LeanVars, choice: &str, p: &FirPattern) -> Result<String, EmitError> {
     let FirPattern::Variant { name, tag, binds } = p else {
         return match p {
             FirPattern::Wildcard => Ok("_".to_string()),
@@ -338,11 +342,11 @@ pub(super) fn lean_pattern(fir: &FirModule, vars: &mut LeanVars, choice: &str, p
     let c = fir.choices.get(choice).ok_or_else(|| lean_unsupported(format!("undeclared choice `{choice}`")))?;
     let v = c.variants.iter().find(|v| v.tag == *tag).ok_or_else(|| lean_unsupported(format!("variant `{name}`")))?;
     let mut out = match (choice_kind(fir, choice)?, tag) {
-        (ChoiceKind::Option(_), 0) => "none".to_string(),
-        (ChoiceKind::Option(_), _) => "some".to_string(),
+        (ChoiceKind::Option(_), 0) => "_root_.Option.none".to_string(),
+        (ChoiceKind::Option(_), _) => "_root_.Option.some".to_string(),
         (ChoiceKind::Result(..), 0) => "SalRt.SalResult.ok".to_string(),
         (ChoiceKind::Result(..), _) => "SalRt.SalResult.err".to_string(),
-        (ChoiceKind::User(_), _) => format!("{}.{}", lean_decl_name(choice), lean_ident(name)),
+        (ChoiceKind::User(_), _) => format!("{}.{}", lean_ref(fir, choice), lean_ident(name)),
     };
     for (f, _) in &v.fields {
         out.push(' ');

@@ -40,14 +40,15 @@ impl FnEmitter<'_> {
     // @sace-calls expr_range
     /// Bounds-checked address of element `index` (the lowered `index_expr`) in the array at
     /// `base`. The check is skipped when the range analysis proves `0 <= index < len` (a
-    /// mask `x & 31`, a remainder of a non-negative value, a shifted or `for`-bounded index).
-    pub(super) fn elem_addr(&mut self, base: &str, arr_ty: &MirType, index: &str, index_expr: &MirExpr) -> Result<String, LlvmError> {
+    /// mask `x & 31`, a remainder of a non-negative value, a shifted or `for`-bounded index) or
+    /// the proofs certify it (`proved`).
+    pub(super) fn elem_addr(&mut self, base: &str, arr_ty: &MirType, index: &str, index_expr: &MirExpr, proved: bool) -> Result<String, LlvmError> {
         let MirType::Array(elem, len) = arr_ty else {
             return self.err(format!("element access on non-array {arr_ty:?}"));
         };
         let idx = self.widen_i64(index, &index_expr.ty);
         let len_i = i128::try_from(*len).unwrap_or(i128::MAX);
-        if !self.expr_range(index_expr).is_some_and(|r| r.lo >= 0 && r.hi < len_i) {
+        if !proved && !self.expr_range(index_expr).is_some_and(|r| r.lo >= 0 && r.hi < len_i) {
             let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
             self.trap_if(&oob, TRAP_OVERFLOW);
         }
@@ -57,16 +58,16 @@ impl FnEmitter<'_> {
 
     // @sace-calls elem_addr
     /// Address of `array[index]` (array first, then index, then the bounds check).
-    pub(super) fn array_get_addr(&mut self, array: &MirExpr, index: &MirExpr) -> Result<String, LlvmError> {
+    pub(super) fn array_get_addr(&mut self, array: &MirExpr, index: &MirExpr, proved: bool) -> Result<String, LlvmError> {
         let base = self.agg_ptr(array)?;
         let i = self.scalar(index)?;
-        self.elem_addr(&base, &array.ty, &i, index)
+        self.elem_addr(&base, &array.ty, &i, index, proved)
     }
 
     // @sace-calls elem_addr
     /// `arraySet(edit place, index, value)`: index, then value, then bounds check and store.
-    pub(super) fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), LlvmError> {
-        let MirType::Array(elem, _) = &place.ty else {
+    pub(super) fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr, proved: bool) -> Result<(), LlvmError> {
+        let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else {
             return self.err(format!("`arraySet` on non-array {:?}", place.ty));
         };
         let i = self.scalar(index)?;
@@ -78,7 +79,23 @@ impl FnEmitter<'_> {
             self.scalar(value)?
         };
         let (base, ty) = self.place_addr(place)?;
-        let at = self.elem_addr(&base, &ty, &i, index)?;
+        let at = if matches!(ty, MirType::Slice(_)) {
+            let idx = self.widen_i64(&i, &index.ty);
+            let bounded = matches!(&index.kind, MirExprKind::Local(k)
+                if self.view_bounds.iter().any(|(var, view, word)| var == k && view == &place.local && *word == 1));
+            if !bounded {
+                let len_at = self.gep(&base, 8);
+                let len = self.load(&MirType::Int(IntWidth::Int64), &len_at);
+                let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
+                let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
+                let bad = self.assign(&format!("or i1 {oob}, {neg}"));
+                self.trap_if(&bad, TRAP_OVERFLOW);
+            }
+            let ptr = self.view_base_ptr(&base);
+            self.slice_elem_ptr(&ptr, &idx, elem)
+        } else {
+            self.elem_addr(&base, &ty, &i, index, proved)?
+        };
         if elem.is_aggregate() {
             self.memcpy(&at, &staged, elem);
         } else {
@@ -168,5 +185,78 @@ impl FnEmitter<'_> {
         self.store(&idx_ty, &next, &slot);
         self.emit(&format!("br label %{head}"));
         self.start_block(&exit);
+    }
+}
+
+/// Recognize the portable row transaction, not just its temporary's name.
+/// The outer check stays at the Let, and the sole write into the row immediately
+/// precedes its writeback. No intervening operation can change the source or
+/// frozen index; no later use can distinguish the row from a private copy.
+pub(super) fn ll_row_writeback(name: &str, array: &MirExpr, index: &MirExpr, rest: &[sal_mir::mir::MirStmt]) -> Option<usize> {
+    use super::range_visit::{Touch, range_visit_stmts};
+    use sal_mir::mir::MirStmt;
+    let frozen = match &index.kind {
+        MirExprKind::Local(n) => Some(n),
+        MirExprKind::Int(_) => None,
+        _ => return None,
+    };
+    let end = rest.iter().position(|stmt| matches!(stmt, MirStmt::ArraySet { value, .. }
+        if matches!(&value.kind, MirExprKind::Local(n) if n == name)))?;
+    let MirStmt::ArraySet { place, index: dst, .. } = rest.get(end)? else { return None };
+    if dst != index || place.local == name {
+        return None;
+    }
+    let mut src = array;
+    for field in place.fields.iter().rev() {
+        let MirExprKind::Field { base, field: f } = &src.kind else { return None };
+        if f != field {
+            return None;
+        }
+        src = base;
+    }
+    if !matches!(&src.kind, MirExprKind::Local(n) if n == &place.local) {
+        return None;
+    }
+    let before = rest.get(..end)?;
+    let Some(MirStmt::ArraySet { place: leaf, .. }) = before.last() else { return None };
+    if leaf.local != name {
+        return None;
+    }
+    let mut valid = true;
+    let stable = |n: &String| n != &place.local && frozen != Some(n) && n != name;
+    for stmt in before {
+        if let MirStmt::Let { name: local, .. } = stmt && !stable(local) {
+            return None;
+        }
+        // A further projection may read this row to initialize a nested row.
+        let nested = matches!(stmt, MirStmt::Let { value, .. } if matches!(value.kind, MirExprKind::ArrayGet { .. }));
+        range_visit_stmts(std::slice::from_ref(stmt), &mut |touch| match touch {
+            Touch::Read(e) => {
+                valid &= nested || !matches!(&e.kind, MirExprKind::Local(n) if n == name);
+                valid &= !matches!(e.kind, MirExprKind::View { .. }) || !nested;
+            }
+            Touch::Write(p) | Touch::Escape(p) => valid &= std::ptr::eq(p, leaf) || stable(&p.local),
+        });
+    }
+    range_visit_stmts(rest.get(end + 1..)?, &mut |touch| match touch {
+        Touch::Read(e) => valid &= !matches!(&e.kind, MirExprKind::Local(n) if n == name),
+        Touch::Write(p) | Touch::Escape(p) => valid &= p.local != name,
+    });
+    valid.then_some(end)
+}
+
+impl FnEmitter<'_> {
+    // @sace-calls ll_row_writeback
+    pub(super) fn fold_row(&mut self, stmt: &sal_mir::mir::MirStmt, rest: &[sal_mir::mir::MirStmt]) -> Result<Option<usize>, LlvmError> {
+        if let sal_mir::mir::MirStmt::Let { name, ty, value } = stmt
+            && name.starts_with("$row")
+            && let MirExprKind::ArrayGet { array, index } = &value.kind
+            && let Some(end) = ll_row_writeback(name, array, index, rest)
+        {
+            let ptr = self.array_get_addr(array, index, false)?;
+            self.locals.insert(name.clone(), (ptr, ty.clone()));
+            return Ok(Some(end));
+        }
+        Ok(None)
     }
 }

@@ -105,7 +105,7 @@ impl CaptureScan {
         match (arg.mode, &arg.expr) {
             (ParamMode::Take, Expr::Var(name, _)) => self.mark(name, ParamMode::Take),
             (ParamMode::Edit, place) => {
-                if let Some(root) = place.root_var() {
+                if let Some(root) = place.array_place().0.root_var() {
                     self.mark(root, ParamMode::Edit);
                 }
             }
@@ -302,6 +302,7 @@ impl FnChecker<'_> {
             diags: &mut *self.diags,
             in_ensures: false,
             in_contract: false,
+            spec: None,
             depth: self.depth,
             loop_stack: Vec::new(),
             diverged_expr: false,

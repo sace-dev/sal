@@ -90,17 +90,29 @@ pub(crate) fn site_addr<T>(node: &T) -> usize {
     std::ptr::from_ref(node).addr()
 }
 
+/// The MIR node one site is anchored on during one walk: its address, and whether it is a
+/// statement (`ArraySet`, `TrapIf`) rather than an expression. The flag keeps a statement and
+/// an operand stored at the same address distinct, whatever the enum layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SiteNode {
+    pub addr: usize,
+    pub stmt: bool,
+}
+
 /// Contract-aware site numbering across several MIR bodies of one function.
 #[derive(Debug, Default)]
 pub(crate) struct SiteNumbering {
     pub sites: Vec<ObligationSite>,
     keys: BTreeMap<SiteKey, SiteId>,
+    /// The anchor node of every site, by [`SiteId`].
+    nodes: Vec<SiteNode>,
 }
 
 impl SiteNumbering {
-    fn push(&mut self, key: SiteKey, part: SitePart, callee: Option<(String, u32)>) -> SiteId {
+    fn push(&mut self, key: SiteKey, part: SitePart, callee: Option<(String, u32)>, stmt: bool) -> SiteId {
         let id = SiteId(u32::try_from(self.sites.len()).unwrap_or(u32::MAX));
         self.sites.push(ObligationSite { id, kind: key.1, part, callee });
+        self.nodes.push(SiteNode { addr: key.0, stmt });
         self.keys.insert(key, id);
         id
     }
@@ -121,7 +133,7 @@ impl SiteNumbering {
     // @sace-calls push
     /// Numbers the obligation of own `ensures` clause `clause`, keyed on `anchor`.
     pub(crate) fn ensures_site(&mut self, anchor: usize, clause: u32) -> SiteId {
-        self.push((anchor, SiteKind::Ensures, clause), SitePart::Ensures(clause), None)
+        self.push((anchor, SiteKind::Ensures, clause), SitePart::Ensures(clause), None, false)
     }
 }
 
@@ -135,6 +147,18 @@ pub fn obligation_sites(f: &MirFunction) -> Vec<ObligationSite> {
     n.sites
 }
 
+// @sace-calls walk_fn
+/// Every obligation site of `f`'s body paired with the node it is anchored on, in site order,
+/// with one [`SiteKind::Requires`] site per clause of each call (`requires_of(callee)` clauses,
+/// as the spec numbering counts them). A backend emitting this very `f` (not a copy: addresses
+/// are identities of one value) finds the check or call of site `k` at `out[k]`.
+#[must_use]
+pub fn obligation_site_nodes(f: &MirFunction, requires_of: &dyn Fn(&str) -> u32) -> Vec<(ObligationSite, SiteNode)> {
+    let mut n = SiteNumbering::default();
+    n.walk_fn(f, SitePart::Body, requires_of);
+    n.sites.into_iter().zip(n.nodes).collect()
+}
+
 struct SiteWalker<'n, 'r> {
     out: &'n mut SiteNumbering,
     part: SitePart,
@@ -143,8 +167,8 @@ struct SiteWalker<'n, 'r> {
 
 impl SiteWalker<'_, '_> {
     // @sace-calls push
-    fn site(&mut self, addr: usize, kind: SiteKind) {
-        self.out.push((addr, kind, 0), self.part, None);
+    fn site(&mut self, addr: usize, kind: SiteKind, stmt: bool) {
+        self.out.push((addr, kind, 0), self.part, None, stmt);
     }
 
     // @sace-calls site_walk_expr
@@ -169,10 +193,11 @@ impl SiteWalker<'_, '_> {
                     self.site_walk_expr(end);
                     self.site_walk_stmts(body);
                 }
-                MirStmt::ArraySet { index, value, .. } => {
+                MirStmt::ArraySet { place, index, value } => {
                     self.site_walk_expr(index);
                     self.site_walk_expr(value);
-                    self.site(site_addr(stmt), SiteKind::ArrayBounds);
+                    let kind = if matches!(place.ty, MirType::Slice(_)) { SiteKind::SliceBounds } else { SiteKind::ArrayBounds };
+                    self.site(site_addr(stmt), kind, true);
                 }
                 MirStmt::Match { scrutinee, arms } => {
                     self.site_walk_expr(scrutinee);
@@ -182,7 +207,7 @@ impl SiteWalker<'_, '_> {
                 }
                 MirStmt::TrapIf { cond, code } => {
                     self.site_walk_expr(cond);
-                    self.site(site_addr(stmt), trap_site_kind(*code));
+                    self.site(site_addr(stmt), trap_site_kind(*code), true);
                 }
                 MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::Drop(_) => {}
             }
@@ -198,12 +223,12 @@ impl SiteWalker<'_, '_> {
             self.site_walk_expr(child);
         }
         for kind in site_expr_kinds(e) {
-            self.site(site_addr(e), kind);
+            self.site(site_addr(e), kind, false);
         }
         if let MirExprKind::Call { callee, .. } = &e.kind {
             for clause in 0..(self.requires_of)(callee) {
                 let callee = Some((callee.clone(), clause));
-                self.out.push((site_addr(e), SiteKind::Requires, clause), self.part, callee);
+                self.out.push((site_addr(e), SiteKind::Requires, clause), self.part, callee, false);
             }
         }
     }

@@ -106,3 +106,23 @@ fn contract_branch_expressions_must_be_single_values() {
     check_ok("function f(x: Int) returns Int\n  requires (if x > 0\n    x\n  else\n    0 - x\n  end) >= 0\n  return x\nend\n");
     check_err("function f(x: Int) returns Int\n  requires if x > 0\n    let y = x\n    y > 0\n  else\n    true\n  end\n  return x\nend\n", "inside contracts must be a single value expression");
 }
+
+#[test]
+fn branch_integer_width_and_range_follow_live_siblings() {
+    for ty in ["UInt64", "UInt32", "UInt16", "UInt8", "Int32", "Int16", "Int8"] {
+        let src = format!("function f(x: {ty}) returns {ty}\n  let y = if true\n    1\n  else\n    x\n  end\n  let z: {ty} = if false\n    0\n  else\n    1\n  end\n  return match 0\n  case 0\n    y\n  else\n    0\n  end\nend\n");
+        check_ok(&src);
+    }
+    for (ty, bad) in [("UInt8", "300"), ("UInt64", "-1"), ("Int8", "-129")] {
+        check_err(&format!("function f(x: {ty}) returns {ty}\n  let y = if true\n    {bad}\n  else\n    x\n  end\n  return y\nend\n"), "out of range");
+    }
+}
+
+#[test]
+fn indexed_edit_checks_the_whole_root_for_each_operand() {
+    let prefix = "function bump(edit a: Array<Array<Int, 2>, 2>) returns Int\n  return 0\nend\nfunction f()\n  var a = [[1, 2], [3, 4]]\n";
+    for args in ["a[bump(edit a)], 0, 1", "a[0], bump(edit a), 1", "a[0], 0, bump(edit a)"] {
+        check_err(&format!("{prefix}  arraySet(edit {args})\nend\n"), "MVS aliasing violation");
+    }
+    check_err("function f()\n  let a = [[1, 2]]\n  arraySet(edit a[0], 1, 3)\nend\n", "immutable binding");
+}

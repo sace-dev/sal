@@ -226,12 +226,17 @@ pub enum FirExpr {
     /// sees the current `state` and yields the next one; the whole yields the final state
     /// (one value, `Unit` for none, or a `Tuple`).
     ForRange {
-        var: FirBind,
-        start: Box<FirExpr>,
-        end: Box<FirExpr>,
-        state: Vec<FirBind>,
-        init: Vec<FirExpr>,
+        var: FirBind, start: Box<FirExpr>, end: Box<FirExpr>,
+        invariants: Vec<FirExpr>,
+        state: Vec<FirBind>, init: Vec<FirExpr>,
         body: Box<FirExpr>,
+    },
+    Forall { var: FirBind, lo: Box<FirExpr>, hi: Box<FirExpr>, body: Box<FirExpr> },
+    Exists { var: FirBind, lo: Box<FirExpr>, hi: Box<FirExpr>, body: Box<FirExpr> },
+    While {
+        cond: Box<FirExpr>, invariants: Vec<FirExpr>, decreases: Option<Box<FirExpr>>,
+        body: Box<FirExpr>,
+        state: Vec<FirBind>, init: Vec<FirExpr>,
     },
     /// Return from the function (or clause).
     Ret(Box<FirExpr>),

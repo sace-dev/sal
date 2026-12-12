@@ -7,18 +7,32 @@
 //! result range may be clamped to its type. The rules that keep the facts sound:
 //!
 //! * locals whose address escapes (`edit` call arguments, `arraySet`, `Drop`) are never tracked;
-//! * a loop head forgets every local written anywhere in its body (and nested `for` variables);
+//! * an integer field of a record local is keyed by its path (`plan.last`, `pushed.ring.next`,
+//!   see [`super::range_field`]); writing the local, the field or a prefix of it, or binding
+//!   it in a `match` arm, forgets every path below;
+//! * a loop head keeps only the facts of body-written locals that one iteration provably
+//!   preserves ([`RangeCx::loop_head_env`]), and forgets the rest;
 //! * function return ranges start from "unknown" for every callee and are refined by a few
-//!   descending passes, each sound on its own (recursion included);
+//!   descending passes, each sound on its own (recursion included); a small callee is also
+//!   re-walked under its call site's argument facts ([`RangeCx::call_facts`]);
 //! * falling off the end of a function, or a bare `return`, contributes the zero return value.
 
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
-use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirModule, MirPattern, MirPlace, MirStmt, MirType};
+use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirModule, MirPattern, MirPlace, MirStmt, MirType};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Known integer ranges of locals; an absent local may hold any value of its type.
+pub(super) use super::range_field::{forget_root, key_root};
+pub(super) use super::range_visit::{Touch, assigned_locals, range_visit_expr, range_visit_stmts};
+
+/// Known integer ranges of locals and of record-local field paths; an absent key may hold any
+/// value of its type.
 pub(super) type RangeEnv = BTreeMap<String, IntRange>;
+
+/// What the `return`s of a body produce: `""` for an integer value, the field path for each
+/// known integer field of a record value (`None`: no return seen yet).
+pub(super) type RetFacts = Option<RangeEnv>;
 
 /// Closed mathematical integer interval `[lo, hi]` with `lo <= hi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,10 +66,6 @@ impl IntRange {
 
     pub(super) const fn contains(self, v: i128) -> bool {
         self.lo <= v && v <= self.hi
-    }
-
-    pub(super) fn max_abs(self) -> Option<i128> {
-        Some(self.lo.checked_abs()?.max(self.hi.checked_abs()?))
     }
 
     fn mul(self, rhs: Self) -> Option<Self> {
@@ -124,145 +134,28 @@ pub(super) fn binop_range(op: BinOp, l: IntRange, r: IntRange) -> Option<IntRang
     }
 }
 
-/// One use of a local reached by [`range_visit_expr`] / [`range_visit_stmts`].
-#[derive(Clone, Copy)]
-pub(super) enum Touch<'m> {
-    /// An expression node (every sub-expression is visited).
-    Read(&'m MirExpr),
-    /// A place passed by address (`edit` argument, `arraySet`, `Drop`): may be overwritten.
-    Escape(&'m MirPlace),
-    /// The target of an `Assign`.
-    Write(&'m MirPlace),
-}
-
-/// Calls `f` on `e`, on every nested sub-expression, and on every `edit` place argument.
-pub(super) fn range_visit_expr<'m>(e: &'m MirExpr, f: &mut dyn FnMut(Touch<'m>)) {
-    f(Touch::Read(e));
-    match &e.kind {
-        MirExprKind::Field { base: x, .. }
-        | MirExprKind::Unary { operand: x, .. }
-        | MirExprKind::Cast(x)
-        | MirExprKind::PopCount(x)
-        | MirExprKind::OwnNew(x)
-        | MirExprKind::Unbox { boxed: x, .. }
-        | MirExprKind::DeepClone(x) => range_visit_expr(x, f),
-        MirExprKind::Binary { lhs: a, rhs: b, .. }
-        | MirExprKind::ArrayGet { array: a, index: b }
-        | MirExprKind::Rotate { value: a, count: b, .. } => {
-            range_visit_expr(a, f);
-            range_visit_expr(b, f);
-        }
-        MirExprKind::Call { args, .. } => {
-            for arg in args {
-                match arg {
-                    MirArg::Value(x) => range_visit_expr(x, f),
-                    MirArg::Place(p) => f(Touch::Escape(p)),
-                }
-            }
-        }
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => {
-            for x in args {
-                range_visit_expr(x, f);
-            }
-        }
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {
-            for (_, x) in fields {
-                range_visit_expr(x, f);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Calls `f` on every expression, escaping place, and assignment target in `stmts` (recursively).
-pub(super) fn range_visit_stmts<'m>(stmts: &'m [MirStmt], f: &mut dyn FnMut(Touch<'m>)) {
-    for stmt in stmts {
-        match stmt {
-            MirStmt::Let { value: e, .. } | MirStmt::Expr(e) | MirStmt::TrapIf { cond: e, .. } | MirStmt::Return(Some(e)) => {
-                range_visit_expr(e, f);
-            }
-            MirStmt::Assign { place, value } => {
-                f(Touch::Write(place));
-                range_visit_expr(value, f);
-            }
-            MirStmt::If { cond, then_body, else_body } => {
-                range_visit_expr(cond, f);
-                range_visit_stmts(then_body, f);
-                range_visit_stmts(else_body, f);
-            }
-            MirStmt::While { cond, body } => {
-                range_visit_expr(cond, f);
-                range_visit_stmts(body, f);
-            }
-            MirStmt::ForRange { start, end, body, .. } => {
-                range_visit_expr(start, f);
-                range_visit_expr(end, f);
-                range_visit_stmts(body, f);
-            }
-            MirStmt::Match { scrutinee, arms } => {
-                range_visit_expr(scrutinee, f);
-                for arm in arms {
-                    range_visit_stmts(&arm.body, f);
-                }
-            }
-            MirStmt::ArraySet { place, index, value } => {
-                f(Touch::Escape(place));
-                range_visit_expr(index, f);
-                range_visit_expr(value, f);
-            }
-            MirStmt::Drop(place) => f(Touch::Escape(place)),
-            MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) => {}
-        }
-    }
-}
-
-// @sace-calls range_visit_stmts
-// @sace-calls collect_for_vars
-/// Root locals of every `Assign` target and nested `for` variable in `stmts`.
-pub(super) fn assigned_locals(stmts: &[MirStmt]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    range_visit_stmts(stmts, &mut |t| {
-        if let Touch::Write(p) = t {
-            out.insert(p.local.clone());
-        }
-    });
-    collect_for_vars(stmts, &mut out);
-    out
-}
-
-fn collect_for_vars(stmts: &[MirStmt], out: &mut BTreeSet<String>) {
-    for stmt in stmts {
-        match stmt {
-            MirStmt::ForRange { var, body, .. } => {
-                out.insert(var.clone());
-                collect_for_vars(body, out);
-            }
-            MirStmt::While { body, .. } => collect_for_vars(body, out),
-            MirStmt::If { then_body, else_body, .. } => {
-                collect_for_vars(then_body, out);
-                collect_for_vars(else_body, out);
-            }
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| collect_for_vars(&a.body, out)),
-            _ => {}
-        }
-    }
-}
-
-/// Forget (widen to unknown) every local in `names`.
+// @sace-calls key_root
+/// Forget (widen to unknown) every local in `names`, with all of its field paths.
 pub(super) fn forget_locals(env: &mut RangeEnv, names: &BTreeSet<String>) {
-    env.retain(|k, _| !names.contains(k));
+    env.retain(|k, _| !names.contains(key_root(k)));
 }
 
 // @sace-calls join
-/// Control-flow join: the locals known on both sides, with the union of their ranges.
+/// Control-flow join: the keys known on both sides, with the union of their ranges.
 pub(super) fn join_env(a: &RangeEnv, b: &RangeEnv) -> RangeEnv {
     a.iter().filter_map(|(k, ra)| b.get(k).map(|rb| (k.clone(), ra.join(*rb)))).collect()
 }
 
-/// Per-function analysis context: callee return ranges and the untracked (escaping) locals.
+/// Per-function analysis context: callee return facts, the untracked (escaping) locals, and
+/// (with [`RangeCx::with_module`]) the callees re-walked under their call sites' facts.
 pub(super) struct RangeCx<'a> {
-    fns: &'a RangeEnv,
-    escaped: BTreeSet<String>,
+    pub(super) fns: &'a RangeEnv,
+    pub(super) escaped: BTreeSet<String>,
+    pub(super) mir: Option<&'a MirModule>,
+    /// Context-sensitive callee walks above this one.
+    pub(super) depth: u32,
+    /// [`RangeCx::call_facts`] by callee and argument facts.
+    pub(super) memo: RefCell<BTreeMap<String, RetFacts>>,
 }
 
 impl<'a> RangeCx<'a> {
@@ -274,7 +167,18 @@ impl<'a> RangeCx<'a> {
                 escaped.insert(p.local.clone());
             }
         });
-        Self { fns, escaped }
+        Self { fns, escaped, mir: None, depth: 0, memo: RefCell::default() }
+    }
+
+    /// Also re-walk small callees of `mir` under each call site's argument facts.
+    pub(super) fn with_module(self, mir: &'a MirModule) -> Self {
+        Self { mir: Some(mir), ..self }
+    }
+
+    // @sace-calls new
+    /// The context of a callee body walked one call deeper.
+    pub(super) fn nested(&self, body: &[MirStmt]) -> RangeCx<'a> {
+        RangeCx { mir: self.mir, depth: self.depth + 1, ..RangeCx::new(self.fns, body) }
     }
 
     pub(super) fn is_escaped(&self, name: &str) -> bool {
@@ -285,6 +189,7 @@ impl<'a> RangeCx<'a> {
     // @sace-calls full
     // @sace-calls clamp
     // @sace-calls binop_range
+    // @sace-calls ret_or_field
     /// Range of an integer-typed `e` under `env` (`None` for non-integer expressions).
     pub(super) fn eval(&self, e: &MirExpr, env: &RangeEnv) -> Option<IntRange> {
         let w = e.ty.int_width()?;
@@ -294,7 +199,7 @@ impl<'a> RangeCx<'a> {
             MirExprKind::Local(name) => env.get(name).copied(),
             MirExprKind::Cast(inner) => self.eval(inner, env),
             MirExprKind::PopCount(x) => x.ty.int_width().map(|xw| IntRange { lo: 0, hi: i128::from(xw.bit_width()) }),
-            MirExprKind::Call { callee, .. } => self.fns.get(callee).copied(),
+            MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),
             MirExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs, env).zip(self.eval(rhs, env)).and_then(|(l, r)| binop_range(*op, l, r))
             }
@@ -303,47 +208,48 @@ impl<'a> RangeCx<'a> {
         Some(raw.map_or(IntRange::full(w), |r| r.clamp(w)))
     }
 
-    // @sace-calls eval
-    // @sace-calls clamp
-    /// Strong update of local `name` of type `ty` to `value` (`None`: unknown).
-    pub(super) fn bind(&self, env: &mut RangeEnv, name: &str, ty: &MirType, value: Option<&MirExpr>) {
-        let known = match (ty, value) {
-            (MirType::Int(w), Some(v)) if !self.escaped.contains(name) => self.eval(v, env).map(|r| r.clamp(*w)),
-            _ => None,
-        };
-        match known {
-            Some(r) => env.insert(name.to_string(), r),
-            None => env.remove(name),
-        };
-    }
-
-    // @sace-calls bind
-    /// Effect of `place = value`.
-    pub(super) fn assign(&self, env: &mut RangeEnv, place: &MirPlace, value: &MirExpr) {
-        if place.fields.is_empty() {
-            self.bind(env, &place.local, &place.ty, Some(value));
-        } else {
-            env.remove(&place.local);
+    // @sace-calls key_root
+    // @sace-calls value_facts
+    // @sace-calls forget_root
+    /// Strong update of `path` (a local, or a field path of one) of type `ty` to the facts of
+    /// `value` (`None`: unknown); every field path below `path` is forgotten first.
+    fn bind_path(&self, env: &mut RangeEnv, path: &str, ty: &MirType, value: Option<&MirExpr>) {
+        let tracked = !self.escaped.contains(key_root(path));
+        let facts = value.filter(|_| tracked).map(|v| self.value_facts(ty, v, env)).unwrap_or_default();
+        forget_root(env, path);
+        for (k, r) in facts {
+            env.insert(if k.is_empty() { path.to_string() } else { format!("{path}.{k}") }, r);
         }
     }
 
+    // @sace-calls bind_path
+    /// Strong update of local `name` of type `ty` to `value` (`None`: unknown).
+    pub(super) fn bind(&self, env: &mut RangeEnv, name: &str, ty: &MirType, value: Option<&MirExpr>) {
+        self.bind_path(env, name, ty, value);
+    }
+
+    // @sace-calls bind_path
+    /// Effect of `place = value` (a whole local or one field path of it).
+    pub(super) fn assign(&self, env: &mut RangeEnv, place: &MirPlace, value: &MirExpr) {
+        let path = std::iter::once(place.local.as_str()).chain(place.fields.iter().map(String::as_str)).collect::<Vec<_>>().join(".");
+        self.bind_path(env, &path, &place.ty, Some(value));
+    }
+
     // @sace-calls walk_stmt
-    /// Abstractly executes `stmts`, joining return ranges into `ret`; `false` if no path falls through.
-    pub(super) fn walk(&self, stmts: &[MirStmt], env: &mut RangeEnv, ret: &mut Option<IntRange>) -> bool {
+    /// Abstractly executes `stmts`, joining return facts into `ret`; `false` if no path falls through.
+    pub(super) fn walk(&self, stmts: &[MirStmt], env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
         stmts.iter().all(|s| self.walk_stmt(s, env, ret))
     }
 
     // @sace-calls bind
     // @sace-calls assign
-    // @sace-calls forget_locals
-    // @sace-calls assigned_locals
     // @sace-calls join_env
-    // @sace-calls eval
-    // @sace-calls exact
-    // @sace-calls join
     // @sace-calls walk_match
+    // @sace-calls walk_loop
     // @sace-calls refine_on_edge
-    fn walk_stmt(&self, stmt: &MirStmt, env: &mut RangeEnv, ret: &mut Option<IntRange>) -> bool {
+    // @sace-calls value_facts
+    // @sace-calls exact
+    fn walk_stmt(&self, stmt: &MirStmt, env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
         match stmt {
             MirStmt::Let { name, ty, value } => self.bind(env, name, ty, Some(value)),
             MirStmt::Assign { place, value } => self.assign(env, place, value),
@@ -361,21 +267,15 @@ impl<'a> RangeCx<'a> {
                 }
             }
             MirStmt::Match { arms, .. } => return self.walk_match(arms, env, ret),
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => {
-                forget_locals(env, &assigned_locals(std::slice::from_ref(stmt)));
-                let mut inner = env.clone();
-                if let MirStmt::While { cond, .. } = stmt {
-                    self.refine_on_edge(cond, true, &mut inner);
-                }
-                self.walk(body, &mut inner, ret);
-            }
+            MirStmt::While { .. } | MirStmt::ForRange { .. } => self.walk_loop(stmt, env, ret),
             MirStmt::TrapIf { cond, .. } => self.refine_on_edge(cond, false, env),
             MirStmt::Break | MirStmt::Continue => return false,
             MirStmt::Return(value) => {
-                let r = value.as_ref().map_or(Some(IntRange::exact(0)), |v| self.eval(v, env));
-                if let Some(r) = r {
-                    *ret = Some(ret.map_or(r, |cur| cur.join(r)));
-                }
+                let facts = match value {
+                    Some(v) => self.value_facts(&v.ty, v, env),
+                    None => RangeEnv::from([(String::new(), IntRange::exact(0))]),
+                };
+                *ret = Some(ret.take().map_or_else(|| facts.clone(), |cur| join_env(&cur, &facts)));
                 return false;
             }
             _ => {}
@@ -383,10 +283,46 @@ impl<'a> RangeCx<'a> {
         true
     }
 
+    // @sace-calls assigned_locals
+    // @sace-calls forget_root
+    // @sace-calls eval
+    // @sace-calls refine_on_edge
+    // @sace-calls loop_head_env
+    // @sace-calls loop_exit_env
+    // @sace-calls walk
+    /// A `while` / `for` loop: the body runs from the inductive head facts, and the loop exits
+    /// with [`RangeCx::loop_exit_env`].
+    fn walk_loop(&self, stmt: &MirStmt, env: &mut RangeEnv, ret: &mut RetFacts) {
+        let (body, cond, var) = match stmt {
+            MirStmt::While { cond, body } => (body, Some(cond), None),
+            MirStmt::ForRange { var, start, end, body, .. } => {
+                let span = self.eval(start, env).zip(self.eval(end, env)).map(|(s, e)| IntRange { lo: s.lo, hi: e.hi - 1 });
+                let fixed = !assigned_locals(body).contains(var) && !self.is_escaped(var);
+                forget_root(env, var);
+                (body, None, Some((var, span.filter(|r| fixed && r.lo <= r.hi))))
+            }
+            _ => return,
+        };
+        let enter = |e: &mut RangeEnv| {
+            if let Some(c) = cond {
+                self.refine_on_edge(c, true, e);
+            }
+            if let Some((v, span)) = var {
+                forget_root(e, v);
+                e.extend(span.map(|r| (v.clone(), r)));
+            }
+        };
+        let head = self.loop_head_env(body, env, &enter);
+        let mut inner = head.clone();
+        enter(&mut inner);
+        self.walk(body, &mut inner, ret);
+        *env = self.loop_exit_env(body, cond, head, env);
+    }
+
     // @sace-calls forget_bindings
     // @sace-calls join_env
     // @sace-calls walk
-    fn walk_match(&self, arms: &[MirArm], env: &mut RangeEnv, ret: &mut Option<IntRange>) -> bool {
+    fn walk_match(&self, arms: &[MirArm], env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
         let covered = arms.iter().any(|a| a.pattern == MirPattern::Wildcard);
         let mut out = (!covered).then(|| env.clone());
         for arm in arms {
@@ -402,34 +338,46 @@ impl<'a> RangeCx<'a> {
     }
 }
 
+// @sace-calls forget_root
 /// Forget the payload locals bound by `arm` (they are fresh copies of unknown fields).
 pub(super) fn forget_bindings(env: &mut RangeEnv, arm: &MirArm) {
     if let MirPattern::Variant { bindings, .. } = &arm.pattern {
         for b in bindings {
-            env.remove(&b.local);
+            forget_root(env, &b.local);
         }
     }
 }
 
 // @sace-calls new
+// @sace-calls with_module
 // @sace-calls exact
-// @sace-calls join
 // @sace-calls full
 // @sace-calls clamp
 // @sace-calls walk
-/// Sound return ranges of every integer-returning function in `mir`.
+// @sace-calls join_env
+/// Sound return facts of every function in `mir`: `f` for an integer result, `f.field..` for
+/// the integer fields of a record result.
 pub(super) fn module_fn_ranges(mir: &MirModule) -> RangeEnv {
     let mut fns = RangeEnv::new();
     for _ in 0..3 {
         let mut next = RangeEnv::new();
         for f in &mir.functions {
-            let MirType::Int(w) = f.ret else { continue };
-            let cx = RangeCx::new(&fns, &f.body);
+            let cx = RangeCx::new(&fns, &f.body).with_module(mir);
             let mut ret = None;
             if cx.walk(&f.body, &mut RangeEnv::new(), &mut ret) {
-                ret = Some(ret.map_or(IntRange::exact(0), |r: IntRange| r.join(IntRange::exact(0))));
+                ret = Some(match f.ret {
+                    MirType::Int(_) => join_env(&ret.unwrap_or_default(), &RangeEnv::from([(String::new(), IntRange::exact(0))])),
+                    _ => RangeEnv::new(),
+                });
             }
-            next.insert(f.name.clone(), ret.map_or(IntRange::full(w), |r| r.clamp(w)));
+            match (&f.ret, ret) {
+                (MirType::Int(w), r) => {
+                    let r = r.and_then(|r| r.get("").copied()).map_or(IntRange::full(*w), |r| r.clamp(*w));
+                    next.insert(f.name.clone(), r);
+                }
+                (MirType::Record(_), Some(r)) => next.extend(r.into_iter().map(|(k, v)| (format!("{}.{k}", f.name), v))),
+                _ => {}
+            }
         }
         if next == fns {
             break;

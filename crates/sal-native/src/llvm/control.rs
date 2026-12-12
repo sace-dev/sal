@@ -127,13 +127,15 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls loop_body
-    // @sace-calls assigned_locals
-    // @sace-calls forget_locals
+    // @sace-calls loop_head_env
+    // @sace-calls loop_exit_env
     // @sace-calls refine_on_edge
-    /// `while cond`: `continue` re-tests the condition.
+    /// `while cond`: `continue` re-tests the condition. The body starts from the loop's
+    /// inductive head facts ([`range::RangeCx::loop_head_env`]).
     pub(super) fn emit_while(&mut self, cond: &MirExpr, body: &[MirStmt]) -> Result<(), LlvmError> {
-        range::forget_locals(&mut self.ranges, &range::assigned_locals(body));
-        let head_env = self.ranges.clone();
+        let entry = std::mem::take(&mut self.ranges);
+        let head_env = self.rcx.loop_head_env(body, &entry, &|e| self.rcx.refine_on_edge(cond, true, e));
+        self.ranges = head_env.clone();
         let (head, body_l, exit) = (self.label("while"), self.label("body"), self.label("endwhile"));
         self.emit(&format!("br label %{head}"));
         self.start_block(&head);
@@ -141,7 +143,7 @@ impl FnEmitter<'_> {
         self.emit(&format!("br i1 {c}, label %{body_l}, label %{exit}"));
         self.rcx.refine_on_edge(cond, true, &mut self.ranges);
         self.loop_body(&body_l, body, &head, &exit, &head)?;
-        self.ranges = head_env;
+        self.ranges = self.rcx.loop_exit_env(body, Some(cond), head_env, &entry);
         self.start_block(&exit);
         Ok(())
     }
@@ -154,6 +156,16 @@ impl FnEmitter<'_> {
         let (head, body_l, step) = (self.label("for"), self.label("forbody"), self.label("forstep"));
         self.emit(&format!("br label %{head}"));
         self.start_block(&head);
+        // @sace-calls for_head
+        let (checks, body) = sal_mir::mir::for_head(body);
+        if !checks.is_empty() {
+            // Body range and view facts depend on i < hi, which is not yet known.
+            let ranges = std::mem::take(&mut self.ranges);
+            let bounds = std::mem::take(&mut self.view_bounds);
+            self.stmts(checks)?;
+            self.ranges = ranges;
+            self.view_bounds = bounds;
+        }
         let i = self.load(ty, slot);
         let pred = if w.is_signed() { "slt" } else { "ult" };
         let c = self.assign(&format!("icmp {pred} {lt} {i}, {hi}"));
@@ -202,7 +214,9 @@ impl FnEmitter<'_> {
     // @sace-calls emit_for_loop
     // @sace-calls plan_for_fast_path
     // @sace-calls assigned_locals
-    // @sace-calls forget_locals
+    // @sace-calls forget_root
+    // @sace-calls loop_head_env
+    // @sace-calls loop_exit_env
     // @sace-calls int_const
     /// `for var in start..end` with a dedicated step block (the `continue` target). When
     /// [`range_loop::plan_for_fast_path`] proves the body's accumulators cannot overflow for
@@ -219,19 +233,22 @@ impl FnEmitter<'_> {
         self.store(ty, &lo, &slot);
         self.locals.insert(var.to_string(), (slot.clone(), ty.clone()));
         let exit = self.label("endfor");
-        let entry = std::mem::take(&mut self.ranges);
+        let mut entry = std::mem::take(&mut self.ranges);
+        range::forget_root(&mut entry, var);
         let assigned = range::assigned_locals(body);
-        let mut checked_env = entry.clone();
-        range::forget_locals(&mut checked_env, &assigned);
-        checked_env.remove(var);
         let var_hi = end_r.hi.min(w.max_val()) - 1;
-        if !assigned.contains(var) && !self.rcx.is_escaped(var) && start_r.lo <= var_hi {
-            checked_env.insert(var.to_string(), IntRange { lo: start_r.lo, hi: var_hi });
-        }
+        let var_r = (!assigned.contains(var) && !self.rcx.is_escaped(var) && start_r.lo <= var_hi).then_some(IntRange { lo: start_r.lo, hi: var_hi });
+        let enter = |e: &mut RangeEnv| {
+            range::forget_root(e, var);
+            e.extend(var_r.map(|r| (var.to_string(), r)));
+        };
+        let head_env = self.rcx.loop_head_env(body, &entry, &enter);
+        let mut checked_env = head_env.clone();
+        enter(&mut checked_env);
         let view_bound = self.for_view_bound(var, ty, start_r, end, body, &assigned);
         let pushed = view_bound.is_some();
         self.view_bounds.extend(view_bound);
-        if let Some(plan) = range_loop::plan_for_fast_path(&self.rcx, var, w, start_r, body, &entry) {
+        if let Some(plan) = range_loop::plan_for_fast_path(&self.rcx, var, w, start_r, body, &entry, &head_env) {
             let pred = if w.is_signed() { "sle" } else { "ule" };
             let bound = super::expr::int_const(plan.end_max, ty);
             let fits = self.assign(&format!("icmp {pred} {} {hi}, {bound}", llvm_ty(ty)));
@@ -243,13 +260,12 @@ impl FnEmitter<'_> {
             self.emit_for_loop(w, &slot, &hi, &exit, body, unroll4)?;
             self.start_block(&checked_l);
         }
-        self.ranges = checked_env.clone();
+        self.ranges = checked_env;
         self.emit_for_loop(w, &slot, &hi, &exit, body, false)?;
         if pushed {
             self.view_bounds.pop();
         }
-        checked_env.remove(var);
-        self.ranges = checked_env;
+        self.ranges = self.rcx.loop_exit_env(body, None, head_env, &entry);
         self.start_block(&exit);
         Ok(())
     }

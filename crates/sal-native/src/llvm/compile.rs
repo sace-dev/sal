@@ -1,7 +1,7 @@
 //! External `clang` driver: compiles emitted LLVM IR text into a native relocatable object
 //! (`-O3` for `--release`, `-Oz -ffunction-sections -fdata-sections` for `--size`).
 
-use super::{LlvmArtifact, LlvmError, LlvmOptLevel, emit_mir_llvm_ir_for_entries};
+use super::{LlvmArtifact, LlvmError, LlvmOptLevel, elide_body::ProvedNodes, emit_ir_proved};
 use crate::aot::run_tool_capture;
 use sal_mir::mir::MirModule;
 use std::env;
@@ -53,20 +53,22 @@ fn io_err(what: &str, path: &Path, e: &std::io::Error) -> LlvmError {
 // @sace-calls compile_mir_llvm_object_for_entries
 /// Emit `mir` as LLVM IR and compile it with `clang` into a native relocatable object.
 pub fn compile_mir_llvm_object(mir: &MirModule, opt: LlvmOptLevel) -> Result<LlvmArtifact, LlvmError> {
-    compile_mir_llvm_object_for_entries(mir, opt, None)
+    compile_mir_llvm_object_for_entries(mir, opt, None, ProvedNodes::new())
 }
 
 // @sace-calls mangle_symbol
-// @sace-calls emit_mir_llvm_ir_for_entries
-/// Emit `mir` as LLVM IR (internalizing non-entry helpers when `entries` is `Some`) and compile with `clang`.
+// @sace-calls emit_ir_proved
+/// Emit `mir` as LLVM IR (internalizing non-entry helpers when `entries` is `Some`, without the
+/// checks of the `proved` nodes) and compile with `clang`.
 pub(super) fn compile_mir_llvm_object_for_entries(
     mir: &MirModule,
     opt: LlvmOptLevel,
     entries: Option<&[&str]>,
+    proved: ProvedNodes,
 ) -> Result<LlvmArtifact, LlvmError> {
     let start = Instant::now();
     let clang = find_clang().ok_or(LlvmError::ClangNotFound)?;
-    let ir = emit_mir_llvm_ir_for_entries(mir, opt, entries)?;
+    let ir = emit_ir_proved(mir, opt, entries, proved)?;
     let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = env::temp_dir().join(format!("sal_llvm_{}_{seq}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| io_err("create scratch dir", &dir, &e))?;

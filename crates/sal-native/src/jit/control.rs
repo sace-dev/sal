@@ -54,6 +54,17 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
 
     /// Lower a loop body with `(exit, cont)` on the loop stack, falling through to `next`.
     fn loop_body(&mut self, block: Block, body: &[MirStmt], next: Block, exit: Block, cont: Block) -> Result<(), JitError> {
+        let block = if self.module.get_name("$sal_law_step").is_some() {
+            self.start(block);
+            let tick = self.b.ins().iconst(types::I64, 0);
+            let exhausted = self.rt("$sal_law_step", &[tick])?;
+            self.trap_if(exhausted, u8::MAX);
+            let entered = self.b.create_block();
+            self.b.ins().jump(entered, &[]);
+            entered
+        } else {
+            block
+        };
         self.loop_stack.push((exit, cont));
         let res = self.branch(block, body, next);
         self.loop_stack.pop();
@@ -87,6 +98,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let (head, body_b, step, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.b.ins().jump(head, &[]);
         self.start(head);
+        // @sace-calls for_head
+        let (checks, body) = sal_mir::mir::for_head(body);
+        self.stmts(checks)?;
         let i = self.b.use_var(v);
         let cc = if w.is_signed() { IntCC::SignedLessThan } else { IntCC::UnsignedLessThan };
         let c = self.b.ins().icmp(cc, i, hi);

@@ -291,6 +291,7 @@ fn lex_symbol_or_error(
             });
         }
         let two_kind = match two {
+            b"=>" => Some(TokenKind::FatArrow),
             b"==" => Some(TokenKind::EqEq),
             b"!=" => Some(TokenKind::NotEq),
             b"<=" => Some(TokenKind::LtEq),

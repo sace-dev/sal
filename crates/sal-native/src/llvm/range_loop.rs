@@ -1,14 +1,16 @@
 //! Loop-preheader versioning of `ForRange` accumulators and definite initialization of `$br`
 //! branch temporaries.
 //!
-//! **Versioning.** For `for v in start..end` whose body has no nested loop, a local `acc`
-//! written exactly once per iteration, by a top-level `acc = acc ± d1 ± d2 ...` (directly or
-//! through earlier top-level `let` temporaries) with every `|di|` bounded independently of
-//! `acc`, moves by at most `step` per iteration. With at most `n = end_max - start.lo`
+//! **Versioning.** For `for v in start..end` whose body has no nested loop, an integer local
+//! `acc` whose every write (at any depth of `if` / `match`) is `acc ± d1 ± d2 ...` (directly
+//! or through `let` temporaries) with every `|di|` bounded, or a reset to a value in a known
+//! range, moves by at most `step` (the sum of those bounds) per iteration away from the hull
+//! `init` of its entry value and reset values. With at most `n = end_max - start.lo`
 //! iterations, `acc` stays within `init ± n * step` at every point of the body. `end_max` is
 //! chosen so that `init ± (n + 1) * step` still fits the type, so the body is emitted a second
 //! time with these facts, behind a runtime `end <= end_max` guard; any larger `end` (up to
-//! `Int::MAX`) runs the original fully-checked loop, which still traps on overflow.
+//! `Int::MAX`) runs the original fully-checked loop, which still traps on overflow. The other
+//! facts of both copies are the loop's inductive head facts.
 //!
 //! **Definite initialization.** A `let $br = Zero` store is dead when every path through the
 //! rest of its block overwrites the whole local, or leaves the block (`return` / `break` /
@@ -16,11 +18,11 @@
 //! every path when it lists every `Bool` / choice tag (the emitter then routes the default
 //! to `unreachable`), and a loop body may run zero times.
 
-use super::range::{IntRange, RangeCx, RangeEnv, Touch, assigned_locals, forget_locals, range_visit_expr, range_visit_stmts};
+use super::range::{IntRange, RangeCx, RangeEnv, Touch, assigned_locals, range_visit_expr, range_visit_stmts};
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirModule, MirPattern, MirStmt, MirType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest loop body (in statements, recursively) that is duplicated for a fast version.
 const MAX_VERSIONED_STMTS: usize = 48;
@@ -30,9 +32,6 @@ pub(super) struct ForFastPlan {
     pub end_max: i128,
     pub env: RangeEnv,
 }
-
-/// A bounded accumulator: `(local, type width, range on loop entry, max |change| per iteration)`.
-type Accumulator = (String, IntWidth, IntRange, i128);
 
 fn versioned_stmt_count(stmts: &[MirStmt]) -> Option<usize> {
     let mut n = 0usize;
@@ -47,13 +46,22 @@ fn versioned_stmt_count(stmts: &[MirStmt]) -> Option<usize> {
     Some(n)
 }
 
+/// A bounded accumulator: `(local, type width, hull of its entry and reset values, max
+/// decrease and max increase per iteration)`.
+type Accumulator = (String, IntWidth, IntRange, i128, i128);
+
+/// `(acc, max decrease, max increase)` of a value relative to an earlier value of `acc`.
+type Chain = (String, i128, i128);
+
 // @sace-calls versioned_stmt_count
 // @sace-calls assigned_locals
 // @sace-calls is_escaped
-// @sace-calls forget_locals
 // @sace-calls bounded_accumulators
+// @sace-calls acc_safe_iters
+// @sace-calls clamp
 /// Plan a guarded fast version of `for var in start..end` (`w` is the induction type, `start`
-/// the range of the start bound, `entry` the facts on loop entry); `None` when nothing is gained.
+/// the range of the start bound, `entry` the facts on loop entry, `head` the loop's inductive
+/// head facts without `var`); `None` when nothing is gained.
 pub(super) fn plan_for_fast_path(
     cx: &RangeCx<'_>,
     var: &str,
@@ -61,105 +69,185 @@ pub(super) fn plan_for_fast_path(
     start: IntRange,
     body: &[MirStmt],
     entry: &RangeEnv,
+    head: &RangeEnv,
 ) -> Option<ForFastPlan> {
     if versioned_stmt_count(body)? > MAX_VERSIONED_STMTS {
         return None;
     }
-    let assigned = assigned_locals(body);
     let var_max = w.max_val() - 1;
-    if assigned.contains(var) || cx.is_escaped(var) || start.lo > var_max {
+    if assigned_locals(body).contains(var) || cx.is_escaped(var) || start.lo > var_max {
         return None;
     }
-    let mut head = entry.clone();
-    forget_locals(&mut head, &assigned);
+    let mut head = head.clone();
     head.insert(var.to_string(), IntRange { lo: start.lo, hi: var_max });
-    // Iterations after which `init ± (n + 1) * step` still fits; accumulators that cannot
-    // take even one proved step are left unknown (their adds stay checked).
-    let safe_iters = |(_, aw, init, step): &Accumulator| ((aw.max_val() - init.hi) / step).min((init.lo - aw.min_val()) / step) - 1;
+    // Accumulators that cannot take even one proved step are left unknown (their adds stay checked).
     let mut accs = bounded_accumulators(cx, body, &head, entry);
-    accs.retain(|a| safe_iters(a) >= 1);
-    let iters = accs.iter().map(safe_iters).fold(w.max_val() - start.lo, i128::min);
+    accs.retain(|a| acc_safe_iters(a) >= 1);
+    let iters = accs.iter().map(acc_safe_iters).fold(w.max_val() - start.lo, i128::min);
     if accs.is_empty() || iters < 1 {
         return None;
     }
     let end_max = start.lo + iters;
     let mut env = head;
     env.insert(var.to_string(), IntRange { lo: start.lo, hi: end_max - 1 });
-    for (name, _, init, step) in accs {
-        let span = iters.checked_mul(step)?;
-        env.insert(name, IntRange { lo: init.lo - span, hi: init.hi + span });
+    for (name, aw, init, down, up) in accs {
+        let (sink, rise) = (iters.checked_mul(down)?, iters.checked_mul(up)?);
+        // The local always holds a value of its type, so the type clamps the drift.
+        env.insert(name, IntRange { lo: init.lo - sink, hi: init.hi + rise }.clamp(aw));
     }
     Some(ForFastPlan { end_max, env })
 }
 
+/// Iterations `n` after which `[init.lo - (n + 1) * down, init.hi + (n + 1) * up]` still fits.
+fn acc_safe_iters((_, aw, init, down, up): &Accumulator) -> i128 {
+    let rise = if *up > 0 { (aw.max_val() - init.hi) / up } else { i128::MAX };
+    let sink = if *down > 0 { (init.lo - aw.min_val()) / down } else { i128::MAX };
+    rise.min(sink) - 1
+}
+
+/// Per-local evidence gathered by [`acc_scan`]: `(hull of the entry value and every value
+/// written without reference to the local, summed max decrease and max increase of every
+/// relative write)`; `None` once some write fits neither form.
+type AccEvidence = BTreeMap<String, Option<(IntRange, i128, i128)>>;
+
+// @sace-calls run
 // @sace-calls range_visit_stmts
 // @sace-calls assigned_locals
 // @sace-calls is_escaped
-// @sace-calls walk
 // @sace-calls fits
-// @sace-calls chain_step
-/// Bounded accumulators of a loop body, found by abstractly executing its top-level statements
-/// from `head` (every body-written local unknown, so no bound can depend on an accumulator).
+// @sace-calls acc_scan
+// @sace-calls assigned_writes
+/// Bounded accumulators of a loop body, found by abstractly executing it from `head`. An
+/// accumulator is an integer local whose every write (anywhere in the body, `if` / `match`
+/// arms included) is either `acc ± d1 ± ...` with every `di` bounded, which moves it by at
+/// most the sum of those bounds in each direction, or a reset to a value in a known range.
+/// Its values then stay within the hull of its entry value and the reset ranges, widened by
+/// `n` times the summed bounds after `n` iterations.
 fn bounded_accumulators(cx: &RangeCx<'_>, body: &[MirStmt], head: &RangeEnv, entry: &RangeEnv) -> Vec<Accumulator> {
-    let mut writes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut whole_only: BTreeMap<String, bool> = BTreeMap::new();
     range_visit_stmts(body, &mut |t| {
         if let Touch::Write(p) = t {
-            *writes.entry(p.local.clone()).or_insert(0) += 1;
+            let ok = whole_only.entry(p.local.clone()).or_insert(true);
+            *ok &= p.fields.is_empty() && matches!(p.ty, MirType::Int(_));
         }
     });
+    let mut evidence: AccEvidence = whole_only
+        .iter()
+        .filter(|&(name, &whole)| whole && !cx.is_escaped(name))
+        .filter_map(|(name, _)| entry.get(name).map(|init| (name.clone(), Some((*init, 0, 0)))))
+        .collect();
+    let candidates: BTreeSet<String> = evidence.keys().cloned().collect();
     let assigned = assigned_locals(body);
-    let candidate = |name: &str| writes.get(name) == Some(&1) && !cx.is_escaped(name) && entry.contains_key(name);
-    let mut sim = head.clone();
-    let mut chains: BTreeMap<String, (String, i128)> = BTreeMap::new();
-    let mut out = Vec::new();
-    for stmt in body {
-        match stmt {
-            MirStmt::Let { name, value, .. } if !assigned.contains(name) && !cx.is_escaped(name) => {
-                if let Some(c) = chain_step(cx, value, &sim, &chains, &candidate) {
-                    chains.insert(name.clone(), c);
-                }
-            }
-            MirStmt::Assign { place, value } if place.fields.is_empty() && candidate(&place.local) => {
-                if let (Some((acc, step)), MirType::Int(aw), Some(init)) =
-                    (chain_step(cx, value, &sim, &chains, &candidate), &place.ty, entry.get(&place.local))
-                    && acc == place.local
-                    && init.fits(*aw)
-                {
-                    out.push((acc, *aw, *init, step.max(1)));
-                }
-            }
-            _ => {}
+    let scan = AccScan {
+        cx,
+        candidate: &|name: &str| candidates.contains(name),
+        chainable: &|name: &str| !assigned.contains(name) && !cx.is_escaped(name),
+    };
+    scan.run(body, &mut head.clone(), &mut BTreeMap::new(), &mut evidence);
+    let tys: BTreeMap<String, IntWidth> = assigned_writes(body);
+    evidence
+        .into_iter()
+        .filter_map(|(name, ev)| {
+            let (hull, down, up) = ev?;
+            let aw = *tys.get(&name)?;
+            (down + up > 0 && hull.fits(aw)).then_some((name, aw, hull, down, up))
+        })
+        .collect()
+}
+
+// @sace-calls range_visit_stmts
+/// The integer type of every whole-local assignment target in `body`.
+fn assigned_writes(body: &[MirStmt]) -> BTreeMap<String, IntWidth> {
+    let mut out = BTreeMap::new();
+    range_visit_stmts(body, &mut |t| {
+        if let Touch::Write(p) = t
+            && let MirType::Int(w) = p.ty
+        {
+            out.insert(p.local.clone(), w);
         }
-        if !cx.walk(std::slice::from_ref(stmt), &mut sim, &mut None) {
-            break;
-        }
-    }
+    });
     out
 }
 
-// @sace-calls eval
-// @sace-calls max_abs
-/// `(acc, step)` when `e` equals `acc`'s value at iteration start plus terms whose absolute
-/// values sum to at most `step`.
-fn chain_step(
-    cx: &RangeCx<'_>,
-    e: &MirExpr,
-    env: &RangeEnv,
-    chains: &BTreeMap<String, (String, i128)>,
-    candidate: &dyn Fn(&str) -> bool,
-) -> Option<(String, i128)> {
-    let (base, delta) = match &e.kind {
-        MirExprKind::Local(n) if candidate(n) => return Some((n.clone(), 0)),
-        MirExprKind::Local(n) => return chains.get(n).cloned(),
-        MirExprKind::Binary { op: BinOp::Add, lhs, rhs } => match chain_step(cx, lhs, env, chains, candidate) {
-            Some(c) => (c, rhs),
-            None => (chain_step(cx, rhs, env, chains, candidate)?, lhs),
-        },
-        MirExprKind::Binary { op: BinOp::Sub, lhs, rhs } => (chain_step(cx, lhs, env, chains, candidate)?, rhs),
-        _ => return None,
-    };
-    let d = cx.eval(delta, env)?.max_abs()?;
-    Some((base.0, base.1.checked_add(d)?))
+/// The accumulator scan of one loop body: `candidate` locals may accumulate, and only
+/// `chainable` `let` temporaries (never written after their `let`) carry a [`Chain`].
+struct AccScan<'s, 'a> {
+    cx: &'s RangeCx<'a>,
+    candidate: &'s dyn Fn(&str) -> bool,
+    chainable: &'s dyn Fn(&str) -> bool,
+}
+
+impl AccScan<'_, '_> {
+    // @sace-calls chain_step
+    // @sace-calls eval
+    // @sace-calls join
+    // @sace-calls refine_on_edge
+    // @sace-calls forget_bindings
+    // @sace-calls walk
+    /// Records in `ev` how every candidate write of `stmts` (run from `sim`) moves its local.
+    fn run(&self, stmts: &[MirStmt], sim: &mut RangeEnv, chains: &mut BTreeMap<String, Chain>, ev: &mut AccEvidence) {
+        let cx = self.cx;
+        for stmt in stmts {
+            match stmt {
+                MirStmt::Let { name, value, .. } => match self.chain_step(value, sim, chains) {
+                    Some(c) if (self.chainable)(name) => {
+                        chains.insert(name.clone(), c);
+                    }
+                    _ => {
+                        chains.remove(name);
+                    }
+                },
+                MirStmt::Assign { place, value } if (self.candidate)(&place.local) => {
+                    let slot = ev.entry(place.local.clone()).or_insert(None);
+                    *slot = match (self.chain_step(value, sim, chains), slot.take()) {
+                        (Some((acc, d, u)), Some((hull, down, up))) if acc == place.local => {
+                            down.checked_add(d).zip(up.checked_add(u)).map(|(d, u)| (hull, d, u))
+                        }
+                        (None, Some((hull, down, up))) => cx.eval(value, sim).map(|r| (hull.join(r), down, up)),
+                        _ => None,
+                    };
+                }
+                MirStmt::If { cond, then_body, else_body } => {
+                    let (mut t, mut e) = (sim.clone(), sim.clone());
+                    cx.refine_on_edge(cond, true, &mut t);
+                    cx.refine_on_edge(cond, false, &mut e);
+                    self.run(then_body, &mut t, &mut chains.clone(), ev);
+                    self.run(else_body, &mut e, &mut chains.clone(), ev);
+                }
+                MirStmt::Match { arms, .. } => {
+                    for arm in arms {
+                        let mut a = sim.clone();
+                        super::range::forget_bindings(&mut a, arm);
+                        self.run(&arm.body, &mut a, &mut chains.clone(), ev);
+                    }
+                }
+                _ => {}
+            }
+            if !cx.walk(std::slice::from_ref(stmt), sim, &mut None) {
+                return;
+            }
+        }
+    }
+
+    // @sace-calls eval
+    /// The [`Chain`] of `e`: a candidate's current value, a chained temporary, or one of those
+    /// plus or minus a bounded term.
+    fn chain_step(&self, e: &MirExpr, env: &RangeEnv, chains: &BTreeMap<String, Chain>) -> Option<Chain> {
+        let (base, delta, minus) = match &e.kind {
+            MirExprKind::Local(n) if (self.candidate)(n) => return Some((n.clone(), 0, 0)),
+            MirExprKind::Local(n) => return chains.get(n).cloned(),
+            MirExprKind::Binary { op: BinOp::Add, lhs, rhs } => match self.chain_step(lhs, env, chains) {
+                Some(c) => (c, rhs, false),
+                None => (self.chain_step(rhs, env, chains)?, lhs, false),
+            },
+            MirExprKind::Binary { op: BinOp::Sub, lhs, rhs } => (self.chain_step(lhs, env, chains)?, rhs, true),
+            _ => return None,
+        };
+        let r = self.cx.eval(delta, env)?;
+        // The change is `+r` (or `-r`): its most negative and most positive values.
+        let (lo, hi) = if minus { (r.hi.checked_neg()?, r.lo.checked_neg()?) } else { (r.lo, r.hi) };
+        Some((base.0, base.1.checked_add(lo.checked_neg()?.max(0))?, base.2.checked_add(hi.max(0))?))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +269,7 @@ const fn init_join(a: Init, b: Init) -> Init {
 }
 
 // @sace-calls range_visit_expr
+/// `true` if `e` reads local `name`, or lends or writes a place rooted at it.
 fn reads_local(e: &MirExpr, name: &str) -> bool {
     let mut hit = false;
     range_visit_expr(e, &mut |t| match t {

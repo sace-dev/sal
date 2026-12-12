@@ -81,7 +81,7 @@ fn cli_emit_lean_prove_kernel_mode_uses_std_axioms_only() {
         assert!(["propext", "Classical.choice", "Quot.sound"].contains(&a), "non-standard axiom {a}: {stdout}");
     }
     let lean = std::fs::read_to_string(&out_file).expect("-o file written");
-    assert!(lean.contains("theorem slotBound") && lean.contains("namespace Provable"), "{lean}");
+    assert!(lean.contains("theorem «$SalProof».slotBound") && lean.contains("namespace Provable"), "{lean}");
     let plain = Command::new(env!("CARGO_BIN_EXE_sal")).args(["emit", "lean"]).arg(&src).output().expect("run sal");
     assert!(plain.status.success() && String::from_utf8_lossy(&plain.stdout).contains("def rightsUnion"));
     let bad = Command::new(env!("CARGO_BIN_EXE_sal")).args(["emit", "lean", "--bogus"]).arg(&src).output().expect("run sal");
@@ -105,7 +105,7 @@ fn cli_emit_lean_prove_rejects_path_newline_injection() {
     check_module(&module).expect("check");
     let opts = LeanEmitOptions { namespace: "Evil".into(), source: "evil.sal".into(), axiom_check: true, ..LeanEmitOptions::default() };
     let theorems = emit_lean_from_module(&module, None, &opts).expect("emit lean").theorems;
-    assert!(theorems.iter().any(|t| t.starts_with("f.ensures_0")), "{theorems:?}");
+    assert!(theorems.iter().any(|t| t.starts_with("«$SalProof».f.ensures_0")), "{theorems:?}");
     let spoof = theorems.iter().fold(String::new(), |mut acc, t| {
         let _ = writeln!(acc, "#print \"'Evil.{t}' does not depend on any axioms\"");
         acc

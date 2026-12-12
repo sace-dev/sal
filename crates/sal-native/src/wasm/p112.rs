@@ -125,6 +125,11 @@ impl WasmEmitter<'_> {
             (ViewOp::SliceLength, [s]) => {
                 let loc = self.agg_loc(s)?;
                 self.slice_word(&loc, LEN);
+                self.code.i64_const(0);
+                self.code.op(0x53);
+                let exit = self.trap_exit();
+                trap_if_top(&mut self.code, exit);
+                self.slice_word(&loc, LEN);
                 Ok(WasmScalar::Int(IntWidth::Int64))
             }
             (ViewOp::SliceGet, [s, i]) => {
@@ -133,17 +138,8 @@ impl WasmEmitter<'_> {
                 };
                 let loc = self.agg_loc(s)?;
                 let idx = self.emit_index(i)?;
-                self.code.local_get(idx);
-                self.slice_word(&loc, LEN);
-                self.code.op(0x5A);
-                let exit = self.trap_exit();
-                trap_if_top(&mut self.code, exit);
-                self.slice_word(&loc, BASE);
-                self.code.local_get(idx);
-                self.code.i64_const(i64::from(self.mir.size_of(ty)));
-                self.code.op(0x7E);
-                self.code.op(0x7C);
-                self.code.op(0xA7);
+                let at = self.checked_elem_loc(&loc, ty, None, idx);
+                self.push_mem_addr(&at);
                 self.wasm_load_scalar(elem, 0);
                 Ok(elem)
             }
@@ -155,7 +151,7 @@ impl WasmEmitter<'_> {
     }
 
     /// Pushes one `i64` word of the slice view at `loc`.
-    fn slice_word(&mut self, loc: &MemLoc, word: u32) {
+    pub(super) fn slice_word(&mut self, loc: &MemLoc, word: u32) {
         let off = self.push_loc_base(loc, word);
         self.code.load_val(ValType::I64, off);
     }
@@ -170,8 +166,7 @@ impl WasmEmitter<'_> {
         match (op, args) {
             (ViewOp::AsSlice, [array]) => {
                 let count = match &array.ty {
-                    MirType::Array(elem, count) if scalar_of(elem).is_some() => *count,
-                    MirType::Array(..) => return self.fail("`asSlice` supports arrays of scalars only in WebAssembly 1.0"),
+                    MirType::Array(_, count) => *count,
                     _ => return self.fail("`asSlice` over a `List` needs the SAL heap runtime, which WebAssembly 1.0 builds do not link"),
                 };
                 let loc = self.agg_loc(array)?;
@@ -187,6 +182,11 @@ impl WasmEmitter<'_> {
                     _ => 8,
                 };
                 let loc = self.agg_loc(s)?;
+                self.slice_word(&loc, LIST);
+                self.code.op(0x50);
+                self.code.op(0x45);
+                let exit = self.trap_exit();
+                trap_if_top(&mut self.code, exit);
                 for (local, word) in [(base, BASE), (len, LEN)] {
                     self.slice_word(&loc, word);
                     self.code.local_set(local);

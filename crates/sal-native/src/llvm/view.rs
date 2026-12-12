@@ -16,7 +16,7 @@
 
 use super::LlvmError;
 use super::func::FnEmitter;
-use sal_mir::mir::{MirExpr, MirExprKind, MirType, TRAP_OVERFLOW, ViewOp};
+use sal_mir::mir::{MirExpr, MirExprKind, MirType, SiteKind, TRAP_OVERFLOW, ViewOp};
 use sal_core::numeric::IntWidth;
 
 const I64: MirType = MirType::Int(IntWidth::Int64);
@@ -37,7 +37,10 @@ impl FnEmitter<'_> {
     }
 
     /// Trap unless `0 <= start <= stop <= len`.
-    fn check_range(&mut self, start: &str, stop: &str, len: &str) {
+    fn check_range(&mut self, start: &str, stop: &str, len: &str, proved: bool) {
+        if proved {
+            return;
+        }
         let neg = self.assign(&format!("icmp slt i64 {start}, 0"));
         let rev = self.assign(&format!("icmp sgt i64 {start}, {stop}"));
         let past = self.assign(&format!("icmp sgt i64 {stop}, {len}"));
@@ -57,11 +60,11 @@ impl FnEmitter<'_> {
     /// the view's length word `len_word` (unless an enclosing loop bound already proves it) or
     /// that word is negative: a malformed foreign view with `len = -1` would otherwise pass
     /// every unsigned index compare, on both the zero-runtime and the list-enabled paths.
-    fn view_index(&mut self, s: &MirExpr, i: &MirExpr, len_word: u32) -> Result<(String, String), LlvmError> {
+    fn view_index(&mut self, s: &MirExpr, i: &MirExpr, len_word: u32, proved: bool) -> Result<(String, String), LlvmError> {
         let addr = self.agg_ptr(s)?;
         let raw = self.scalar(i)?;
         let idx = self.widen_i64(&raw, &i.ty);
-        if !self.view_index_proved(s, i, len_word) {
+        if !proved && !self.view_index_proved(s, i, len_word) {
             let at = self.gep(&addr, len_word * 8);
             let len = self.load(&I64, &at);
             let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
@@ -73,12 +76,16 @@ impl FnEmitter<'_> {
     }
 
     /// The `ptr` base word of the array-backed view at `addr`.
-    fn view_base_ptr(&mut self, addr: &str) -> String {
+    pub(super) fn view_base_ptr(&mut self, addr: &str) -> String {
+        let list_at = self.gep(addr, 16);
+        let list = self.load(&I64, &list_at);
+        let listed = self.assign(&format!("icmp ne i64 {list}, 0"));
+        self.trap_if(&listed, TRAP_OVERFLOW);
         self.assign(&format!("load ptr, ptr {addr}, align 8"))
     }
 
     /// Address of array-backed slice element `idx` (`gep base, idx * stride`).
-    fn slice_elem_ptr(&mut self, base: &str, idx: &str, elem: &MirType) -> String {
+    pub(super) fn slice_elem_ptr(&mut self, base: &str, idx: &str, elem: &MirType) -> String {
         let stride = self.mir.size_of(elem);
         let off = self.assign(&format!("mul nsw i64 {idx}, {stride}"));
         self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {off}"))
@@ -93,7 +100,7 @@ impl FnEmitter<'_> {
             return self.err("expected `sliceGet`");
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
-        let (addr, idx) = self.view_index(s, i, 1)?;
+        let (addr, idx) = self.view_index(s, i, 1, self.ll_proved(e, SiteKind::SliceBounds))?;
         let base = self.view_base_ptr(&addr);
         Ok(self.slice_elem_ptr(&base, &idx, &e.ty))
     }
@@ -103,10 +110,10 @@ impl FnEmitter<'_> {
     // @sace-calls view_base_ptr
     /// `subSlice` of the view at `addr` into `dst`: range check, then the shifted base (`gep` over an
     /// array, index `add` over a list) with `len = stop - start` and the same list word.
-    fn sub_slice_into(&mut self, elem: &MirType, addr: &str, start: &str, stop: &str, dst: &str) {
+    fn sub_slice_into(&mut self, elem: &MirType, addr: &str, (start, stop): (&str, &str), dst: &str, proved: bool) {
         let (len_at, list_at) = (self.gep(addr, 8), self.gep(addr, 16));
         let (n, list) = (self.load(&I64, &len_at), self.load(&I64, &list_at));
-        self.check_range(start, stop, &n);
+        self.check_range(start, stop, &n, proved);
         let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
         let array = self.assign(&format!("icmp eq i64 {list}, 0"));
         let (arr_l, list_l, done) = (self.label("sub_arr"), self.label("sub_list"), self.label("sub_done"));
@@ -136,6 +143,7 @@ impl FnEmitter<'_> {
     /// Materialize a view-valued operation (or an aggregate slice element) into `dst`.
     pub(super) fn view_agg_into(&mut self, e: &MirExpr, dst: &str) -> Result<(), LlvmError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
+        let proved = self.ll_proved(e, SiteKind::SliceBounds);
         match (op, args.as_slice()) {
             (ViewOp::AsSlice, [src]) => {
                 if let MirType::Array(_, len) = &src.ty {
@@ -154,7 +162,7 @@ impl FnEmitter<'_> {
                 let addr = self.agg_ptr(s)?;
                 let (start, stop) = (self.scalar(a)?, self.scalar(b)?);
                 let [w0, w1, w2] = self.view_words(&addr);
-                self.check_range(&start, &stop, &w2);
+                self.check_range(&start, &stop, &w2, proved);
                 let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
                 let from = self.assign(&format!("add nsw i64 {w1}, {start}"));
                 self.store_view(dst, [&w0, &from, &len]);
@@ -163,7 +171,7 @@ impl FnEmitter<'_> {
                 let MirType::Slice(elem) = &s.ty else { return self.err("`subSlice` of a non-slice") };
                 let addr = self.agg_ptr(s)?;
                 let (start, stop) = (self.scalar(a)?, self.scalar(b)?);
-                self.sub_slice_into(elem, &addr, &start, &stop, dst);
+                self.sub_slice_into(elem, &addr, (&start, &stop), dst, proved);
             }
             (ViewOp::AsStrSlice, [text]) => {
                 let h = self.scalar(text)?;
@@ -187,14 +195,18 @@ impl FnEmitter<'_> {
     /// A scalar view operation: lengths, element / byte reads, and `strSliceEquals`.
     pub(super) fn view_scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
+        let proved = self.ll_proved(e, SiteKind::SliceBounds);
         match (op, args.as_slice()) {
             (ViewOp::SliceLength | ViewOp::StrLength, [s]) => {
                 let addr = self.agg_ptr(s)?;
                 let at = self.gep(&addr, if *op == ViewOp::SliceLength { 8 } else { 16 });
-                Ok(self.load(&I64, &at))
+                let len = self.load(&I64, &at);
+                let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
+                self.trap_if(&neg, TRAP_OVERFLOW);
+                Ok(len)
             }
             (ViewOp::StrByteAt, [v, i]) => {
-                let (addr, idx) = self.view_index(v, i, 2)?;
+                let (addr, idx) = self.view_index(v, i, 2, proved)?;
                 let [h, start, _] = self.view_words(&addr);
                 let k = self.assign(&format!("add nsw i64 {start}, {idx}"));
                 let byte = self.rt_call("i64", "sal_rt_str_byte_at", &[("i64", h), ("i64", k)]);
@@ -202,17 +214,13 @@ impl FnEmitter<'_> {
                 Ok(byte)
             }
             (ViewOp::SliceGet, [s, i]) if !self.st.list_slices => {
-                let (addr, idx) = self.view_index(s, i, 1)?;
-                let list_at = self.gep(&addr, 16);
-                let list = self.load(&I64, &list_at);
-                let listed = self.assign(&format!("icmp ne i64 {list}, 0"));
-                self.trap_if(&listed, TRAP_OVERFLOW);
+                let (addr, idx) = self.view_index(s, i, 1, proved)?;
                 let base = self.view_base_ptr(&addr);
                 let p = self.slice_elem_ptr(&base, &idx, &e.ty);
                 Ok(self.load(&e.ty, &p))
             }
             (ViewOp::SliceGet, [s, i]) => {
-                let (addr, idx) = self.view_index(s, i, 1)?;
+                let (addr, idx) = self.view_index(s, i, 1, proved)?;
                 let list_at = self.gep(&addr, 16);
                 let list = self.load(&I64, &list_at);
                 let slot = self.alloca(&e.ty);

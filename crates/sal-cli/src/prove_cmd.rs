@@ -9,8 +9,9 @@
 //! are HMAC-signed under the per-user cache key (`sal build --proofs` verifies them), and laws
 //! that `--entry` leaves out are named in a note.
 
-use crate::lean_cmd::{lean_kernel_theorems, lean_skipped_laws};
-use sal_codegen::emit::lean_rt_prelude_text;
+use crate::lean_cmd::lean_skipped_laws;
+use crate::prove_lean::lean_prove_isolated;
+use sal_codegen::emit::{lean_proof_name, lean_rt_prelude_text};
 use crate::load_and_check;
 use crate::prop_exec::JitLawExecutor;
 use sal_codegen::jit::{LawHarnessModule, compile_law_harnesses_native};
@@ -74,16 +75,25 @@ fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
     Ok(req)
 }
 
+/// The version of the Lean check behind cached `kernel` verdicts (part of every cache key): a
+/// verdict of an older, weaker check is never replayed.
+const LEAN_CHECK_ID: &str = "lean-check[kernel-env+json-span-v2+bounded-v1+loops-v1]";
+
 /// The obligation ids a Lean theorem (relative to the namespace) discharges: `f.noFault` every
 /// body site of `f`, `f.ensures_<i>_holds` every site of `f`'s `ensures` clause `i`, and a law
-/// theorem (`L`, or `L.holds_<i>`) every site of the law's `ensures` clause.
+/// theorem (`L`, or `L.holds_<i>`) every site of the law's `ensures` clause (all under
+/// `«$SalProof»`, see [`lean_proof_name`]; nothing else discharges anything).
+// @sace-calls lean_proof_name
 fn prove_kernel_targets(fir: &FirModule, theorem: &str) -> Vec<String> {
-    let lean = |name: &str| name.replace("::", ".");
+    let lean = |name: &str| lean_proof_name(name, "");
     let sites = |owner: &str, sites: &[sal_mir::fir::ObligationSite], keep: &dyn Fn(&sal_mir::fir::ObligationSite) -> bool| -> Vec<String> {
         sites.iter().filter(|s| keep(s)).map(|s| format!("{owner}#s{}", s.id.0)).collect()
     };
     for f in &fir.functions {
         let n = lean(&f.name);
+        if theorem.strip_prefix(&n) == Some(".«$total»") {
+            return sites(&f.name, &f.sites, &|s| matches!(s.part, SitePart::Body | SitePart::Ensures(_)));
+        }
         if theorem.strip_prefix(&n) == Some(".noFault") {
             return sites(&f.name, &f.sites, &|s| s.part == SitePart::Body);
         }
@@ -105,15 +115,16 @@ fn prove_kernel_targets(fir: &FirModule, theorem: &str) -> Vec<String> {
 /// `true` when `--lean` still has work: some site a kernel theorem could cover is not
 /// kernel-proved yet.
 fn prove_lean_needed(fir: &FirModule, report: &ProveReport) -> bool {
-    let coverable = |owner: &str, site: &sal_mir::fir::ObligationSite| fir.law(owner).is_some() || site.part == SitePart::Body || matches!(site.part, SitePart::Ensures(_));
+    let coverable = |owner: &str, site: &sal_mir::fir::ObligationSite| fir.law(owner).is_some() || site.part == SitePart::Body || matches!(site.part, SitePart::Ensures(_) | SitePart::Requires(_));
     report.results.iter().any(|r| coverable(&r.obligation.owner, &r.obligation.site) && !matches!(r.verdict, ObligationVerdict::Proved(TrustLevel::Kernel) | ObligationVerdict::Refuted { .. }))
 }
 
 // @sace-calls prove_kernel_targets
-/// Upgrades every obligation a Lean theorem discharges to `kernel` (a kernel proof of a
-/// refuted obligation is a soundness error).
-fn prove_apply_kernel(fir: &FirModule, theorems: &[String], report: &mut ProveReport) {
-    let ids: std::collections::BTreeSet<String> = theorems.iter().flat_map(|t| prove_kernel_targets(fir, t)).collect();
+/// Upgrades every obligation a Lean theorem or per-site goal discharges to `kernel` (a kernel
+/// proof of a refuted obligation is a soundness error).
+fn prove_apply_kernel(fir: &FirModule, theorems: &[String], sites: &std::collections::BTreeSet<(String, sal_mir::fir::SiteId)>, report: &mut ProveReport) {
+    let mut ids: std::collections::BTreeSet<String> = theorems.iter().flat_map(|t| prove_kernel_targets(fir, t)).collect();
+    ids.extend(sites.iter().map(|(owner, s)| format!("{owner}#s{}", s.0)));
     for r in report.results.iter_mut().filter(|r| ids.contains(&r.obligation.id())) {
         if let ObligationVerdict::Refuted { counterexample, .. } = &r.verdict {
             report.soundness_errors.push(format!("`{}` is proved by the Lean kernel but refuted by {counterexample}", r.obligation.id()));
@@ -182,7 +193,7 @@ fn prove_cache(req: &ProveRequest, notes: &mut Vec<String>) -> Option<FsProofCac
 // @sace-calls prove_cache
 // @sace-calls prove_lean_needed
 // @sace-calls prove_apply_kernel
-// @sace-calls lean_kernel_theorems
+// @sace-calls lean_prove_isolated
 // @sace-calls compile_law_harnesses_native
 // @sace-calls prove_write_facts
 // @sace-calls lean_skipped_laws
@@ -212,7 +223,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let plan = plan_solvers(req.solver, &detect_solver);
     let mut notes = plan.notes.clone();
     let cache = prove_cache(&req, &mut notes);
-    let keys = cache_keys(&fir, &format!("{}+{}", plan.solver_id(), lean_prelude_id(&lean_rt_prelude_text())));
+    let keys = cache_keys(&fir, &format!("{}+{}+{LEAN_CHECK_ID}", plan.solver_id(), lean_prelude_id(&lean_rt_prelude_text())));
     let known = cache.as_ref().map(|c| cache_lookup(c, &keys)).map_or_else(Default::default, |(k, n)| {
         notes.extend(n);
         k
@@ -232,10 +243,13 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         report.notes.push(format!("skipped {} law(s) not named by --entry (not proved): {}", skipped_laws.len(), skipped_laws.join(", ")));
     }
     if req.lean && prove_lean_needed(&fir, &report) {
-        match lean_kernel_theorems(&module, &req.input, &req.entries) {
-            Ok((theorems, ms)) => {
-                prove_apply_kernel(&fir, &theorems, &mut report);
-                report.notes.push(format!("lean kernel proved {} theorem(s) in {ms} ms", theorems.len()));
+        match lean_prove_isolated(&fir, &req.input) {
+            Ok(o) => {
+                prove_apply_kernel(&fir, &o.theorems, &o.sites, &mut report);
+                report.notes.push(format!("lean kernel proved {} theorem(s) and {} per-site goal(s) in {} ms ({} run(s))", o.theorems.len(), o.sites.len(), o.ms, o.rounds));
+                if !o.unsupported.is_empty() {
+                    report.notes.push(format!("lean cannot extract (left unproved): {}", o.unsupported.join(", ")));
+                }
             }
             Err(e) => report.notes.push(format!("lean did not prove the module: {}", e.lines().next().unwrap_or(""))),
         }

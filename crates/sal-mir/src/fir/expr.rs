@@ -428,7 +428,9 @@ pub(super) fn fir_can_fault(e: &FirExpr) -> bool {
         FirExpr::Field { base, .. } | FirExpr::Ret(base) => fir_can_fault(base),
         FirExpr::With { base, value, .. } => fir_can_fault(base) || fir_can_fault(value),
         FirExpr::Tuple(xs) | FirExpr::Array(xs) | FirExpr::Prim { args: xs, .. } => xs.iter().any(fir_can_fault),
-        FirExpr::ForRange { start, end, init, body, .. } => {
+        FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => true,
+        FirExpr::ForRange { start, end, init, body, invariants, .. } => {
+            !invariants.is_empty() ||
             fir_can_fault(start) || fir_can_fault(end) || init.iter().any(fir_can_fault) || fir_can_fault(body)
         }
     }

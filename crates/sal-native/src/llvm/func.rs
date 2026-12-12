@@ -55,24 +55,18 @@ pub(super) struct LlFnAttrs {
 // @sace-calls body_slices_arrays
 // @sace-calls ll_byte_slot
 // @sace-calls ll_zero_bytes
+// @sace-calls with_module
 /// Emit `define [internal] ... { ... }` for one `SAL-MIR` function (`fn_ranges`: sound
 /// return ranges of integer functions, used to elide provably impossible traps).
 pub(super) fn emit_function(
-    mir: &MirModule,
-    st: &mut ModState,
-    f: &MirFunction,
-    attrs: LlFnAttrs,
-    fn_ranges: &RangeEnv,
+    mir: &MirModule, st: &mut ModState, f: &MirFunction,
+    attrs: LlFnAttrs, fn_ranges: &RangeEnv,
 ) -> Result<String, LlvmError> {
     let small_ret = st.small_ret.get(&f.name).cloned();
     let mut e = FnEmitter {
-        mir,
-        st,
-        f,
-        allocas: String::new(),
-        code: String::new(),
-        next_tmp: 0,
-        next_label: 0,
+        mir, st, f,
+        allocas: String::new(), code: String::new(),
+        next_tmp: 0, next_label: 0,
         cur: "entry".to_string(),
         locals: BTreeMap::new(),
         sret: f.ret.is_aggregate().then(|| "%sret".to_string()),
@@ -81,7 +75,7 @@ pub(super) fn emit_function(
         trap_blocks: BTreeMap::new(),
         terminated: false,
         loop_stack: Vec::new(),
-        rcx: RangeCx::new(fn_ranges, &f.body),
+        rcx: RangeCx::new(fn_ranges, &f.body).with_module(mir),
         ranges: RangeEnv::new(),
         view_bounds: Vec::new(),
     };
@@ -243,17 +237,27 @@ impl FnEmitter<'_> {
 
     // @sace-calls stmt
     // @sace-calls dead_zero_store
+    // @sace-calls forget_root
     pub fn stmts(&mut self, stmts: &[MirStmt]) -> Result<(), LlvmError> {
+        let mut folded = std::collections::BTreeSet::new();
         for (idx, stmt) in stmts.iter().enumerate() {
             if self.terminated {
                 break;
             }
+            if folded.remove(&idx) {
+                continue;
+            }
             let rest = stmts.get(idx + 1..).unwrap_or_default();
+            // @sace-calls fold_row
+            if let Some(end) = self.fold_row(stmt, rest)? {
+                folded.insert(idx + 1 + end);
+                continue;
+            }
             if let MirStmt::Let { name, ty, value } = stmt
                 && self.dead_zero_store(name, ty, value, rest)
             {
                 let slot = self.alloca(ty);
-                self.ranges.remove(name);
+                super::range::forget_root(&mut self.ranges, name);
                 self.locals.insert(name.clone(), (slot, ty.clone()));
                 continue;
             }
@@ -284,6 +288,7 @@ impl FnEmitter<'_> {
     // @sace-calls emit_array_set
     // @sace-calls emit_drop
     // @sace-calls refine_on_edge
+    // @sace-calls ll_proved_stmt
     fn stmt(&mut self, stmt: &MirStmt) -> Result<(), LlvmError> {
         match stmt {
             MirStmt::Let { name, ty, value } => {
@@ -309,7 +314,11 @@ impl FnEmitter<'_> {
             MirStmt::ForRange { var, ty, start, end, body } => self.emit_for_range(var, ty, start, end, body)?,
             MirStmt::Break => self.emit_loop_exit(true)?,
             MirStmt::Continue => self.emit_loop_exit(false)?,
-            MirStmt::ArraySet { place, index, value } => self.emit_array_set(place, index, value)?,
+            MirStmt::ArraySet { place, index, value } => {
+                let proved = !matches!(place.ty, MirType::Slice(_))
+                    && self.ll_proved_stmt(stmt, sal_mir::mir::SiteKind::ArrayBounds);
+                self.emit_array_set(place, index, value, proved)?;
+            }
             MirStmt::Match { scrutinee, arms } => self.emit_match(scrutinee, arms)?,
             MirStmt::TrapIf { cond, code } => {
                 let c = self.cond_i1(cond)?;

@@ -203,7 +203,9 @@ impl<'f> Interp<'f> {
                 FirVal::Bool(false) => Err(Stop::Trap { owner: self.owner.clone(), site: *site, fault: *fault }),
                 _ => unsupported("non-Bool check"),
             },
-            FirExpr::ForRange { var, start, end, state, init, body } => {
+            FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => unsupported("specification loop or quantifier"),
+            FirExpr::ForRange { invariants, .. } if !invariants.is_empty() => unsupported("specification loop or quantifier"),
+            FirExpr::ForRange { var, start, end, state, init, body, .. } => {
                 let (s, e) = (self.eval(start, env)?, self.eval(end, env)?);
                 let init = init.iter().map(|x| self.eval(x, env)).collect::<Result<Vec<_>, _>>()?;
                 self.interp_loop(var.var, (s, e), state, init, body, env)

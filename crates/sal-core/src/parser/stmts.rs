@@ -212,10 +212,11 @@ impl Parser {
         }
     }
 
+    // @sace-calls parse_loop_body
     fn parse_while(&mut self) -> Result<Stmt, ParseError> {
         let span = self.consume(&TokenKind::While, "`while`")?;
         let cond = self.parse_expr()?;
-        let body = self.parse_block(&[TokenKind::End])?;
+        let body = self.parse_loop_body(true)?;
         self.consume(&TokenKind::End, "`end`")?;
         Ok(Stmt::While { cond, body, span })
     }
@@ -232,7 +233,7 @@ impl Parser {
         let start = self.parse_expr()?;
         self.consume(&TokenKind::DotDot, "`..` in `for` range")?;
         let end = self.parse_expr()?;
-        let body = self.parse_block(&[TokenKind::End])?;
+        let body = self.parse_loop_body(false)?;
         self.consume(&TokenKind::End, "`end`")?;
         Ok(Stmt::ForRange { var, start, end, body, span })
     }

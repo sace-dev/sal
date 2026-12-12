@@ -4,8 +4,50 @@
 
 #![forbid(unsafe_code)]
 
-use sal_mir::fir::{FirBind, FirType, FirVar};
+use sal_mir::fir::{FirBind, FirModule, FirType, FirVar};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
+
+/// The namespace component (relative to the module namespace) of every generated proof
+/// declaration: theorems and the per-site goal functions. `$` is no SAL identifier character,
+/// so no user declaration can take, collide with or shadow one of these names.
+pub const LEAN_PROOF_NS: &str = "$SalProof";
+
+/// A module being emitted and the Lean namespace its declarations live in. References to module
+/// declarations are absolute (`_root_.<ns>.<name>`, [`lean_ref`]): Lean resolves a relative name
+/// from the innermost enclosing namespace out, so inside `def a.f` a relative `a.g` would mean a
+/// user's `a::a::g` instead of `a::g`.
+pub(super) struct LeanFir<'a> {
+    pub(super) fir: &'a FirModule,
+    pub(super) ns: &'a str,
+}
+
+impl Deref for LeanFir<'_> {
+    type Target = FirModule;
+
+    fn deref(&self) -> &FirModule {
+        self.fir
+    }
+}
+
+/// The absolute reference to module declaration `raw` (a SAL name, or a generated one).
+// @sace-calls lean_decl_name
+#[must_use]
+pub(super) fn lean_ref(fir: &LeanFir<'_>, raw: &str) -> String {
+    format!("_root_.{}.{}", fir.ns, lean_decl_name(raw))
+}
+
+/// The name (relative to the module namespace) of the generated proof declaration `suffix` of
+/// `raw` (`«$SalProof».<raw>.<suffix>`; just `«$SalProof».<raw>` for an empty suffix). A
+/// synthesized goal function already lives under [`LEAN_PROOF_NS`] and is not prefixed twice.
+// @sace-calls lean_decl_name
+// @sace-calls lean_ident
+#[must_use]
+pub fn lean_proof_name(raw: &str, suffix: &str) -> String {
+    let base = lean_decl_name(raw);
+    let base = if raw.split("::").next() == Some(LEAN_PROOF_NS) { base } else { format!("{}.{base}", lean_ident(LEAN_PROOF_NS)) };
+    if suffix.is_empty() { base } else { format!("{base}.{suffix}") }
+}
 
 /// Lean 4 keywords and core names a SAL identifier must not shadow verbatim.
 const LEAN_RESERVED: &[&str] = &[
@@ -93,7 +135,7 @@ pub(super) fn lean_var_type(vars: &LeanVars, v: FirVar) -> Option<&FirType> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lean_decl_name, lean_ident};
+    use super::{LEAN_PROOF_NS, lean_decl_name, lean_ident, lean_proof_name};
 
     #[test]
     fn reserved_and_odd_identifiers_are_escaped() {
@@ -101,5 +143,14 @@ mod tests {
         assert_eq!(lean_ident("fun"), "«fun»");
         assert_eq!(lean_ident("__sal_eq_Rights"), "«__sal_eq_Rights»");
         assert_eq!(lean_decl_name("authz::rights::union"), "authz.rights.union");
+    }
+
+    #[test]
+    fn proof_names_live_under_the_unforgeable_namespace_once() {
+        assert_eq!(lean_proof_name("work", "noFault"), "«$SalProof».work.noFault");
+        assert_eq!(lean_proof_name("a::b", "ensures_0_holds"), "«$SalProof».a.b.ensures_0_holds");
+        assert_eq!(lean_proof_name("law", ""), "«$SalProof».law");
+        let synth = format!("{LEAN_PROOF_NS}::f::$sal_site3");
+        assert_eq!(lean_proof_name(&synth, "noFault"), "«$SalProof».f.«$sal_site3».noFault");
     }
 }

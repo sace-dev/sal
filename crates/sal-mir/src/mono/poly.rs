@@ -284,8 +284,8 @@ impl FnCx<'_> {
     fn view_call(&mut self, callee: &str, args: &[CallArg], span: Span, exp: Option<&TypeExpr>) -> MonoResult<Option<Typed>> {
         let slice_hint = |t: &TypeExpr| generic("Slice", vec![t.clone()]);
         let (hints, ret): (Vec<Option<TypeExpr>>, Option<TypeExpr>) = match callee {
-            "asSlice" => (vec![None], None),
-            "subSlice" => (vec![exp.cloned(), Some(int()), Some(int())], None),
+            "asSlice" | "asEditSlice" => (vec![None], None),
+            "subSlice" | "subSliceEdit" => (vec![exp.cloned(), Some(int()), Some(int())], None),
             "sliceGet" => (vec![exp.map(slice_hint), None], None),
             "sliceLength" | "strSliceLength" => (vec![None], Some(int())),
             "asStrSlice" => (vec![Some(TypeExpr::named("String"))], Some(TypeExpr::named("StrSlice"))),
@@ -309,8 +309,8 @@ impl FnCx<'_> {
         };
         let ty = match (callee, ret, elem) {
             (_, Some(ty), _) => ty,
-            ("asSlice", None, Some(elem)) => generic("Slice", vec![elem]),
-            ("subSlice", None, _) => first,
+            ("asSlice" | "asEditSlice", None, Some(elem)) => generic("Slice", vec![elem]),
+            ("subSlice" | "subSliceEdit", None, _) => first,
             ("sliceGet", None, Some(elem)) => elem,
             _ => return Err(self.err(format!("`{callee}` on `{first}`"))),
         };

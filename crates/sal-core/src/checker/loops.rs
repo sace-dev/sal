@@ -69,6 +69,7 @@ pub(super) fn check_loop_body(
 
 /// Integer type shared by both range bounds; an untyped literal bound takes its sibling's type.
 fn check_range_bounds(
+    construct: &str,
     checker: &mut FnChecker<'_>,
     start: &Expr,
     end: &Expr,
@@ -87,7 +88,7 @@ fn check_range_bounds(
         checker.push(
             span,
             format!(
-                "`for` range bounds must share one integer type (`Int`, `Int8`..`UInt64`), got `{start_ty}` and `{end_ty}`"
+                "`{construct}` range bounds must share one integer type (`Int`, `Int8`..`UInt64`), got `{start_ty}` and `{end_ty}`"
             ),
             None,
         );
@@ -131,7 +132,7 @@ pub(super) fn check_for_stmt(
     span: Span,
 ) {
     // @sace-calls check_range_bounds, reject_outer_must_moves
-    let ty = check_range_bounds(checker, start, end, span).unwrap_or_else(|| TypeExpr::named("Int"));
+    let ty = check_range_bounds("for", checker, start, end, span).unwrap_or_else(|| TypeExpr::named("Int"));
     let before = ScopeState {
         locals: checker.locals.clone(),
         moved_ids: checker.moved_ids.clone(),
@@ -215,4 +216,50 @@ fn report_outer_must_moved_before_exit(checker: &mut FnChecker<'_>, keyword: &st
             Some(format!("consume `{name}` outside the loop, or `return` right after consuming it")),
         );
     }
+}
+
+/// A law or assertion allows a bounded predicate. Within that predicate or a
+/// loop clause the enclosing function's effects and edit captures are unavailable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpecContext {
+    Predicate,
+    Pure,
+}
+
+pub(super) fn check_spec_form(
+    checker: &mut FnChecker<'_>, callee: &str, args: &[crate::ast::CallArg], span: Span,
+) -> Option<TypeExpr> {
+    let quantifier = matches!(callee, "$spec.forall" | "$spec.exists");
+    if quantifier && !checker.in_contract && checker.spec.is_none() {
+        checker.push(span, "forall and exists are spec-only (contracts, laws, invariants or assert)".to_string(), None);
+    }
+    let saved = (checker.spec, checker.in_contract, checker.locals.clone());
+    checker.spec = Some(SpecContext::Pure);
+    checker.in_contract = true;
+    let bool_ty = TypeExpr::named("Bool");
+    match args {
+        [measure] if callee == "$spec.decreases" => {
+            if let Some(ty) = checker.check_expr(&measure.expr) && integer_width(&ty).is_none() {
+                checker.push(span, format!("decreases must be an integer, got {ty}"), None);
+            }
+        }
+        [.., predicate] => {
+            if let [lo, hi, _] = args
+                && let Some(name) = &predicate.name
+                && let Some(ty) = check_range_bounds(&callee[6..], checker, &lo.expr, &hi.expr, span)
+            {
+                let id = checker.next_binding_id;
+                checker.next_binding_id += 1;
+                checker.locals.insert(name.clone(), LocalBinding {
+                    id, ty, mutable: false, is_must: false, span, scope: checker.depth,
+                });
+            }
+            if let Some(ty) = checker.check_expr_expected(&predicate.expr, Some(&bool_ty)) && ty != bool_ty {
+                checker.push(span, format!("{} must evaluate to Bool, got {ty}", &callee[6..]), None);
+            }
+        }
+        [] => checker.push(span, "missing spec operand".to_string(), None),
+    }
+    (checker.spec, checker.in_contract, checker.locals) = saved;
+    Some(if quantifier { bool_ty } else { TypeExpr::unit() })
 }

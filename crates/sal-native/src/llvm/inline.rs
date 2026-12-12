@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Most call sites (in MIR, before LLVM duplicates any) an `internal` loop helper may have and
 /// still be force-inlined at `-O3`. Two covers a kernel loop shared by a hot entry and one
 /// adapter or oracle (`benchSignalHotLoop` + `oracleCone` both calling `extendCone`), which
-/// otherwise fell off LLVM's single-call-site bonus; three bounds the code growth.
-const LL_INLINE_MAX_SITES: usize = 3;
+/// otherwise fell off LLVM's single-call-site bonus; four covers `extendCone`'s four sites
+/// (two in its oracle, the hot loop, and the cone bench) and still bounds the code growth.
+const LL_INLINE_MAX_SITES: usize = 4;
 
 /// Largest loop-free `internal` helper (MIR statements plus expression nodes) force-inlined at
 /// `-Oz`: about one field comparison or flag test, which its call sequence outweighs.

@@ -272,7 +272,21 @@ impl<'a> FnChecker<'a> {
             return None;
         }
         self.depth += 1;
+        if self.spec == Some(super::loops::SpecContext::Pure) {
+            let invalid = match expr {
+                Expr::Call { args, .. } | Expr::MethodCall { args, .. } => args.iter().any(|a| a.mode != crate::ast::ParamMode::Read),
+                Expr::Try { .. } | Expr::Closure { .. } | Expr::CallExpr { .. } => true,
+                _ => false,
+            };
+            if invalid {
+                self.push(expr.span(), "specification must be pure: no edit, take, try or closures".to_string(), None);
+            }
+        }
         let res = match expr {
+            // @sace-calls check_spec_form
+            Expr::Call { callee, args, span, .. } if callee.starts_with("$spec.") => {
+                super::loops::check_spec_form(self, callee, args, *span)
+            }
             Expr::IntLit(n, span) => check_int_literal(self, *n, *span, expected),
             Expr::FloatLit(_, raw, span) => check_float_literal(self, raw, false, *span, expected),
             Expr::BoolLit(_, _) => Some(TypeExpr::named("Bool")),

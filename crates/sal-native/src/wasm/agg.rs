@@ -137,6 +137,14 @@ impl WasmEmitter<'_> {
                 self.copy_bytes(&src, dst, mir.size_of(&e.ty));
                 Ok(())
             }
+            MirExprKind::View { op: ViewOp::SliceGet, args } => {
+                let [s, i] = args.as_slice() else { return self.fail("sliceGet expects two arguments") };
+                let base = self.agg_loc(s)?;
+                let idx = self.emit_index(i)?;
+                let src = self.checked_elem_loc(&base, &e.ty, None, idx);
+                self.copy_bytes(&src, dst, mir.size_of(&e.ty));
+                Ok(())
+            }
             MirExprKind::View { op: op @ (ViewOp::AsSlice | ViewOp::SubSlice), args } => self.emit_view_into(*op, args, dst),
             _ => {
                 self.reject_heap_value(e)?;
