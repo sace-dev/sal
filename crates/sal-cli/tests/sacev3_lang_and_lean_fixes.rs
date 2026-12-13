@@ -146,3 +146,72 @@ fn unspecified_loop_guidance() {
         assert!(message.contains(hint), "{message}");
     }
 }
+
+const ORDER_MIDPOINT: &str = r#"
+choice OrderCmp
+ Less
+ Equal
+ Greater
+end
+record OrderKey
+ major: UInt64
+ minor: UInt64
+end
+function orderWordCompare(a: UInt64, b: UInt64) returns OrderCmp
+ if a < b
+  return Less
+ else if a > b
+  return Greater
+ end
+ return Equal
+end
+function orderKey(major: UInt64, minor: UInt64) returns OrderKey
+ return OrderKey(major: major, minor: minor)
+end
+function orderEq(a: OrderKey, b: OrderKey) returns Bool
+ return a.major == b.major and a.minor == b.minor
+end
+function orderCompare(a: OrderKey, b: OrderKey) returns OrderCmp
+ if a.major != b.major
+  return orderWordCompare(a.major, b.major)
+ end
+ return orderWordCompare(a.minor, b.minor)
+end
+function orderMidpoint(a: OrderKey, b: OrderKey) returns Option<OrderKey>
+ if orderCompare(a, b) != Less
+  return None
+ end
+ let gap = b.major - a.major
+ let high = a.major + gap / 2
+ let low = a.minor / 2 + b.minor / 2 + a.minor % 2 * (b.minor % 2)
+ let half: UInt64 = 9223372036854775808
+ var mid = orderKey(high, low)
+ if gap % 2 == 1
+  if low >= half
+   mid = orderKey(high + 1, low - half)
+  else
+   mid = orderKey(high, low + half)
+  end
+ end
+ if orderEq(a, mid)
+  return None
+ end
+ return Some(mid)
+end
+"#;
+
+#[test]
+fn order_midpoint_lean_kernel_proof() {
+    if !backend_parity::lean_available() { return; }
+    let dir = backend_parity::temp_dir("order-midpoint");
+    std::fs::write(dir.join("ok.sal"), ORDER_MIDPOINT).expect("ok");
+    let ok = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(&dir)
+        .args(["emit", "lean", "--prove=kernel", "--entry", "orderMidpoint", "ok.sal"]).output().expect("lean ok");
+    assert!(ok.status.success(), "{}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
+    let bad_src = ORDER_MIDPOINT.replace("if orderCompare(a, b) != Less\n  return None\n end", "");
+    std::fs::write(dir.join("bad.sal"), bad_src).expect("bad");
+    let bad = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(&dir)
+        .args(["emit", "lean", "--prove=kernel", "--entry", "orderMidpoint", "bad.sal"]).output().expect("lean bad");
+    assert!(!bad.status.success(), "unguarded midpoint must not prove");
+    let _ = std::fs::remove_dir_all(dir);
+}

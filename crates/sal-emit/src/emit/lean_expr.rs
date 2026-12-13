@@ -29,7 +29,7 @@ pub(super) fn lean_is_eq_helper(callee: &str) -> bool {
 }
 
 /// The direct subexpressions of `e`.
-fn lean_children(e: &FirExpr) -> Vec<&FirExpr> {
+pub(super) fn lean_children(e: &FirExpr) -> Vec<&FirExpr> {
     match e {
         FirExpr::Call { args, .. } | FirExpr::Requires { args, .. } | FirExpr::Tuple(args) | FirExpr::Array(args) => args.iter().collect(),
         FirExpr::Prim { args, .. } => args.iter().collect(),

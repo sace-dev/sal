@@ -203,9 +203,8 @@ impl FnEmitter<'_> {
         self.rcx.refine_on_edge(cond, false, &mut right);
         let choice = match &a.ty {
             MirType::Choice(name) if pure_option(self, &left, a) && pure_option(self, &right, b) => {
-                // Keep normalization of wide foreign payloads independent of if-conversion.
-                let max_size = if cfg!(target_arch = "x86_64") { 32 } else { 16 };
-                let Some(ch) = self.mir.choices.get(name).filter(|ch| ch.size <= max_size && option_layout(ch).is_some())
+                // All targets return <=32B flat options in SSA registers, so keep wide option select branchless.
+                let Some(ch) = self.mir.choices.get(name).filter(|ch| ch.size <= 32 && option_layout(ch).is_some())
                     else { return Ok(false) };
                 Some(ch)
             }

@@ -94,6 +94,10 @@ def exitWP (x : Except SalFault S) (post : S → Prop) : Prop :=
 @[simp] theorem exitWP_bind (x : Except SalFault S) (k : S → Except SalFault R) (post : R → Prop) :
     exitWP (bind x k) post = exitWP x (fun s => exitWP (k s) post) := by
   cases x <;> rfl
+theorem exitWP_ite {c : Prop} [Decidable c] (a b : Except SalFault S) (post : S → Prop) : exitWP (if c then a else b) post = if c then exitWP a post else exitWP b post := by split <;> rfl
+theorem ite_err_eq_ok {c : Prop} [Decidable c] (a : Except SalFault S) (e : SalFault) (v : S) : ((if c then a else .error e) = .ok v) ↔ (c ∧ a = .ok v) := by split <;> simp [*]
+theorem ite_false_eq_ok {c : Prop} [Decidable c] (a : Except SalFault Bool) : ((if c then a else .ok false) = .ok true) ↔ (c ∧ a = .ok true) := by split <;> simp [*]
+theorem ite_bool_false {c : Prop} [Decidable c] (b : Bool) : ((if c then b else false) = true) ↔ (c ∧ b = true) := by split <;> simp [*]
 variable (guard : S → Except SalFault Bool) (rank : S → Except SalFault Int)
   (step : S → Except SalFault (LoopStep P R)) (tests : S → Except SalFault Bool)
   (advance : S → P → S) (project : S → P) (after : P → Except SalFault R)

@@ -150,6 +150,8 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
 // @sace-calls lean_ref
 // @sace-calls lean_proof_name
 // @sace-calls lean_unfold_set
+// @sace-calls closure_quantified
+// @sace-calls expr_quantified
 /// `f.requires_<i>_wf` for every clause with sites of its own, and the sites it covers.
 fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation, Vec<SiteId>)>, EmitError> {
     let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
@@ -168,6 +170,8 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
         lean_callees(&c.body, &mut roots);
         let extra: Vec<String> = before.iter().chain(std::iter::once(&c)).map(|d| format!("{name}.requires_{}", d.index)).collect();
         let call = format!("{name}.requires_{}{}", c.index, if args.is_empty() { String::new() } else { format!(" {args}") });
+        let quantified = super::closure_quantified(fir, &roots)
+            || before.iter().chain(std::iter::once(&c)).any(|d| super::expr_quantified(&d.body));
         let o = LeanObligation {
             name: lean_proof_name(&f.name, &format!("requires_{}_wf", c.index)),
             binders: binders.clone(),
@@ -177,6 +181,8 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             cases: cases.clone(),
             calls: Vec::new(),
             range_index: None,
+            loop_index: None,
+            quantified,
             unfold: lean_unfold_set(fir, roots, &extra),
         };
         out.push((o, sites));

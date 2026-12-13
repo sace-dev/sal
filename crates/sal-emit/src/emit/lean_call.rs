@@ -92,6 +92,15 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
         "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
+    // Unpack checked conjunctions in hypotheses without exponential case splitting.
+    if !o.quantified && !o.hyps.is_empty() {
+        let hreqs: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
+        let _ = write!(
+            proof,
+            "(try simp only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.bind_ite, SalRt.ite_err_eq_ok, SalRt.ite_false_eq_ok, SalRt.ite_bool_false, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq] at {}) <;> ",
+            hreqs.join(" "),
+        );
+    }
     // Keep quantified Bool arguments intact until the continuation rule
     // matches. Normalize wide arithmetic only after splitting the checks.
     proof.push_str("(try simp [-Bool.forall_bool, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] at *) <;> intros <;> (repeat' (first");
@@ -100,6 +109,16 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     for c in &o.calls {
         let _ = write!(proof, "(try clear {}) <;> ", c.name);
     }
-    proof.push_str("(try simp [SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> try (first | omega | grind (ematch := 3))");
+    if !o.quantified {
+        proof.push_str("(try simp only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.bind_ite, SalRt.ite_err_eq_ok, SalRt.ite_false_eq_ok, SalRt.ite_bool_false, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq] at *) <;> ");
+    }
+    proof.push_str("(try simp [SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.inRangeU8, SalRt.addOkU64_nat, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
+    if !o.quantified && let Some(index) = &o.loop_index {
+        let _ = write!(
+            proof,
+            "(try simp_all only [UInt64.toNat_inj.symm, Int64.toNatClampNeg, UInt64.toNat_sub, UInt64.toNat_add, UInt64.toNat_and, UInt64.toNat_mod, UInt64.toNat_ofNat, SalRt.cvtI64U64_toNat]) <;> (try have := Int64.toInt_lt {index}) <;> ",
+        );
+    }
+    proof.push_str("try (first | omega | grind (ematch := 3) [Nat.and_le_right])");
     Some(proof)
 }

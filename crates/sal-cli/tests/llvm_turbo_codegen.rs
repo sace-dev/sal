@@ -289,10 +289,7 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
         assert_eq!(definition(ir, helper).contains("alwaysinline"), opt == LlvmOptLevel::O3);
     }
     let wide = definition(ir, "chooseWide");
-    assert_eq!(!wide.contains("br i1"), cfg!(target_arch = "x86_64"), "{wide}");
-    if cfg!(target_arch = "x86_64") {
-        assert!(wide.matches("select i1").count() == 2 && !wide.contains("memcpy"), "{wide}");
-    }
+    assert!(!wide.contains("br i1") && wide.matches("select i1").count() == 2 && !wide.contains("memcpy"), "{wide}");
     // The loop selects exactly a tag and payload. Only foreign inputs need masking.
     assert!(!definition(ir, "latchLoop").contains("switch "));
     for name in ["readHeld", "localHeld"] {

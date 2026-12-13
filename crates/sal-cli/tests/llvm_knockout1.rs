@@ -80,11 +80,7 @@ int main(void) {
     exercise("wide-pick", source, harness, |ir| {
         for name in [".sal.body.stampMax", "signedPick"] {
             let f = body(ir, name);
-            assert_eq!(!f.contains("br i1"), cfg!(target_arch = "x86_64"), "{f}");
-            if cfg!(target_arch = "x86_64") {
-                assert!(f.matches("select i1").count() >= 2 && f.contains(", i128 "), "{f}");
-                assert!(!f.contains("memcpy"), "{f}");
-            }
+            assert!(!f.contains("br i1") && f.matches("select i1").count() >= 2 && f.contains(", i128 ") && !f.contains("memcpy"), "{f}");
         }
     });
 }

@@ -17,7 +17,7 @@
 #[path = "lean_goal.rs"]
 pub(super) mod lean_goal;
 
-use super::lean_expr::{lean_callees, lean_has_checks, lean_is_eq_helper};
+use super::lean_expr::{lean_callees, lean_children, lean_has_checks, lean_is_eq_helper};
 use super::lean_names::{LeanFir, LeanVars, lean_bind_param, lean_proof_name, lean_ref};
 use super::lean_types::{ChoiceKind, choice_kind, lean_type};
 use super::{EmitError, LeanEmitted, lean_unsupported};
@@ -41,6 +41,8 @@ struct LeanObligation {
     unfold: Vec<String>,
     calls: Vec<lean_call::Rule>,
     range_index: Option<String>,
+    loop_index: Option<String>,
+    quantified: bool,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -163,19 +165,36 @@ fn lean_post_args(f: &FirFn) -> Result<String, EmitError> {
     Ok(post_args.join(" "))
 }
 
+fn expr_quantified(e: &FirExpr) -> bool {
+    matches!(e, FirExpr::Forall { .. } | FirExpr::Exists { .. }) || lean_children(e).into_iter().any(expr_quantified)
+}
+
+// @sace-calls lean_fn_closure
+// @sace-calls expr_quantified
+fn closure_quantified(fir: &FirModule, roots: &BTreeSet<String>) -> bool {
+    lean_fn_closure(fir, roots.clone()).into_iter().filter_map(|n| fir.function(&n)).any(|g| {
+        expr_quantified(&g.body) || g.requires.iter().chain(&g.ensures).any(|c| expr_quantified(&c.body))
+    })
+}
+
+// @sace-calls lean_bind_param
+fn loop_index_param(f: &FirFn) -> Option<String> {
+    let index = &f.params.first()?.bind;
+    (f.name.contains("$sal_loop") && index.ty == FirType::Int(IntWidth::Int64)).then(|| lean_bind_param(&mut LeanVars::default(), index))
+}
+
 /// Restrict branch splitting to a direct loop precondition. Splitting an
 /// entire iteration with several calls can exhaust the proof budget.
-// @sace-calls lean_bind_param
+// @sace-calls loop_index_param
 fn range_precondition(f: &FirFn) -> Option<String> {
-    let index = &f.params.first()?.bind;
-    if !f.name.contains("$sal_loop") || index.ty != FirType::Int(IntWidth::Int64) {
-        return None;
-    }
+    let index = loop_index_param(f)?;
     let FirExpr::Check { cond, .. } = &f.body else { return None };
-    matches!(cond.as_ref(), FirExpr::Requires { .. }).then(|| lean_bind_param(&mut LeanVars::default(), index))
+    matches!(cond.as_ref(), FirExpr::Requires { .. }).then_some(index)
 }
 
 // @sace-calls range_precondition
+// @sace-calls closure_quantified
+// @sace-calls loop_index_param
 // @sace-calls rules
 // @sace-calls lean_post_args
 /// The `noFault` and `ensures` obligations of function `f`.
@@ -198,16 +217,21 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec
     let post_args = lean_post_args(f)?;
     let calls = lean_call::rules(fir, f)?;
     let mut out = Vec::new();
-    let base = |oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| LeanObligation {
-        name: oname,
-        binders: binders.clone(),
-        hyps: hyps.clone(),
-        stmt,
-        intro,
-        cases: cases.clone(),
-        unfold: lean_unfold_set(fir, roots, extra),
-        calls: calls.clone(),
-        range_index: range_precondition(f),
+    let base = |oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| {
+        let quantified = closure_quantified(fir, &roots);
+        LeanObligation {
+            name: oname,
+            binders: binders.clone(),
+            hyps: hyps.clone(),
+            stmt,
+            intro,
+            cases: cases.clone(),
+            unfold: lean_unfold_set(fir, roots, extra),
+            calls: calls.clone(),
+            range_index: range_precondition(f),
+            loop_index: loop_index_param(f),
+            quantified,
+        }
     };
     // One total-correctness theorem makes preservation, termination, body safety
     // and every postcondition atomic even in the per-theorem isolation path.
@@ -246,6 +270,8 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec
 // @sace-calls lean_ref
 // @sace-calls lean_proof_name
 // @sace-calls lean_unfold_set
+// @sace-calls closure_quantified
+// @sace-calls expr_quantified
 fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanObligation>, EmitError> {
     let (binders, args, cases) = lean_binders(fir, &law.params)?;
     let name = lean_ref(fir, &law.name);
@@ -259,6 +285,8 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
         extra.push(clause.clone());
         let oname = if law.ensures.len() == 1 { lean_proof_name(&law.name, "") } else { lean_proof_name(&law.name, &format!("holds_{}", c.index)) };
         let stmt = format!("{} = .ok true", if args.is_empty() { clause.clone() } else { format!("{clause} {args}") });
+        let quantified = closure_quantified(fir, &roots)
+            || law.requires.iter().chain(std::iter::once(c)).any(|d| expr_quantified(&d.body));
         out.push(LeanObligation {
             name: oname,
             binders: binders.clone(),
@@ -268,6 +296,8 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
             cases: cases.clone(),
             calls: Vec::new(),
             range_index: None,
+            loop_index: None,
+            quantified,
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -290,8 +320,12 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         let _ = write!(tactic, "rcases {var} with {pat} <;> ");
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
-    let quantified = out.contains("def «$SalProof».«$vc».quant ");
-    let arithmetic = "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok";
+    let quantified = o.quantified;
+    let arithmetic = if o.stmt.starts_with("∀ «$e», ") && o.hyps.is_empty() {
+        "first | (solve | sal_nofault) | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
+    } else {
+        "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
+    };
     let range_tactic;
     let quant_tactic;
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
@@ -347,7 +381,7 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
 // @sace-calls lean_theorem
 fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmitted) {
     // Keep the local budget outside the recorded theorem span.
-    if o.name.contains("«$sal_loop") && out.contains("def «$SalProof».«$vc».quant ") {
+    if o.name.contains("«$sal_loop") && o.quantified {
         out.push_str("set_option maxHeartbeats 30000 in\n");
     }
     let (start, at) = (out.matches('\n').count() + 1, out.len());

@@ -159,11 +159,12 @@ record Catchup
   resume: UInt64
 end
 function ringValid(r: Ring) returns Bool
-  return r.capacity > 0 and r.oldest <= r.next and r.next - r.oldest <= r.capacity
+  return 0 < r.capacity and r.oldest <= r.next and r.next - r.oldest <= r.capacity
 end
 function ringNew(n: UInt64) returns Ring
   requires n > 0
-  ensures ringValid(result) and result.capacity == n and result.next == 0
+  ensures ringValid(result) and result.capacity == n
+  ensures result.oldest == 0 and result.next == 0
   return Ring(capacity: n, oldest: 0, next: 0)
 end
 function one(b: Bool) returns UInt64
@@ -181,7 +182,7 @@ function boolCode(b: Bool) returns Int
   end
 end
 function ringFull(r: Ring) returns Bool
-  requires ringValid(r)
+  requires r.oldest <= r.next
   return r.next - r.oldest == r.capacity
 end
 function ringPush(r: Ring, retired: UInt64) returns Push
@@ -193,8 +194,24 @@ function ringPush(r: Ring, retired: UInt64) returns Push
   ensures result.evicted == ringFull(r)
   ensures result.ring.oldest == retired + r.oldest + one(result.evicted)
   let evicted = ringFull(r)
-  let updated = Ring(capacity: r.capacity, oldest: retired + r.oldest + one(evicted), next: r.next + 1)
+  let oldest = if evicted
+    r.oldest + 1
+  else
+    r.oldest
+  end
+  let updated = Ring(capacity: r.capacity, oldest: oldest + retired, next: r.next + 1)
   return Push(ring: updated, evicted: evicted)
+end
+function unrelatedNonneg(xs: Slice<Int>, n: Int) returns Bool
+  requires 0 <= n and n <= sliceLength(xs)
+  ensures result == (forall k in 0..n => sliceGet(xs, k) >= 0)
+  for i in 0..n
+    invariant forall k in 0..i => sliceGet(xs, k) >= 0
+    if sliceGet(xs, i) < 0
+      return false
+    end
+  end
+  return true
 end
 function ringSlot(r: Ring, seq: UInt64) returns UInt64
   requires ringValid(r)
@@ -262,7 +279,7 @@ extern int64_t benchWindow(int64_t);
 int main(void) { return benchWindow(64) != 768; }
 ").expect("harness");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
-    let (report, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--emit-facts", "facts", "window.sal"]);
+    let (report, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "120000", "--emit-facts", "facts", "window.sal"]);
     if let Some(site) = rejected {
         let prefix = format!("UNKNOWN        benchWindow#s{site} ");
         assert!(report.lines().any(|l| l.starts_with(&prefix)), "{label} {report}");
@@ -295,6 +312,81 @@ int main(void) { return benchWindow(64) != 768; }
         let status = Command::new(dir.join("check")).current_dir(&dir).status().expect("run");
         if rejected.is_some() { assert_eq!(status.signal(), Some(6), "{label} {mode}"); }
         else { assert!(status.success(), "{label} {mode}"); }
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+const PTREE_SUMMARY: &str = r"
+function stamp(present: Bool, value: UInt128) returns Option<UInt128>
+  if present
+    return Some(value)
+  end
+  return None
+end
+function stampMax(a: Option<UInt128>, b: Option<UInt128>) returns Option<UInt128>
+  ensures isSome(b) or result == a
+  ensures isSome(a) or result == b
+  ensures isNone(a) or isNone(b) or result == Some(max(unwrapOr(a, 0), unwrapOr(b, 0)))
+  if isSome(a) and unwrapOr(a, 0) >= unwrapOr(b, 0)
+    return a
+  end
+  return b
+end
+function countSum(a: UInt64, b: UInt64) returns UInt64
+  ensures a > 0xFFFFFFFFFFFFFFFF - b or result == a + b
+  ensures a <= 0xFFFFFFFFFFFFFFFF - b or result == 0xFFFFFFFFFFFFFFFF
+  if a > 0xFFFFFFFFFFFFFFFF - b
+    return 0xFFFFFFFFFFFFFFFF
+  end
+  return a + b
+end
+function summaryStep(x: UInt64, y: UInt64) returns UInt64
+  let a = stamp((x & 1) != 0, (((x >> 32) as UInt128) << 64) | (y as UInt128))
+  let b = stamp((x & 2) != 0, (((y >> 32) as UInt128) << 64) | (x as UInt128))
+  let newest = stampMax(a, b)
+  let total = countSum(x, y)
+  if isNone(newest)
+    return total
+  end
+  let value = unwrapOr(newest, 0)
+  return total ^ ((value >> 64) as UInt64) ^ rotateLeft((value & 0xFFFFFFFFFFFFFFFF) as UInt64, 11) ^ 1
+end
+function advance(state: UInt64) returns UInt64
+  var x = state ^ (state << 13)
+  x = x ^ (x >> 7)
+  return x ^ (x << 17)
+end
+function benchSummary(iterations: Int, seed: UInt64) returns UInt64
+  var digest: UInt64 = 0
+  var y = seed
+  for i in 0..iterations
+    let x = advance(y)
+    y = advance(x)
+    digest = rotateLeft(digest, 7) ^ summaryStep(x, y)
+  end
+  return digest
+end
+";
+
+#[test]
+fn ptree_summary_branchless_wide_option() {
+    if !backend_parity::lean_available() { return; }
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let dir = backend_parity::temp_dir("ptree-summary-gate");
+    std::fs::write(dir.join("ptree.sal"), PTREE_SUMMARY).expect("source");
+    let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
+    run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "120000", "--emit-facts", "facts", "ptree.sal"]);
+    let (raw, _) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "benchSummary", "ptree.sal"]);
+    std::fs::write(dir.join("ptree.ll"), raw).expect("IR");
+    let (opt, _) = run(&dir, &clang, &["-O3", "-S", "-emit-llvm", "ptree.ll", "-o", "-"]);
+    let ir = body(&opt, "benchSummary");
+    assert!(!ir.contains("call void @abort(") && !ir.contains("memcpy"), "{ir}");
+    assert!(ir.contains("select i1") && ir.contains("i128"), "{ir}");
+    std::fs::write(dir.join("check.c"), "#include <stdint.h>\nextern uint64_t benchSummary(int64_t, uint64_t);\nint main(void) { return benchSummary(64, 1ULL) != 12926310093505441123ULL; }\n").expect("harness");
+    for mode in ["--release", "--size"] {
+        run(&dir, sal, &["build", mode, "--proofs", "facts", "--entry", "benchSummary", "ptree.sal", "-o", "ptree.o"]);
+        assert!(Command::new("cc").current_dir(&dir).args(["check.c", "ptree.o", "-o", "check"]).status().expect("link").success());
+        assert!(Command::new(dir.join("check")).current_dir(&dir).status().expect("run").success(), "{mode}");
     }
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
