@@ -113,6 +113,28 @@ end
 ";
 
 const VIEWS: &str = "
+function holdLocal(n: Int, k: Int, x: UInt64) returns Option<UInt64>
+  var held: Option<UInt64> = None
+  for i in 0..n
+    if i == k
+      held = Some(x)
+    else
+      held = held
+    end
+  end
+  return held
+end
+function holdParam(p: Option<UInt64>, k: Int) returns Option<UInt64>
+  let held = p
+  if k == 0
+    return held
+  end
+  return Some(42)
+end
+function holdSlice(s: Slice<Option<UInt64>>) returns Option<UInt64>
+  let held = sliceGet(s, 0)
+  return held
+end
 function touchOne(edit s: Slice<Int>) returns Int
   for i in 0..sliceLength(s)
     sliceSet(edit s, i, sliceGet(s, i) + 1)
@@ -124,6 +146,12 @@ function touchTwo(edit a: Slice<Int>, b: Slice<Int>) returns Int
     sliceSet(edit a, i, sliceGet(b, i))
   end
   return sliceLength(a)
+end
+function readLength(s: Slice<Int>) returns Int
+  return sliceLength(s)
+end
+function lengthPlusOne(s: Slice<Int>) returns Int
+  return bumpStep(readLength(s))
 end
 function lazyRead(s: Slice<Int>, n: Int) returns Int
   if n == 0
@@ -148,6 +176,9 @@ typedef struct { I *base; I len, list; } View;
 typedef struct { uint8_t small; U big; } Row;
 typedef struct { uint8_t tag; __uint128_t big; } Wide;
 typedef struct { uint8_t tag, bit; } Flag;
+typedef struct { uint8_t tag; U payload; } Opt;
+typedef struct { Opt *base; I len, list; } Options;
+extern I holdLocal(I,I,U,Opt*), holdParam(Opt*,I,Opt*), holdSlice(Options*,Opt*);
 extern I touchOne(View*), touchTwo(View*,View*), lazyRead(View*,I), shifted(View*);
 extern I unsafeAdd(I,I), unsafeSub(I,I), unsafeDiv(I,I), unsafeShift(I,I), guarded(I);
 extern I signedLo(I,I), signedHi(I,I), bumpLoop(I,I), copyRow(Row*,Row*), copyWide(Wide*,Wide*);
@@ -181,6 +212,17 @@ int main(int argc, char **argv) {
     Flag f, t, n;
     decode(0,&f); decode(1,&t); decode(2,&n);
     if (f.tag!=t.tag || f.tag==n.tag || f.bit || !t.bit) return 7;
+    Opt poison = {n.tag, UINT64_C(0xaaaaaaaaaaaaaaaa)}, result = poison;
+    Options opts = {&poison,1,0};
+    holdParam(&poison,0,&result);
+    if (result.tag!=n.tag || result.payload) return 9;
+    result = poison;
+    holdSlice(&opts,&result);
+    if (result.tag!=n.tag || result.payload) return 10;
+    holdLocal(8,3,71,&result);
+    if (result.tag!=t.tag || result.payload!=71) return 11;
+    holdLocal(8,9,71,&result);
+    if (result.tag!=n.tag || result.payload) return 12;
     Wide w = {t.tag,((__uint128_t)1<<121)+7}, z = {0};
     copyWide(&w,&z);
     if (z.tag!=w.tag || z.big!=w.big) return 8;
@@ -205,7 +247,18 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
     assert!(ir.contains("!0 = !{!\"branch_weights\", i32 1, i32 2000}"));
     assert!(ir.lines().filter(|l| l.contains("br i1") && l.contains("trap_label")).all(|l| l.ends_with("!prof !0")));
     assert!(definition(ir, ".sal.body.bumpStep").contains("!prof !0"));
-    assert_eq!(definition(ir, ".sal.body.bumpStep").contains("inlinehint"), opt == LlvmOptLevel::O3);
+    for helper in [".sal.body.bumpStep", ".sal.body.readLength"] {
+        assert_eq!(definition(ir, helper).contains("alwaysinline"), opt == LlvmOptLevel::O3);
+    }
+    // The loop selects exactly a tag and payload. Only foreign inputs need masking.
+    let local = definition(ir, "holdLocal");
+    assert_eq!(local.matches("select i1").count(), 2, "{local}");
+    let param = definition(ir, ".sal.body.holdParam");
+    assert_eq!(param.matches("select i1").count(), 3, "{param}");
+    let slice = definition(ir, ".sal.body.holdSlice");
+    assert_eq!(slice.matches("select i1").count(), 1, "{slice}");
+    let len = definition(ir, ".sal.body.readLength");
+    assert_eq!(len.matches("load ").count(), 1, "{len}");
     for op in ["smin", "smax", "umin", "umax"] {
         assert!(ir.contains(&format!("call i64 @\"llvm.{op}.i64\"")), "{op}");
     }
@@ -235,6 +288,8 @@ fn optimized(dir: &Path, clang: &Path, ir: &str, obj: &Path) {
     let text = String::from_utf8(out.stdout).expect("LLVM text");
     let latch = definition(&text, "latchLoop");
     assert!(!latch.contains("alloca") && !latch.contains("memcpy") && !latch.contains("[7 x i8]"), "{latch}");
+    let caller = definition(&text, "lengthPlusOne");
+    assert!(!caller.lines().any(|l| l.contains("call ") && (l.contains("readLength") || l.contains("bumpStep"))), "{caller}");
     let bump = definition(&text, "bumpLoop");
     assert!(!bump.lines().any(|l| l.contains("call ") && l.contains("bumpStep")), "{bump}");
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {

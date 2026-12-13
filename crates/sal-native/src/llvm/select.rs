@@ -88,6 +88,7 @@ impl FnEmitter<'_> {
         self.assign(&format!("select i1 {cond}, {ty} {a}, {ty} {b}"))
     }
 
+    // @sace-calls load_option
     fn option_lanes(&mut self, e: &MirExpr, full: i64, field: &MirField) -> Result<(String, String), LlvmError> {
         let zero = zero_const(&field.ty);
         if let MirExprKind::Variant { tag, fields, .. } = &e.kind {
@@ -98,13 +99,33 @@ impl FnEmitter<'_> {
             return Ok((tag.to_string(), value));
         }
         let base = self.agg_ptr(e)?;
-        let tag = self.ll_load_tag(&e.ty, &base);
-        let at = self.gep(&base, field.offset);
+        // Only unescaped SAL slots have exclusively normalized writers. Parameters
+        // can name C memory; projections and slice elements inherit no such guarantee.
+        let normalized = matches!(&e.kind, MirExprKind::Local(n)
+            if !self.rcx.is_escaped(n) && !self.f.params.iter().any(|p| p.name == *n));
+        Ok(self.load_option(&base, &e.ty, full, field, normalized))
+    }
+
+    fn load_option(&mut self, base: &str, ty: &MirType, full: i64, field: &MirField, normalized: bool) -> (String, String) {
+        let tag = self.ll_load_tag(ty, base);
+        let at = self.gep(base, field.offset);
         let raw = self.load(&field.ty, &at);
+        if normalized { return (tag, raw); }
         // The inactive lane is addressable but may be uninitialized. Never propagate it.
         let active = self.assign(&format!("icmp eq i64 {tag}, {full}"));
-        let value = self.choose(&active, llvm_ty(&field.ty), &raw, zero);
-        Ok((tag, value))
+        let value = self.choose(&active, llvm_ty(&field.ty), &raw, zero_const(&field.ty));
+        (tag, value)
+    }
+
+    /// Share lane semantics with if-conversion, including an explicit zero for None.
+    pub(in crate::llvm) fn materialize_option(&mut self, e: &MirExpr, dst: &str) -> Result<bool, LlvmError> {
+        if !matches!(e.kind, MirExprKind::Local(_) | MirExprKind::Variant { .. }) { return Ok(false); }
+        let MirType::Choice(name) = &e.ty else { return Ok(false) };
+        let Some(choice) = self.mir.choices.get(name) else { return Ok(false) };
+        let Some((full, field)) = option_layout(choice) else { return Ok(false) };
+        let (tag, value) = self.option_lanes(e, full, field)?;
+        self.store_option(dst, choice, field, tag, &value);
+        Ok(true)
     }
 
     fn select_option(&mut self, c: &str, a: &MirExpr, b: &MirExpr, dst: &str, choice: &MirChoice) -> Result<(), LlvmError> {
@@ -192,17 +213,13 @@ impl FnEmitter<'_> {
         Ok(true)
     }
     /// Snapshot live lanes before writing, including for self-assignment.
-    pub(crate) fn copy_register_fields(&mut self, dst: &str, src: &str, ty: &MirType) -> bool {
+    pub(crate) fn copy_register_fields(&mut self, dst: &str, src: &str, ty: &MirType, normalized: bool) -> bool {
         let mir = self.mir;
         match ty {
             MirType::Choice(name) => {
                 let Some(choice) = mir.choices.get(name) else { return false };
                 let Some((full, field)) = option_layout(choice) else { return false };
-                let tag = self.ll_load_tag(ty, src);
-                let at = self.gep(src, field.offset);
-                let raw = self.load(&field.ty, &at);
-                let active = self.assign(&format!("icmp eq i64 {tag}, {full}"));
-                let value = self.choose(&active, llvm_ty(&field.ty), &raw, zero_const(&field.ty));
+                let (tag, value) = self.load_option(src, ty, full, field, normalized);
                 self.store_option(dst, choice, field, tag, &value);
             }
             MirType::Record(name) => {

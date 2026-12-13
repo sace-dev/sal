@@ -395,7 +395,9 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
             st.slice_bodies.insert(f.name.clone(), format!(".sal.body.{}", mangle_symbol(&f.name)));
         }
     }
-    let inline_once = inline::ll_force_inline(&graph, mir, opt, &is_internal);
+    let inline_once = inline::ll_force_inline(&graph, mir, opt, &|name| {
+        is_internal(name) || (opt == LlvmOptLevel::O3 && st.slice_bodies.contains_key(name))
+    });
     let mut bodies = String::new();
     for f in &mir.functions {
         let attrs = func::LlFnAttrs {

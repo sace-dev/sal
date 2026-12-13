@@ -89,7 +89,7 @@ impl FnEmitter<'_> {
             self.elem_addr(&base, &ty, &i, index, proved)?
         };
         if elem.is_aggregate() {
-            self.memcpy(&at, &staged, elem);
+            self.copy_aggregate(&at, &staged, elem, true);
         } else {
             self.store(elem, &staged, &at);
         }

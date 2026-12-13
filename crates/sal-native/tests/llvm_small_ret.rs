@@ -53,7 +53,7 @@ fn internal_small_aggregates_return_by_ssa_and_exported_abi_is_unchanged() {
     let ir = emit_module_llvm_ir(&module, Some(&["entryMain", "pubPair"])).expect("emit with --entry");
     for (name, ty) in [("mkPair", "{ i64, i64 }"), ("mkMeters", "i64"), ("pickFlag", "{ i8, i8 }"), ("policyFor", "{ i8, i64 }"), ("forward", "{ i8, i64 }")] {
         let line = ssa_define_line(&ir, name);
-        assert_eq!(line, format!("define internal {ty} @\"{name}\"(i64 %p0) inlinehint #0 {{"), "{name} must return by SSA");
+        assert_eq!(line, format!("define internal {ty} @\"{name}\"(i64 %p0) alwaysinline #0 {{"), "{name} must return by SSA");
         assert!(ir.contains(&format!("call {ty} @\"{name}\"(i64 ")), "{name} call site must take the SSA result:\n{ir}");
     }
     let outer = ssa_define_line(&ir, "wrapPolicy");

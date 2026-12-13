@@ -213,11 +213,11 @@ fn few_call_site_loop_helpers_are_always_inlined_at_o3() {
     let head = |name: &str| range_fn_ir(&ir, name).lines().next().unwrap_or_default().to_string();
     // One site, two sites in one caller, one site in each of two exports (the multi-export
     // cliff), and four sites (`extendCone`'s count) are all force-inlined.
-    for name in ["once", "twice", "shared", "four"] {
+    for name in ["once", "twice", "shared", "four", "flat"] {
         assert!(head(name).contains("internal") && head(name).contains("alwaysinline"), "{name}:\n{ir}");
     }
-    for name in ["flat", "five", "down", "root", "other"] {
-        assert!(!head(name).contains("alwaysinline"), "{name}: loop-free, five call sites, recursion, or an entry:\n{ir}");
+    for name in ["five", "down", "root", "other"] {
+        assert!(!head(name).contains("alwaysinline"), "{name}: five call sites, recursion, or an entry:\n{ir}");
     }
     let mir = lower_module_to_mir(&module, entries).expect("lower ONCE_SAL");
     let oz = sal_native::llvm::emit_mir_llvm_ir_for_entries(&mir, LlvmOptLevel::Oz, entries).expect("emit -Oz");
@@ -228,7 +228,12 @@ fn few_call_site_loop_helpers_are_always_inlined_at_o3() {
     for name in ["once", "twice", "shared", "four", "five", "down", "root", "other"] {
         assert!(!oz_head(name).contains("alwaysinline"), "{name}: a loop, recursion, or an entry at -Oz:\n{oz}");
     }
-    assert!(!emit_module_llvm_ir(&module, None).expect("emit").contains("alwaysinline"), "exported helpers stay callable");
+    let all = emit_module_llvm_ir(&module, None).expect("emit");
+    for name in ["once", "flat"] {
+        assert!(range_fn_ir(&all, &format!(".sal.body.{name}")).lines().next().is_some_and(|l| l.contains("alwaysinline")));
+        let symbol = format!("@\"{name}\"(");
+        assert!(all.lines().any(|l| l.starts_with("define i64 ") && l.contains(&symbol) && !l.contains("alwaysinline")));
+    }
 }
 
 const MASK_SAL: &str = "\

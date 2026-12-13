@@ -298,10 +298,58 @@ impl FnEmitter<'_> {
     /// SAL calls bypass the C guard; only wrapper-exclusive bodies inherit validation.
     /// Snapshot words without introducing a trap on paths that never access the slice.
     pub(super) fn cache_slice_params(&mut self, f: &sal_mir::mir::MirFunction, validated: bool) {
+        use sal_mir::mir::MirStmt;
+        use super::range::{Touch, range_visit_expr, range_visit_stmts};
+        use std::collections::BTreeMap;
+
+        // A loop access alone warrants a snapshot. Count descriptor operations, not
+        // forwarding the parameter by address to another SAL function.
+        fn count<'m>(body: &'m [MirStmt], weight: usize, uses: &mut BTreeMap<&'m str, usize>) {
+            for stmt in body {
+                let reads = if matches!(stmt, MirStmt::While { .. }) { 2 } else { weight };
+                let mut read = |touch: Touch<'m>| {
+                    if let Touch::Read(MirExpr { kind: MirExprKind::View { args, .. }, .. }) = touch
+                        && let Some(MirExpr { kind: MirExprKind::Local(name), .. }) = args.first()
+                    {
+                        *uses.entry(name).or_default() += reads;
+                    }
+                };
+                match stmt {
+                    MirStmt::If { cond, then_body, else_body } => {
+                        range_visit_expr(cond, &mut read);
+                        count(then_body, weight, uses);
+                        count(else_body, weight, uses);
+                    }
+                    MirStmt::Match { scrutinee, arms } => {
+                        range_visit_expr(scrutinee, &mut read);
+                        for arm in arms { count(&arm.body, weight, uses); }
+                    }
+                    MirStmt::While { cond, body } => {
+                        range_visit_expr(cond, &mut read);
+                        count(body, 2, uses);
+                    }
+                    MirStmt::ForRange { start, end, body, .. } => {
+                        range_visit_expr(start, &mut read);
+                        range_visit_expr(end, &mut read);
+                        count(body, 2, uses);
+                    }
+                    _ => {
+                        range_visit_stmts(std::slice::from_ref(stmt), &mut read);
+                        if let MirStmt::ArraySet { place, .. } = stmt {
+                            *uses.entry(&place.local).or_default() += weight;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut slices = f.params.iter().filter(|p| matches!(p.ty, MirType::Slice(_))).peekable();
         if slices.peek().is_none() { return; }
+        let mut uses = BTreeMap::new();
+        if !validated { count(&f.body, 1, &mut uses); }
         let written = super::range::assigned_locals(&f.body);
         for p in slices {
+            if !validated && uses.get(p.name.as_str()).copied().unwrap_or_default() < 2 { continue; }
             if written.contains(&p.name) || self.rcx.is_escaped(&p.name) { continue; }
             let Some((addr, _)) = self.locals.get(&p.name).cloned() else { continue };
             let base = self.assign(&format!("load ptr, ptr {addr}, align 8"));

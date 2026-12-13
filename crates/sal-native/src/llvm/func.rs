@@ -311,7 +311,8 @@ impl FnEmitter<'_> {
                 if ty.is_aggregate() {
                     let tmp = self.alloca(&ty);
                     self.agg_into(value, &tmp)?;
-                    self.memcpy(&addr, &tmp, &ty);
+                    // @sace-calls copy_aggregate
+                    self.copy_aggregate(&addr, &tmp, &ty, true);
                 } else {
                     let v = self.scalar(value)?;
                     self.store(&ty, &v, &addr);

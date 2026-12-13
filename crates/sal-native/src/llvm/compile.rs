@@ -92,10 +92,13 @@ pub(super) fn compile_mir_llvm_object_for_entries(
             let compile = |flags: &[&OsStr]| run_tool_capture(clang.as_os_str(), flags);
             if cfg!(all(target_os = "linux", target_arch = "x86_64")) && opt == LlvmOptLevel::O3 {
                 let mut tuned = args.clone();
-                tuned.extend([OsStr::new("-mllvm"), OsStr::new("-disable-lsr")]);
+                // Keep branchless selects branchless even on unpredictable loop inputs.
+                for flag in ["-disable-lsr", "-x86-cmov-converter=false"] {
+                    tuned.extend([OsStr::new("-mllvm"), OsStr::new(flag)]);
+                }
                 match compile(&tuned) {
-                    // This is a backend option, not part of the stable clang interface.
-                    Err(e) if e.to_string().contains("disable-lsr") => {}
+                    // Retry without tuning if clang rejects either private option.
+                    Err(e) if ["disable-lsr", "x86-cmov-converter"].iter().any(|key| e.to_string().contains(key)) => {}
                     result => return result.map_err(|e| LlvmError::Tool(e.to_string())),
                 }
             }

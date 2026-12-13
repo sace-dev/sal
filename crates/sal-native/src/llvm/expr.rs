@@ -162,10 +162,15 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls ll_memcpy_bytes
-    // @sace-calls copy_register_fields
     /// Copy one in-memory value of aggregate type `ty` (its exact size and alignment).
     pub fn memcpy(&mut self, dst: &str, src: &str, ty: &MirType) {
-        if self.copy_register_fields(dst, src, ty) {
+        self.copy_aggregate(dst, src, ty, false);
+    }
+
+    /// Only fresh temporaries written by agg_into can skip inactive-lane masking.
+    // @sace-calls copy_register_fields
+    pub(super) fn copy_aggregate(&mut self, dst: &str, src: &str, ty: &MirType, normalized: bool) {
+        if self.copy_register_fields(dst, src, ty, normalized) {
             return;
         }
         let (size, align) = (self.mir.size_of(ty), self.mir.align_of(ty));
@@ -259,6 +264,8 @@ impl FnEmitter<'_> {
     /// Materialize aggregate expression `e` into the memory at `dst`.
     pub fn agg_into(&mut self, e: &MirExpr, dst: &str) -> Result<(), LlvmError> {
         let mir = self.mir;
+        // @sace-calls materialize_option
+        if self.materialize_option(e, dst)? { return Ok(()); }
         match &e.kind {
             MirExprKind::Record { name, fields } => {
                 for (fname, value) in fields {
@@ -282,7 +289,15 @@ impl FnEmitter<'_> {
                 }
                 Ok(())
             }
-            MirExprKind::Call { callee, args } => self.call(callee, args, Some(dst)).map(drop),
+            MirExprKind::Call { callee, args } => {
+                self.call(callee, args, Some(dst))?;
+                // SAL builds both sret and small SSA results via agg_into or selected
+                // lanes. A foreign result, like a foreign parameter, has no invariant.
+                if matches!(e.ty, MirType::Choice(_)) && mir.extern_fn(callee).is_some() {
+                    self.copy_register_fields(dst, dst, &e.ty, false);
+                }
+                Ok(())
+            }
             MirExprKind::ArrayLit(elems) => self.array_lit_into(elems, &e.ty, dst),
             MirExprKind::Zero => {
                 self.zero_into(dst, &e.ty);
@@ -293,7 +308,14 @@ impl FnEmitter<'_> {
                 self.memcpy(dst, &src, &e.ty);
                 Ok(())
             }
-            MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_agg_into(e, dst),
+            MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
+                self.own_agg_into(e, dst)?;
+                // Unboxing transfers raw words, potentially from a nested aggregate.
+                if matches!(e.kind, MirExprKind::Unbox { .. }) && matches!(e.ty, MirType::Choice(_)) {
+                    self.copy_register_fields(dst, dst, &e.ty, false);
+                }
+                Ok(())
+            }
             MirExprKind::View { .. } => self.view_agg_into(e, dst),
             _ => self.err(format!("expression does not produce aggregate {:?}", e.ty)),
         }
