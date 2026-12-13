@@ -328,7 +328,7 @@ impl FnLower<'_, '_> {
                 let Some(c) = choice else {
                     return self.err(format!("variant pattern `{name}` on non-choice scrutinee"));
                 };
-                let Some(v) = c.variants.iter().find(|v| v.name == *name) else {
+                let Some(v) = c.variants.iter().find(|v| sal_core::ast::matches_variant(&c.name, &v.name, name)) else {
                     return self.err(format!("unknown variant `{name}` for `{}`", c.name));
                 };
                 if bindings.len() != v.fields.len() {
@@ -339,7 +339,7 @@ impl FnLower<'_, '_> {
                     let local = self.bind(b, f.ty.clone());
                     out.push(MirBinding { local, field: f.name.clone(), ty: f.ty.clone() });
                 }
-                MirPattern::Variant { name: name.clone(), tag: v.tag, bindings: out }
+                MirPattern::Variant { name: v.name.clone(), tag: v.tag, bindings: out }
             }
         })
     }

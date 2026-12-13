@@ -99,5 +99,10 @@ theorem «$SalProof».«$vc».quant_safe (neutral : Bool) (e : SalRt.SalFault)
         · simp
   exact aux _ _ (by omega) rfl
 
+theorem «$SalProof».«$vc».quant_empty (fits : ∀ i, val l ≤ i → i < val l → val (cast i) = i) :
+    quant val cast l l p true inv fits = .ok true := by
+  rw [forallRange]; intros; omega
+
 end
-attribute [local simp] «$SalProof».«$vc».forallRange «$SalProof».«$vc».existsRange
+attribute [local simp] SalRt.guard_wp SalRt.check_wp SalRt.true_wp SalRt.checked_true SalRt.and_true
+attribute [local simp] «$SalProof».«$vc».quant_empty «$SalProof».«$vc».forallRange «$SalProof».«$vc».existsRange

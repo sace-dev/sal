@@ -45,4 +45,29 @@ theorem sliceSet_get_ne {α : Type} [Inhabited α] (s : Array α) (i j : Int64) 
     arrayGetD (sliceSet s i v) j = arrayGetD s j := by
   rw [sliceSet_get, ite_eq_right (by omega)]
 
+-- Expose checked and short-circuit predicates before instantiating a range.
+
+theorem checked_true (c : Prop) [Decidable c]
+    (x : Except SalFault Bool) (e : SalFault) :
+    (if c then x else .error e) = .ok true ↔ c ∧ x = .ok true := by
+  split <;> simp_all
+
+theorem and_true (c : Prop) [Decidable c]
+    (x : Except SalFault Bool) :
+    (if c then x else .ok false) = .ok true ↔ c ∧ x = .ok true := by
+  split <;> simp_all
+
+theorem guard_wp {β : Type} (c : Prop) [Decidable c]
+    (x : Except SalFault β) (e : SalFault) (post : β → Prop) :
+    exitWP (if c then x else .error e) post ↔ c ∧ exitWP x post := by
+  split <;> simp_all
+
+theorem check_wp (x : Except SalFault Bool) (P : Prop) :
+    exitWP x (fun b => b = true ∧ P) ↔ x = .ok true ∧ P := by
+  cases x <;> simp
+
+theorem true_wp (x : Except SalFault Bool) :
+    exitWP x (fun b => b = true) ↔ x = .ok true := by
+  cases x <;> simp
+
 end SalRt

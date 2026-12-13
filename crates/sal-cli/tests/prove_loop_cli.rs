@@ -199,8 +199,8 @@ fn one_unextractable_or_unprovable_function_never_poisons_the_module() {
     std::fs::write(&src, ISOLATE_SRC).expect("write sal");
     let out = text(&sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", src.to_str().expect("utf8")]));
     assert!(site_row(&out, "clampSmall#s0").starts_with("PROVED  kernel"), "{out}");
-    assert!(site_row(&out, "risky#s0").starts_with("UNKNOWN") && site_row(&out, "swapIn#s0").starts_with("UNKNOWN"), "{out}");
-    assert!(out.contains("lean cannot extract (left unproved): swapIn"), "{out}");
+    assert!(site_row(&out, "risky#s0").starts_with("UNKNOWN"), "{out}");
+    assert!(site_row(&out, "swapIn#s0").starts_with("PROVED  kernel"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

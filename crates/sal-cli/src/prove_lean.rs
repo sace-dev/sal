@@ -106,7 +106,7 @@ fn lean_prune_unsupported(fir: &FirModule, opts: &LeanEmitOptions) -> (FirModule
 // @sace-calls lean_check_run
 // @sace-calls emit_lean_goals
 /// Proves what the Lean kernel can of `fir` (see the module docs).
-pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str) -> Result<LeanProveOutcome, String> {
+pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str, timeout: Option<std::time::Duration>) -> Result<LeanProveOutcome, String> {
     let ns = lean_namespace(input);
     let opts = LeanEmitOptions { namespace: ns.clone(), source: input.to_string(), ..LeanEmitOptions::default() };
     let (fir, unsupported) = lean_prune_unsupported(fir, &opts);
@@ -120,7 +120,7 @@ pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str) -> Result<LeanPr
             Err(_) if plan.standard => emit_lean_goals(&fir, &opts, &LeanGoalPlan { standard: true, ..LeanGoalPlan::default() }).map_err(|e| e.to_string())?,
             Err(_) => break,
         };
-        let run = lean_check_run(&emitted, "prove-lean", &LEAN_STD_AXIOMS)?;
+        let run = lean_check_run(&emitted, "prove-lean", &LEAN_STD_AXIOMS, timeout)?;
         let proved: BTreeSet<String> = run.accepted.into_keys().collect();
         out.rounds += 1;
         out.ms += run.ms;

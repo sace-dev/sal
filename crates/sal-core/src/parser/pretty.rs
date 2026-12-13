@@ -162,9 +162,7 @@ fn render_branch_expr(expr: &Expr) -> String {
             let effects = if effects.is_pure() { String::new() } else { format!(" effects {effects}") };
             let ret = render_type(ret_type, !effects.is_empty());
             let _ = writeln!(out, "function({}) returns {ret}{effects} do", format_params(params));
-            for stmt in body {
-                format_stmt(&mut out, stmt, 2);
-            }
+            format_block(&mut out, body, 2);
         }
         _ => return render_expr(expr),
     }
@@ -172,6 +170,7 @@ fn render_branch_expr(expr: &Expr) -> String {
     out
 }
 
+// @sace-calls format_block
 fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize) {
     let pad = " ".repeat(indent);
     for arm in arms {
@@ -181,9 +180,7 @@ fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize) {
             let pat = format_pattern(&arm.pattern);
             let _ = writeln!(out, "{pad}  case {pat}");
         }
-        for s in &arm.body {
-            format_stmt(out, s, indent + 4);
-        }
+        format_block(out, &arm.body, indent + 4);
     }
 }
 
@@ -200,9 +197,7 @@ fn format_pattern(pattern: &Pattern) -> String {
 
 pub fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], indent: usize) {
     let pad = " ".repeat(indent);
-    for s in then_body {
-        format_stmt(out, s, indent + 2);
-    }
+    format_block(out, then_body, indent + 2);
     if let [
         Stmt::If {
             cond: elif_cond,
@@ -216,8 +211,25 @@ pub fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], 
         format_if_tail(out, elif_then, elif_else, indent);
     } else if !else_body.is_empty() {
         let _ = writeln!(out, "{pad}else");
-        for s in else_body {
-            format_stmt(out, s, indent + 2);
+        format_block(out, else_body, indent + 2);
+    }
+}
+
+// @sace-calls format_stmt
+fn format_block(out: &mut String, body: &[Stmt], indent: usize) {
+    let mut stmts = body.iter().peekable();
+    while let Some(stmt) = stmts.next() {
+        if let Stmt::Let { name, ty: Some(record), value, .. } = stmt && name.starts_with("$take") {
+            let mut fields = Vec::new();
+            while let Some(Stmt::Let { name: binding, value: Expr::FieldAccess { base, field, .. }, .. }) = stmts.peek() {
+                if !matches!(base.as_ref(), Expr::Var(n, _) if n == name) { break; }
+                let dest = if binding.starts_with("$ignore") { "_" } else { binding };
+                fields.push(if dest == field { field.clone() } else { format!("{field}: {dest}") });
+                stmts.next();
+            }
+            let _ = writeln!(out, "{}let {record}({}) = take {}", " ".repeat(indent), fields.join(", "), render_expr(value));
+        } else {
+            format_stmt(out, stmt, indent);
         }
     }
 }
@@ -243,16 +255,12 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
         }
         Stmt::While { cond, body, .. } => {
             let _ = writeln!(out, "{pad}while {}", render_expr(cond));
-            for s in body {
-                format_stmt(out, s, indent + 2);
-            }
+            format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
         Stmt::ForRange { var, start, end, body, .. } => {
             let _ = writeln!(out, "{pad}for {var} in {}..{}", render_expr(start), render_expr(end));
-            for s in body {
-                format_stmt(out, s, indent + 2);
-            }
+            format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
         Stmt::Break(_) => {
@@ -414,9 +422,7 @@ fn render_item_body(item: &Item) -> String {
                 }
             }
             out.push_str("do\n");
-            for stmt in &f.body {
-                format_stmt(&mut out, stmt, 2);
-            }
+            format_block(&mut out, &f.body, 2);
             out.push_str("end\n");
         }
         Item::ExternFn(sig) => _ = writeln!(out, "extern {}", render_signature(sig)),
@@ -425,9 +431,7 @@ fn render_item_body(item: &Item) -> String {
         Item::Test(t) => {
             let _ = writeln!(out, "test {:?} effects {}", t.name, t.effects);
             out.push_str("do\n");
-            for stmt in &t.body {
-                format_stmt(&mut out, stmt, 2);
-            }
+            format_block(&mut out, &t.body, 2);
             out.push_str("end\n");
         }
     }

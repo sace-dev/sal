@@ -297,7 +297,7 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
         }
         FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } =>
             lean_quant(cx, var, lo, hi, body, matches!(e, FirExpr::Forall { .. })),
-        FirExpr::ForRange { var, start, end, state, init, body, invariants } if invariants.is_empty()
+        FirExpr::ForRange { var, start, end, state, init, body, invariants, .. } if invariants.is_empty()
             && !state.iter().any(|b| matches!(b.ty, FirType::Slice(_))) =>
             lean_for_range(cx, var, (start, end), state, init, body),
         FirExpr::While { .. } | FirExpr::ForRange { .. } => lean_loop::annotated_loop(cx, e, None),

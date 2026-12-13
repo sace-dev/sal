@@ -255,6 +255,9 @@ impl FnCx<'_> {
         let Pattern::Variant { name, bindings } = pattern else {
             return Ok((pattern.clone(), Vec::new()));
         };
+        let resolved = self.m.table.choice_instance(scr).and_then(|(owner, variants)|
+            variants.into_iter().find(|v| sal_core::ast::matches_variant(&owner, &v.name, name)));
+        let name = resolved.as_ref().map_or(name, |v| &v.name);
         let fields = self.m.variant_fields(scr, name)?;
         let target = self.m.variant_target(scr, name)?;
         let binds = bindings

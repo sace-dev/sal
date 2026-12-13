@@ -87,11 +87,20 @@ pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr, after: Option
         _ => return Err(lean_unsupported("while requires both invariant and decreases")),
     };
     // Prove the frame on entry and every back edge; never freeze contents.
+    // A modular edit promises only the observable SAL length. Direct
+    // stores also preserve the array size before ABI saturation.
+    let mut callees = std::collections::BTreeSet::new();
+    super::lean_callees(body, &mut callees);
+    let edits_slice = callees.iter().filter_map(|name| cx.fir.function(name))
+        .any(|f| f.params.iter().any(|p| p.edit && matches!(p.bind.ty, FirType::Slice(_))));
     for (b, x) in state.iter().zip(init) {
         if matches!(b.ty, FirType::Slice(_)) {
             let current = lean_expr_arg(cx, &FirExpr::Var(b.var))?;
             let original = lean_expr_arg(cx, x)?;
-            extra = format!("{current}.size = {original}.size ∧ SalRt.sliceLen {current} = SalRt.sliceLen {original} ∧ ({extra})");
+            extra = format!("SalRt.sliceLen {current} = SalRt.sliceLen {original} ∧ ({extra})");
+            if !edits_slice {
+                extra = format!("{current}.size = {original}.size ∧ {extra}");
+            }
         }
     }
     let mut term = if after.is_some() {

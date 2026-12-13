@@ -63,6 +63,13 @@ macro "sal_ok" : tactic =>
       | split)
     all_goals (first
       | ((try simp_all) <;> sal_bits)
+      -- Normalize unsigned distances and constant shifts to Nat arithmetic.
+      | (solve
+          | simp_all [SalRt.nonZeroU64, SalRt.divOkU64, SalRt.addOkU64_nat,
+              SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.countOk,
+              UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add,
+              UInt64.toNat_sub, UInt64.toNat_div, UInt64.toNat_mod,
+              UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow] <;> omega)
       -- A caller may already have split every bind; still use the arithmetic bridges.
       | ((try simp only [SalRt.bind_ite] at *)
          simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, UInt64.le_iff_toNat_le,

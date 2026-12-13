@@ -273,6 +273,46 @@ impl<'a> FnChecker<'a> {
         self.check_no_unconsumed_must(span);
     }
 
+    fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt], span: Span) {
+        let Expr::Var(source, at) = value else { return };
+        let Some(ty) = self.check_take_var(source, *at, span, None) else { return };
+        self.check_not_borrowed(source, span, "take");
+        if let Some(local) = self.locals.get(source) {
+            self.moved_ids.insert(local.id);
+        }
+        let Some((owner, fields)) = self.table.record_instance(&ty) else {
+            self.push(span, format!("cannot destructure non-record `{ty}`"), None);
+            return;
+        };
+        if record != &TypeExpr::named(&owner) {
+            self.push(span, format!("record pattern `{record}` does not match `{ty}`"), None);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        for stmt in rest {
+            let Stmt::Let { name, value: Expr::FieldAccess { base, field, .. }, .. } = stmt else { break };
+            if !matches!(base.as_ref(), Expr::Var(n, _) if n == temp) { break; }
+            if !seen.insert(field) || !names.insert(name) {
+                self.push(span, "duplicate field or binding in record pattern", None);
+            }
+            if name.starts_with("$ignore") && fields.iter().any(|f| f.name == *field && self.table.is_must_type(&f.ty)) {
+                self.push(span, format!("cannot ignore linear field `{field}`"), None);
+            }
+        }
+        for field in fields {
+            if !seen.contains(&field.name) {
+                self.push(span, format!("missing field `{}` in record pattern", field.name), None);
+            }
+        }
+        // Only the projected user bindings carry obligations after the move.
+        let id = self.next_binding_id;
+        self.next_binding_id += 1;
+        self.note_handle_copy(id, &ty, value);
+        self.locals.insert(temp.to_owned(), LocalBinding {
+            id, ty, mutable: false, is_must: false, span, scope: self.depth,
+        });
+    }
+
     /// Returns true if all paths in `stmts` unconditionally returned.
     pub fn check_stmts(&mut self, stmts: &[Stmt]) -> bool {
         if self.depth >= MAX_CHECK_DEPTH {
@@ -283,11 +323,15 @@ impl<'a> FnChecker<'a> {
         }
         self.depth += 1;
         let mut returned = false;
-        for stmt in stmts {
+        for (index, stmt) in stmts.iter().enumerate() {
             self.diverged_expr = false;
             // @sace-calls check_closure_stmt
             self.check_closure_stmt(stmt);
             match stmt {
+                // @sace-calls check_record_take
+                Stmt::Let { name, ty: Some(record), value, span, .. } if name.starts_with("$take") => {
+                    self.check_record_take(name, record, value, &stmts[index + 1..], *span);
+                }
                 // @sace-calls note_closure_binding
                 Stmt::Let { mutable, name, ty, value, span } => {
                     self.check_let_stmt(*mutable, name, ty.as_ref(), value, *span);

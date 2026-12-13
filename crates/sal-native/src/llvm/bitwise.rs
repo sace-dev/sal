@@ -81,9 +81,9 @@ impl FnEmitter<'_> {
     /// Emit a total bit count at the operand width, widened to Int.
     pub(super) fn ll_pop_count(&mut self, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<String, LlvmError> {
         use sal_mir::mir::BitCount;
-        if !matches!(value.ty, MirType::Int(_)) {
+        let MirType::Int(width) = value.ty else {
             return self.err(format!("bit count of non-integer {:?}", value.ty));
-        }
+        };
         let v = self.scalar(value)?;
         let vt = llvm_ty(&value.ty);
         let stem = match op {
@@ -95,7 +95,9 @@ impl FnEmitter<'_> {
         let (param, arg) = if op == BitCount::Ones { ("", "") } else { (", i1", ", i1 false") };
         let intrinsic = format!("llvm.{stem}.{vt}");
         self.st.declare(&intrinsic, vt, &format!("{vt}{param}"));
-        let n = self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v}{arg})"));
+        // Metadata belongs to the intrinsic's native result, before conversion to Int.
+        let limit = width.bit_width() + 1;
+        let n = self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v}{arg}), !range !{{{vt} 0, {vt} {limit}}}"));
         Ok(if vt == "i128" { self.assign(&format!("trunc i128 {n} to i64")) } else if vt == "i64" { n } else { self.assign(&format!("zext {vt} {n} to i64")) })
     }
 }

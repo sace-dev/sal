@@ -24,7 +24,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the kernel check needs (`import Lean` would cost ~0.5 s more per run).
 const LEAN_CHECK_IMPORTS: &str = "import Lean.Util.CollectAxioms\nimport Lean.Elab.Command\n";
@@ -222,21 +222,49 @@ pub(crate) fn lean_judge(emitted: &LeanEmitted, stdout: &str, marker: &str, chec
     run
 }
 
+/// Spool both streams to private files so a full pipe cannot block the
+/// child while we poll. Discard all output on timeout, including verdicts.
+// @sace-calls lean_command
+fn bounded_lean(file: &Path, scratch: &LeanScratch, timeout: Duration) -> Result<std::process::Output, String> {
+    let stream = |name: &str| std::fs::File::create_new(scratch.0.join(name))
+        .map_err(|e| format!("cannot create Lean {name}: {e}"));
+    let start = Instant::now();
+    let mut child = lean_command().args(["--json", "-DmaxHeartbeats=400000"]).arg(file)
+        .stdin(std::process::Stdio::null()).stdout(stream("stdout")?).stderr(stream("stderr")?)
+        .spawn().map_err(|e| format!("cannot run `lean` ({e}): install Lean 4.36 with elan, or set SAL_LEAN"))?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(timeout.saturating_sub(start.elapsed()).min(Duration::from_millis(10)));
+            }
+            result => {
+                let _ = child.kill();
+                child.wait().map_err(|e| format!("cannot reap Lean: {e}"))?;
+                result.map_err(|e| format!("cannot wait for Lean: {e}"))?;
+                return Err(format!("Lean timed out after {} ms", timeout.as_millis()));
+            }
+        }
+    };
+    let read = |name: &str| std::fs::read(scratch.0.join(name)).map_err(|e| format!("cannot read Lean {name}: {e}"));
+    Ok(std::process::Output { status, stdout: read("stdout")?, stderr: read("stderr")? })
+}
+
+// @sace-calls bounded_lean
 // @sace-calls lean_checked_source
 // @sace-calls lean_judge
 // @sace-calls lean_axiom_marker
-// @sace-calls lean_command
 // @sace-calls new
 // @sace-calls write
 /// Kernel-checks `emitted` in a fresh scratch directory (`tag` names it); `allowed` are the
-/// admissible axioms. Fails only when `lean` cannot run at all.
-pub(crate) fn lean_check_run(emitted: &LeanEmitted, tag: &str, allowed: &[&str]) -> Result<LeanRun, String> {
+/// admissible axioms. Fails if Lean cannot run or exceeds its deadline.
+pub(crate) fn lean_check_run(emitted: &LeanEmitted, tag: &str, allowed: &[&str], timeout: Option<Duration>) -> Result<LeanRun, String> {
     let marker = lean_axiom_marker();
     let (source, check_line) = lean_checked_source(emitted, &marker)?;
     let scratch = LeanScratch::new(tag)?;
     let file = scratch.write("SalCheck.lean", &source)?;
     let started = Instant::now();
-    let out = lean_command().arg("--json").arg(&file).output().map_err(|e| format!("cannot run `lean` ({e}): install Lean 4.36 with elan, or set SAL_LEAN"))?;
+    let out = bounded_lean(&file, &scratch, timeout.unwrap_or(Duration::from_secs(30)))?;
     let mut run = lean_judge(emitted, &String::from_utf8_lossy(&out.stdout), &marker, check_line, allowed);
     run.ms = started.elapsed().as_millis();
     let stderr = String::from_utf8_lossy(&out.stderr);

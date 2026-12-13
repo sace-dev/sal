@@ -114,7 +114,7 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
                 set.goals.push(LeanGoal { owner: f.name.clone(), sites, theorems: vec![o.name], loop_key: None });
             }
         }
-        if super::super::lean_expr::lean_loop::annotated(&f.body) {
+        if super::super::lean_expr::lean_loop::exiting(&f.body) {
             continue;
         }
         if plan.isolate.contains(&f.name) {
@@ -135,7 +135,7 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
         lean_fn_defs(&fir2, &s.f, out)?;
     }
     for s in &synth {
-        for o in lean_fn_obligations(&fir2, &s.f, false)? {
+        for o in lean_fn_obligations(&fir2, &s.f, true)? {
             if s.keep.iter().any(|k| o.name == lean_proof_name(&s.f.name, k)) {
                 lean_push_theorem(&o, out, emitted);
             }

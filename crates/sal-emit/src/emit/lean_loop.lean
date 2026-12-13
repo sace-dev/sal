@@ -12,6 +12,10 @@ theorem «$SalProof».«$vc».wp_ok (s : S) (post : S → Prop) : wp (.ok s) pos
 
 theorem «$SalProof».«$vc».wp_error (e : SalRt.SalFault) (post : S → Prop) : wp (.error e) post = False := rfl
 
+theorem «$SalProof».«$vc».wp_exit (x : Except SalRt.SalFault S) (post : S → Prop) :
+    wp x post = SalRt.exitWP x post := by
+  cases x <;> rfl
+
 theorem «$SalProof».«$vc».wp_bind (x : Except SalRt.SalFault S) (k : S → Except SalRt.SalFault T) (post : T → Prop) :
     wp (SalRt.bind x k) post = wp x (fun s => wp (k s) post) := by
   cases x <;> rfl

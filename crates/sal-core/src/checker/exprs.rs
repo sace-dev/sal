@@ -228,11 +228,36 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    pub(super) fn borrow_local(&mut self, name: &str, at: Span) -> Option<TypeExpr> {
+        let local = self.locals.get(name)?;
+        let ty = local.ty.clone();
+        if self.moved_ids.contains(&local.id) {
+            self.push(at, format!("use of moved value `{name}` (previously consumed via `take`)"), None);
+        }
+        Some(ty)
+    }
+
+    // @sace-calls borrow_local
     fn check_field_access(&mut self, base: &Expr, field: &str, span: Span) -> Option<TypeExpr> {
-        let base_ty = self.check_expr(base)?;
+        // A projection borrows its local base. Only a destructuring move may
+        // extract a field that carries a linear obligation of its own.
+        let base_ty = if let Expr::Var(name, at) = base && self.locals.contains_key(name) {
+            self.borrow_local(name, *at)?
+        } else {
+            self.check_expr(base)?
+        };
         // @sace-calls record_instance
         if let Some((rec_name, fields)) = self.table.record_instance(&base_ty) {
             if let Some(f) = fields.iter().find(|f| f.name == field) {
+                if self.table.is_must_type(&f.ty)
+                    && !matches!(base, Expr::Var(name, _) if name.starts_with("$take"))
+                {
+                    if let Expr::Var(name, at) = base {
+                        self.check_var(name, *at, false, None);
+                    } else {
+                        self.push(span, format!("cannot copy linear field `{field}`; destructure with `take`"), None);
+                    }
+                }
                 return Some(f.ty.clone());
             }
             self.push(span, format!("record `{rec_name}` has no field `{field}`"), None);

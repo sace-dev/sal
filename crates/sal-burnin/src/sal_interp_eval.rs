@@ -434,8 +434,7 @@ fn pattern(pattern: &Pattern, value: &Value) -> Option<Bindings> {
         (Pattern::Int(n), v) if v.integer() == Some(*n) => Some(Bindings::new()),
         (Pattern::Bool(a), Value::Bool(b)) if a == b => Some(Bindings::new()),
         (Pattern::UInt128(n), Value::UInt128(v)) if n == v => Some(Bindings::new()),
-        (Pattern::Variant { name, bindings }, Value::Choice(_, variant, values)) if name == variant =>
-        {
+        (Pattern::Variant { name, bindings }, Value::Choice(owner, variant, values)) if sal_core::ast::matches_variant(owner, variant, name) => {
             Some(
                 bindings
                     .iter()

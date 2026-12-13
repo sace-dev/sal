@@ -138,7 +138,7 @@ impl Printer {
                 self.out.push(')');
                 return;
             }
-            FirExpr::ForRange { var, start, end, invariants, state, init, body } => {
+            FirExpr::ForRange { var, start, end, invariants, state, init, body, .. } => {
                 let v = self.bind(var);
                 let _ = write!(self.out, "(for {v} ");
                 self.fir_print_expr(start, depth + 1);
@@ -388,14 +388,14 @@ pub(super) fn fir_collect_types(f: &FirFn, out: &mut Vec<FirType>) {
                 out.push(var.ty.clone());
                 stack.extend([lo.as_ref(), hi.as_ref(), body.as_ref()]);
             }
-            FirExpr::While { cond, invariants, decreases, body, state, init } => {
+            FirExpr::While { cond, invariants, decreases, body, state, init, .. } => {
                 out.extend(state.iter().map(|b| b.ty.clone()));
                 stack.extend([cond.as_ref(), body.as_ref()]);
                 stack.extend(invariants);
                 stack.extend(decreases.as_deref());
                 stack.extend(init);
             }
-            FirExpr::ForRange { var, start, end, state, init, body, invariants } => {
+            FirExpr::ForRange { var, start, end, state, init, body, invariants, .. } => {
                 stack.extend(invariants);
                 out.push(var.ty.clone());
                 out.extend(state.iter().map(|b| b.ty.clone()));

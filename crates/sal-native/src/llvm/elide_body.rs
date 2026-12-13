@@ -61,7 +61,8 @@ pub(crate) struct BodyCert {
 const fn elidable(kind: SiteKind) -> bool {
     matches!(
         kind,
-        SiteKind::AddOverflow
+        SiteKind::Contract
+            | SiteKind::AddOverflow
             | SiteKind::SubOverflow
             | SiteKind::MulOverflow
             | SiteKind::DivZero
@@ -258,10 +259,14 @@ mod elide_body_tests {
             }
             let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes).map_err(|e| e.to_string())?;
             // Count access guards in the implementation, not C entry validation.
-            let (_, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
+            let (entry, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
+            // The wrapper checks length, list provenance and nonempty base once.
+            for (guard, count) in [("icmp slt i64", 1), ("icmp ne i64", 2), ("icmp eq i64", 2)] {
+                assert_eq!(entry.matches(guard).count(), count, "{entry}");
+            }
             assert_eq!(ir.matches("icmp uge i64").count(), checks, "{ir}");
             for guard in ["icmp slt i64", "icmp ne i64", "icmp eq ptr"] {
-                assert_eq!(ir.matches(guard).count(), 2, "{ir}");
+                assert_eq!(ir.matches(guard).count(), 0, "{ir}");
             }
         }
         Ok(())

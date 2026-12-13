@@ -26,11 +26,11 @@ fn fir_parts<'a>(e: &'a FirExpr) -> Vec<(&'a FirExpr, Vec<FirVar>)> {
         FirExpr::With { base, value, .. } => vec![none(base), none(value)],
         FirExpr::Check { cond, then, .. } => vec![none(cond), none(then)],
         FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } => vec![none(lo), none(hi), (body, vec![var.var])],
-        FirExpr::While { cond, invariants, decreases, body, init, state } => {
+        FirExpr::While { cond, invariants, decreases, body, init, state, .. } => {
             let inner = |x: &'a FirExpr| (x, state.iter().map(|b| b.var).collect());
             init.iter().map(none).chain(invariants.iter().map(inner)).chain(decreases.as_deref().map(inner)).chain([inner(cond), inner(body)]).collect()
         }
-        FirExpr::ForRange { var, start, end, state, init, body, invariants } => {
+        FirExpr::ForRange { var, start, end, state, init, body, invariants, .. } => {
             let inner: Vec<_> = std::iter::once(var.var).chain(state.iter().map(|b| b.var)).collect();
             [none(start), none(end)].into_iter().chain(init.iter().map(none)).chain(invariants.iter().chain([&**body]).map(|x| (x, inner.clone()))).collect()
         }
@@ -105,8 +105,11 @@ pub(super) fn fir_rename(e: &FirExpr, map: &BTreeMap<FirVar, FirVar>) -> FirExpr
         FirExpr::Array(xs) => FirExpr::Array(xs.iter().map(r).collect()),
         FirExpr::Prim { op, args } => FirExpr::Prim { op: *op, args: args.iter().map(r).collect() },
         FirExpr::Check { site, cond, fault, then } => FirExpr::Check { site: *site, cond: Box::new(r(cond)), fault: *fault, then: Box::new(r(then)) },
-        FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => e.clone(),
-        FirExpr::ForRange { var, start, end, state, init, body, invariants } => FirExpr::ForRange {
+        FirExpr::Forall { var, lo, hi, body } => FirExpr::Forall { var: rb(var), lo: Box::new(r(lo)), hi: Box::new(r(hi)), body: Box::new(r(body)) },
+        FirExpr::Exists { var, lo, hi, body } => FirExpr::Exists { var: rb(var), lo: Box::new(r(lo)), hi: Box::new(r(hi)), body: Box::new(r(body)) },
+        FirExpr::While { .. } => e.clone(),
+        FirExpr::ForRange { var, start, end, state, init, body, invariants, clause_sites } => FirExpr::ForRange {
+            clause_sites: clause_sites.clone(),
             invariants: invariants.clone(),
             var: rb(var),
             start: Box::new(r(start)),
@@ -135,7 +138,8 @@ pub(super) fn fir_keep_checks(e: &FirExpr, keep: &dyn Fn(SiteId) -> bool) -> Fir
             arms: arms.iter().map(|a| sal_mir::fir::FirArm { pattern: a.pattern.clone(), body: fir_keep_checks(&a.body, keep) }).collect(),
         },
         FirExpr::Ret(x) => FirExpr::Ret(r(x)),
-        FirExpr::ForRange { var, start, end, state, init, body, invariants } => FirExpr::ForRange {
+        FirExpr::ForRange { var, start, end, state, init, body, invariants, clause_sites } => FirExpr::ForRange {
+            clause_sites: clause_sites.clone(),
             invariants: invariants.clone(),
             var: var.clone(),
             start: r(start),
@@ -143,6 +147,12 @@ pub(super) fn fir_keep_checks(e: &FirExpr, keep: &dyn Fn(SiteId) -> bool) -> Fir
             state: state.clone(),
             init: init.iter().map(|x| fir_keep_checks(x, keep)).collect(),
             body: r(body),
+        },
+        // Preserve the guard, assertions and measure when isolating the body.
+        FirExpr::While { cond, state, init, body, invariants, decreases, clause_sites } => FirExpr::While {
+            clause_sites: clause_sites.clone(),
+            cond: cond.clone(), state: state.clone(), init: init.clone(), body: r(body),
+            invariants: invariants.clone(), decreases: decreases.clone(),
         },
         // Checks only nest in the positions above (operands are checked before they are bound).
         other => other.clone(),
@@ -234,13 +244,13 @@ pub(super) fn fir_has_site(e: &FirExpr, site: SiteId) -> bool {
     matches!(e, FirExpr::Check { site: s, .. } if *s == site) || fir_parts(e).into_iter().any(|(x, _)| fir_has_site(x, site))
 }
 
-/// The `for` loops on the spine of `e` (reached through `let` values and bodies, check
+/// The loops on the spine of `e` (reached through `let` values and bodies, check
 /// continuations and `return`), with the variables bound before each one.
 pub(super) fn fir_spine_loops(e: &FirExpr) -> Vec<(&FirExpr, Vec<sal_mir::fir::FirBind>)> {
     // @sace-calls fir_parts
     fn walk<'a>(e: &'a FirExpr, scope: &mut Vec<sal_mir::fir::FirBind>, out: &mut Vec<(&'a FirExpr, Vec<sal_mir::fir::FirBind>)>) {
         match e {
-            FirExpr::ForRange { .. } => out.push((e, scope.clone())),
+            FirExpr::ForRange { .. } | FirExpr::While { .. } => out.push((e, scope.clone())),
             FirExpr::Let { binds, value, body } => {
                 walk(value, scope, out);
                 let n = scope.len();
@@ -286,7 +296,7 @@ pub(super) fn fir_pure_defs(e: &FirExpr, out: &mut BTreeMap<FirVar, FirExpr>) {
     {
         out.insert(b.var, (**value).clone());
     }
-    if matches!(e, FirExpr::ForRange { .. }) {
+    if matches!(e, FirExpr::ForRange { .. } | FirExpr::While { .. }) {
         return;
     }
     fir_parts(e).into_iter().for_each(|(x, _)| fir_pure_defs(x, out));

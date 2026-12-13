@@ -203,8 +203,7 @@ impl FnEmitter<'_> {
         self.rcx.refine_on_edge(cond, false, &mut right);
         let choice = match &a.ty {
             MirType::Choice(name) if pure_option(self, &left, a) && pure_option(self, &right, b) => {
-                // Keep wide payload copies scalar, but avoid speculating both i128 arms.
-                let Some(ch) = self.mir.choices.get(name).filter(|ch| ch.size <= 16 && option_layout(ch).is_some())
+                let Some(ch) = self.mir.choices.get(name).filter(|ch| option_layout(ch).is_some())
                     else { return Ok(false) };
                 Some(ch)
             }

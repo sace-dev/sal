@@ -8,6 +8,8 @@
 //! `public` items, except to code inside the declaring namespace (or nested in it).
 //! Modules without namespaces resolve to themselves, unchanged.
 
+mod variants;
+
 use super::{Diagnostic, SymbolTable, diag};
 use crate::ast::{
     ContractClause, Expr, FnSig, Item, MatchArm, Module, Pattern, Span, Stmt, TypeExpr, Visibility, qualify,
@@ -29,6 +31,7 @@ enum Lookup {
     Type,
     /// Variable positions: choice variants, then functions.
     Value,
+    Pattern,
     /// Call callees: record constructors, then variants, then functions.
     Callee,
 }
@@ -41,38 +44,17 @@ pub struct NameIndex {
     types: BTreeMap<String, Scope>,
     records: BTreeSet<String>,
     variants: BTreeMap<String, Scope>,
+    owners: BTreeMap<String, BTreeSet<String>>,
+    aliases: BTreeMap<String, String>,
     values: BTreeMap<String, Scope>,
     /// Unqualified name of a namespaced declaration to one qualified spelling, for hints.
     short: BTreeMap<String, String>,
 }
 
 impl NameIndex {
+    // @sace-calls index_declarations
     pub fn from_items<'a>(items: impl IntoIterator<Item = &'a Item>) -> Self {
-        let mut index = Self::default();
-        for item in items.into_iter().filter(|item| !matches!(item, Item::Test(_) | Item::Law(_))) {
-            let namespace = item.namespace_path();
-            let scope = Scope { namespace: namespace.to_vec(), visibility: item.visibility() };
-            let mut names = vec![item.name()];
-            if let Item::Choice(choice) = item {
-                names.extend(choice.variants.iter().map(|variant| variant.name.as_str()));
-            }
-            for (i, name) in names.into_iter().enumerate() {
-                let qualified = qualify(namespace, name);
-                if !namespace.is_empty() {
-                    index.short.entry(name.to_string()).or_insert_with(|| qualified.clone());
-                }
-                let map = match (i, item.namespace()) {
-                    (0, "type") => &mut index.types,
-                    (0, _) => &mut index.values,
-                    _ => &mut index.variants,
-                };
-                map.insert(qualified.clone(), scope.clone());
-                if i == 0 && matches!(item, Item::Record(_)) {
-                    index.records.insert(qualified);
-                }
-            }
-        }
-        index
+        Self::index_declarations(items)
     }
 
     fn lookup_scope(&self, qualified: &str, lookup: Lookup) -> Option<&Scope> {
@@ -80,13 +62,13 @@ impl NameIndex {
         match lookup {
             Lookup::Type => self.types.get(qualified),
             Lookup::Callee if self.records.contains(qualified) => self.types.get(qualified),
-            Lookup::Value | Lookup::Callee => value(),
+            Lookup::Pattern | Lookup::Value | Lookup::Callee => value(),
         }
     }
 
     /// No namespaced declarations: resolution is the identity.
     fn is_flat(&self) -> bool {
-        self.short.is_empty()
+        self.short.is_empty() && self.variants.is_empty()
     }
 }
 
@@ -129,7 +111,12 @@ pub(super) struct Resolver<'a> {
 impl Resolver<'_> {
     // @sace-calls is_builtin_name
     // @sace-calls lookup_scope
+    // @sace-calls constructor
     fn name(&mut self, name: &mut String, span: Span, lookup: Lookup) {
+        let local = qualify(&self.namespace, name);
+        if lookup != Lookup::Type && self.index.aliases.contains_key(&local) {
+            name.clone_from(&local);
+        }
         if name.contains("::") {
             if let Some(scope) = self.index.lookup_scope(name, lookup)
                 && scope.visibility == Visibility::Private
@@ -143,9 +130,9 @@ impl Resolver<'_> {
                     Some(format!("mark it `public` or use it from inside `namespace {ns}`")),
                 ));
             }
+            if lookup != Lookup::Type { self.constructor(name, span, lookup); }
             return;
         }
-        let local = qualify(&self.namespace, name);
         if self.index.lookup_scope(&local, lookup).is_some() {
             *name = local;
         } else if self.index.lookup_scope(name, lookup).is_none()
@@ -159,6 +146,7 @@ impl Resolver<'_> {
                 None,
             ));
         }
+        if lookup != Lookup::Type { self.constructor(name, span, lookup); }
     }
 
     // @sace-calls is_builtin_generic
@@ -248,7 +236,7 @@ impl Resolver<'_> {
         for arm in arms {
             let saved = self.locals.clone();
             if let Pattern::Variant { name, bindings } = &mut arm.pattern {
-                self.name(name, arm.span, Lookup::Value);
+                self.name(name, arm.span, Lookup::Pattern);
                 self.locals.extend(bindings.iter().cloned());
             }
             self.stmts(&mut arm.body);
@@ -306,6 +294,7 @@ impl Resolver<'_> {
     // @sace-calls sig
     // @sace-calls stmts
     // @sace-calls own_name
+    // @sace-calls declaration
     fn item(&mut self, item: &mut Item) {
         let ns = self.namespace.clone();
         match item {
@@ -320,7 +309,7 @@ impl Resolver<'_> {
             Item::Choice(choice) => {
                 for variant in &mut choice.variants {
                     variant.fields.iter_mut().for_each(|field| self.ty(&mut field.ty));
-                    variant.name = own_name(&ns, &variant.name);
+                    variant.name = self.index.declaration(&own_name(&ns, &choice.name), own_name(&ns, &variant.name));
                 }
                 choice.name = own_name(&ns, &choice.name);
             }

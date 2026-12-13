@@ -37,8 +37,12 @@ impl FnEmitter<'_> {
     }
 
     /// Trap unless `0 <= start <= stop <= len`.
-    fn check_range(&mut self, start: &str, stop: &str, len: &str, proved: bool) {
+    fn check_range(&mut self, addr: &str, start: &str, stop: &str, len: &str, proved: bool) {
         if proved {
+            if !self.slices.get(addr).is_some_and(|s| s.validated) {
+                let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
+                self.trap_if(&neg, TRAP_OVERFLOW);
+            }
             return;
         }
         let neg = self.assign(&format!("icmp slt i64 {start}, 0"));
@@ -106,6 +110,11 @@ impl FnEmitter<'_> {
             self.trap_if(&null, TRAP_OVERFLOW);
         }
         let stride = self.mir.size_of(elem);
+        if stride > 1 && !self.slices.get(addr).is_some_and(|s| s.validated) {
+            let limit = i64::MAX.unsigned_abs() / u64::from(stride);
+            let overflow = self.assign(&format!("icmp ugt i64 {idx}, {limit}"));
+            self.trap_if(&overflow, TRAP_OVERFLOW);
+        }
         let off = self.assign(&format!("mul nsw i64 {idx}, {stride}"));
         self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {off}"))
     }
@@ -130,7 +139,7 @@ impl FnEmitter<'_> {
     /// array, index `add` over a list) with `len = stop - start` and the same list word.
     fn sub_slice_into(&mut self, elem: &MirType, addr: &str, (start, stop): (&str, &str), dst: &str, proved: bool) {
         let (n, list) = (self.slice_word(addr, 1), self.slice_word(addr, 2));
-        self.check_range(start, stop, &n, proved);
+        self.check_range(addr, start, stop, &n, proved);
         let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
         let list_path = if self.st.list_slices {
             let array = self.assign(&format!("icmp eq i64 {list}, 0"));
@@ -145,6 +154,12 @@ impl FnEmitter<'_> {
         };
         let base = self.view_base_ptr(addr);
         if !self.slices.get(addr).is_some_and(|s| s.validated) {
+            let stride = self.mir.size_of(elem);
+            if stride > 1 {
+                let limit = i64::MAX.unsigned_abs() / u64::from(stride);
+                let overflow = self.assign(&format!("icmp ugt i64 {start}, {limit}"));
+                self.trap_if(&overflow, TRAP_OVERFLOW);
+            }
             // Check the original descriptor before an offset can hide a null base.
             let nonempty = self.assign(&format!("icmp sgt i64 {n}, 0"));
             let null = self.assign(&format!("icmp eq ptr {base}, null"));
@@ -196,9 +211,13 @@ impl FnEmitter<'_> {
                 let addr = self.agg_ptr(s)?;
                 let (start, stop) = (self.scalar(a)?, self.scalar(b)?);
                 let [w0, w1, w2] = self.view_words(&addr);
-                self.check_range(&start, &stop, &w2, proved);
+                self.check_range(&addr, &start, &stop, &w2, proved);
                 let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
-                let from = self.assign(&format!("add nsw i64 {w1}, {start}"));
+                let from = if self.slices.get(&addr).is_some_and(|s| s.validated) {
+                    self.assign(&format!("add nsw i64 {w1}, {start}"))
+                } else {
+                    super::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &w1, &start)
+                };
                 self.store_view(dst, [&w0, &from, &len]);
             }
             (ViewOp::SubSlice, [s, a, b]) => {
@@ -242,7 +261,11 @@ impl FnEmitter<'_> {
             (ViewOp::StrByteAt, [v, i]) => {
                 let (addr, idx) = self.view_index(v, i, 2, proved)?;
                 let [h, start, _] = self.view_words(&addr);
-                let k = self.assign(&format!("add nsw i64 {start}, {idx}"));
+                let k = if self.slices.get(&addr).is_some_and(|s| s.validated) {
+                    self.assign(&format!("add nsw i64 {start}, {idx}"))
+                } else {
+                    super::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &start, &idx)
+                };
                 let byte = self.rt_call("i64", "sal_rt_str_byte_at", &[("i64", h), ("i64", k)]);
                 self.check_rt_error();
                 Ok(byte)
@@ -371,7 +394,11 @@ impl FnEmitter<'_> {
             let Some((addr, _)) = self.locals.get(&p.name).cloned() else { continue };
             let base = self.assign(&format!("load ptr, ptr {addr}, align 8"));
             let at = self.gep(&addr, 8);
-            let len = self.load(&I64, &at);
+            let len = if validated {
+                self.assign(&format!("load i64, ptr {at}, align 8, !range !{{i64 0, i64 -9223372036854775808}}"))
+            } else {
+                self.load(&I64, &at)
+            };
             let list = if validated {
                 "0".to_owned()
             } else {

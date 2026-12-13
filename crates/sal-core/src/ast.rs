@@ -244,6 +244,15 @@ pub struct FnDecl {
     pub body: Vec<Stmt>,
 }
 
+/// A short pattern is interpreted only within the scrutinee's choice.
+#[must_use]
+pub fn matches_variant(owner: &str, variant: &str, pattern: &str) -> bool {
+    if variant == pattern { return true; }
+    let Some((prefix, leaf)) = variant.rsplit_once("::") else { return false };
+    prefix == owner && (pattern == leaf || owner.rsplit_once("::")
+        .is_some_and(|(ns, _)| pattern == format!("{ns}::{leaf}")))
+}
+
 /// Joins a namespace path and a symbol name with `::`.
 #[must_use]
 pub fn qualify(namespace: &[String], name: &str) -> String {

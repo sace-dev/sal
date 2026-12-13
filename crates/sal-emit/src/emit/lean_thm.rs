@@ -80,7 +80,7 @@ fn lean_fn_closure(fir: &FirModule, roots: BTreeSet<String>) -> BTreeSet<String>
         if let Some(f) = fir.function(&name) {
             let mut next = BTreeSet::new();
             lean_callees(&f.body, &mut next);
-            f.requires.iter().for_each(|c| lean_callees(&c.body, &mut next));
+            f.requires.iter().chain(&f.ensures).for_each(|c| lean_callees(&c.body, &mut next));
             work.extend(next);
         }
     }
@@ -144,9 +144,6 @@ fn lean_post_args(f: &FirFn) -> Result<String, EmitError> {
     for p in &f.params {
         let arg = lean_bind_param(&mut vars, &p.bind);
         if p.edit {
-            if !f.ensures.is_empty() && !matches!(p.bind.ty, FirType::Slice(_)) {
-                return Err(lean_unsupported("postcondition over a non-slice edit"));
-            }
             old.push(arg);
             tail.push_str(".2");
             post_args.push(if old.len() == edits { tail.clone() } else { format!("{tail}.1") });
@@ -276,14 +273,24 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         let _ = write!(tactic, "rcases {var} with {pat} <;> ");
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
+    let quantified = out.contains("def «$SalProof».«$vc».quant ");
+    let quant_tactic;
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
         "(try simp) <;> apply SalRt.exitRule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | omega | grind"
     } else if o.name.ends_with(".«$total»") {
         "simp <;> apply «$SalProof».«$vc».rule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat\x27 (first | split | simp_all)) <;> first | omega | grind"
-    } else if out.contains("def «$SalProof».«$vc».quant ") {
-        "(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp_all [SalRt.indexOk, SalRt.valI64]) <;> intros <;> first | omega | grind | (refine ⟨0, ?_⟩; simp <;> grind)"
+    } else if quantified {
+        // Split-free search for isolated loop obligations avoids multiplying
+        // grind calls across branches of an unprovable quantified update.
+        let finish = if o.name.contains("«$sal_loop") {
+            "intros <;> first | omega | grind (ematch := 2)"
+        } else {
+            "(repeat' (first | (intro) | split | simp_all)) <;> first | omega | grind (ematch := 2) | (refine ⟨0, ?_⟩; simp <;> grind (ematch := 2))"
+        };
+        quant_tactic = format!("(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp [SalRt.indexOk, SalRt.valI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.inRangeI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt] at *) <;> {finish}");
+        &quant_tactic
     } else {
-        "sal_ok"
+        "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
     };
     // Request the single unfolding equation, not a family of equations for
     // nested matches (which can fail for repeated matches on one Option).
@@ -291,7 +298,14 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let direct = format!("simp only [{}]{at} <;> {close}", defs.join(", "));
     // @sace-calls modular
     if let Some(proof) = lean_call::modular(o, prior) {
-        let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
+        if quantified {
+            tactic.push_str(&proof);
+        } else {
+            let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
+        }
+    } else if quantified && o.binders.is_empty() && o.hyps.is_empty() {
+        // Closed finite laws can reduce directly in the kernel.
+        let _ = write!(tactic, "(first | rfl | ({direct}))");
     } else {
         tactic.push_str(&direct);
     }
@@ -301,6 +315,10 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
 /// `o` as a theorem (see [`lean_theorem`]), recorded in `emitted` with its 1-based line span.
 // @sace-calls lean_theorem
 fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmitted) {
+    // Keep the local budget outside the recorded theorem span.
+    if o.name.contains("«$sal_loop") && out.contains("def «$SalProof».«$vc».quant ") {
+        out.push_str("set_option maxHeartbeats 30000 in\n");
+    }
     let (start, at) = (out.matches('\n').count() + 1, out.len());
     lean_theorem(o, &emitted.theorems, out);
     emitted.theorems.push(o.name.clone());

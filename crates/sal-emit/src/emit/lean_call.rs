@@ -20,7 +20,7 @@ pub(super) struct Rule {
 pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, EmitError> {
     let mut names = BTreeSet::new();
     lean_callees(&caller.body, &mut names);
-    names.iter().filter_map(|n| fir.function(n)).filter(|f| !f.ensures.is_empty())
+    names.iter().filter_map(|n| fir.function(n)).filter(|f| !f.ensures.is_empty() || (!f.requires.is_empty() && super::lean_may_fault(fir, f)))
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
@@ -62,7 +62,11 @@ fn call_rule(fir: &LeanFir<'_>, f: &FirFn, i: usize) -> Result<Rule, EmitError> 
     if total && !super::super::lean_expr::lean_loop::exiting(&f.body) {
         proof.push_str(", «$SalProof».«$vc».wp_ok, «$SalProof».«$vc».wp_error");
     }
-    proof.push_str("] at * <;> first | contradiction | exact «$safe» _ rfl | (apply «$next» <;> first | assumption | grind)))");
+    if total {
+        proof.push_str("] at * <;> first | (exact False.elim «$safe») | (apply «$next» <;> simp only [and_true, true_and] at «$safe» <;> grind)))");
+    } else {
+        proof.push_str("] at * <;> first | (apply «$next» <;> with_reducible assumption) | exact «$safe» _ rfl))");
+    }
     Ok(Rule { function, theorem, name, proof, clauses })
 }
 
@@ -80,19 +84,22 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     for c in &o.calls {
         defs.extend(c.clauses.iter().map(|n| format!("{n}.eq_def")));
         let _ = write!(proof, "{}; ", c.proof);
-        let _ = write!(apply, " | apply {}", c.name);
+        let _ = write!(apply, " | (with_reducible apply {})", c.name);
     }
     let start = if o.stmt.starts_with("SalRt.exitWP ") {
         "(try simp) <;> apply SalRt.exitRule"
     } else if o.name.ends_with(".«$total»") {
-        "simp <;> apply «$SalProof».«$vc».rule"
+        "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
     // Keep quantified Bool arguments intact until the continuation rule
     // matches. Normalize wide arithmetic only after splitting the checks.
-    proof.push_str("(try simp_all [-Bool.forall_bool, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64]) <;> intros <;> repeat' (first");
+    proof.push_str("(try simp [-Bool.forall_bool, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] at *) <;> intros <;> (repeat' (first");
     proof.push_str(&apply);
-    proof.push_str(" | (intro) | simp_all [-Bool.forall_bool] | apply And.intro | split) <;> ");
-    proof.push_str("(try simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofInt]) <;> try (first | omega | grind)");
+    proof.push_str(" | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | simp [-Bool.forall_bool] | split)) <;> ");
+    for c in &o.calls {
+        let _ = write!(proof, "(try clear {}) <;> ", c.name);
+    }
+    proof.push_str("(try simp [SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> try (first | omega | grind (ematch := 3))");
     Some(proof)
 }

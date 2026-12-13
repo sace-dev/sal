@@ -329,12 +329,12 @@ impl FnEmitter<'_> {
             MirStmt::Break => self.emit_loop_exit(true)?,
             MirStmt::Continue => self.emit_loop_exit(false)?,
             MirStmt::ArraySet { place, index, value } => {
-                use sal_mir::mir::SiteKind;
-                let kind = if matches!(place.ty, MirType::Slice(_)) { SiteKind::SliceBounds } else { SiteKind::ArrayBounds };
+                let kind = if matches!(place.ty, MirType::Slice(_)) { sal_mir::mir::SiteKind::SliceBounds } else { sal_mir::mir::SiteKind::ArrayBounds };
                 let proved = self.ll_proved_stmt(stmt, kind);
                 self.emit_array_set(place, index, value, proved)?;
             }
             MirStmt::Match { scrutinee, arms } => self.emit_match(scrutinee, arms)?,
+            MirStmt::TrapIf { code: sal_mir::mir::TRAP_CONTRACT, .. } if self.ll_proved_stmt(stmt, sal_mir::mir::SiteKind::Contract) => {}
             MirStmt::TrapIf { cond, code } => {
                 let c = self.cond_i1(cond)?;
                 self.trap_if(&c, *code);

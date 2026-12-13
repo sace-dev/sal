@@ -263,7 +263,7 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
             LocalBinding {
                 id: next_binding_id,
                 ty: p.ty.clone(),
-                mutable: matches!(p.mode, ParamMode::Edit | ParamMode::Take),
+                mutable: p.mode == ParamMode::Edit || (p.mode == ParamMode::Take && !table.is_must_type(&p.ty)),
                 is_must: table.is_must_type(&p.ty) && p.mode == ParamMode::Take,
                 span: p.span,
                 scope: 0,

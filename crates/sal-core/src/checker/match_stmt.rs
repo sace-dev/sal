@@ -286,7 +286,7 @@ fn check_exhaustiveness(
     }
 }
 
-// @sace-calls check_branch_body
+// @sace-calls check_branch_body, matches_variant
 pub fn check_match_stmt(
     checker: &mut FnChecker<'_>,
     scrutinee: &Expr,
@@ -325,6 +325,10 @@ pub fn check_match_stmt(
         match &arm.pattern {
             Pattern::Wildcard => has_wildcard = true,
             Pattern::Variant { name, bindings } => {
+                let resolved = scr_ty.as_ref().and_then(|ty| checker.table.choice_instance(ty))
+                    .and_then(|(owner, variants)| variants.into_iter()
+                        .find(|v| crate::ast::matches_variant(&owner, &v.name, name)));
+                let name = resolved.as_ref().map_or(name, |v| &v.name);
                 covered_variants.insert(name.clone());
                 check_variant_pattern(checker, scr_ty.as_ref(), name, bindings, arm.span);
             }

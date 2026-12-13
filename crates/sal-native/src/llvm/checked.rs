@@ -7,7 +7,7 @@
 //! Every failure branches to the shared `@.sal.trap(code)` stub. A guard is omitted only when
 //! the sound operand ranges of [`super::range`] prove it can never fire (the operation is then
 //! emitted with `nsw` / `nuw`, or as a plain `trunc` / `sext` / `zext` for casts), or when the
-//! proofs certify its site (see [`super::elide_body`]: the plain wrapping instruction).
+//! proofs certify its site. Speculated integer arithmetic stays wrapping.
 
 use super::expr::{float_const, int_const};
 use super::func::FnEmitter;
@@ -60,11 +60,8 @@ impl FnEmitter<'_> {
             }
             (UnaryOp::Neg, MirType::Float32 | MirType::Float64) => Ok(self.assign(&format!("fneg {ty} {v}"))),
             (UnaryOp::Neg, MirType::Int(w)) if w.is_signed() => {
-                if self.expr_range(operand).is_some_and(|r| r.lo > w.min_val()) {
+                if proved || self.expr_range(operand).is_some_and(|r| r.lo > w.min_val()) {
                     return Ok(self.assign(&format!("sub nsw {ty} 0, {v}")));
-                }
-                if proved {
-                    return Ok(self.assign(&format!("sub {ty} 0, {v}")));
                 }
                 let min = int_const(w.min_val(), &operand.ty);
                 let c = self.assign(&format!("icmp eq {ty} {v}, {min}"));
@@ -140,8 +137,7 @@ impl FnEmitter<'_> {
     // @sace-calls int_divrem
     // @sace-calls checked_integer_op
 /// Integer `op` on `l` / `r` (expression `node`); `operands` are their proved ranges when
-    /// known. A check the proofs certify for `node` is dropped: the plain wrapping instruction
-    /// equals the checked one whenever it cannot fault (no `nsw` / `nuw`, so never poison).
+    /// known. Only attach no-wrap flags on paths where the proof holds.
     fn int_binop(&mut self, op: BinOp, w: IntWidth, (l, r): (&str, &str), operands: Option<(IntRange, IntRange)>, node: &MirExpr) -> Result<String, LlvmError> {
         let ty = int_ty(w);
         let signed = w.is_signed();
@@ -159,17 +155,14 @@ impl FnEmitter<'_> {
                 if self.selecting {
                     return Ok(self.assign(&format!("{base} {ty} {l}, {r}")));
                 }
-                if operands.and_then(|(a, b)| binop_range(op, a, b)).is_some_and(|out| out.fits(w)) {
-                    let no_wrap = if signed { "nsw" } else { "nuw" };
-                    return Ok(self.assign(&format!("{base} {no_wrap} {ty} {l}, {r}")));
-                }
                 let site = match op {
                     BinOp::Add => SiteKind::AddOverflow,
                     BinOp::Sub => SiteKind::SubOverflow,
                     _ => SiteKind::MulOverflow,
                 };
-                if self.ll_proved(node, site) {
-                    return Ok(self.assign(&format!("{base} {ty} {l}, {r}")));
+                if operands.and_then(|(a, b)| binop_range(op, a, b)).is_some_and(|out| out.fits(w)) || self.ll_proved(node, site) {
+                    let no_wrap = if signed { "nsw" } else { "nuw" };
+                    return Ok(self.assign(&format!("{base} {no_wrap} {ty} {l}, {r}")));
                 }
                 let intrinsic = format!("llvm.{}{base}.with.overflow.{ty}", if signed { 's' } else { 'u' });
                 Ok(checked_integer_op(self, &intrinsic, ty, l, r))

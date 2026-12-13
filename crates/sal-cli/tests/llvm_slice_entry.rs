@@ -9,6 +9,23 @@ use std::path::Path;
 use std::process::Command;
 
 const SOURCE: &str = r"
+function ro_get(s: Slice<Int>, i: Int) returns Int
+ return sliceGet(s, i)
+end
+
+function ro_get_proved(s: Slice<Int>, i: Int) returns Int
+ requires 0 <= i and i < sliceLength(s)
+ return sliceGet(s, i)
+end
+
+function ro_sub00(s: Slice<Int>) returns Int
+ return sliceLength(subSlice(s, 0, 0))
+end
+
+function ro_empty(s: Slice<Int>, i: Int) returns Int
+ return sliceLength(subSlice(s, i, i))
+end
+
 function aliasW(edit a: Slice<Int>, edit b: Slice<Int>, edit c: Slice<Int>) returns Unit
  for i in 0..sliceLength(a)
    sliceSet(edit a, i, 7)
@@ -50,6 +67,10 @@ const HARNESS: &str = r"
 #include <stdint.h>
 #include <stdlib.h>
 typedef struct { void *base; int64_t len, list; } View;
+extern int64_t ro_get(View *, int64_t);
+extern int64_t ro_get_proved(View *, int64_t);
+extern int64_t ro_sub00(View *);
+extern int64_t ro_empty(View *, int64_t);
 extern int64_t aliasW(View *, View *, View *);
 extern int64_t aliasR(View *, View *, View *);
 extern int64_t readOnly(View *, View *);
@@ -73,6 +94,7 @@ int main(int argc, char **argv) {
     View bytes = {(uint8_t *)x + 15, 1, 0}, word = {x, 1, 0};
     switch (atoi(argv[1])) {
     case 0:
+        if (ro_sub00(&a) != 0) return 7;
         aliasW(&a, &b, &c);
         if (x[3] != 7 || x[4] != 9) return 3;
         aliasR(&a, &b, &a);
@@ -103,6 +125,13 @@ int main(int argc, char **argv) {
     case 14: c.base = NULL; aliasW(&a, &b, &c); break;
     /* The product alone wraps to zero, so addition cannot catch it. */
     case 15: c.len = INT64_C(1) << 61; aliasW(&a, &b, &c); break;
+    case 16: a.len = -1; ro_sub00(&a); break;
+    case 17: a.base = NULL; a.len = INT64_MIN; ro_sub00(&a); break;
+    case 18: a.len = INT64_MAX; ro_empty(&a, INT64_MAX/2); break;
+    case 19: a.len = INT64_MAX; ro_get(&a, INT64_MAX/2); break;
+    case 20: a.len = INT64_MAX; ro_get(&a, INT64_C(1) << 61); break;
+    case 21: a.len = INT64_MAX; ro_get_proved(&a, INT64_MAX/2); break;
+    case 22: a.len = INT64_MAX; ro_get_proved(&a, INT64_C(1) << 61); break;
     default: return 6;
     }
     return 1;
@@ -143,8 +172,10 @@ fn proved_c_entries_reject_overlapping_mutation() {
     assert!(!implementation.contains("with.overflow"), "{implementation}");
     for mode in ["--release", "--size"] {
         let built = run(&dir, sal, &["build", mode, "--proofs", "facts", "entry.sal", "-o", "entry.o"]);
+        assert!(built.contains("ro_sub00: 1 body check(s)"), "{built}");
         assert!(built.contains("aliasW: 2 body check(s)"), "{built}");
-        check_entries(&dir, &clang, mode, 15);
+        assert!(built.contains("ro_get_proved: 1 body check(s)"), "{built}");
+        check_entries(&dir, &clang, mode, 22);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -281,6 +312,48 @@ fn mixed_pointer_entries_reject_overlapping_mutation() {
         assert!(caller.contains("call i64 @\".sal.body.twoEditInt\"("), "{caller}");
         std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
         check_entries(&dir, &clang, &format!("{opt:?}"), 14);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn foreign_string_offsets_trap_before_runtime_access() {
+    use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
+
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let dir = backend_parity::temp_dir("string-offset");
+    let module = backend_parity::checked(r"
+function subLen(s: StrSlice) returns Int
+  return strSliceLength(strSubSlice(s, 1, 2))
+end
+function byteOne(s: StrSlice) returns Int
+  return strSliceByteAt(s, 1)
+end
+");
+    // A permissive runtime makes a wrapped index observable as a missing abort.
+    std::fs::write(dir.join("check.c"), r"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { int64_t handle, start, len; } View;
+extern int64_t subLen(View *);
+extern int64_t byteOne(View *);
+int64_t sal_rt_str_byte_at(int64_t h, int64_t i) { return h == 1 && i == 3; }
+int64_t sal_rt_take_arith_error(void) { return 0; }
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    View v = {1, 2, 10};
+    if (!atoi(argv[1])) return subLen(&v) != 1 || byteOne(&v) != 1;
+    v.start = INT64_MAX;
+    if (atoi(argv[1]) == 1) subLen(&v);
+    else byteOne(&v);
+    return 1;
+}
+").expect("harness");
+    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
+        let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
+        let art = compile_module_llvm_object(&module, &options).expect("LLVM");
+        std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
+        check_entries(&dir, &clang, &format!("{opt:?}"), 2);
     }
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -134,6 +134,10 @@ fn check_emit(tag: &str, src: &Path, rejected: &[(&str, usize)]) {
         let text = std::fs::read_to_string(lean).expect("emitted Lean");
         // Emit groups fault sites into noFault and the enclosing postconditions.
         let expected: &[&str] = match tag {
+            "midpoint" => &[
+                "mid0.noFault", "mid1.noFault", "mid2.noFault", "orderMidpoint.noFault",
+                "orderMidpoint.ensures_0_holds", "orderMidpoint.ensures_1_holds",
+            ],
             "height" => &[
                 "heightCeiling.noFault",
                 "heightCeiling.ensures_0_holds",
@@ -257,13 +261,16 @@ fn check_height() {
     }
 }
 
-// Serialize the extractions to keep peak Lean memory bounded.
+// Independently selectable on short-lived runners, still serial within one process.
+static EXTRACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn kernel_bridges() {
     if std::env::var_os("SAL_LEAN").is_none() {
         eprintln!("set SAL_LEAN to run Lean 4.36 bridge tests");
         return;
     }
+    let _guard = EXTRACTION.lock().expect("Lean lock");
     check_pair(
         "codec",
         CODEC,
@@ -282,7 +289,19 @@ fn kernel_bridges() {
             ("bytesRoundTrip", 0),
         ],
     );
+}
+
+#[test]
+fn kernel_bridges_height() {
+    if std::env::var_os("SAL_LEAN").is_none() { return; }
+    let _guard = EXTRACTION.lock().expect("Lean lock");
     check_height();
+}
+
+#[test]
+fn kernel_bridges_chunks() {
+    if std::env::var_os("SAL_LEAN").is_none() { return; }
+    let _guard = EXTRACTION.lock().expect("Lean lock");
     check_pair(
         "chunks",
         CHUNKS,
@@ -290,6 +309,12 @@ fn kernel_bridges() {
         &[("chunkCount", 4), ("chunkWidth", 2), ("shapeStep", 0), ("boundedIndex", 1)],
         &[("chunkWidth", 0)],
     );
+}
+
+#[test]
+fn kernel_bridges_stamps() {
+    if std::env::var_os("SAL_LEAN").is_none() { return; }
+    let _guard = EXTRACTION.lock().expect("Lean lock");
     check_pair(
         "stamps",
         STAMPS,
@@ -297,4 +322,42 @@ fn kernel_bridges() {
         &[("stampMax", 3)],
         &[("stampMax", 0), ("stampMax", 1), ("stampMax", 2)],
     );
+}
+
+#[test]
+fn kernel_midpoints() {
+    if std::env::var_os("SAL_LEAN").is_none() { return; }
+    let _guard = EXTRACTION.lock().expect("Lean lock");
+    let source = r"
+function mid0(a: UInt64, b: UInt64) returns UInt64
+ requires a < b
+ ensures a <= result and result <= b
+ ensures a < b - 1 implies (a < result and result < b)
+ return a + (b - a) / 2
+end
+function mid1(a: UInt64, b: UInt64) returns UInt64
+ requires a < b
+ ensures a <= result and result <= b
+ ensures a < b - 1 implies (a < result and result < b)
+ return a + ((b - a) >> 1)
+end
+function mid2(a: UInt64, b: UInt64) returns UInt64
+ requires a < b
+ ensures a <= result and result <= b
+ ensures a < b - 1 implies (a < result and result < b)
+ return (a / 2) + (b / 2) + ((a % 2 + b % 2) / 2)
+end
+function orderMidpoint(a: UInt64, b: UInt64) returns UInt64
+ ensures a < b implies (a <= result and result <= b)
+ ensures a < b and a < b - 1 implies (a < result and result < b)
+ if a < b
+  let gap = b - a
+  let half = gap >> 1
+  return a + half
+ end
+ return a
+end
+";
+    check_pair("midpoint", source, ("a <= result", "a < result"),
+        &[("mid0", 2), ("mid1", 2), ("mid2", 2), ("orderMidpoint", 2)], &[("mid0", 0)]);
 }

@@ -142,17 +142,8 @@ do
   return x
 end
 "#;
-    let err_field = check_module(&parse_module(field_read_src).expect("parse"))
-        .expect_err("must reject reading field off linear `must` local without transfer");
-    assert!(
-        err_field.diagnostics.iter().any(|d| {
-            d.symbol == "peekField"
-                && d.message
-                    .contains("cannot copy or read linear `must` value `t: Ticket`")
-        }),
-        "unexpected diags: {:?}",
-        err_field.diagnostics
-    );
+    check_module(&parse_module(field_read_src).expect("parse"))
+        .expect("reading a scalar field preserves ownership for the later take");
 
     let valid_transfers = r#"
 must record Ticket

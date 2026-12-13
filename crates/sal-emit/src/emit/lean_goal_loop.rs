@@ -14,11 +14,14 @@ use crate::emit::lean::lean_names::{LEAN_PROOF_NS, lean_proof_name};
 use sal_mir::fir::{FirBind, FirCmp, FirExpr, FirFn, FirModule, FirPrim, FirType, FirVar, SiteKind, SitePart};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The parts of a `for` loop.
+#[derive(Clone, Copy)]
+enum LoopHead<'a> {
+    Range(&'a FirBind, &'a FirExpr, &'a FirExpr),
+    While(&'a FirExpr),
+}
+
 struct LeanLoop<'a> {
-    var: &'a FirBind,
-    start: &'a FirExpr,
-    end: &'a FirExpr,
+    head: LoopHead<'a>,
     state: &'a [FirBind],
     init: &'a [FirExpr],
     body: &'a FirExpr,
@@ -80,14 +83,15 @@ fn lean_loop_candidates(fir: &FirModule, lp: &LeanLoop<'_>, s0: &[FirBind], allo
             out.push(cand);
         }
     }
-    let FirType::Int(iw) = lp.var.ty else { return out };
-    if !fir_is_pure(lp.start) {
+    let LoopHead::Range(var, start, _) = lp.head else { return out };
+    let FirType::Int(iw) = var.ty else { return out };
+    if !fir_is_pure(start) {
         return out;
     }
     // `i - 0` is spelled `i`: simp rewrites it by a definitional step the kernel cannot replay.
-    let delta = match lp.start {
-        FirExpr::Lit(sal_mir::fir::FirLit::Int(0, _)) => FirExpr::Var(lp.var.var),
-        start => FirExpr::Prim { op: FirPrim::Sub(iw), args: vec![FirExpr::Var(lp.var.var), start.clone()] },
+    let delta = match start {
+        FirExpr::Lit(sal_mir::fir::FirLit::Int(0, _)) => FirExpr::Var(var.var),
+        start => FirExpr::Prim { op: FirPrim::Sub(iw), args: vec![FirExpr::Var(var.var), start.clone()] },
     };
     for (b, b0) in lp.state.iter().zip(s0).filter(|(b, _)| read.contains(&b.var)) {
         let mut leaves: Vec<(FirExpr, FirExpr, sal_core::numeric::IntWidth)> = Vec::new();
@@ -159,29 +163,44 @@ fn cand_pure_args(e: &FirExpr) -> bool {
 // @sace-calls field_candidates
 /// The goals of every [`lean_loop_site_kind`] site in spine loop `n` (`lp`, with `scope` bound
 /// before it) of `f`, over the candidate conjuncts not in `dropped`.
+// @sace-calls loop_conjuncts
+// @sace-calls rank_goals
+// @sace-calls while_exit_goal
+// @sace-calls loop_premises
 pub(super) fn lean_loop_goals(
-    fir: &FirModule,
-    f: &FirFn,
-    (n, key): (usize, &str),
-    (lp, scope): (&FirExpr, &[FirBind]),
-    dropped: &BTreeSet<usize>,
-    synth: &mut Vec<Synth>,
-    set: &mut LeanGoalSet,
+    fir: &FirModule, f: &FirFn, (n, key): (usize, &str), (lp, scope): (&FirExpr, &[FirBind]),
+    dropped: &BTreeSet<usize>, synth: &mut Vec<Synth>, set: &mut LeanGoalSet,
 ) {
-    let FirExpr::ForRange { var, start, end, state, init, body, .. } = lp else { return };
-    let lp_parts = LeanLoop { var, start, end, state, init, body };
+    let mut free = BTreeSet::new();
+    let mut inner = BTreeSet::new();
+    let bound;
+    let (head, state, init, body, invariants, clause_sites) = match lp {
+        FirExpr::ForRange { var, start, end, state, init, body, invariants, clause_sites }
+            if matches!(var.ty, FirType::Int(_)) && fir_is_pure(start) && fir_is_pure(end) => {
+            let mut defs = BTreeMap::new();
+            fir_pure_defs(&f.body, &mut defs);
+            bound = fir_inline_defs(end, &defs, 8);
+            fir_free_vars(start, &mut free);
+            fir_free_vars(&bound, &mut free);
+            inner.insert(var.var);
+            (LoopHead::Range(var, start, &bound), state, init, body, invariants, clause_sites)
+        }
+        FirExpr::While { cond, state, init, body, invariants, decreases: Some(rank), clause_sites } if !invariants.is_empty() => {
+            fir_free_vars(cond, &mut free);
+            fir_free_vars(rank, &mut free);
+            (LoopHead::While(cond), state, init, body, invariants, clause_sites)
+        }
+        _ => return,
+    };
+    let lp_parts = LeanLoop { head, state, init, body };
     let sites: Vec<_> = f.sites.iter().filter(|s| lean_loop_site_kind(s.kind) && s.part == SitePart::Body && fir_has_site(body, s.id)).collect();
-    if sites.is_empty() || fir_has_loop(body) || !matches!(var.ty, FirType::Int(_)) || !fir_is_pure(start) || !fir_is_pure(end) {
-        return;
-    }
+    if (sites.is_empty() && clause_sites.is_empty()) || fir_has_loop(body) { return; }
     let mut known: BTreeMap<FirVar, FirBind> = scope.iter().map(|b| (b.var, b.clone())).collect();
     let mut outer: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
-    outer.iter().for_each(|b| {
-        known.insert(b.var, b.clone());
-    });
-    let mut free = BTreeSet::new();
-    [&**body, &**start, &**end].into_iter().for_each(|x| fir_free_vars(x, &mut free));
-    let inner: BTreeSet<FirVar> = std::iter::once(var.var).chain(state.iter().map(|b| b.var)).collect();
+    known.extend(outer.iter().map(|b| (b.var, b.clone())));
+    fir_free_vars(body, &mut free);
+    invariants.iter().for_each(|x| fir_free_vars(x, &mut free));
+    inner.extend(state.iter().map(|b| b.var));
     for v in free.difference(&inner) {
         match known.get(v) {
             Some(b) if !outer.iter().any(|o| o.var == *v) => outer.push(b.clone()),
@@ -193,17 +212,31 @@ pub(super) fn lean_loop_goals(
     let mut fresh = Fresh(fir_max_var(&f.body).max(clause_max).max(f.params.iter().map(|p| p.bind.var.0).max().unwrap_or(0)));
     let s0: Vec<FirBind> = state.iter().map(|b| fresh.bind(&b.ty, format!("{}0", b.hint))).collect();
     let allowed: BTreeSet<FirVar> = inner.iter().copied().chain(outer.iter().map(|b| b.var)).collect();
-    let kept: Vec<(usize, FirExpr)> = lean_loop_candidates(fir, &lp_parts, &s0, &allowed).into_iter().chain(field_candidates(fir, f, &lp_parts)).enumerate().filter(|(k, _)| !dropped.contains(k)).collect();
+    // Written invariants are mandatory. Only inferred candidates may be dropped.
+    let kept: Vec<_> = if invariants.is_empty() {
+        lean_loop_candidates(fir, &lp_parts, &s0, &allowed).into_iter().chain(field_candidates(fir, f, &lp_parts))
+            .enumerate().filter(|(k, _)| !dropped.contains(k)).collect()
+    } else {
+        invariants.iter().cloned().enumerate().collect()
+    };
     let Some(fns) = lean_loop_fns(f, n, lp, &lp_parts, (&s0, &outer), &kept, &mut fresh) else { return };
-    let conjuncts: Vec<(usize, Vec<String>)> = kept
-        .iter()
-        .enumerate()
-        .map(|(j, (k, _))| (*k, [&fns.bases[j].name, &fns.steps[j].name].map(|n| lean_proof_name(n, "ensures_0_holds")).to_vec()))
-        .collect();
+    let conjuncts = loop_conjuncts(&kept, &fns);
     let mut spine = Vec::new();
     fir_binders(body, &mut spine);
     let spine: BTreeSet<FirVar> = spine.into_iter().collect();
-    let shared: Vec<String> = conjuncts.iter().flat_map(|(_, t)| t.clone()).collect();
+    let mut shared = loop_premises(&conjuncts, &fns, !invariants.is_empty());
+    if let FirExpr::While { decreases: Some(rank), .. } = lp {
+        let Some([current, descent]) = lean_goal_fns::rank_goals(fir, &lp_parts, rank, &fns.step, &mut fresh) else { return };
+        if !f.ensures.is_empty() { shared.push(while_exit_goal(f, body, n, synth)); }
+        for (goal, keep) in [(current, vec!["noFault", "ensures_0_holds"]), (descent, vec!["ensures_0_holds"])] {
+            shared.extend(keep.iter().map(|suffix| lean_proof_name(&goal.name, suffix)));
+            synth.push(Synth { f: goal, keep: keep.into_iter().map(str::to_owned).collect() });
+        }
+    }
+    // Only the clause traps removed by FIR lowering share the induction proof.
+    if !clause_sites.is_empty() && !shared.is_empty() {
+        set.goals.push(LeanGoal { owner: f.name.clone(), sites: clause_sites.clone(), theorems: shared.clone(), loop_key: Some(key.to_string()) });
+    }
     for s in &sites {
         let cut = fir_cut_after(&fir_isolate(body, s.id), s.id, &FirExpr::Default(fns.step.ret.clone()));
         let site_fn = FirFn { name: format!("{LEAN_PROOF_NS}::{}::$sal_loop{n}_site{}", f.name, s.id.0), body: fir_slice(&cut, Some(s.id), &spine).0, ..fns.step.clone() };
@@ -222,10 +255,15 @@ pub(super) fn lean_loop_goals(
         let theorems = std::iter::once(theorem).chain(shared.iter().cloned()).collect();
         set.goals.push(LeanGoal { owner: f.name.clone(), sites: vec![s.id], theorems, loop_key: Some(key.to_string()) });
     }
-    for b in fns.steps.into_iter().chain(fns.bases) {
-        synth.push(Synth { f: b, keep: vec!["ensures_0_holds".to_string()] });
+    synth.extend(fns.steps.into_iter().map(|f| Synth { f, keep: vec!["ensures_0_holds".to_string()] }));
+    for b in fns.bases {
+        let mut keep = vec!["ensures_0_holds".to_string()];
+        if !invariants.is_empty() { keep.push("noFault".to_string()); }
+        synth.push(Synth { f: b, keep });
     }
-    set.loops.push(LeanLoopCandidates { key: key.to_string(), conjuncts });
+    if invariants.is_empty() {
+        set.loops.push(LeanLoopCandidates { key: key.to_string(), conjuncts });
+    }
 }
 
 /// The step template (requires: bounds, `f`'s `requires`, the kept conjuncts), and per kept
@@ -315,4 +353,32 @@ fn byte_cast_goal(expr: &mut FirExpr, id: sal_mir::fir::SiteId) -> bool {
         }
         _ => false,
     }
+}
+
+fn loop_conjuncts(kept: &[(usize, FirExpr)], fns: &LeanLoopFns) -> Vec<(usize, Vec<String>)> {
+    kept.iter().enumerate().map(|(j, (k, _))| {
+        let pair = [&fns.bases[j].name, &fns.steps[j].name];
+        (*k, pair.map(|n| lean_proof_name(n, "ensures_0_holds")).to_vec())
+    }).collect()
+}
+
+/// Check declared exit contracts independently of the selected body's traps.
+/// The unchecked function is only a premise, never a source of site facts.
+// @sace-calls fir_keep_checks
+fn while_exit_goal(f: &FirFn, body: &FirExpr, n: usize, synth: &mut Vec<Synth>) -> String {
+    let name = format!("{LEAN_PROOF_NS}::{}::$sal_exit{n}", f.name);
+    let theorem = lean_proof_name(&name, "«$total»");
+    let body = super::lean_fir::fir_keep_checks(&f.body, &|site| !fir_has_site(body, site));
+    let goal = FirFn { name, body, sites: Vec::new(), ..f.clone() };
+    synth.push(Synth { f: goal, keep: vec!["«$total»".to_string()] });
+    theorem
+}
+
+fn loop_premises(conjuncts: &[(usize, Vec<String>)], fns: &LeanLoopFns, written: bool) -> Vec<String> {
+    let mut shared: Vec<String> = conjuncts.iter().flat_map(|(_, t)| t.clone()).collect();
+    if written {
+        // A fault evaluating the entry assertion would make holds vacuous.
+        shared.extend(fns.bases.iter().map(|b| lean_proof_name(&b.name, "noFault")));
+    }
+    shared
 }

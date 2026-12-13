@@ -271,7 +271,8 @@ fn redteam_slice_provenance_and_detach_checks() {
     let sub = ir_function(&ir, "subRange");
     let (check, len) = (sub.find("or i1").expect("range check"), sub.find("sub nsw i64").expect("length"));
     assert!(check < len, "`subSlice` length computed before its range check:\n{sub}");
-    let det = ir_function(&ir, "detach");
+    // detachLeaks calls the private implementation through the SAL ABI.
+    let det = ir_function(&ir, ".sal.body.detach");
     let take = det.find("sal_rt_own_take_child").expect("detach");
     let checked = det[take..].find("sal_rt_take_arith_error").expect("error check after detach");
     let dropped = det[take..].find("sal_rt_own_drop").expect("box drop after detach");

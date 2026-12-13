@@ -36,7 +36,7 @@ struct ProveRequest {
     no_cache: bool,
     solver: SolverChoice,
     jobs: usize,
-    timeout: Duration,
+    timeout: Option<Duration>,
     lean: bool,
     json: bool,
     emit_facts: Option<PathBuf>,
@@ -47,7 +47,7 @@ struct ProveRequest {
 /// Parses `sal prove` flags.
 fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let mut req = ProveRequest { cache_dir: None, no_cache: false, solver: SolverChoice::Auto, jobs, timeout: Duration::from_secs(10), lean: false, json: false, emit_facts: None, entries: Vec::new(), input: Vec::new() };
+    let mut req = ProveRequest { cache_dir: None, no_cache: false, solver: SolverChoice::Auto, jobs, timeout: None, lean: false, json: false, emit_facts: None, entries: Vec::new(), input: Vec::new() };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("`{arg}` needs a value"));
@@ -59,7 +59,7 @@ fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
                 req.solver = SolverChoice::parse(&v).ok_or_else(|| format!("unknown solver `{v}` (expected auto, rust, bitwuzla, z3, cross)"))?;
             }
             "--jobs" => req.jobs = value()?.parse().ok().filter(|n| *n > 0).ok_or("`--jobs` needs a positive integer")?,
-            "--timeout-ms" => req.timeout = Duration::from_millis(value()?.parse().map_err(|_| "`--timeout-ms` needs an integer")?),
+            "--timeout-ms" => req.timeout = Some(Duration::from_millis(value()?.parse().map_err(|_| "`--timeout-ms` needs an integer")?)),
             "--lean" => req.lean = true,
             "--json" => req.json = true,
             "--emit-facts" => req.emit_facts = Some(PathBuf::from(value()?)),
@@ -76,7 +76,7 @@ fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
 
 /// The version of the Lean check behind cached `kernel` verdicts (part of every cache key): a
 /// verdict of an older, weaker check is never replayed.
-const LEAN_CHECK_ID: &str = "lean-check[kernel-env+json-span-v2+bounded-v1+loops-v1]";
+const LEAN_CHECK_ID: &str = "lean-check[kernel-env+json-span-v2+bounded-v1+loops-v3]";
 
 /// The obligation ids a Lean theorem (relative to the namespace) discharges: `f.noFault` every
 /// body site of `f`, `f.ensures_<i>_holds` every site of `f`'s `ensures` clause `i`, and a law
@@ -242,7 +242,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let laws: Vec<PrefilterLaw> = harnesses.iter().flat_map(LawHarnessModule::entries).filter_map(|e| if let LawHarnessEntry::Ready(h) = e { Some(PrefilterLaw { name: h.law.clone(), params: h.params.clone() }) } else { None }).collect();
     let mut exec = harnesses.as_ref().map(JitLawExecutor::new);
     let engines: Vec<SmtEngine> = plan.engines.iter().map(|i| SmtEngine { kind: i.kind, spawner: process_spawner(i), preamble: i.kind.preamble() }).collect();
-    let smt = (!engines.is_empty()).then(|| SmtConfig { engines, jobs: req.jobs, timeout: req.timeout, bugs: sal_prove::smt::EncoderBugs::default() });
+    let smt = (!engines.is_empty()).then(|| SmtConfig { engines, jobs: req.jobs, timeout: req.timeout.unwrap_or(Duration::from_secs(10)), bugs: sal_prove::smt::EncoderBugs::default() });
     let opts = ProveOptions { smt, ..ProveOptions::default() };
     let input = ProveInput { fir: &fir, skipped: &skipped, laws: &laws };
     let mut report = prove_module_cached(input, &known, exec.as_mut().map(|e| e as &mut dyn CaseExecutor), &opts);
@@ -253,7 +253,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     }
     let mut bytes = std::collections::BTreeSet::new();
     if req.lean && prove_lean_needed(&fir, &report) {
-        match lean_prove_isolated(&fir, "SalExtract.sal") {
+        match lean_prove_isolated(&fir, "SalExtract.sal", req.timeout) {
             Ok(o) => {
                 bytes = o.bytes;
                 prove_apply_kernel(&fir, &o.theorems, &o.sites, &mut report);

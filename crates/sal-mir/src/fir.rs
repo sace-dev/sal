@@ -20,7 +20,7 @@
 //! Every `law` lowers to a [`FirLaw`]: its `requires` clauses (assumptions) and `ensures`
 //! clauses (obligations, one site each) as closed predicates over the law's parameters.
 //!
-//! Anything v1 cannot represent exactly (`while`, `break`, `Own`, floats, `Decimal`, strings,
+//! Anything v2 cannot represent exactly (unspecified `while`, `break`, `Own`, floats, `Decimal`, strings,
 //! runtime containers, effectful or `extern` calls) fails with [`FirError::Unsupported`]
 //! instead of being approximated. [`print_fir_fn`] is the canonical, alpha-normalized printer
 //! whose output is the input of proof-cache hashes.
@@ -43,7 +43,7 @@ use thiserror::Error;
 /// Why a function cannot be lowered to `FIR`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FirError {
-    #[error("FIR v1 does not support {feature} (in `{fn_name}`)")]
+    #[error("FIR v2 does not support {feature} (in `{fn_name}`)")]
     Unsupported { feature: String, fn_name: String },
     #[error("no function `{0}` in the spec module")]
     UnknownFunction(String),
@@ -226,14 +226,14 @@ pub enum FirExpr {
     /// (one value, `Unit` for none, or a `Tuple`).
     ForRange {
         var: FirBind, start: Box<FirExpr>, end: Box<FirExpr>,
-        invariants: Vec<FirExpr>,
+        invariants: Vec<FirExpr>, clause_sites: Vec<SiteId>,
         state: Vec<FirBind>, init: Vec<FirExpr>,
         body: Box<FirExpr>,
     },
     Forall { var: FirBind, lo: Box<FirExpr>, hi: Box<FirExpr>, body: Box<FirExpr> },
     Exists { var: FirBind, lo: Box<FirExpr>, hi: Box<FirExpr>, body: Box<FirExpr> },
     While {
-        cond: Box<FirExpr>, invariants: Vec<FirExpr>, decreases: Option<Box<FirExpr>>,
+        cond: Box<FirExpr>, invariants: Vec<FirExpr>, clause_sites: Vec<SiteId>, decreases: Option<Box<FirExpr>>,
         body: Box<FirExpr>,
         state: Vec<FirBind>, init: Vec<FirExpr>,
     },

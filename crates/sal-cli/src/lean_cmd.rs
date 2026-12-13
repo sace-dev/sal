@@ -123,7 +123,7 @@ pub(crate) fn lean_skipped_laws(module: &Module, entries: &[String]) -> Vec<Stri
 fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode) -> Result<(u128, BTreeSet<String>), String> {
     let native: &[&str] = if mode == LeanProveMode::Native { &LEAN_NATIVE_AXIOMS } else { &[] };
     let allowed: Vec<&str> = LEAN_STD_AXIOMS.iter().chain(native).copied().collect();
-    let run = lean_check_run(emitted, "emit-lean", &allowed)?;
+    let run = lean_check_run(emitted, "emit-lean", &allowed, None)?;
     if !run.clean || !run.rejected.is_empty() {
         let why: Vec<String> = run.rejected.iter().map(|(t, w)| format!("theorem `{t}`: {w}")).chain(run.errors.iter().cloned()).take(40).collect();
         return Err(format!("lean rejected the extraction:\n{}", why.join("\n")));

@@ -166,7 +166,8 @@ impl FnCx<'_> {
         let (state, mut body_env) = self.fir_rebind(&state_names, env.clone())?;
         let iv = self.fresh(var_ty, var);
         body_env.insert(var.clone(), (iv.var, iv.ty.clone()));
-        let mut invariants = self.fir_clauses(&clauses, &body_env)?;
+        let mut clause_sites = Vec::new();
+        let mut invariants = self.fir_clauses(&clauses, &body_env, &mut clause_sites)?;
         // A scan without annotations still needs total correctness, never a
         // per-site fold proof. Its state assertion is simply True.
         if exits && invariants.is_empty() {
@@ -174,7 +175,7 @@ impl FnCx<'_> {
         }
         let step = if exits { Tail::Step(&state_names) } else { Tail::Join(&state_names) };
         let body_e = self.fir_seq(&[body], body_env, &step)?;
-        let fold = FirExpr::ForRange { var: iv, invariants, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
+        let fold = FirExpr::ForRange { var: iv, invariants, clause_sites, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
         let (outs, env) = self.fir_rebind(&state_names, env)?;
         let after = self.fir_seq(rest, env, tail)?;
         Ok(FirExpr::Let { binds: outs, value: Box::new(fold), body: Box::new(after) })
@@ -275,7 +276,7 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
 // A clause comprises its expression preamble and one final named binding.
 // The following runtime trap and measure bookkeeping are represented by
 // the loop specification itself, never by assignments to user state.
-type Clause<'a> = (&'a String, &'a [MirStmt]);
+type Clause<'a> = (&'a String, &'a [MirStmt], &'a MirStmt);
 
 fn split_clauses(mut stmts: &[MirStmt]) -> Result<(Vec<Clause<'_>>, &[MirStmt]), FirError> {
     let mut clauses = Vec::new();
@@ -285,10 +286,10 @@ fn split_clauses(mut stmts: &[MirStmt]) -> Result<(Vec<Clause<'_>>, &[MirStmt]),
     }) {
         if name.starts_with("$guard") { break; }
         let (prefix, rest) = stmts.split_at(i + 1);
-        clauses.push((name, prefix));
-        let [MirStmt::TrapIf { .. }, rest @ ..] = rest else {
+        let [trap @ MirStmt::TrapIf { code: crate::mir::TRAP_CONTRACT, .. }, rest @ ..] = rest else {
             return Err(unsupported("loop", "malformed invariant check"));
         };
+        clauses.push((name, prefix, trap));
         if name.starts_with("$spec.decreases") {
             let [MirStmt::Assign { .. }, MirStmt::Assign { .. }, rest @ ..] = rest else {
                 return Err(unsupported("loop", "malformed measure check"));
@@ -302,8 +303,10 @@ fn split_clauses(mut stmts: &[MirStmt]) -> Result<(Vec<Clause<'_>>, &[MirStmt]),
 }
 
 impl FnCx<'_> {
-    fn fir_clauses(&mut self, clauses: &[Clause<'_>], env: &Env) -> Result<Vec<FirExpr>, FirError> {
-        clauses.iter().map(|(name, prefix)| {
+    fn fir_clauses(&mut self, clauses: &[Clause<'_>], env: &Env, sites: &mut Vec<super::SiteId>) -> Result<Vec<FirExpr>, FirError> {
+        clauses.iter().map(|(name, prefix, trap)| {
+            let key = (crate::mir::sites::site_addr(*trap), super::SiteKind::Contract, 0);
+            sites.push(self.sites.lookup(key).ok_or_else(|| unsupported("loop", "missing clause site"))?);
             self.fir_seq(&[prefix], env.clone(), &Tail::Join(std::slice::from_ref(*name)))
         }).collect()
     }
@@ -313,7 +316,7 @@ impl FnCx<'_> {
         let Some((i, guard)) = guarded.iter().enumerate().find_map(|(i, s)| match s {
             MirStmt::Let { name, .. } if name.starts_with("$guard") => Some((i, name)),
             _ => None,
-        }) else { return Err(unsupported(&self.fn_name, "`while` loops without specifications")) };
+        }) else { return Err(unsupported(&self.fn_name, "`while` loops without specifications. Add `invariant` and `decreases` clauses or use a bounded `for i in 0..N` loop")) };
         let (condition, guarded) = guarded.split_at(i + 1);
         let [MirStmt::If { then_body, else_body, .. }, body @ ..] = guarded else {
             return Err(unsupported(&self.fn_name, "malformed while guard"));
@@ -330,12 +333,13 @@ impl FnCx<'_> {
         let init = names.iter().map(|n| env.get(n).map(|(v, _)| FirExpr::Var(*v))
             .ok_or_else(|| unsupported(&self.fn_name, format!("missing loop state {n}")))).collect::<Result<_, _>>()?;
         let (state, inner) = self.fir_rebind(&names, env.clone())?;
-        let invariants = self.fir_clauses(&clauses, &inner)?;
-        let decreases = self.fir_clauses(&measures, &inner)?.pop().map(Box::new);
+        let mut clause_sites = Vec::new();
+        let invariants = self.fir_clauses(&clauses, &inner, &mut clause_sites)?;
+        let decreases = self.fir_clauses(&measures, &inner, &mut clause_sites)?.pop().map(Box::new);
         let cond = self.fir_seq(&[condition], inner.clone(), &Tail::Join(std::slice::from_ref(guard)))?;
         let step = if exits { Tail::Step(&names) } else { Tail::Join(&names) };
         let body = self.fir_seq(&[body], inner, &step)?;
-        let value = FirExpr::While { cond: Box::new(cond), invariants, decreases, body: Box::new(body), state, init };
+        let value = FirExpr::While { cond: Box::new(cond), invariants, clause_sites, decreases, body: Box::new(body), state, init };
         let (binds, env) = self.fir_rebind(&names, env)?;
         let after = self.fir_seq(rest, env, tail)?;
         Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) })

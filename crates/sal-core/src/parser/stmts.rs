@@ -309,14 +309,54 @@ impl Parser {
         }
     }
 
-        pub fn parse_block(&mut self, terminators: &[TokenKind]) -> Result<Vec<Stmt>, ParseError> {
+        /// Expand once into a private move binding and ordinary field projections.
+    /// The private names cannot be spelled by a SAL program.
+    fn parse_record_take(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), ParseError> {
+        let span = self.advance().span;
+        let temp = format!("$take{}", self.pos);
+        let (record, _) = self.expect_ident("record name")?;
+        self.consume(&TokenKind::LParen, "`(`")?;
+        let mut fields = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen) {
+            let (field, _) = self.expect_ident("record field")?;
+            let mut name = if matches!(self.peek_kind(), TokenKind::Colon) {
+                self.advance();
+                self.expect_ident("field binding")?.0
+            } else {
+                field.clone()
+            };
+            if name == "_" { name = format!("$ignore{}", self.pos); }
+            let base = Box::new(Expr::Var(temp.clone(), span));
+            let value = Expr::FieldAccess { base, field, span };
+            fields.push(Stmt::Let { mutable: false, name, ty: None, value, span });
+            if !matches!(self.peek_kind(), TokenKind::Comma) { break; }
+            self.advance();
+        }
+        self.consume(&TokenKind::RParen, "`)`")?;
+        self.consume(&TokenKind::Eq, "`=`")?;
+        self.consume(&TokenKind::Take, "`take`")?;
+        let (source, at) = self.expect_ident("record variable")?;
+        stmts.push(Stmt::Let { mutable: false, name: temp, ty: Some(TypeExpr::named(record)),
+            value: Expr::Var(source, at), span });
+        stmts.extend(fields);
+        Ok(())
+    }
+
+    // @sace-calls parse_record_take
+    pub fn parse_block(&mut self, terminators: &[TokenKind]) -> Result<Vec<Stmt>, ParseError> {
         self.enter_depth()?;
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Eof)
             && !terminators.contains(self.peek_kind())
         {
-            stmts.push(self.parse_stmt()?);
+            if matches!(self.peek_kind(), TokenKind::Let)
+                && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::LParen))
+            {
+                self.parse_record_take(&mut stmts)?;
+            } else {
+                stmts.push(self.parse_stmt()?);
+            }
             self.skip_newlines();
         }
         self.exit_depth();

@@ -96,9 +96,9 @@ fn ll_ones_cover(v: WideInt) -> WideInt {
 }
 
 /// Truncating remainder (sign of the dividend, `|result| <= min(|l|, |divisor| - 1)`) by a
-/// divisor of magnitude at most `m + 1`; a non-negative dividend below the divisor is itself.
+/// divisor of magnitude at most `m + 1`; a dividend smaller in magnitude is itself.
 fn ll_rem_range(l: IntRange, m: WideInt, min_divisor: WideInt) -> IntRange {
-    if l.lo >= 0 && l.hi < min_divisor {
+    if l.lo > -min_divisor && l.hi < min_divisor {
         return l;
     }
     let lo = if l.lo >= 0 { WideInt::ZERO } else { l.lo.max(-m) };
@@ -123,6 +123,7 @@ pub(super) fn binop_range(op: BinOp, l: IntRange, r: IntRange) -> Option<IntRang
         BinOp::Div if l.lo >= 0 && r.lo >= 1 => Some(IntRange { lo: l.lo / r.hi, hi: l.hi / r.lo }),
         BinOp::Rem if r.lo >= 1 => Some(ll_rem_range(l, r.hi - 1, r.lo)),
         BinOp::Rem if r.hi <= -1 => Some(ll_rem_range(l, r.lo.checked_neg()? - 1, r.hi.checked_neg()?)),
+        BinOp::BitAnd if l.lo == l.hi && r.lo == r.hi => Some(IntRange::exact(l.lo & r.lo)),
         BinOp::BitAnd => match (l.lo >= 0, r.lo >= 0) {
             (true, true) => Some(IntRange { lo: WideInt::ZERO, hi: l.hi.min(r.hi) }),
             (true, false) => Some(IntRange { lo: WideInt::ZERO, hi: l.hi }),
@@ -206,6 +207,10 @@ impl<'a> RangeCx<'a> {
             MirExprKind::Int(n) => Some(IntRange::exact(*n)),
             MirExprKind::Zero => Some(IntRange::exact(0)),
             MirExprKind::Local(name) => env.get(name).copied(),
+            MirExprKind::Unary { op: sal_core::ast::UnaryOp::Neg, operand } => {
+                let r = self.eval(operand, env)?;
+                Some(IntRange { lo: r.hi.checked_neg()?, hi: r.lo.checked_neg()? })
+            }
             MirExprKind::Cast(inner) => {
                 let mut range = self.eval(inner, env)?;
                 if self.byte_casts.contains(&std::ptr::from_ref(e).addr()) {
@@ -381,33 +386,55 @@ pub(super) fn forget_bindings(env: &mut RangeEnv, arm: &MirArm) {
 // @sace-calls clamp
 // @sace-calls walk
 // @sace-calls join_env
-/// Sound return facts of every function in `mir`: `f` for an integer result, `f.field..` for
-/// the integer fields of a record result.
+fn summarize_return(mir: &MirModule, f: &sal_mir::mir::MirFunction, fns: &RangeEnv, next: &mut RangeEnv) {
+    let cx = RangeCx::new(fns, &f.body).with_module(mir);
+    let mut ret = None;
+    if cx.walk(&f.body, &mut RangeEnv::new(), &mut ret) {
+        ret = Some(match f.ret {
+            MirType::Int(_) => join_env(&ret.unwrap_or_default(), &RangeEnv::from([(String::new(), IntRange::exact(0))])),
+            _ => RangeEnv::new(),
+        });
+    }
+    match (&f.ret, ret) {
+        (MirType::Int(w), r) => {
+            let r = r.and_then(|r| r.get("").copied()).map_or(IntRange::full(*w), |r| r.clamp(*w));
+            next.insert(f.name.clone(), r);
+        }
+        (MirType::Record(_), Some(r)) => next.extend(r.into_iter().map(|(k, v)| (format!("{}.{k}", f.name), v))),
+        _ => {}
+    }
+}
+
+// @sace-calls summarize_return
+// @sace-calls range_visit_stmts
+/// Seed the analysis with call-independent leaf results. Only callers need
+/// further passes, including recursive components whose facts start unknown.
 pub(super) fn module_fn_ranges(mir: &MirModule) -> RangeEnv {
-    let mut fns = RangeEnv::new();
+    let mut leaves = RangeEnv::new();
+    let mut callers = Vec::new();
+    let empty = RangeEnv::new();
+    for f in &mir.functions {
+        if !matches!(f.ret, MirType::Int(_) | MirType::Record(_)) { continue; }
+        let mut calls = false;
+        range_visit_stmts(&f.body, &mut |t| {
+            if let Touch::Read(e) = t {
+                calls |= matches!(e.kind, MirExprKind::Call { .. });
+            }
+        });
+        if calls {
+            callers.push(f);
+        } else {
+            summarize_return(mir, f, &empty, &mut leaves);
+        }
+    }
+    if callers.is_empty() { return leaves; }
+    let mut fns = leaves.clone();
     for _ in 0..3 {
-        let mut next = RangeEnv::new();
-        for f in &mir.functions {
-            let cx = RangeCx::new(&fns, &f.body).with_module(mir);
-            let mut ret = None;
-            if cx.walk(&f.body, &mut RangeEnv::new(), &mut ret) {
-                ret = Some(match f.ret {
-                    MirType::Int(_) => join_env(&ret.unwrap_or_default(), &RangeEnv::from([(String::new(), IntRange::exact(0))])),
-                    _ => RangeEnv::new(),
-                });
-            }
-            match (&f.ret, ret) {
-                (MirType::Int(w), r) => {
-                    let r = r.and_then(|r| r.get("").copied()).map_or(IntRange::full(*w), |r| r.clamp(*w));
-                    next.insert(f.name.clone(), r);
-                }
-                (MirType::Record(_), Some(r)) => next.extend(r.into_iter().map(|(k, v)| (format!("{}.{k}", f.name), v))),
-                _ => {}
-            }
+        let mut next = leaves.clone();
+        for f in &callers {
+            summarize_return(mir, f, &fns, &mut next);
         }
-        if next == fns {
-            break;
-        }
+        if next == fns { break; }
         fns = next;
     }
     fns
