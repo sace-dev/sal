@@ -30,7 +30,7 @@ fn merge_range_env(acc: &mut Option<RangeEnv>, env: &RangeEnv) {
 
 /// `(place, a, b)` when every arm of a `match` only writes an integer constant `c` to the same
 /// scalar local (`$br = c`), with `c == a * key + b` for the arm's tag / `Bool` key; `a` and `b`
-/// fit `i64`, so wrapping `i64` arithmetic yields every `c` exactly.
+/// and every output fit `i64`, so wrapping `i64` arithmetic yields every `c` exactly.
 fn ll_affine_arms(arms: &[MirArm]) -> Option<(&MirPlace, i128, i128)> {
     let mut points = Vec::with_capacity(arms.len());
     let mut target: Option<&MirPlace> = None;
@@ -50,15 +50,18 @@ fn ll_affine_arms(arms: &[MirArm]) -> Option<(&MirPlace, i128, i128)> {
         points.push((key, *c));
     }
     let place = target?;
+    if llvm_ty(&place.ty) == "i128" {
+        return None;
+    }
     let (k0, c0) = *points.first()?;
     let a = match points.iter().find(|(k, _)| *k != k0) {
-        Some(&(k1, c1)) if (c1 - c0) % (k1 - k0) == 0 => (c1 - c0) / (k1 - k0),
+        Some(&(k1, c1)) if c1.checked_sub(c0)? % (k1 - k0) == 0 => c1.checked_sub(c0)? / (k1 - k0),
         Some(_) => return None,
         None => 0,
     };
     let b = c0.checked_sub(a.checked_mul(k0)?)?;
     let fits = |v: i128| i64::try_from(v).is_ok();
-    (fits(a) && fits(b) && points.iter().all(|&(k, c)| a * k + b == c)).then_some((place, a, b))
+    (fits(a) && fits(b) && points.iter().all(|&(k, c)| fits(c) && a.checked_mul(k).and_then(|p| p.checked_add(b)) == Some(c))).then_some((place, a, b))
 }
 
 impl FnEmitter<'_> {
@@ -236,7 +239,7 @@ impl FnEmitter<'_> {
         let mut entry = std::mem::take(&mut self.ranges);
         range::forget_root(&mut entry, var);
         let assigned = range::assigned_locals(body);
-        let var_hi = end_r.hi.min(w.max_val()) - 1;
+        let var_hi = end_r.hi.min(IntRange::full(w).hi) - 1;
         let var_r = (!assigned.contains(var) && !self.rcx.is_escaped(var) && start_r.lo <= var_hi).then_some(IntRange { lo: start_r.lo, hi: var_hi });
         let enter = |e: &mut RangeEnv| {
             range::forget_root(e, var);
@@ -250,7 +253,7 @@ impl FnEmitter<'_> {
         self.view_bounds.extend(view_bound);
         if let Some(plan) = range_loop::plan_for_fast_path(&self.rcx, var, w, start_r, body, &entry, &head_env) {
             let pred = if w.is_signed() { "sle" } else { "ule" };
-            let bound = super::expr::int_const(plan.end_max, ty);
+            let bound = plan.end_max.to_string();
             let fits = self.assign(&format!("icmp {pred} {} {hi}, {bound}", llvm_ty(ty)));
             let (fast_l, checked_l) = (self.label("forfast"), self.label("forchecked"));
             self.emit(&format!("br i1 {fits}, label %{fast_l}, label %{checked_l}"));
@@ -317,6 +320,8 @@ impl FnEmitter<'_> {
         } else {
             (self.scalar(scrutinee)?, llvm_ty(&scrutinee.ty), None)
         };
+        // @sace-calls select_tag_test
+        if base.is_some() && self.select_tag_test(&disc, arms)? { return Ok(()); }
         let merge = self.label("endmatch");
         let mut cases: Vec<(i128, String, &MirArm)> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

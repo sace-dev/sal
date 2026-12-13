@@ -20,7 +20,7 @@ const MIX_FNS: [&str; 2] = ["sal_rt_hash_init", "sal_rt_hash_mix"];
 
 /// One node visited by [`walk_block`] / [`walk_expr`] (pre-order, source order).
 #[derive(Clone, Copy)]
-enum MirNode<'a> { Stmt(&'a MirStmt), Expr(&'a MirExpr) }
+pub(super) enum MirNode<'a> { Stmt(&'a MirStmt), Expr(&'a MirExpr) }
 
 // @sace-calls walk_stmt
 fn walk_block<'a>(body: &'a [MirStmt], visit: &mut dyn FnMut(MirNode<'a>)) {
@@ -59,7 +59,7 @@ fn walk_expr<'a>(expr: &'a MirExpr, visit: &mut dyn FnMut(MirNode<'a>)) {
 
 /// Visits every statement and expression of every function body in `mir`.
 // @sace-calls walk_block
-fn walk_module<'a>(mir: &'a MirModule, visit: &mut dyn FnMut(MirNode<'a>)) {
+pub(super) fn walk_module<'a>(mir: &'a MirModule, visit: &mut dyn FnMut(MirNode<'a>)) {
     mir.functions.iter().for_each(|f| walk_block(&f.body, visit));
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn lower_for_emit(module: &Module, target: &'static str) -> Result<Mi
 #[allow(clippy::struct_excessive_bools)] // Independent capability flags, not a state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MirTargetFeatures {
-    pub allow_64bit: bool, pub allow_decimal: bool, pub allow_string: bool, pub allow_bytes: bool,
+    pub allow_128bit: bool, pub allow_64bit: bool, pub allow_decimal: bool, pub allow_string: bool, pub allow_bytes: bool,
     pub allow_choice_payload: bool, pub allow_match: bool, pub allow_recursion: bool, pub allow_impure: bool,
     pub allow_hash: bool, pub allow_slice_scalar: bool, pub allow_slice_agg: bool, pub allow_own: bool,
     pub allow_containers: bool, pub allow_externs: bool,
@@ -139,6 +139,7 @@ fn is_scalar(ty: &MirType) -> bool { matches!(ty, MirType::Int(_) | MirType::Flo
 fn type_denial(ty: &MirType, feats: &MirTargetFeatures) -> Option<&'static str> {
     let wide = matches!(ty, MirType::Int(w) if w.bit_width() == 64) || *ty == MirType::Float64;
     match ty {
+        MirType::Int(w) if w.bit_width() == 128 && !feats.allow_128bit => Some("128-bit integers"),
         _ if wide && !feats.allow_64bit => Some("64-bit scalars"),
         MirType::Decimal if !feats.allow_decimal => Some("Decimal"),
         MirType::String if !feats.allow_string => Some("String"),
@@ -363,7 +364,7 @@ mod tests {
     use sal_core::numeric::IntWidth;
 
     const ALL: MirTargetFeatures = MirTargetFeatures {
-        allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true, allow_choice_payload: true, allow_match: true, allow_recursion: true,
+        allow_128bit: true, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true, allow_choice_payload: true, allow_match: true, allow_recursion: true,
         allow_impure: true, allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: true, allow_containers: true, allow_externs: true,
     };
 

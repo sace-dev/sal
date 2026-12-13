@@ -145,7 +145,7 @@ pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str) -> Result<LeanPr
         }
         let isolate: BTreeSet<String> = if plan.standard {
             out.theorems = emitted.theorems.iter().filter(|t| proved.contains(*t) && !set.goals.iter().any(|g| g.theorems.contains(t))).cloned().collect();
-            lean_isolate_next(&fir, &proved, &out.sites)
+            lean_isolate_next(&fir, &emitted.theorems, &proved, &out.sites)
         } else {
             BTreeSet::new()
         };
@@ -157,21 +157,20 @@ pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str) -> Result<LeanPr
     Ok(out)
 }
 
-/// Functions whose `noFault` theorem failed and that still have unproved `requires`
+/// Functions whose `noFault` theorem failed and that still have unproved bounds or `requires`
 /// call sites: they get isolated per-site goals next round.
 // @sace-calls lean_proof_name
-fn lean_isolate_next(fir: &FirModule, proved: &BTreeSet<String>, sites: &BTreeSet<(String, SiteId)>) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let open: BTreeMap<&str, usize> = fir
-        .functions
-        .iter()
-        .map(|f| (f.name.as_str(), f.sites.iter().filter(|s| s.kind == SiteKind::Requires && s.part == SitePart::Body && !sites.contains(&(f.name.clone(), s.id))).count()))
-        .collect();
-    for f in &fir.functions {
-        let no_fault = lean_proof_name(&f.name, "noFault");
-        if open.get(f.name.as_str()).is_some_and(|n| *n > 0) && !proved.contains(&no_fault) {
-            out.insert(f.name.clone());
-        }
-    }
-    out
+fn lean_isolate_next(fir: &FirModule, emitted: &[String], proved: &BTreeSet<String>, sites: &BTreeSet<(String, SiteId)>) -> BTreeSet<String> {
+    // Retry only an actual failed noFault theorem. Total loop proofs must
+    // remain atomic even if the loop contains individually safe stores.
+    let owners: BTreeMap<_, _> = fir.functions.iter().map(|f| (lean_proof_name(&f.name, "noFault"), f)).collect();
+    emitted.iter()
+        .filter(|name| !proved.contains(*name))
+        .filter_map(|name| owners.get(name))
+        .filter(|f| f.sites.iter().any(|s| {
+            matches!(s.kind, SiteKind::Requires | SiteKind::SliceBounds)
+                && s.part == SitePart::Body && !sites.contains(&(f.name.clone(), s.id))
+        }))
+        .map(|f| f.name.clone())
+        .collect()
 }

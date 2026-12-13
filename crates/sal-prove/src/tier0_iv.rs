@@ -6,34 +6,37 @@
 //! clamping is proved in `proofs/SAL/Prove/Interval.lean`.
 
 use sal_core::numeric::IntWidth;
+use sal_core::numeric::wide::WideInt;
 use sal_mir::fir::{FirCmp, FirPrim, FirType, FirVar};
 
 /// A closed integer interval `lo..=hi` (`lo <= hi`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Iv {
-    pub lo: i128,
-    pub hi: i128,
+    pub lo: WideInt,
+    pub hi: WideInt,
 }
 
 impl Iv {
     #[must_use]
-    pub const fn exact(v: i128) -> Self {
-        Self { lo: v, hi: v }
+    pub fn exact(v: i128) -> Self {
+        Self { lo: v.into(), hi: v.into() }
     }
 
     #[must_use]
-    pub const fn of_width(w: IntWidth) -> Self {
-        Self { lo: w.min_val(), hi: w.max_val() }
+    pub fn of_width(w: IntWidth) -> Self {
+        let limit = WideInt::ONE << (w.bit_width() - u32::from(w.is_signed()));
+        Self { lo: w.min_val().into(), hi: limit - 1 }
     }
 
     #[must_use]
-    pub const fn within(self, lo: i128, hi: i128) -> bool {
+    pub fn within(self, lo: WideInt, hi: WideInt) -> bool {
         self.lo >= lo && self.hi <= hi
     }
 
     #[must_use]
-    pub const fn fits(self, w: IntWidth) -> bool {
-        self.within(w.min_val(), w.max_val())
+    pub fn fits(self, w: IntWidth) -> bool {
+        let bounds = Self::of_width(w);
+        self.within(bounds.lo, bounds.hi)
     }
 
     #[must_use]
@@ -61,6 +64,8 @@ pub enum Abs {
     Int { iv: Iv, len_of: Option<FirVar>, below_len: Option<FirVar> },
     /// A boolean, `None` when unknown.
     Bool(Option<bool>),
+    /// Same length as this input slice, not necessarily the same contents.
+    Slice(FirVar),
     Tuple(Vec<Abs>),
     Top,
 }
@@ -87,7 +92,7 @@ impl Abs {
     pub fn coerce(self, ty: &FirType) -> Self {
         match (self, ty) {
             (Self::Int { iv, len_of, below_len }, FirType::Int(w)) => Self::Int { iv: iv.clamp(*w), len_of, below_len },
-            (b @ Self::Bool(_), FirType::Bool) => b,
+            (b @ Self::Slice(_), FirType::Slice(_)) | (b @ Self::Bool(_), FirType::Bool) => b,
             (Self::Tuple(vs), FirType::Tuple(ts)) if vs.len() == ts.len() => {
                 Self::Tuple(vs.into_iter().zip(ts).map(|(v, t)| v.coerce(t)).collect())
             }
@@ -114,6 +119,7 @@ impl Abs {
                 len_of: if la == lb { *la } else { None },
                 below_len: if ba == bb { *ba } else { None },
             },
+            (Self::Slice(a), Self::Slice(b)) if a == b => Self::Slice(*a),
             (Self::Bool(a), Self::Bool(b)) => Self::Bool(if a == b { *a } else { None }),
             (Self::Tuple(a), Self::Tuple(b)) if a.len() == b.len() => Self::Tuple(a.iter().zip(b).map(|(x, y)| x.join(y)).collect()),
             _ => Self::Top,
@@ -127,17 +133,17 @@ impl Abs {
     }
 }
 
-/// Exact `op` over two intervals (corner analysis), `None` on `i128` overflow.
-fn tier0_corners(a: Iv, b: Iv, op: fn(i128, i128) -> Option<i128>) -> Option<Iv> {
+/// Exact `op` over two intervals (corner analysis), `None` on `WideInt` overflow.
+fn tier0_corners(a: Iv, b: Iv, op: fn(WideInt, WideInt) -> Option<WideInt>) -> Option<Iv> {
     let cs = [op(a.lo, b.lo)?, op(a.lo, b.hi)?, op(a.hi, b.lo)?, op(a.hi, b.hi)?];
     Some(Iv { lo: cs.iter().copied().min()?, hi: cs.iter().copied().max()? })
 }
 
 /// The smallest `2^k - 1 >= v` for `v >= 0`.
-fn tier0_mask_above(v: i128) -> i128 {
-    let mut m: i128 = 0;
+fn tier0_mask_above(v: WideInt) -> WideInt {
+    let mut m: WideInt = WideInt::ZERO;
     while m < v {
-        m = m.saturating_mul(2).saturating_add(1);
+        m = m.saturating_mul(WideInt::from(2)).saturating_add(WideInt::ONE);
     }
     m
 }
@@ -148,8 +154,8 @@ fn tier0_bitwise(op: FirPrim, a: Iv, b: Iv) -> Option<Iv> {
         return None;
     }
     match op {
-        FirPrim::BitAnd(_) => Some(Iv { lo: 0, hi: a.hi.min(b.hi) }),
-        FirPrim::BitOr(_) | FirPrim::BitXor(_) => Some(Iv { lo: 0, hi: tier0_mask_above(a.hi.max(b.hi)) }),
+        FirPrim::BitAnd(_) => Some(Iv { lo: WideInt::ZERO, hi: a.hi.min(b.hi) }),
+        FirPrim::BitOr(_) | FirPrim::BitXor(_) => Some(Iv { lo: WideInt::ZERO, hi: tier0_mask_above(a.hi.max(b.hi)) }),
         _ => None,
     }
 }
@@ -160,11 +166,10 @@ fn tier0_divrem(rem: bool, a: Iv, b: Iv) -> Option<Iv> {
         return None;
     }
     if rem {
-        let m = b.lo.unsigned_abs().max(b.hi.unsigned_abs());
-        let m = i128::try_from(m).ok()?.checked_sub(1)?;
-        return Some(if a.lo >= 0 { Iv { lo: 0, hi: a.hi.min(m) } } else { Iv { lo: -m, hi: m } });
+        let m = b.lo.checked_abs()?.max(b.hi.checked_abs()?).checked_sub(WideInt::ONE)?;
+        return Some(if a.lo >= 0 { Iv { lo: WideInt::ZERO, hi: a.hi.min(m) } } else { Iv { lo: -m, hi: m } });
     }
-    tier0_corners(a, b, i128::checked_div)
+    tier0_corners(a, b, WideInt::checked_div)
 }
 
 /// Decides `a <op> b` over intervals (`None`: depends on the values).
@@ -183,20 +188,20 @@ pub fn tier0_cmp(op: FirCmp, a: Iv, b: Iv) -> Option<bool> {
 
 /// Whether a check predicate provably holds (`false`: not proved, never "refuted").
 fn tier0_pred(op: FirPrim, ivs: &[Iv]) -> bool {
-    let exact = |f: fn(i128, i128) -> Option<i128>, w: IntWidth| match ivs {
+    let exact = |f: fn(WideInt, WideInt) -> Option<WideInt>, w: IntWidth| match ivs {
         [a, b] => tier0_corners(*a, *b, f).is_some_and(|r| r.fits(w)),
         _ => false,
     };
     match (op, ivs) {
-        (FirPrim::AddOk(w), _) => exact(i128::checked_add, w),
-        (FirPrim::SubOk(w), _) => exact(i128::checked_sub, w),
-        (FirPrim::MulOk(w), _) => exact(i128::checked_mul, w),
+        (FirPrim::AddOk(w), _) => exact(WideInt::checked_add, w),
+        (FirPrim::SubOk(w), _) => exact(WideInt::checked_sub, w),
+        (FirPrim::MulOk(w), _) => exact(WideInt::checked_mul, w),
         (FirPrim::NegOk(w), [a]) => Iv { lo: -a.hi, hi: -a.lo }.fits(w),
         (FirPrim::NonZero(_), [b]) => b.lo > 0 || b.hi < 0,
         (FirPrim::DivOk(w), [a, b]) => !w.is_signed() || a.lo > w.min_val() || b.lo > -1 || b.hi < -1,
-        (FirPrim::CountOk(w), [c]) => c.within(0, i128::from(w.bit_width()) - 1),
+        (FirPrim::CountOk(w), [c]) => c.within(WideInt::ZERO, WideInt::from(w.bit_width()) - 1),
         (FirPrim::CastOk { to, .. }, [v]) => v.fits(to),
-        (FirPrim::IndexOk(n), [i]) => i128::try_from(n).is_ok_and(|n| i.within(0, n - 1)),
+        (FirPrim::IndexOk(n), [i]) => i128::try_from(n).is_ok_and(|n| i.within(WideInt::ZERO, WideInt::from(n) - 1)),
         _ => false,
     }
 }
@@ -212,15 +217,15 @@ pub fn tier0_prim(op: FirPrim, args: &[Abs]) -> Abs {
     let ivs = ivs.unwrap_or_default();
     let int = |iv: Option<Iv>, w: IntWidth| Abs::int(iv.map_or(Iv::of_width(w), |iv| iv.clamp(w)));
     match (op, ivs.as_slice()) {
-        (FirPrim::Add(w), [a, b]) => int(tier0_corners(*a, *b, i128::checked_add), w),
-        (FirPrim::Sub(w), [a, b]) => int(tier0_corners(*a, *b, i128::checked_sub), w),
-        (FirPrim::Mul(w), [a, b]) => int(tier0_corners(*a, *b, i128::checked_mul), w),
+        (FirPrim::Add(w), [a, b]) => int(tier0_corners(*a, *b, WideInt::checked_add), w),
+        (FirPrim::Sub(w), [a, b]) => int(tier0_corners(*a, *b, WideInt::checked_sub), w),
+        (FirPrim::Mul(w), [a, b]) => int(tier0_corners(*a, *b, WideInt::checked_mul), w),
         (FirPrim::Div(w), [a, b]) => int(tier0_divrem(false, *a, *b), w),
         (FirPrim::Rem(w), [a, b]) => int(tier0_divrem(true, *a, *b), w),
         (FirPrim::Neg(w), [a]) => int(Some(Iv { lo: -a.hi, hi: -a.lo }), w),
         (FirPrim::BitAnd(w) | FirPrim::BitOr(w) | FirPrim::BitXor(w), [a, b]) => int(tier0_bitwise(op, *a, *b), w),
-        (FirPrim::BitNot(w), [a]) => int(Some(Iv { lo: -a.hi - 1, hi: -a.lo - 1 }).filter(|_| w.is_signed()).or_else(|| Some(Iv { lo: w.max_val() - a.hi, hi: w.max_val() - a.lo })), w),
-        (FirPrim::Shr(w), [a, c]) if !w.is_signed() && a.lo >= 0 && c.lo >= 0 && c.lo < 128 => int(Some(Iv { lo: 0, hi: a.hi >> c.lo }), w),
+        (FirPrim::BitNot(w), [a]) => int(Some(Iv { lo: -a.hi - 1, hi: -a.lo - 1 }).filter(|_| w.is_signed()).or_else(|| Some(Iv { lo: Iv::of_width(w).hi - a.hi, hi: Iv::of_width(w).hi - a.lo })), w),
+        (FirPrim::Shr(w), [a, c]) if !w.is_signed() && a.lo >= 0 && c.lo >= 0 && c.lo < 128 => int(Some(Iv { lo: WideInt::ZERO, hi: a.hi >> c.lo.as_u32() }), w),
         (FirPrim::Cast { to, .. }, [a]) => int(Some(*a).filter(|a| a.fits(to)), to),
         (FirPrim::Cmp(c, Some(_)), [a, b]) => Abs::Bool(tier0_cmp(c, *a, *b)),
         (FirPrim::Cmp(c, None), _) => match args {
@@ -266,8 +271,8 @@ pub fn tier0_prim(op: FirPrim, args: &[Abs]) -> Abs {
             _,
         ) => Abs::int(Iv::of_width(w)),
         (FirPrim::Cast { to, .. }, _) => Abs::int(Iv::of_width(to)),
-        (FirPrim::BitCount(_, w), _) => Abs::int(Iv { lo: 0, hi: i128::from(w.bit_width()) }),
-        (FirPrim::SliceLen, _) => Abs::int(Iv { lo: 0, hi: i128::from(i64::MAX) }),
+        (FirPrim::BitCount(_, w), _) => Abs::int(Iv { lo: WideInt::ZERO, hi: WideInt::from(w.bit_width()) }),
+        (FirPrim::SliceLen, _) => Abs::int(Iv { lo: WideInt::ZERO, hi: WideInt::from(i64::MAX) }),
         _ => Abs::Top,
     }
 }

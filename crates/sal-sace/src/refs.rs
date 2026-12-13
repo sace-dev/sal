@@ -168,7 +168,7 @@ impl ScopedWalker<'_> {
             // Pattern bindings have no written type: never treated as function values.
             let locals = match &arm.pattern {
                 sal_core::Pattern::Variant { bindings, .. } => bindings.iter().map(|b| (b.clone(), false)).collect(),
-                sal_core::Pattern::Wildcard | sal_core::Pattern::Int(_) | sal_core::Pattern::Bool(_) => Vec::new(),
+                sal_core::Pattern::Wildcard | sal_core::Pattern::Int(_) | sal_core::Pattern::UInt128(_) | sal_core::Pattern::Bool(_) => Vec::new(),
             };
             self.scoped(locals, &arm.body);
         }

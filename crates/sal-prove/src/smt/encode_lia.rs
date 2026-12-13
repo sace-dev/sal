@@ -20,8 +20,8 @@ pub fn lia_lit(v: i128) -> String {
 }
 
 /// `lo <= t <= hi`.
-fn lia_in(t: &str, lo: i128, hi: i128) -> String {
-    format!("(and (<= {} {t}) (<= {t} {}))", lia_lit(lo), lia_lit(hi))
+fn lia_in(t: &str, lo: i128, hi: impl std::fmt::Display) -> String {
+    format!("(and (<= {} {t}) (<= {t} {}))", lia_lit(lo), hi)
 }
 
 /// `true` for an integer literal term.
@@ -57,15 +57,15 @@ fn lia_prim(op: FirPrim, args: &[Leaf]) -> Result<String, EncodeError> {
         (FirPrim::Cmp(FirCmp::Eq, None), [a, b]) => format!("(= {a} {b})"),
         (FirPrim::Cmp(FirCmp::Ne, None), [a, b]) => format!("(not (= {a} {b}))"),
         (FirPrim::Not, [a]) => format!("(not {a})"),
-        (FirPrim::AddOk(w), [a, b]) => lia_in(&format!("(+ {a} {b})"), w.min_val(), w.max_val()),
-        (FirPrim::SubOk(w), [a, b]) => lia_in(&format!("(- {a} {b})"), w.min_val(), w.max_val()),
-        (FirPrim::MulOk(w), [a, b]) if linear_mul(a, b) => lia_in(&format!("(* {a} {b})"), w.min_val(), w.max_val()),
-        (FirPrim::NegOk(w), [a]) => lia_in(&format!("(- {a})"), w.min_val(), w.max_val()),
+        (FirPrim::AddOk(w), [a, b]) => lia_in(&format!("(+ {a} {b})"), w.min_val(), crate::tier0_iv::Iv::of_width(w).hi),
+        (FirPrim::SubOk(w), [a, b]) => lia_in(&format!("(- {a} {b})"), w.min_val(), crate::tier0_iv::Iv::of_width(w).hi),
+        (FirPrim::MulOk(w), [a, b]) if linear_mul(a, b) => lia_in(&format!("(* {a} {b})"), w.min_val(), crate::tier0_iv::Iv::of_width(w).hi),
+        (FirPrim::NegOk(w), [a]) => lia_in(&format!("(- {a})"), w.min_val(), crate::tier0_iv::Iv::of_width(w).hi),
         (FirPrim::NonZero(_), [b]) => format!("(not (= {b} 0))"),
         (FirPrim::DivOk(w), [a, b]) if w.is_signed() => format!("(not (and (= {a} {}) (= {b} (- 1))))", lia_lit(w.min_val())),
         (FirPrim::DivOk(_), _) => "true".into(),
         (FirPrim::CountOk(w), [c]) => lia_in(c, 0, i128::from(w.bit_width()) - 1),
-        (FirPrim::CastOk { to, .. }, [a]) => lia_in(a, to.min_val(), to.max_val()),
+        (FirPrim::CastOk { to, .. }, [a]) => lia_in(a, to.min_val(), crate::tier0_iv::Iv::of_width(to).hi),
         (FirPrim::IndexOk(n), [i]) => lia_in(i, 0, i128::try_from(n).unwrap_or(i128::MAX) - 1),
         (FirPrim::SliceIndexOk, [len, i]) => format!("(and (<= 0 {i}) (< {i} {len}))"),
         _ => return Err(format!("{op:?} is not linear-integer arithmetic")),
@@ -86,7 +86,7 @@ impl Dialect for LiaDialect {
     }
 
     fn domain(&self, term: &str, w: IntWidth) -> Option<String> {
-        Some(lia_in(term, w.min_val(), w.max_val()))
+        Some(lia_in(term, w.min_val(), crate::tier0_iv::Iv::of_width(w).hi))
     }
 
     fn index64(&self, term: &str, _w: IntWidth) -> String {

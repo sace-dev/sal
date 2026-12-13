@@ -20,10 +20,12 @@ pub(super) fn int_name(w: IntWidth) -> &'static str {
         IntWidth::Int16 => "Int16",
         IntWidth::Int32 => "Int32",
         IntWidth::Int64 => "Int64",
+        IntWidth::Int128 => "Int128",
         IntWidth::UInt8 => "UInt8",
         IntWidth::UInt16 => "UInt16",
         IntWidth::UInt32 => "UInt32",
         IntWidth::UInt64 => "UInt64",
+        IntWidth::UInt128 => "UInt128",
     }
 }
 

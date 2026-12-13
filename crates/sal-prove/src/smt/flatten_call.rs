@@ -218,7 +218,8 @@ impl Encoder<'_> {
             | FirPrim::RotR(w) => FirType::Int(w),
             FirPrim::Cast { to, .. } => FirType::Int(to),
             FirPrim::SliceLen | FirPrim::BitCount(..) => FirType::Int(IntWidth::Int64),
-            FirPrim::ArrayGet | FirPrim::ArraySet | FirPrim::AsSlice | FirPrim::SliceGet | FirPrim::SubSlice => return None,
+            FirPrim::LoopNext | FirPrim::LoopBreak | FirPrim::LoopReturn => return None,
+            FirPrim::ArrayGet | FirPrim::ArraySet | FirPrim::AsSlice | FirPrim::SliceGet | FirPrim::SliceSet | FirPrim::SubSlice => return None,
             _ => FirType::Bool,
         })
     }
@@ -239,6 +240,22 @@ impl Encoder<'_> {
                 let len = s.leaves.first().ok_or("slice length")?.clone();
                 let idx = i.leaves.first().ok_or("slice index")?.clone();
                 (vec![Leaf { term: self.d.prim(op, &[len, idx], self.bugs)?, sort: LeafSort::Bool }], FirType::Bool)
+            }
+            (FirPrim::SliceSet, [s, i, v]) => {
+                let FirType::Slice(elem) = &s.ty else { return Err("sliceSet on a non-slice".into()) };
+                let idx = i.leaves.first().ok_or("slice index")?;
+                let LeafSort::Int(iw) = idx.sort else { return Err("slice index sort".into()) };
+                let k = self.d.index64(&idx.term, iw);
+                // Leaf zero is length. Store into each parallel array of element fields.
+                let mut leaves = s.leaves.clone();
+                let fields = leaves.get_mut(1..).ok_or("slice length")?;
+                if **elem != v.ty || fields.len() != v.leaves.len() {
+                    return Err("sliceSet element layout".into());
+                }
+                for (a, x) in fields.iter_mut().zip(&v.leaves) {
+                    a.term = format!("(store {} {k} {})", a.term, x.term);
+                }
+                (leaves, s.ty.clone())
             }
             (FirPrim::SliceGet, [s, i]) => {
                 let FirType::Slice(elem) = &s.ty else { return Err("sliceGet on a non-slice".into()) };

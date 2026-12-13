@@ -252,7 +252,7 @@ fn collect_block(stmts: &[Stmt], refs: &mut Refs) {
 fn is_builtin_type(name: &str) -> bool {
     matches!(
         name,
-        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int128" | "UInt128"
             | "Float" | "Float32" | "Float64" | "Decimal" | "Bool" | "Unit" | "String" | "Bytes"
             | "Secret" | "Option" | "Result" | "Pool" | "Id" | "List" | "Map" | "Array" | "Set"
             | "Queue" | "Own" | "Slice" | "StrSlice"

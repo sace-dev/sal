@@ -26,10 +26,12 @@ pub(super) const fn int_tag(w: IntWidth) -> &'static str {
         IntWidth::Int16 => "I16",
         IntWidth::Int32 => "I32",
         IntWidth::Int64 => "I64",
+        IntWidth::Int128 => "I128",
         IntWidth::UInt8 => "U8",
         IntWidth::UInt16 => "U16",
         IntWidth::UInt32 => "U32",
         IntWidth::UInt64 => "U64",
+        IntWidth::UInt128 => "U128",
     }
 }
 
@@ -44,6 +46,8 @@ pub(super) const fn int_lean(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "UInt8",
         IntWidth::UInt16 => "UInt16",
         IntWidth::UInt32 => "UInt32",
+        IntWidth::Int128 => "SalRt.I128",
+        IntWidth::UInt128 => "SalRt.U128",
         IntWidth::UInt64 => "UInt64",
     }
 }
@@ -56,6 +60,7 @@ pub(super) const fn int_bits(w: IntWidth) -> u32 {
         IntWidth::Int16 | IntWidth::UInt16 => 16,
         IntWidth::Int32 | IntWidth::UInt32 => 32,
         IntWidth::Int64 | IntWidth::UInt64 => 64,
+        IntWidth::Int128 | IntWidth::UInt128 => 128,
     }
 }
 

@@ -136,7 +136,7 @@ impl Taint<'_> {
                     for arm in arms {
                         let binds = match &arm.pattern {
                             Pattern::Variant { bindings, .. } => bindings.clone(),
-                            Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => Vec::new(),
+                            Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => Vec::new(),
                         };
                         self.block(ret, &binds, tainted, &arm.body);
                     }

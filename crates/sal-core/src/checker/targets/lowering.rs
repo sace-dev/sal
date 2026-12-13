@@ -64,7 +64,7 @@ pub(super) fn is_view_scalar(ty: &TypeExpr) -> bool {
         TypeExpr::Named(n) if matches!(
             n.as_str(),
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32"
-                | "UInt64" | "Bool" | "Float" | "Float32" | "Float64"
+                | "UInt64" | "Int128" | "UInt128" | "Bool" | "Float" | "Float32" | "Float64"
         )
     )
 }

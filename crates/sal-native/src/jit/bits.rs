@@ -51,8 +51,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let MirType::Int(cw) = count_ty else {
             return self.err(format!("shift / rotate count of type {count_ty:?}"));
         };
-        let bad = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, count, i64::from(w.bit_width()));
+        let bad = if cw.bit_width() == 128 {
+            let limit = self.wide_const(i128::from(w.bit_width()));
+            self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, count, limit)
+        } else {
+            self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, count, i64::from(w.bit_width()))
+        };
         self.trap_if(bad, TRAP_OVERFLOW);
+        let w = if w.bit_width() == 128 { IntWidth::UInt64 } else { w };
         let vt = scalar_type(&MirType::Int(w));
         Ok(match cw.bit_width().cmp(&w.bit_width()) {
             Ordering::Equal => count,
@@ -70,6 +76,13 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let v = self.scalar(value)?;
         let c = self.scalar(count)?;
         let c = self.checked_count(c, &count.ty, w)?;
+        if w.bit_width() == 128 {
+            let inverse = self.b.ins().ineg(c);
+            let (l, r) = if left { (c, inverse) } else { (inverse, c) };
+            let a = self.b.ins().ishl(v, l);
+            let b = self.b.ins().ushr(v, r);
+            return Ok(self.b.ins().bor(a, b));
+        }
         Ok(if left { self.b.ins().rotl(v, c) } else { self.b.ins().rotr(v, c) })
     }
 
@@ -80,6 +93,22 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             return self.err(format!("bit count of non-integer {:?}", value.ty));
         };
         let v = self.scalar(value)?;
+        if w.bit_width() == 128 {
+            let (lo, hi) = self.b.ins().isplit(v);
+            if op == BitCount::Ones {
+                let a = self.b.ins().popcnt(lo);
+                let b = self.b.ins().popcnt(hi);
+                return Ok(self.b.ins().iadd(a, b));
+            }
+            let (first, rest) = if op == BitCount::Leading {
+                (self.b.ins().clz(hi), self.b.ins().clz(lo))
+            } else {
+                (self.b.ins().ctz(lo), self.b.ins().ctz(hi))
+            };
+            let empty = self.b.ins().icmp_imm_s(IntCC::Equal, first, 64);
+            let total = self.b.ins().iadd(first, rest);
+            return Ok(self.b.ins().select(empty, total, first));
+        }
         let n = match op {
             BitCount::Ones => self.b.ins().popcnt(v),
             BitCount::Leading => self.b.ins().clz(v),

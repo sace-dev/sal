@@ -98,6 +98,7 @@ impl FnCx<'_> {
     // @sace-calls internal
     // @sace-calls fresh
     // @sace-calls push_let
+    // @sace-calls write_back_view
     /// Binds a new version of `place.local` holding `value` written at `place`'s field path.
     pub(super) fn fir_assign_place(&mut self, place: &MirPlace, value: FirExpr, b: &mut Builder, env: &mut Env) -> Result<(), FirError> {
         let ty = match env.get(&place.local) {
@@ -113,8 +114,9 @@ impl FnCx<'_> {
         };
         let bind = self.fresh(ty, &place.local);
         env.insert(place.local.clone(), (bind.var, bind.ty.clone()));
+        let updated = bind.var;
         b.push_let(vec![bind], new);
-        Ok(())
+        self.write_back_view(&place.local, updated, b, env)
     }
 
     // @sace-calls fir_fields

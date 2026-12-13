@@ -34,14 +34,18 @@ macro_rules! integer_types {
         impl EvalValue {
             #[must_use]
             pub fn as_i64(&self) -> Option<i64> {
-                match *self { $(Self::$kind(n) => i64::try_from(i128::from(n)).ok(),)+ _ => None }
+                match *self { $(Self::$kind(n) => i64::try_from(n).ok(),)+ _ => None }
             }
         }
         impl Value {
             pub(super) fn as_i64(&self) -> Option<i64> { i64::try_from(self.integer()?).ok() }
+            pub(super) fn ordered_integer(&self) -> Option<sal_core::numeric::wide::WideInt> {
+                if let Value::UInt128(n) = self { return Some((*n).into()); }
+                self.integer().map(Into::into)
+            }
             pub(super) fn integer(&self) -> Option<i128> {
                 match *self {
-                    $(Value::$kind(n) => Some(i128::from(n)),)+
+                    $(Value::$kind(n) => i128::try_from(n).ok(),)+
                     Value::PoolHandle { slot, r#gen, .. } =>
                         Some(i128::from(r#gen) << 32 | i128::try_from(slot).ok()?),
                     _ => None,
@@ -52,7 +56,8 @@ macro_rules! integer_types {
 }
 
 integer_types!("Int" => Int(i64), "Int8" => Int8(i8), "Int16" => Int16(i16), "Int32" => Int32(i32),
-    "UInt8" => UInt8(u8), "UInt16" => UInt16(u16), "UInt32" => UInt32(u32), "UInt64" => UInt64(u64));
+    "UInt8" => UInt8(u8), "UInt16" => UInt16(u16), "UInt32" => UInt32(u32), "UInt64" => UInt64(u64),
+    "Int128" => Int128(i128), "UInt128" => UInt128(u128));
 
 pub(super) fn int_literal(n: i128, hint: Option<&TypeExpr>) -> Eval {
     let ty = hint.map_or("Int", type_name);
@@ -144,6 +149,22 @@ macro_rules! float_op {
 }
 
 pub(super) fn numeric(op: BinOp, left: &Value, right: &Value) -> Eval {
+    if let (Value::UInt128(a), Value::UInt128(b)) = (left, right) {
+        if let Some(value) = compare(op, Some(a.cmp(b))) {
+            return Ok(value);
+        }
+        if *b == 0 && matches!(op, BinOp::Div | BinOp::Rem) {
+            return Err(SalFault::DivByZero);
+        }
+        return match op {
+            BinOp::Add => a.checked_add(*b),
+            BinOp::Sub => a.checked_sub(*b),
+            BinOp::Mul => a.checked_mul(*b),
+            BinOp::Div => a.checked_div(*b),
+            BinOp::Rem => a.checked_rem(*b),
+            _ => return Err(runtime("expected integer arithmetic")),
+        }.map(Value::UInt128).ok_or(SalFault::Overflow);
+    }
     if let (Some(a), Some(b)) = (left.integer(), right.integer()) {
         if let Some(value) = compare(op, Some(a.cmp(&b))) {
             return Ok(value);
@@ -187,7 +208,10 @@ pub(super) fn numeric(op: BinOp, left: &Value, right: &Value) -> Eval {
 
 /// Shift or rotate count, trapping on negative counts or counts `>= bits`.
 fn bit_count(count: &Value, bits: u32) -> Eval<u32> {
-    let n = count.integer().ok_or_else(|| runtime("bit count must be an integer"))?;
+    let n = match count {
+        Value::UInt128(n) => i128::try_from(*n).map_err(|_| SalFault::Overflow)?,
+        _ => count.integer().ok_or_else(|| runtime("bit count must be an integer"))?,
+    };
     u32::try_from(n)
         .ok()
         .filter(|n| *n < bits)
@@ -245,7 +269,7 @@ macro_rules! bitwise_types {
     };
 }
 
-bitwise_types!(Int(i64), Int8(i8), Int16(i16), Int32(i32), UInt8(u8), UInt16(u16), UInt32(u32), UInt64(u64));
+bitwise_types!(Int(i64), Int8(i8), Int16(i16), Int32(i32), UInt8(u8), UInt16(u16), UInt32(u32), UInt64(u64), Int128(i128), UInt128(u128));
 
 // Rust truncates finite float-to-integer casts toward zero. Checking the
 // truncated value against the integer width also accepts inputs in (-1, 0)
@@ -253,6 +277,7 @@ bitwise_types!(Int(i64), Int8(i8), Int16(i16), Int32(i32), UInt8(u8), UInt16(u16
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub(super) fn cast(value: Value, ty: &TypeExpr) -> Eval {
     let name = type_name(ty);
+    if name == "UInt128" && matches!(value, Value::UInt128(_)) { return Ok(value); }
     if name == "Int" && matches!(value, Value::PoolHandle { .. }) {
         return Ok(value);
     }

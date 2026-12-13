@@ -1,0 +1,286 @@
+//! C does not enforce SAL's mutable value semantics. Even proved bodies need entry guards.
+
+#![cfg(unix)]
+
+mod backend_parity;
+
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::Command;
+
+const SOURCE: &str = r"
+function aliasW(edit a: Slice<Int>, edit b: Slice<Int>, edit c: Slice<Int>) returns Unit
+ for i in 0..sliceLength(a)
+   sliceSet(edit a, i, 7)
+ end
+ if sliceLength(b) > 0
+   sliceSet(edit b, 0, 9)
+ end
+end
+
+function aliasR(s: Slice<Int>, edit t: Slice<Int>, u: Slice<Int>) returns Unit
+ if sliceLength(s) > 0 and sliceLength(t) > 0
+   sliceSet(edit t, 0, sliceGet(s, 0))
+ end
+end
+
+function readOnly(s: Slice<Int>, t: Slice<Int>) returns Bool
+ return sliceLength(s) == sliceLength(t)
+end
+
+function wide(s: Slice<UInt8>, edit t: Slice<UInt128>) returns Int
+ return sliceLength(s)
+end
+
+record Entry
+ value: Int
+ flag: Bool
+end
+
+function padded(s: Slice<UInt8>, edit t: Slice<Entry>) returns Int
+ return sliceLength(s)
+end
+
+function optionSpan(s: Slice<UInt8>, edit t: Slice<Option<UInt64>>) returns Int
+ return sliceLength(s)
+end
+";
+
+const HARNESS: &str = r"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { void *base; int64_t len, list; } View;
+extern int64_t aliasW(View *, View *, View *);
+extern int64_t aliasR(View *, View *, View *);
+extern int64_t readOnly(View *, View *);
+extern int64_t wide(View *, View *);
+extern int64_t padded(View *, View *);
+extern int64_t optionSpan(View *, View *);
+
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+#ifdef __linux__
+    /* Expected aborts need a signal, not a core dump per case. */
+    prctl(PR_SET_DUMPABLE, 0L);
+#endif
+    _Alignas(16) int64_t x[12] = {0};
+    View a = {x, 4, 0}, b = {x+4, 4, 0}, c = {x+8, 4, 0};
+    View s = {x, 8, 0}, t = {x, 8, 0};
+    View bytes = {(uint8_t *)x + 15, 1, 0}, word = {x, 1, 0};
+    switch (atoi(argv[1])) {
+    case 0:
+        aliasW(&a, &b, &c);
+        if (x[3] != 7 || x[4] != 9) return 3;
+        aliasR(&a, &b, &a);
+        if (x[4] != 7 || !readOnly(&s, &s)) return 4;
+        a.len = 0;
+        aliasW(&a, &s, &c);
+        a.base = x + 2;
+        aliasW(&s, &a, &c);
+        a.base = NULL;
+        aliasW(&a, &s, &c);
+        bytes.base = (uint8_t *)x + 16;
+        if (wide(&bytes, &word) != 1 || padded(&bytes, &word) != 1 ||
+            optionSpan(&bytes, &word) != 1) return 5;
+        return 0;
+    case 1: aliasW(&a, &a, &c); break;
+    case 2: aliasW(&s, &t, &c); break;
+    case 3: b.base = x+2; aliasW(&a, &b, &c); break;
+    case 4: aliasR(&s, &t, &c); break;
+    case 5: aliasR(&c, &s, &t); break;
+    case 6: aliasW(&a, &b, &a); break;
+    case 7: wide(&bytes, &word); break;
+    case 8: padded(&bytes, &word); break;
+    case 9: optionSpan(&bytes, &word); break;
+    case 10: c.len = INT64_MAX; aliasW(&a, &b, &c); break;
+    case 11: c.base = (void *)(UINTPTR_MAX - 7); aliasW(&a, &b, &c); break;
+    case 12: c.len = -1; aliasW(&a, &b, &c); break;
+    case 13: c.list = 1; aliasW(&a, &b, &c); break;
+    case 14: c.base = NULL; aliasW(&a, &b, &c); break;
+    /* The product alone wraps to zero, so addition cannot catch it. */
+    case 15: c.len = INT64_C(1) << 61; aliasW(&a, &b, &c); break;
+    default: return 6;
+    }
+    return 1;
+}
+";
+
+fn run(dir: &Path, program: &Path, args: &[&str]) -> String {
+    let out = Command::new(program)
+        .current_dir(dir)
+        .env("SAL_CACHE_KEY_FILE", dir.join("key"))
+        .args(args)
+        .output()
+        .expect("run command");
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{args:?}\n{log}");
+    log
+}
+
+// @sace-calls check_entries
+#[test]
+fn proved_c_entries_reject_overlapping_mutation() {
+    if !backend_parity::lean_available() { return; }
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let dir = backend_parity::temp_dir("slice-entry");
+    let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
+    std::fs::write(dir.join("entry.sal"), SOURCE).expect("source");
+    std::fs::write(dir.join("check.c"), HARNESS).expect("harness");
+    let report = run(&dir, sal, &[
+        "prove", "--solver", "rust", "--lean", "--no-cache", "--emit-facts", "facts", "entry.sal",
+    ]);
+    assert!(report.contains("PROVED  kernel") && report.contains("SliceBounds in body"), "{report}");
+    let ir = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "entry.sal"]);
+    assert!(ir.contains("define i64 @\"aliasW\"(ptr %p0, ptr %p1, ptr %p2)"), "{ir}");
+    assert!(!ir.contains(".sal.body.readOnly"), "{ir}");
+    let implementation = ir.split("define internal i64 @\".sal.body.aliasW\"(")
+        .nth(1).expect("private body").split("\n}").next().expect("definition");
+    assert!(implementation.starts_with("ptr noalias"), "{implementation}");
+    assert!(!implementation.contains("with.overflow"), "{implementation}");
+    for mode in ["--release", "--size"] {
+        let built = run(&dir, sal, &["build", mode, "--proofs", "facts", "entry.sal", "-o", "entry.o"]);
+        assert!(built.contains("aliasW: 2 body check(s)"), "{built}");
+        check_entries(&dir, &clang, mode, 15);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn check_entries(dir: &Path, clang: &Path, mode: &str, cases: u32) {
+    run(dir, clang, &["-std=c11", "-Wall", "-Wextra", "-Werror", "check.c", "entry.o", "-o", "check"]);
+    let check = dir.join("check");
+    run(dir, &check, &["0"]);
+    for case in 1..=cases {
+        let out = Command::new(&check).current_dir(dir).arg(case.to_string()).output().expect("harness");
+        assert_eq!(out.status.signal(), Some(6), "{mode} case {case}: {out:?}");
+    }
+}
+
+const MIXED: &str = r"
+function mixOne(edit s: Slice<Int>, edit x: Int) returns Int
+ x = 1
+ if sliceLength(s) > 0
+   sliceSet(edit s, 0, 2)
+ end
+ return x
+end
+
+function mixE(edit a: Slice<Int>, b: Slice<Int>, edit x: Int) returns Int
+ x = sliceLength(b)
+ return sliceLength(a)
+end
+
+function twoEditInt(edit x: Int, edit y: Int) returns Int
+ x = 5
+ y = 9
+ return x
+end
+
+function internalCaller() returns Int
+ var x = 0
+ var y = 0
+ return twoEditInt(edit x, edit y)
+end
+
+function single(edit s: Slice<Int>) returns Int
+ return sliceLength(s)
+end
+
+function alias4(edit a: Slice<Int>, b: Slice<Int>, c: Slice<Int>, d: Slice<UInt8>) returns Int
+ return sliceLength(a)
+end
+
+record Entry
+ value: Int
+ flag: Bool
+end
+
+function mixRec(edit a: Slice<Int>, r: Entry) returns Int
+ return r.value
+end
+
+function makeEntry(s: Slice<Int>) returns Entry
+ return Entry(value: sliceLength(s), flag: true)
+end
+";
+
+const MIXED_C: &str = r"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { void *base; int64_t len, list; } View;
+typedef struct { int64_t value; _Bool flag; } Entry;
+extern int64_t mixOne(View *, int64_t *);
+extern int64_t mixE(View *, View *, int64_t *);
+extern int64_t mixRec(View *, Entry *);
+extern int64_t makeEntry(View *, Entry *);
+extern int64_t twoEditInt(int64_t *, int64_t *);
+extern int64_t single(View *);
+extern int64_t alias4(View *, View *, View *, View *);
+
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+#ifdef __linux__
+    /* Expected aborts need a signal, not a core dump per case. */
+    prctl(PR_SET_DUMPABLE, 0L);
+#endif
+    _Alignas(16) int64_t x[12] = {0};
+    View a = {x, 4, 0}, b = {x+4, 4, 0}, c = {x+8, 4, 0};
+    View s = {x, 8, 0};
+    View bytes = {(uint8_t *)x + 31, 1, 0};
+    Entry r = {4, 1};
+    int64_t v = 0, w = 0;
+    switch (atoi(argv[1])) {
+    case 0:
+        if (mixOne(&a, &v) != 1 || v != 1 || x[0] != 2) return 7;
+        if (twoEditInt(&v, &w) != 5 || v != 5 || w != 9) return 8;
+        if (mixRec(&a, &r) != 4 || single(&a) != 4) return 9;
+        makeEntry(&s, &r);
+        if (r.value != 8 || !r.flag) return 10;
+        return 0;
+    case 1: mixOne(&a, &x[0]); break;
+    case 2: mixE(&a, &b, &x[0]); break;
+    case 3: a.base = &r; a.len = 1; mixRec(&a, &r); break;
+    case 4: twoEditInt(&v, &v); break;
+    /* Only the last byte of a overlaps the fourth argument. */
+    case 5: alias4(&a, &b, &c, &bytes); break;
+    case 6: a.base = &a; a.len = 1; single(&a); break;
+    case 7: a.base = &b.list; a.len = 1; mixE(&a, &b, &v); break;
+    case 8: a.base = &r; a.len = 1; makeEntry(&a, &r); break;
+    case 9: twoEditInt(&v, NULL); break;
+    case 10: twoEditInt((int64_t *)(UINTPTR_MAX - 7), &w); break;
+    case 11: single(NULL); break;
+    case 12: single((View *)(UINTPTR_MAX - 15)); break;
+    case 13: mixE(&a, &b, &x[4]); break;
+    case 14: mixOne(&a, &a.len); break;
+    default: return 6;
+    }
+    return 1;
+}
+";
+
+#[test]
+fn mixed_pointer_entries_reject_overlapping_mutation() {
+    use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
+
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let dir = backend_parity::temp_dir("mixed-entry");
+    let module = backend_parity::checked(MIXED);
+    std::fs::write(dir.join("check.c"), MIXED_C).expect("harness");
+    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
+        let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
+        let art = compile_module_llvm_object(&module, &options).expect("LLVM");
+        let caller = art.ir.split("define i64 @\"internalCaller\"(")
+            .nth(1).expect("SAL caller").split("\n}").next().expect("definition");
+        assert!(caller.contains("call i64 @\".sal.body.twoEditInt\"("), "{caller}");
+        std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
+        check_entries(&dir, &clang, &format!("{opt:?}"), 14);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

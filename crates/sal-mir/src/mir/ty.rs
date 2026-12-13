@@ -100,6 +100,7 @@ impl MirType {
             Self::Int(IntWidth::Int8 | IntWidth::UInt8) => Some(ScalarRepr::I8),
             Self::Int(IntWidth::Int16 | IntWidth::UInt16) => Some(ScalarRepr::I16),
             Self::Int(IntWidth::Int32 | IntWidth::UInt32) => Some(ScalarRepr::I32),
+            Self::Int(IntWidth::Int128 | IntWidth::UInt128) => Some(ScalarRepr::I128),
             Self::Float32 => Some(ScalarRepr::F32),
             Self::Float64 => Some(ScalarRepr::F64),
             Self::Record(_) | Self::Choice(_) | Self::Array(..) | Self::Slice(_) | Self::StrSlice => None,
@@ -136,6 +137,7 @@ impl ScalarRepr {
             Self::I8 => 1,
             Self::I16 => 2,
             Self::I32 | Self::F32 => 4,
+            Self::I128 => 16,
             Self::I64 | Self::F64 => 8,
         }
     }

@@ -76,7 +76,7 @@ pub fn check_int_literal(
                     format!(
                         "integer literal `{value}` is out of range for `{name}` (valid range {}..={})",
                         width.min_val(),
-                        width.max_val()
+                        width.wide_max()
                     ),
                     None,
                 );
@@ -131,13 +131,13 @@ pub fn check_const_int_for_type(
                 format!(
                     "constant integer expression evaluates to `{v}`, which is out of range for `{name}` (valid range {}..={})",
                     width.min_val(),
-                    width.max_val()
+                    width.wide_max()
                 ),
                 None,
             );
             false
         }
-        ConstInt::Overflow if name != "Int" => {
+        ConstInt::Overflow if name != "Int" && width != IntWidth::UInt128 => {
             checker.push(span, format!("constant integer expression overflows `{name}`"), None);
             false
         }

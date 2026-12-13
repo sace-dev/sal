@@ -132,12 +132,24 @@ impl Shrinker<'_, '_> {
         if v == 0 || self.try_candidate(path, PropValue::Int(0, w)) {
             return;
         }
+        if w == sal_core::numeric::IntWidth::UInt128 {
+            let (mut lo, mut hi) = (0, v.cast_unsigned());
+            while hi - lo > 1 {
+                let mid = lo.midpoint(hi);
+                if self.try_candidate(path, PropValue::Int(mid.cast_signed(), w)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return;
+        }
         let mut v = v;
-        if v < 0 && w.in_range(-v) && self.try_candidate(path, PropValue::Int(-v, w)) {
+        if v != i128::MIN && v < 0 && w.in_range(-v) && self.try_candidate(path, PropValue::Int(-v, w)) {
             v = -v;
         }
         let sign = v.signum();
-        let (mut lo, mut hi) = (0i128, v.abs());
+        let (mut lo, mut hi) = (0i128, v.saturating_abs());
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
             if self.try_candidate(path, PropValue::Int(sign * mid, w)) {

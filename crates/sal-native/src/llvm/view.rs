@@ -23,7 +23,7 @@ const I64: MirType = MirType::Int(IntWidth::Int64);
 
 impl FnEmitter<'_> {
     /// The three words of the view at `addr`.
-    fn view_words(&mut self, addr: &str) -> [String; 3] {
+    pub(super) fn view_words(&mut self, addr: &str) -> [String; 3] {
         let second = self.gep(addr, 8);
         let third = self.gep(addr, 16);
         [self.load(&I64, addr), self.load(&I64, &second), self.load(&I64, &third)]
@@ -55,23 +55,28 @@ impl FnEmitter<'_> {
         self.view_bounds.iter().any(|(k, v, w)| k == index && v == view && *w == len_word)
     }
 
+    /// Proofs concern the index, not the validity of a foreign view. Keep the
+    /// signed length guard even when a certificate or enclosing loop proves the index.
+    pub(super) fn check_view_index(&mut self, addr: &str, idx: &str, len_word: u32, proved: bool) {
+        let at = self.gep(addr, len_word * 8);
+        let len = self.load(&I64, &at);
+        let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
+        let bad = if proved {
+            neg
+        } else {
+            let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
+            self.assign(&format!("or i1 {oob}, {neg}"))
+        };
+        self.trap_if(&bad, TRAP_OVERFLOW);
+    }
+
+    // @sace-calls check_view_index
     // @sace-calls view_index_proved
-    /// View operand `s` (its address) and the widened index `i`, trapping unless `i` is below
-    /// the view's length word `len_word` (unless an enclosing loop bound already proves it) or
-    /// that word is negative: a malformed foreign view with `len = -1` would otherwise pass
-    /// every unsigned index compare, on both the zero-runtime and the list-enabled paths.
     fn view_index(&mut self, s: &MirExpr, i: &MirExpr, len_word: u32, proved: bool) -> Result<(String, String), LlvmError> {
         let addr = self.agg_ptr(s)?;
         let raw = self.scalar(i)?;
         let idx = self.widen_i64(&raw, &i.ty);
-        if !proved && !self.view_index_proved(s, i, len_word) {
-            let at = self.gep(&addr, len_word * 8);
-            let len = self.load(&I64, &at);
-            let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
-            let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
-            let oob = self.assign(&format!("or i1 {oob}, {neg}"));
-            self.trap_if(&oob, TRAP_OVERFLOW);
-        }
+        self.check_view_index(&addr, &idx, len_word, proved || self.view_index_proved(s, i, len_word));
         Ok((addr, idx))
     }
 
@@ -86,6 +91,8 @@ impl FnEmitter<'_> {
 
     /// Address of array-backed slice element `idx` (`gep base, idx * stride`).
     pub(super) fn slice_elem_ptr(&mut self, base: &str, idx: &str, elem: &MirType) -> String {
+        let null = self.assign(&format!("icmp eq ptr {base}, null"));
+        self.trap_if(&null, TRAP_OVERFLOW);
         let stride = self.mir.size_of(elem);
         let off = self.assign(&format!("mul nsw i64 {idx}, {stride}"));
         self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {off}"))
@@ -213,7 +220,7 @@ impl FnEmitter<'_> {
                 self.check_rt_error();
                 Ok(byte)
             }
-            (ViewOp::SliceGet, [s, i]) if !self.st.list_slices => {
+            (ViewOp::SliceGet, [s, i]) if !self.st.list_slices || e.ty.int_width().is_some_and(|w| w.bit_width() == 128) => {
                 let (addr, idx) = self.view_index(s, i, 1, proved)?;
                 let base = self.view_base_ptr(&addr);
                 let p = self.slice_elem_ptr(&base, &idx, &e.ty);

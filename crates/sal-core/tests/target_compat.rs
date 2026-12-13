@@ -430,3 +430,17 @@ fn test_items_run_on_native_only_and_c11_still_rejects_array_returns() {
     assert_eq!(test.facts.compatible_targets, [TargetId::Native], "{test}");
     assert!(test.reasons(TargetId::Wasm).contains(&Why::PendingLowering("test items".to_string())));
 }
+
+#[test]
+fn wide_integers_require_native_or_source_backend() {
+    for ty in ["Int128", "UInt128"] {
+        let report = analyze(&format!("function f(x: {ty}) returns {ty}\n  return x\nend"));
+        let f = function(&report, "f");
+        for target in [TargetId::Native, TargetId::C11, TargetId::Rust] {
+            assert!(f.is_compatible(target), "{ty}: {target:?}");
+        }
+        for target in [TargetId::Wasm, TargetId::Wgsl, TargetId::St, TargetId::Kotlin, TargetId::Swift, TargetId::Js] {
+            assert!(f.reasons(target).contains(&Why::Uses128BitScalar(ty.into())));
+        }
+    }
+}

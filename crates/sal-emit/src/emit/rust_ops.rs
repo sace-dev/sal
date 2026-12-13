@@ -33,6 +33,9 @@ pub fn rs_ident(name: &str) -> String {
 /// Integer literal of width `w` (`MIN` values are spelled as constants, negatives in parens).
 // @sace-calls rs_int_info
 pub fn rs_int_lit(n: i128, w: IntWidth) -> Result<String, EmitError> {
+    if w == IntWidth::UInt128 {
+        return Ok(format!("{}_u128", n.cast_unsigned()));
+    }
     if !w.in_range(n) {
         return Err(unsupported(TARGET, format!("integer literal `{n}` out of `{w:?}` range")));
     }

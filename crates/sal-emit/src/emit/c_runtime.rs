@@ -36,10 +36,12 @@ pub fn c_width_suffix(w: IntWidth) -> &'static str {
         IntWidth::Int16 => "i16",
         IntWidth::Int32 => "i32",
         IntWidth::Int64 => "i64",
+        IntWidth::Int128 => "i128",
         IntWidth::UInt8 => "u8",
         IntWidth::UInt16 => "u16",
         IntWidth::UInt32 => "u32",
         IntWidth::UInt64 => "u64",
+        IntWidth::UInt128 => "u128",
     }
 }
 
@@ -52,6 +54,8 @@ pub fn c_width_type(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "uint8_t",
         IntWidth::UInt16 => "uint16_t",
         IntWidth::UInt32 => "uint32_t",
+        IntWidth::Int128 => "__int128",
+        IntWidth::UInt128 => "unsigned __int128",
         IntWidth::UInt64 => "uint64_t",
     }
 }
@@ -65,6 +69,8 @@ fn c_width_bounds(w: IntWidth) -> (&'static str, &'static str) {
         IntWidth::UInt8 => ("0", "UINT8_MAX"),
         IntWidth::UInt16 => ("0", "UINT16_MAX"),
         IntWidth::UInt32 => ("0", "UINT32_MAX"),
+        IntWidth::Int128 => ("(-((__int128)(((unsigned __int128)1 << 127) - 1)) - 1)", "((__int128)(((unsigned __int128)1 << 127) - 1))"),
+        IntWidth::UInt128 => ("0", "(~(unsigned __int128)0)"),
         IntWidth::UInt64 => ("0", "UINT64_MAX"),
     }
 }
@@ -90,6 +96,15 @@ fn emit_c_arith_width(out: &mut String, w: IntWidth, fault_flag: bool) {
          #else"
     );
     match w {
+        IntWidth::Int128 | IntWidth::UInt128 => {
+            let check = if w.is_signed() { format!("if (a == {lo} && b == -1) {ov}") } else { String::new() };
+            let limit = if w.is_signed() { format!("a == {lo}") } else { "a != 0".to_string() };
+            let _ = writeln!(out, "#error SAL 128-bit arithmetic requires overflow builtins\n#endif");
+            for (op, symbol) in [("div", "/"), ("rem", "%")] {
+                let _ = writeln!(out, "static inline {t} sal_{op}_{s}({t} a, {t} b) {{ if (b == 0) {dz} {check} return a {symbol} b; }}");
+            }
+            let _ = writeln!(out, "static inline {t} sal_neg_{s}({t} a) {{ if ({limit}) {ov} return -a; }}");
+        }
         IntWidth::Int8 | IntWidth::Int16 | IntWidth::Int32 => {
             let _ = writeln!(
                 out,
@@ -180,6 +195,8 @@ fn emit_c_float_to_int_helper(out: &mut String, is_f32: bool, dst: IntWidth, fau
         (false, IntWidth::Int8) => "x > -129.0 && x < 128.0",
         (false, IntWidth::Int16) => "x > -32769.0 && x < 32768.0",
         (false, IntWidth::Int32) => "x > -2147483649.0 && x < 2147483648.0",
+        (_, IntWidth::Int128) => "x >= -0x1p127 && x < 0x1p127",
+        (_, IntWidth::UInt128) => "x > -1.0 && x < 0x1p128",
         (false, IntWidth::Int64) => "x >= -0x1p63 && x < 0x1p63",
         (false, IntWidth::UInt8) => "x > -1.0 && x < 256.0",
         (false, IntWidth::UInt16) => "x > -1.0 && x < 65536.0",

@@ -55,6 +55,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             (UnaryOp::Neg, MirType::Float32 | MirType::Float64) => Ok(self.b.ins().fneg(v)),
             (UnaryOp::Neg, MirType::Int(w)) if w.is_signed() => {
                 let ty = scalar_type(&operand.ty);
+                if ty == types::I128 {
+                    let zero = self.wide_const(0);
+                    return Ok(self.wide_arith(BinOp::Sub, *w, zero, v));
+                }
                 let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, v, int_imm(w.min_val(), ty));
                 self.trap_if(is_min, TRAP_OVERFLOW);
                 Ok(self.b.ins().ineg(v))
@@ -102,10 +106,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
 
     // @sace-calls checked_add_sub_mul
     // @sace-calls checked_div_rem
+    // @sace-calls wide_arith
     fn int_binop(&mut self, op: BinOp, w: IntWidth, l: Value, r: Value) -> Result<Value, JitError> {
         if let Some(cc) = int_cc(op, w.is_signed()) {
             let flag = self.b.ins().icmp(cc, l, r);
             return Ok(self.bool_of(flag));
+        }
+        if w.bit_width() == 128 {
+            return Ok(self.wide_arith(op, w, l, r));
         }
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => Ok(self.checked_add_sub_mul(op, w, l, r)),

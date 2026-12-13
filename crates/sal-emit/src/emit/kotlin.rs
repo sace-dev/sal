@@ -47,7 +47,7 @@ pub const TARGET: &str = "kotlin";
 /// `Own<T>`, typed containers, handles and every runtime builtin but the `String` / `Decimal`
 /// ones fail closed (`kotlin_check` first, with SAL names, then [`gate_mir`]).
 const KOTLIN_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
+    allow_128bit: false, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
     allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
     allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
     allow_containers: false, allow_externs: true,
@@ -79,7 +79,7 @@ const fn kt_int_type(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "UByte",
         IntWidth::UInt16 => "UShort",
         IntWidth::UInt32 => "UInt",
-        IntWidth::UInt64 => "ULong",
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => "ULong",
     }
 }
 

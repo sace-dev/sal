@@ -295,4 +295,35 @@ impl Parser {
         }
         Ok(name)
     }
+    // @sace-calls typed_int
+    fn parse_magnitude(&mut self, n: u128, sp: Span) -> Result<Expr, ParseError> {
+        self.last_expr_height = 1;
+        if n <= i128::MAX.cast_unsigned() {
+            return Ok(Expr::IntLit(self.u128_to_i128(n, sp)?, sp));
+        }
+        // The upper half is exactly the complement of a nonnegative signed literal.
+        let v = self.u128_to_i128(!n, sp)?;
+        Ok(self.typed_int("UInt128", v, true, sp))
+    }
+    // @sace-calls typed_int
+    fn parse_int_bound(&mut self, name: &str, sp: Span) -> Option<Expr> {
+        let (ty, value, complement) = match name {
+            "Int128::MIN" => ("Int128", i128::MIN, false),
+            "Int128::MAX" => ("Int128", i128::MAX, false),
+            "UInt128::MIN" => ("UInt128", 0, false),
+            "UInt128::MAX" => ("UInt128", 0, true),
+            _ => return None,
+        };
+        Some(self.typed_int(ty, value, complement, sp))
+    }
+    fn typed_int(&mut self, name: &str, value: i128, complement: bool, span: Span) -> Expr {
+        let expr = Box::new(Expr::IntLit(value, span));
+        let cast = Expr::Cast { expr, ty: crate::ast::TypeExpr::named(name), span };
+        self.last_expr_height = if complement { 3 } else { 2 };
+        if complement {
+            Expr::Unary { op: crate::ast::UnaryOp::BitNot, expr: Box::new(cast), span }
+        } else {
+            cast
+        }
+    }
 }

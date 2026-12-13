@@ -37,6 +37,9 @@ pub enum Stop {
 #[must_use]
 pub fn interp_wrap(v: i128, w: IntWidth) -> i128 {
     let bits = w.bit_width();
+    if bits == 128 {
+        return v;
+    }
     let m = v.rem_euclid(1i128 << bits);
     if w.is_signed() && m >= 1i128 << (bits - 1) { m - (1i128 << bits) } else { m }
 }

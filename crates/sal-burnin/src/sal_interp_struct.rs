@@ -78,7 +78,7 @@ impl<'a> Interpreter<'a> {
     /// `None` leaves numeric operands to the arithmetic comparison.
     // @sace-calls ordering
     pub(super) fn structural_order(&self, op: BinOp, left: &Value, right: &Value) -> Eval<Option<Value>> {
-        let numeric_operand = left.integer().is_some()
+        let numeric_operand = left.ordered_integer().is_some()
             || matches!(left, Value::Float32(_) | Value::Float64(_) | Value::Decimal(..));
         if numeric_operand || !matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
             return Ok(None);

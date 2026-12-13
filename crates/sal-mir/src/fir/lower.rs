@@ -20,6 +20,8 @@ pub(super) struct FnCx<'s> {
     pub cond_depth: u32,
     /// `edit` parameters of the function or clause being lowered (returned after the result).
     edits: Vec<String>,
+    /// Whole-array mutable view temporaries and their backing local.
+    views: BTreeMap<String, String>,
 }
 
 /// What a statement sequence yields when it falls off its end.
@@ -28,6 +30,8 @@ pub(super) enum Tail<'t> {
     Ret,
     /// Branch / loop-body join: the current values of these outer locals.
     Join(&'t [String]),
+    /// A loop with explicit control flow, yielding a tagged state or result.
+    Step(&'t [String]),
 }
 
 pub(super) fn unsupported(fn_name: &str, feature: impl Into<String>) -> FirError {
@@ -88,7 +92,7 @@ pub(super) fn fir_lower_fn(spec: &SpecModule, name: &str) -> Result<FirFn, FirEr
         return Err(unsupported(name, "an effectful function (FIR v1 is pure)"));
     }
     let sites = fir_number_sites(spec, name)?;
-    let mut cx = FnCx { spec, fn_name: name.to_string(), sites, next_var: 0, cond_depth: 0, edits: Vec::new() };
+    let mut cx = FnCx { spec, fn_name: name.to_string(), sites, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new() };
     let (params, env) = cx.fir_bind_params(f)?;
     let ret = fir_type(&f.ret).map_err(|feature| unsupported(name, feature))?;
     let mut requires = Vec::new();
@@ -129,7 +133,7 @@ pub(super) fn fir_lower_law(spec: &SpecModule, law: &MirLaw) -> Result<FirLaw, F
     if law.requires.iter().chain(&law.ensures).any(|p| spec.mir.function(p).is_some_and(|f| !f.pure)) {
         return Err(unsupported(&law.name, "an effectful law clause"));
     }
-    let mut cx = FnCx { spec, fn_name: law.name.clone(), sites: n, next_var: 0, cond_depth: 0, edits: Vec::new() };
+    let mut cx = FnCx { spec, fn_name: law.name.clone(), sites: n, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new() };
     let (params, _) = cx.fir_bind_params(pred(first)?)?;
     let mut requires = Vec::new();
     for (i, p) in law.requires.iter().enumerate() {
@@ -205,6 +209,9 @@ impl FnCx<'_> {
                 }
                 Tail::Ret => Err(internal(&self.fn_name, "control falls off the end of a non-`Unit` body")),
                 Tail::Join(names) => self.fir_join_value(names, &env),
+                Tail::Step(names) => Ok(FirExpr::Prim {
+                    op: FirPrim::LoopNext, args: vec![self.fir_join_value(names, &env)?],
+                }),
             };
         };
         let (stmt, rest_block) = seq[pos].split_first().ok_or_else(|| internal(&self.fn_name, "empty block"))?;
@@ -241,6 +248,12 @@ impl FnCx<'_> {
         let mut b = Builder::default();
         let out = match stmt {
             MirStmt::Let { name, ty, value } => {
+                if name.starts_with("$view")
+                    && let crate::mir::MirExprKind::View { op: crate::mir::ViewOp::AsSlice, args } = &value.kind
+                    && let Some(crate::mir::MirExpr { kind: crate::mir::MirExprKind::Local(owner), .. }) = args.first()
+                {
+                    self.views.insert(name.clone(), owner.clone());
+                }
                 let v = self.fir_lower_expr(value, &mut b, &mut env)?;
                 let bind = self.fresh(self.ty(ty)?, name);
                 env.insert(name.clone(), (bind.var, bind.ty.clone()));
@@ -262,7 +275,12 @@ impl FnCx<'_> {
                     Some(e) => self.fir_lower_expr(e, &mut b, &mut env)?,
                     None => FirExpr::Lit(FirLit::Unit),
                 };
-                self.fir_ret(v, &env)?
+                let result = self.fir_ret(v, &env)?;
+                match tail {
+                    Tail::Ret => result,
+                    Tail::Step(_) => FirExpr::Prim { op: FirPrim::LoopReturn, args: vec![result] },
+                    Tail::Join(_) => return Err(unsupported(&self.fn_name, "return inside a state join")),
+                }
             }
             MirStmt::TrapIf { cond, code } => {
                 let c = self.fir_lower_expr(cond, &mut b, &mut env)?;
@@ -283,27 +301,52 @@ impl FnCx<'_> {
             }
             MirStmt::ForRange { var, ty, start, end, body } => self.fir_for((var, ty), start, end, body, &mut b, rest, env, tail)?,
             MirStmt::ArraySet { place, index, value } => {
-                if matches!(place.ty, MirType::Slice(_)) {
-                    return Err(unsupported(&self.fn_name, "mutable slice stores"));
-                }
                 let i = self.fir_lower_expr(index, &mut b, &mut env)?;
                 let i = b.atom(self, i, self.ty(&index.ty)?, "$idx");
                 let v = self.fir_lower_expr(value, &mut b, &mut env)?;
                 let v = b.atom(self, v, self.ty(&value.ty)?, "$val");
-                let MirType::Array(_, len) = &place.ty else { return Err(internal(&self.fn_name, "`arraySet` on a non-array place")) };
-                let ok = FirExpr::Prim { op: FirPrim::IndexOk(*len), args: vec![i.clone()] };
-                self.fir_check(&mut b, site_addr(stmt), SiteKind::ArrayBounds, 0, ok)?;
                 let arr = self.fir_read_place(place, &env)?;
-                let updated = FirExpr::Prim { op: FirPrim::ArraySet, args: vec![arr, i, v] };
+                let (kind, op, ok) = match &place.ty {
+                    MirType::Array(_, len) => (SiteKind::ArrayBounds, FirPrim::ArraySet,
+                        FirExpr::Prim { op: FirPrim::IndexOk(*len), args: vec![i.clone()] }),
+                    MirType::Slice(_) => (SiteKind::SliceBounds, FirPrim::SliceSet,
+                        FirExpr::Prim { op: FirPrim::SliceIndexOk, args: vec![arr.clone(), i.clone()] }),
+                    _ => return Err(internal(&self.fn_name, "store on a non-array place")),
+                };
+                self.fir_check(&mut b, site_addr(stmt), kind, 0, ok)?;
+                let updated = FirExpr::Prim { op, args: vec![arr, i, v] };
                 self.fir_assign_place(place, updated, &mut b, &mut env)?;
                 self.fir_seq(rest, env, tail)?
             }
             // @sace-calls fir_while
             MirStmt::While { body, .. } => self.fir_while(body, rest, env, tail)?,
-            MirStmt::Break | MirStmt::Continue => return Err(unsupported(&self.fn_name, "`break` / `continue`")),
+            MirStmt::Break | MirStmt::Continue => {
+                let Tail::Step(names) = tail else { return Err(unsupported(&self.fn_name, "exit outside loop step")) };
+                let op = if matches!(stmt, MirStmt::Break) { FirPrim::LoopBreak } else { FirPrim::LoopNext };
+                FirExpr::Prim { op, args: vec![self.fir_join_value(names, &env)?] }
+            }
             MirStmt::Drop(_) => return Err(unsupported(&self.fn_name, "`Own` boxes")),
         };
         Ok(b.wrap(out))
+    }
+    /// A mutable whole-array view is a borrow, not an independent SSA copy.
+    pub(super) fn write_back_view(&mut self, local: &str, updated: FirVar, b: &mut Builder, env: &mut Env) -> Result<(), FirError> {
+        let Some(owner) = self.views.get(local).cloned() else { return Ok(()) };
+        let Some((_, ty @ FirType::Array(_, len))) = env.get(&owner) else {
+            return Err(internal(&self.fn_name, "mutable view owner is not an array"));
+        };
+        if *len > 4096 {
+            return Err(unsupported(&self.fn_name, "large mutable array view write-back"));
+        }
+        let mut items = Vec::with_capacity(*len);
+        for i in 0..*len {
+            let idx = FirExpr::Lit(FirLit::Int(i128::from(fir_u32(i)), sal_core::IntWidth::Int64));
+            items.push(FirExpr::Prim { op: FirPrim::SliceGet, args: vec![FirExpr::Var(updated), idx] });
+        }
+        let bind = self.fresh(ty.clone(), &owner);
+        env.insert(owner, (bind.var, bind.ty.clone()));
+        b.push_let(vec![bind], FirExpr::Array(items));
+        Ok(())
     }
 }
 

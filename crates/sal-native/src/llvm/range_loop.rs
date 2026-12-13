@@ -23,13 +23,14 @@ use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirModule, MirPattern, MirStmt, MirType};
 use std::collections::{BTreeMap, BTreeSet};
+use sal_core::numeric::wide::WideInt;
 
 /// Largest loop body (in statements, recursively) that is duplicated for a fast version.
 const MAX_VERSIONED_STMTS: usize = 48;
 
 /// Proved-safe fast version of `for v in start..end`: valid whenever the runtime `end <= end_max`.
 pub(super) struct ForFastPlan {
-    pub end_max: i128,
+    pub end_max: WideInt,
     pub env: RangeEnv,
 }
 
@@ -48,10 +49,10 @@ fn versioned_stmt_count(stmts: &[MirStmt]) -> Option<usize> {
 
 /// A bounded accumulator: `(local, type width, hull of its entry and reset values, max
 /// decrease and max increase per iteration)`.
-type Accumulator = (String, IntWidth, IntRange, i128, i128);
+type Accumulator = (String, IntWidth, IntRange, WideInt, WideInt);
 
 /// `(acc, max decrease, max increase)` of a value relative to an earlier value of `acc`.
-type Chain = (String, i128, i128);
+type Chain = (String, WideInt, WideInt);
 
 // @sace-calls versioned_stmt_count
 // @sace-calls assigned_locals
@@ -74,7 +75,7 @@ pub(super) fn plan_for_fast_path(
     if versioned_stmt_count(body)? > MAX_VERSIONED_STMTS {
         return None;
     }
-    let var_max = w.max_val() - 1;
+    let var_max = IntRange::full(w).hi - 1;
     if assigned_locals(body).contains(var) || cx.is_escaped(var) || start.lo > var_max {
         return None;
     }
@@ -83,7 +84,7 @@ pub(super) fn plan_for_fast_path(
     // Accumulators that cannot take even one proved step are left unknown (their adds stay checked).
     let mut accs = bounded_accumulators(cx, body, &head, entry);
     accs.retain(|a| acc_safe_iters(a) >= 1);
-    let iters = accs.iter().map(acc_safe_iters).fold(w.max_val() - start.lo, i128::min);
+    let iters = accs.iter().map(acc_safe_iters).fold(IntRange::full(w).hi - start.lo, WideInt::min);
     if accs.is_empty() || iters < 1 {
         return None;
     }
@@ -99,16 +100,17 @@ pub(super) fn plan_for_fast_path(
 }
 
 /// Iterations `n` after which `[init.lo - (n + 1) * down, init.hi + (n + 1) * up]` still fits.
-fn acc_safe_iters((_, aw, init, down, up): &Accumulator) -> i128 {
-    let rise = if *up > 0 { (aw.max_val() - init.hi) / up } else { i128::MAX };
-    let sink = if *down > 0 { (init.lo - aw.min_val()) / down } else { i128::MAX };
+fn acc_safe_iters((_, aw, init, down, up): &Accumulator) -> WideInt {
+    let bounds = IntRange::full(*aw);
+    let rise = if *up > 0 { (bounds.hi - init.hi) / up } else { WideInt::MAX };
+    let sink = if *down > 0 { (init.lo - bounds.lo) / down } else { WideInt::MAX };
     rise.min(sink) - 1
 }
 
 /// Per-local evidence gathered by [`acc_scan`]: `(hull of the entry value and every value
 /// written without reference to the local, summed max decrease and max increase of every
 /// relative write)`; `None` once some write fits neither form.
-type AccEvidence = BTreeMap<String, Option<(IntRange, i128, i128)>>;
+type AccEvidence = BTreeMap<String, Option<(IntRange, WideInt, WideInt)>>;
 
 // @sace-calls run
 // @sace-calls range_visit_stmts
@@ -134,7 +136,7 @@ fn bounded_accumulators(cx: &RangeCx<'_>, body: &[MirStmt], head: &RangeEnv, ent
     let mut evidence: AccEvidence = whole_only
         .iter()
         .filter(|&(name, &whole)| whole && !cx.is_escaped(name))
-        .filter_map(|(name, _)| entry.get(name).map(|init| (name.clone(), Some((*init, 0, 0)))))
+        .filter_map(|(name, _)| entry.get(name).map(|init| (name.clone(), Some((*init, WideInt::ZERO, WideInt::ZERO)))))
         .collect();
     let candidates: BTreeSet<String> = evidence.keys().cloned().collect();
     let assigned = assigned_locals(body);
@@ -150,7 +152,7 @@ fn bounded_accumulators(cx: &RangeCx<'_>, body: &[MirStmt], head: &RangeEnv, ent
         .filter_map(|(name, ev)| {
             let (hull, down, up) = ev?;
             let aw = *tys.get(&name)?;
-            (down + up > 0 && hull.fits(aw)).then_some((name, aw, hull, down, up))
+            ((down > 0 || up > 0) && hull.fits(aw)).then_some((name, aw, hull, down, up))
         })
         .collect()
 }
@@ -234,7 +236,7 @@ impl AccScan<'_, '_> {
     /// plus or minus a bounded term.
     fn chain_step(&self, e: &MirExpr, env: &RangeEnv, chains: &BTreeMap<String, Chain>) -> Option<Chain> {
         let (base, delta, minus) = match &e.kind {
-            MirExprKind::Local(n) if (self.candidate)(n) => return Some((n.clone(), 0, 0)),
+            MirExprKind::Local(n) if (self.candidate)(n) => return Some((n.clone(), WideInt::ZERO, WideInt::ZERO)),
             MirExprKind::Local(n) => return chains.get(n).cloned(),
             MirExprKind::Binary { op: BinOp::Add, lhs, rhs } => match self.chain_step(lhs, env, chains) {
                 Some(c) => (c, rhs, false),
@@ -246,7 +248,7 @@ impl AccScan<'_, '_> {
         let r = self.cx.eval(delta, env)?;
         // The change is `+r` (or `-r`): its most negative and most positive values.
         let (lo, hi) = if minus { (r.hi.checked_neg()?, r.lo.checked_neg()?) } else { (r.lo, r.hi) };
-        Some((base.0, base.1.checked_add(lo.checked_neg()?.max(0))?, base.2.checked_add(hi.max(0))?))
+        Some((base.0, base.1.checked_add(lo.checked_neg()?.max(WideInt::ZERO))?, base.2.checked_add(hi.max(WideInt::ZERO))?))
     }
 }
 

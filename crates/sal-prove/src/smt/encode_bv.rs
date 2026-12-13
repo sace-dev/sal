@@ -19,7 +19,7 @@ pub struct BvDialect;
 /// Bit-vector literal of `v` in `bits` bits (two's complement).
 #[must_use]
 pub fn bv_lit(v: i128, bits: u32) -> String {
-    let m = v.rem_euclid(1i128 << bits);
+    let m = v.cast_unsigned() & (u128::MAX >> (128 - bits));
     format!("(_ bv{m} {bits})")
 }
 
@@ -73,7 +73,7 @@ fn bv_in(v: &str, w: IntWidth, lo: i128, hi: i128) -> String {
     if lo > w.min_val() {
         parts.push(format!("({ge} {v} {})", bv_lit(lo, n)));
     }
-    if hi < w.max_val() {
+    if w == IntWidth::UInt128 || hi < w.max_val() {
         parts.push(format!("({le} {v} {})", bv_lit(hi, n)));
     }
     super::flatten::smt_and(&parts)
@@ -181,6 +181,9 @@ fn bv_prim(op: FirPrim, args: &[Leaf], bugs: EncoderBugs) -> Result<String, Enco
         (FirPrim::DivOk(_), _) => "true".into(),
         (FirPrim::CountOk(_), [_]) if bugs.mod_width_shift => "true".into(),
         (FirPrim::CountOk(w), [c]) => bv_in(c, bv_width(&args[0])?, 0, i128::from(w.bit_width()) - 1),
+        (FirPrim::CastOk { from, to: IntWidth::UInt128 }, [a]) => {
+            if from.is_signed() { format!("(bvsge {a} {})", bv_lit(0, from.bit_width())) } else { "true".into() }
+        }
         (FirPrim::CastOk { from, to }, [a]) => bv_in(a, from, to.min_val(), to.max_val()),
         (FirPrim::IndexOk(n), [i]) => bv_in(i, bv_width(&args[0])?, 0, i128::try_from(n).unwrap_or(i128::MAX) - 1),
         (FirPrim::SliceIndexOk, [len, _]) => {

@@ -77,7 +77,7 @@ impl Touched<'_> {
         for arm in arms {
             let binds = match &arm.pattern {
                 Pattern::Variant { bindings, .. } => bindings.as_slice(),
-                Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => &[],
+                Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => &[],
             };
             self.block(binds, &arm.body);
         }

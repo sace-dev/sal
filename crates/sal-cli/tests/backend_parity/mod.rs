@@ -34,7 +34,7 @@ pub fn temp_dir(label: &str) -> PathBuf {
 
 pub fn checked(src: &str) -> Module {
     let module = parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    check_module(&module).unwrap_or_else(|e| panic!("check: {e}\n{src}"));
+    check_module(&module).unwrap_or_else(|e| panic!("check: {e:?}\n{src}"));
     module
 }
 
@@ -60,7 +60,7 @@ fn c_main(cases: &[Case]) -> String {
 }
 
 /// Links `object` with the case harness, runs it and compares every printed line.
-fn run_object(label: &str, dir: &Path, object: &[u8], cases: &[Case]) {
+pub fn run_object(label: &str, dir: &Path, object: &[u8], cases: &[Case]) {
     let (obj, exe) = (dir.join(format!("{label}.o")), dir.join(label));
     std::fs::write(&obj, object).expect("write object");
     link_c_harness(&obj, &c_main(cases), &exe).unwrap_or_else(|e| panic!("{label}: link: {e}"));
@@ -79,7 +79,7 @@ pub fn lean_available() -> bool {
         || std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".elan/bin/lean").exists())
 }
 
-fn lean_command() -> Command {
+pub fn lean_command() -> Command {
     if let Some(p) = std::env::var_os("SAL_LEAN") {
         return Command::new(p);
     }
@@ -90,7 +90,7 @@ fn lean_command() -> Command {
 }
 
 /// `#eval`s every case on the Lean extraction of `module`.
-fn run_lean(label: &str, dir: &Path, module: &Module, cases: &[Case]) {
+pub fn run_lean(label: &str, dir: &Path, module: &Module, cases: &[Case]) {
     let opts = LeanEmitOptions { namespace: "Parity".into(), source: format!("{label}.sal"), allow_unproved: true, ..LeanEmitOptions::default() };
     let mut lean = emit_lean_from_module(module, None, &opts).unwrap_or_else(|e| panic!("{label}: emit lean: {e}")).source;
     lean.push_str("\ndef showR (x : Except SalRt.SalFault Int64) : String :=\n  match x with\n  | .ok v => s!\"ok {v.toInt}\"\n  | .error _ => \"fault\"\n\n");

@@ -39,7 +39,7 @@ use std::fmt::Write as _;
 /// `Decimal`, `String`, `Bytes`, payload choices, recursion, `hash`, views, `Own`,
 /// containers, or externs.
 const ST_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: false, allow_string: false, allow_bytes: false,
+    allow_128bit: false, allow_64bit: true, allow_decimal: false, allow_string: false, allow_bytes: false,
     allow_choice_payload: false, allow_match: true, allow_recursion: false, allow_impure: true,
     allow_hash: false, allow_slice_scalar: false, allow_slice_agg: false, allow_own: false,
     allow_containers: false, allow_externs: false,

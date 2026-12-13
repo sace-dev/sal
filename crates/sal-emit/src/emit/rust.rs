@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 /// user externs (an `extern` block needs `unsafe`, which the emitted crate forbids). `Bytes`
 /// values themselves are `Vec<u8>`.
 const RUST_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
+    allow_128bit: true, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
     allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
     allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
     allow_containers: false, allow_externs: false,

@@ -23,9 +23,13 @@ def arrayGet {α : Type} [Inhabited α] (a : Array α) (i : Int64) : Except SalF
 def arraySet {α : Type} (a : Array α) (i : Int64) (v : α) : Except SalFault (Array α) :=
   if indexOk a.size i.toInt then .ok (arraySetD a i v) else .error .bounds
 
-/-- `sliceLength(s)`. -/
-def sliceLen {α : Type} (s : Array α) : Int64 := Int64.ofNat s.size
+/-- Exact on every SAL view; saturate only beyond the signed ABI length range. -/
+def sliceLen {α : Type} (s : Array α) : Int64 := Int64.ofNat (min s.size 9223372036854775807)
 
+theorem sliceLen_le {α : Type} (s : Array α) : (sliceLen s).toInt ≤ (s.size : Int) := by
+  rw [sliceLen, Int64.toInt_ofNat_of_lt (by omega)]
+  omega
+grind_pattern sliceLen_le => sliceLen s
 /-- `sliceGet(s, i)`, `.bounds` unless `0 <= i < sliceLength(s)`. -/
 def sliceGet {α : Type} [Inhabited α] (s : Array α) (i : Int64) : Except SalFault α := arrayGet s i
 
@@ -52,5 +56,64 @@ def forRange {σ : Type} : Nat → Int → σ → (Int → σ → Except SalFaul
     match body i s with
     | .error e => .error e
     | .ok s' => forRange n (i + 1) s' body
+
+section
+variable {S P R : Type}
+variable (guard : S → Except SalFault Bool) (rank : S → Except SalFault Int)
+  (step : S → Except SalFault (LoopStep P R)) (tests : S → Except SalFault Bool)
+  (inv : S → Prop) (advance : S → P → S) (project : S → P) (after : P → Except SalFault R)
+
+def exitLoop (check : S → Except SalFault Bool) (measure : S → Except SalFault Int)
+    (body : S → Except SalFault (LoopStep P R)) (assertion : S → Except SalFault Bool)
+    (_ : S → Prop) (inc : S → P → S) (out : S → P) (s : S) (k : P → Except SalFault R) :=
+  exitIter check measure body assertion inc out k (2^64+1) (2^64) s
+
+theorem exitRule (s : S) (post : R → Prop)
+    (base : inv s ∧ tests s = .ok true)
+    (progress : ∀ x, inv x → tests x = .ok true → exitWP (guard x) (fun b => if b then
+      exitWP (rank x) (fun r => 0 ≤ r ∧ r < 2^64 ∧ exitWP (step x) (fun
+        | .next p => let y := advance x p
+                     (inv y ∧ tests y = .ok true) ∧ exitWP (rank y) (fun t => 0 ≤ t ∧ t < r)
+        | .stop p => exitWP (after p) post
+        | .done v => post v)) else exitWP (after (project x)) post)) :
+    exitWP (exitLoop guard rank step tests inv advance project s after) post := by
+  have aux (n : Nat) (prev : Int) (x : S) (hx : inv x ∧ tests x = .ok true)
+      (hn : prev < n) (pos : 0 ≤ prev)
+      (dec : prev = 2^64 ∨ exitWP (rank x) (fun t => 0 ≤ t ∧ t < prev)) :
+      exitWP (exitIter guard rank step tests advance project after n prev x) post := by
+    induction n generalizing x prev with
+    | zero => omega
+    | succ n ih =>
+      have h := progress x hx.1 hx.2
+      rw [exitIter, hx.2, bind_ok, ite_eq_left rfl]
+      cases hg : guard x with
+      | error e => rw [hg] at h; exact False.elim h
+      | ok b =>
+        rw [hg] at h
+        cases b with
+        | false => exact h
+        | true =>
+          simp only [exitWP_ok, ↓reduceIte, bind_ok] at h ⊢
+          cases hr : rank x with
+          | error e => rw [hr] at h; exact False.elim h
+          | ok r =>
+            rw [hr] at h dec
+            simp only [exitWP_ok] at h dec
+            have lt : r < prev := by omega
+            rw [bind_ok, ite_eq_left ⟨h.1, lt⟩]
+            cases hs : step x with
+            | error e => rw [hs] at h; exact False.elim h.2.2
+            | ok y =>
+              rw [hs] at h
+              have hy := h.2.2
+              cases y with
+              | done => exact hy
+              | stop => exact hy
+              | next p =>
+                simp only [exitWP_ok] at hy
+                exact ih r (advance x p) hy.1 (by omega) h.1 (.inr hy.2)
+  exact aux _ _ s base (by decide) (by decide) (.inl rfl)
+
+end
 
 end SalRt

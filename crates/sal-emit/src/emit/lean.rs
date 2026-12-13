@@ -74,11 +74,14 @@ pub struct LeanEmitted {
 
 /// The `SalRt` prelude parts (byte-identical copies of `proofs/SAL/Extract/Rt/*.lean`, enforced
 /// by `tests/lean_rt_embed.rs`), in import (inlining) order.
-const LEAN_RT_PARTS: [&str; 8] = [
+const LEAN_RT_PARTS: [&str; 11] = [
     include_str!("rt/lean_rt_core.lean"),
     include_str!("rt/lean_rt_seq.lean"),
+    include_str!("rt/lean_rt_slice.lean"),
     include_str!("rt/lean_rt_signed.lean"),
     include_str!("rt/lean_rt_unsigned.lean"),
+    include_str!("rt/lean_rt_wide.lean"),
+    include_str!("rt/lean_rt_cast_wide.lean"),
     include_str!("rt/lean_rt_cast_signed.lean"),
     include_str!("rt/lean_rt_cast_unsigned.lean"),
     include_str!("rt/lean_rt_leading_width.lean"),
@@ -128,7 +131,7 @@ pub fn emit_lean_from_module(module: &Module, entries: Option<&[&str]>, opts: &L
 ///
 /// # Errors
 /// [`EmitError::Unsupported`] for recursion, recursive types, names that shadow Lean core
-/// types, and `ensures` clauses over `edit` parameters.
+/// types, malformed contracts, or postconditions over non-slice edits.
 // @sace-calls lean_emit_with
 pub fn emit_lean(fir: &FirModule, opts: &LeanEmitOptions) -> Result<LeanEmitted, EmitError> {
     lean_emit_with(fir, opts, None).map(|(e, _)| e)
@@ -178,7 +181,7 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     if defs.contains("«$SalProof».«$vc».quant") {
         lean_rules(include_str!("lean_quant.lean"), &mut out, &mut emitted);
     }
-    if defs.contains("«$SalProof».«$vc».loop") {
+    if defs.contains("«$SalProof».«$vc».loop") || defs.contains("SalRt.exitLoop") {
         lean_rules(include_str!("lean_loop.lean"), &mut out, &mut emitted);
     }
     out.push_str(&defs);

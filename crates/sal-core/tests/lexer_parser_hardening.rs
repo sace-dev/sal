@@ -287,3 +287,24 @@ end
         "expected parenthesized multiline subtraction, got:\n{formatted}"
     );
 }
+
+#[test]
+fn wide_literal_boundaries() {
+    for (ty, literal, valid) in [
+        ("Int128", i128::MIN.to_string(), true),
+        ("Int128", i128::MAX.to_string(), true),
+        ("Int128", (1_u128 << 127).to_string(), false),
+        ("UInt128", u128::MAX.to_string(), true),
+        ("UInt128", format!("0x{:x}", u128::MAX), true),
+        ("UInt128", "-1".into(), false),
+        ("UInt64", u128::MAX.to_string(), false),
+        ("Int", u128::MAX.to_string(), false),
+    ] {
+        let src = format!("function f() returns {ty}\n  return {literal}\nend");
+        let module = parse_module(&src).expect("parse magnitude");
+        assert_eq!(check_module(&module).is_ok(), valid, "{src}");
+    }
+    for invalid in ["340282366920938463463374607431768211456", "-170141183460469231731687303715884105729"] {
+        assert!(parse_module(&format!("function f() returns Int128\n return {invalid}\nend")).is_err());
+    }
+}

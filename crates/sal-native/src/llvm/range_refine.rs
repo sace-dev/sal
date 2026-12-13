@@ -17,6 +17,7 @@ use super::range::{IntRange, RangeCx, RangeEnv};
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_mir::mir::{MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
 use std::collections::BTreeSet;
+use sal_core::numeric::wide::WideInt;
 
 /// `op` with its operands swapped (`a < b` iff `b > a`).
 const fn refine_flip(op: BinOp) -> Option<BinOp> {
@@ -47,13 +48,13 @@ const fn refine_negate(op: BinOp) -> Option<BinOp> {
 /// The values of `x` that satisfy `x op v` for some `v` in `r` (`None`: no usable fact).
 pub(super) fn refine_interval(op: BinOp, x: IntRange, r: IntRange) -> Option<IntRange> {
     let (lo, hi) = match op {
-        BinOp::Lt => (x.lo, x.hi.min(r.hi.checked_sub(1)?)),
+        BinOp::Lt => (x.lo, x.hi.min(r.hi.checked_sub(WideInt::ONE)?)),
         BinOp::Le => (x.lo, x.hi.min(r.hi)),
-        BinOp::Gt => (x.lo.max(r.lo.checked_add(1)?), x.hi),
+        BinOp::Gt => (x.lo.max(r.lo.checked_add(WideInt::ONE)?), x.hi),
         BinOp::Ge => (x.lo.max(r.lo), x.hi),
         BinOp::Eq => (x.lo.max(r.lo), x.hi.min(r.hi)),
-        BinOp::Ne if r.lo == r.hi && x.lo == r.lo => (x.lo.checked_add(1)?, x.hi),
-        BinOp::Ne if r.lo == r.hi && x.hi == r.hi => (x.lo, x.hi.checked_sub(1)?),
+        BinOp::Ne if r.lo == r.hi && x.lo == r.lo => (x.lo.checked_add(WideInt::ONE)?, x.hi),
+        BinOp::Ne if r.lo == r.hi && x.hi == r.hi => (x.lo, x.hi.checked_sub(WideInt::ONE)?),
         _ => return None,
     };
     (lo <= hi).then_some(IntRange { lo, hi })
@@ -137,10 +138,24 @@ pub(super) fn refine_decls(stmts: &[MirStmt], out: &mut BTreeSet<String>) {
 
 #[cfg(test)]
 mod refine_tests {
-    use super::{BinOp, IntRange, refine_interval};
+    use super::{BinOp, IntRange, WideInt, refine_interval};
+    use super::super::range::binop_range;
 
-    const fn r(lo: i128, hi: i128) -> IntRange {
-        IntRange { lo, hi }
+    #[test]
+    fn unsigned_128_endpoints_do_not_wrap() {
+        let max = WideInt::from(u128::MAX);
+        let full = IntRange { lo: WideInt::ZERO, hi: max };
+        let top = IntRange::exact(max);
+        let one = IntRange::exact(1);
+        assert_eq!(refine_interval(BinOp::Lt, full, top), Some(IntRange { hi: max - 1, ..full }));
+        assert_eq!(binop_range(BinOp::Add, top, one), Some(IntRange::exact(max + 1)));
+        assert_eq!(binop_range(BinOp::BitXor, full, full), Some(full));
+        assert_eq!(binop_range(BinOp::Shr, top, IntRange::exact(127)), Some(one));
+        assert_eq!(binop_range(BinOp::Mul, full, full), None);
+    }
+
+    fn r(lo: i128, hi: i128) -> IntRange {
+        IntRange { lo: lo.into(), hi: hi.into() }
     }
 
     #[test]

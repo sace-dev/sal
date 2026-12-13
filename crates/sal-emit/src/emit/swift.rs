@@ -35,7 +35,7 @@ const TARGET: &str = "swift";
 /// every runtime builtin but the UTF-8 text and `Decimal` ones fail closed ([`swift_runtime_gate`],
 /// [`heap_gate`], then [`gate_mir`]).
 const SWIFT_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
+    allow_128bit: false, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
     allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
     allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
     allow_containers: false, allow_externs: true,

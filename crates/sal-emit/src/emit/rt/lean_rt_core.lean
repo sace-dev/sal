@@ -77,4 +77,38 @@ def countZeros (leading : Bool) : Nat → Nat → Nat
     if n.testBit (if leading then bits else 0) then 0
     else 1 + countZeros leading bits (if leading then n else n / 2)
 
+/-- Only next advances the index. Stop passes the *updated* state to the
+continuation; done bypasses that continuation altogether. -/
+inductive LoopStep (P R : Type) where
+  | next (state : P)
+  | stop (state : P)
+  | done (result : R)
+section
+variable {S P R : Type}
+def exitWP (x : Except SalFault S) (post : S → Prop) : Prop :=
+  match x with
+  | .error _ => False
+  | .ok s => post s
+@[simp] theorem exitWP_ok (s : S) (post : S → Prop) : exitWP (.ok s) post = post s := rfl
+@[simp] theorem exitWP_error (e : SalFault) (post : S → Prop) : exitWP (.error e) post = False := rfl
+@[simp] theorem exitWP_bind (x : Except SalFault S) (k : S → Except SalFault R) (post : R → Prop) :
+    exitWP (bind x k) post = exitWP x (fun s => exitWP (k s) post) := by
+  cases x <;> rfl
+variable (guard : S → Except SalFault Bool) (rank : S → Except SalFault Int)
+  (step : S → Except SalFault (LoopStep P R)) (tests : S → Except SalFault Bool)
+  (advance : S → P → S) (project : S → P) (after : P → Except SalFault R)
+def exitIter : Nat → Int → S → Except SalFault R
+  | 0, _, _ => .error .contract
+  | n+1, prev, x => bind (tests x) fun ok =>
+    if ok then bind (guard x) fun b =>
+      if b then bind (rank x) fun r =>
+        if 0 ≤ r ∧ r < prev then bind (step x) fun
+          | .next p => exitIter n r (advance x p)
+          | .stop p => after p
+          | .done v => .ok v
+        else .error .contract
+      else after (project x)
+    else .error .contract
+end
+
 end SalRt

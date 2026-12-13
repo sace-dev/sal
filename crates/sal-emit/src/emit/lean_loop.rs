@@ -1,11 +1,27 @@
 //! Total loop extraction. The generated rule quantifies over the entire state;
 //! only the initial-state premise sees the initializer.
 
-use super::{EmitError, FirExpr, FirType, LeanExprCx, int_lean, int_tag, lean_args, lean_bind_local,
+use super::{EmitError, FirBind, FirExpr, FirType, LeanExprCx, int_lean, int_tag, lean_args, lean_bind_local,
     lean_bind_pattern, lean_binds_type, lean_expr_arg, lean_indent, lean_monadic, lean_temp, lean_type_of, lean_unsupported};
+use sal_mir::fir::FirPrim;
+
+pub(super) fn step_tag(e: &FirExpr) -> Option<&'static str> {
+    let FirExpr::Prim { op, .. } = e else { return None };
+    match op {
+        FirPrim::LoopNext => Some("next"),
+        FirPrim::LoopBreak => Some("stop"),
+        FirPrim::LoopReturn => Some("done"),
+        _ => None,
+    }
+}
+
+pub(in crate::emit::lean) fn exiting(e: &FirExpr) -> bool {
+    step_tag(e).is_some() || super::lean_children(e).into_iter().any(exiting)
+}
 
 pub(in crate::emit::lean) fn annotated(e: &FirExpr) -> bool {
-    matches!(e, FirExpr::While { .. }) || matches!(e, FirExpr::ForRange { invariants, .. } if !invariants.is_empty())
+    matches!(e, FirExpr::While { .. }) || matches!(e, FirExpr::ForRange { invariants, state, .. }
+        if !invariants.is_empty() || state.iter().any(|b| matches!(b.ty, FirType::Slice(_))))
         || super::lean_children(e).into_iter().any(annotated)
 }
 
@@ -32,7 +48,7 @@ fn checks(cx: &mut LeanExprCx<'_>, invariants: &[FirExpr]) -> Result<String, Emi
     Ok(tests)
 }
 
-pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, EmitError> {
+pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr, after: Option<(&[FirBind], &FirExpr)>) -> Result<String, EmitError> {
     let (state, init, invariants, body) = match e {
         FirExpr::While { state, init, invariants, body, .. } | FirExpr::ForRange { state, init, invariants, body, .. } =>
             (state, init, invariants, body),
@@ -42,7 +58,8 @@ pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Str
         [x] => lean_expr_arg(cx, x)?,
         xs => format!("({})", lean_args(cx, xs)?.join(", ")),
     };
-    let mut ty = lean_binds_type(cx.fir, state)?;
+    let payload = lean_binds_type(cx.fir, state)?;
+    let mut ty = payload.clone();
     let st = lean_temp(&mut cx.vars);
     let pat = lean_bind_pattern(cx, state);
     let mut unpack = format!("let {pat} := {st}\n");
@@ -62,17 +79,39 @@ pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Str
             let tests = lean_indent(&checks(cx, invariants)?, 2);
             // At exit the for header does not execute. Carry the proved assertion
             // as a ghost conjunct too, without adding a runtime trap.
-            extra = format!("{lo} ≤ {i} ∧ ({i} ≤ {hi} ∨ {i} = {lo}) ∧ ({tests}) = Except.ok true");
+            extra = format!("{lo} ≤ {i} ∧ ({i} ≤ {hi} ∨ {i} = {lo}) ∧ ({tests} : Except SalRt.SalFault Bool) = Except.ok true");
             (format!(".ok (_root_.Decidable.decide ({i} < {hi}))"), format!(".ok ({val} {hi} - {val} {i})"),
-             format!("SalRt.bind ({step}) fun «$x» => .ok ({i} + 1, «$x»)"),
+             if after.is_some() { step } else { format!("SalRt.bind ({step}) fun «$x» => .ok ({i} + 1, «$x»)") },
              format!("if {i} < {hi} then\n  {tests}\nelse .ok true"))
         }
         _ => return Err(lean_unsupported("while requires both invariant and decreases")),
     };
-    let mut term = format!("«$SalProof».«$vc».loop (S := {ty})");
+    // Prove the frame on entry and every back edge; never freeze contents.
+    for (b, x) in state.iter().zip(init) {
+        if matches!(b.ty, FirType::Slice(_)) {
+            let current = lean_expr_arg(cx, &FirExpr::Var(b.var))?;
+            let original = lean_expr_arg(cx, x)?;
+            extra = format!("{current}.size = {original}.size ∧ SalRt.sliceLen {current} = SalRt.sliceLen {original} ∧ ({extra})");
+        }
+    }
+    let mut term = if after.is_some() {
+        format!("SalRt.exitLoop (S := {ty}) (P := {payload})")
+    } else {
+        format!("«$SalProof».«$vc».loop (S := {ty})")
+    };
     for part in [guard, rank, step, tests, extra] {
         let part = lean_indent(&format!("{unpack}{part}"), 4);
         term.push_str(&format!("\n  (fun {st} =>\n    {part})"));
+    }
+    if let Some((binds, rest)) = after {
+        let transition = if matches!(e, FirExpr::ForRange { .. }) {
+            "(fun x p => (x.1 + 1, p)) Prod.snd"
+        } else {
+            "(fun _ p => p) id"
+        };
+        let pat = lean_bind_pattern(cx, binds);
+        let cont = lean_indent(&lean_monadic(cx, rest)?, 4);
+        return Ok(format!("{term}\n  {transition} {initial} (fun {pat} =>\n    {cont})"));
     }
     term.push_str(&format!("\n  {initial}"));
     if matches!(e, FirExpr::ForRange { .. }) {

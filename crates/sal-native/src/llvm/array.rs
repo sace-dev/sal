@@ -83,14 +83,7 @@ impl FnEmitter<'_> {
             let idx = self.widen_i64(&i, &index.ty);
             let bounded = matches!(&index.kind, MirExprKind::Local(k)
                 if self.view_bounds.iter().any(|(var, view, word)| var == k && view == &place.local && *word == 1));
-            if !bounded {
-                let len_at = self.gep(&base, 8);
-                let len = self.load(&MirType::Int(IntWidth::Int64), &len_at);
-                let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
-                let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
-                let bad = self.assign(&format!("or i1 {oob}, {neg}"));
-                self.trap_if(&bad, TRAP_OVERFLOW);
-            }
+            self.check_view_index(&base, &idx, 1, proved || bounded);
             let ptr = self.view_base_ptr(&base);
             self.slice_elem_ptr(&ptr, &idx, elem)
         } else {

@@ -24,10 +24,12 @@ pub fn rs_int_info(w: IntWidth) -> (&'static str, bool) {
         IntWidth::Int16 => ("i16", true),
         IntWidth::Int32 => ("i32", true),
         IntWidth::Int64 => ("i64", true),
+        IntWidth::Int128 => ("i128", true),
         IntWidth::UInt8 => ("u8", false),
         IntWidth::UInt16 => ("u16", false),
         IntWidth::UInt32 => ("u32", false),
         IntWidth::UInt64 => ("u64", false),
+        IntWidth::UInt128 => ("u128", false),
     }
 }
 
@@ -111,6 +113,8 @@ fn emit_rs_float_to_int(out: &mut String, is_f32: bool, dst: IntWidth) {
         (false, IntWidth::Int8) => "x > -129.0 && x < 128.0",
         (false, IntWidth::Int16) => "x > -32769.0 && x < 32768.0",
         (false, IntWidth::Int32) => "x > -2147483649.0 && x < 2147483648.0",
+        (_, IntWidth::Int128) => "x >= -1.7014118346046923e38 && x < 1.7014118346046923e38",
+        (_, IntWidth::UInt128) => "x > -1.0 && (x as f64) < 3.402823669209385e38",
         (false, IntWidth::Int64) => "x >= -9223372036854775808.0 && x < 9223372036854775808.0",
         (false, IntWidth::UInt8) => "x > -1.0 && x < 256.0",
         (false, IntWidth::UInt16) => "x > -1.0 && x < 65536.0",

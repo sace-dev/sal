@@ -43,6 +43,7 @@ pub(crate) const fn repr_type(repr: ScalarRepr) -> Type {
         ScalarRepr::I16 => types::I16,
         ScalarRepr::I32 => types::I32,
         ScalarRepr::I64 => types::I64,
+        ScalarRepr::I128 => types::I128,
         ScalarRepr::F32 => types::F32,
         ScalarRepr::F64 => types::F64,
     }

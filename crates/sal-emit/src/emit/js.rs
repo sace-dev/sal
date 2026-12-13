@@ -35,7 +35,7 @@ use std::fmt::Write as _;
 /// other than the UTF-8 text and Decimal128 ones fail closed here too (after
 /// [`js_gate::heap_gate`] names them).
 const JS_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: false,
+    allow_128bit: false, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: false,
     allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
     allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
     allow_containers: false, allow_externs: true,

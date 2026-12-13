@@ -172,6 +172,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 self.check_rt_error()?;
                 Ok(byte)
             }
+            (ViewOp::SliceGet, _) if e.ty.int_width().is_some_and(|w| w.bit_width() == 128) => {
+                let ptr = self.slice_elem_ptr(e)?;
+                Ok(self.load(&e.ty, ptr))
+            }
             (ViewOp::SliceGet, [view, index]) => {
                 let (addr, idx) = self.view_index(view, index, 1)?;
                 let list = self.load_word(addr, 16);

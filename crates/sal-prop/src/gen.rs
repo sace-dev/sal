@@ -141,20 +141,24 @@ pub fn nth_values(shapes: &[PropShape], index: u64) -> Vec<PropValue> {
 }
 
 /// Boundary integers of a width: `0`, `±1`, `±2`, `MIN`, `MIN + 1`, `MAX`, `MAX - 1`, every
-/// power of two `±2^k` and every mask `±(2^k - 1)` in range, ascending.
+/// power of two `±2^k` and every mask `±(2^k - 1)` in range, ascending (upper-half `UInt128` values use their raw bits).
 #[must_use]
 pub fn boundary_values(w: IntWidth) -> Vec<i128> {
     let (min, max) = (w.min_val(), w.max_val());
     let mut set: BTreeSet<i128> = [0, 1, -1, 2, -2, min, min + 1, max, max - 1].into_iter().collect();
-    for k in 0..w.bit_width() {
+    for k in 0..w.bit_width().min(127) {
         let p = 1i128 << k;
         set.extend([p, p - 1, -p, 1 - p]);
     }
-    set.into_iter().filter(|v| w.in_range(*v)).collect()
+    let mut values: Vec<_> = set.into_iter().filter(|v| w.in_range(*v)).collect();
+    if w == IntWidth::UInt128 {
+        values.extend([i128::MIN, i128::MIN + 1, -2, -1]);
+    }
+    values
 }
 
-/// Key boundary picks per integer leaf: `MIN`, `MAX`, `1`, `-1` (`0` is the all-zero case).
-const PROP_KEY_PICKS: usize = 4;
+/// Key boundary picks per integer leaf: `MIN`, `MAX`, `1`, `-1`, and neighbors of the limits.
+const PROP_KEY_PICKS: usize = 6;
 
 /// Leaves (`Bool` / integer) that get key-boundary cases of their own; the rest share the
 /// cases that set every leaf at once.
@@ -162,10 +166,22 @@ const PROP_KEY_LEAVES: usize = 64;
 
 /// Key boundary `pick` of a width (an out-of-range pick, e.g. `-1` unsigned, is `0`).
 fn prop_key_int(w: IntWidth, pick: usize) -> i128 {
+    if w == IntWidth::UInt128 {
+        return match pick {
+            1 => u128::MAX.cast_signed(),
+            2 => 1,
+            3 => (1_u128 << 127).cast_signed(),
+            4 => ((1_u128 << 127) + 1).cast_signed(),
+            5 => (u128::MAX - 1).cast_signed(),
+            _ => 0,
+        };
+    }
     let v = match pick {
         0 => w.min_val(),
         1 => w.max_val(),
         2 => 1,
+        4 => w.min_val() + 1,
+        5 => w.max_val() - 1,
         _ => -1,
     };
     if w.in_range(v) { v } else { 0 }
@@ -245,9 +261,12 @@ impl DrawSource<'_, '_> {
     // @sace-calls draw_from_int
     // @sace-calls below
     // @sace-calls next_u64
-    fn draw_int(&mut self, w: IntWidth) -> u64 {
+    fn draw_int(&mut self, w: IntWidth) -> i128 {
         let (rng, mode) = match self {
-            Self::Tape(reader) => return reader.next_draw() & prop_width_mask(w),
+            Self::Tape(reader) if w.bit_width() == 128 => {
+                return i128::from(reader.next_draw()) | (i128::from(reader.next_draw()) << 64);
+            }
+            Self::Tape(reader) => return int_from_draw(w, reader.next_draw()),
             Self::Random(rng, mode) => (rng, *mode),
         };
         let pick = if mode == GenMode::Boundary { 0 } else { rng.below(100) };
@@ -255,47 +274,47 @@ impl DrawSource<'_, '_> {
             let bounds = boundary_values(w);
             let len = u64::try_from(bounds.len()).unwrap_or(u64::MAX);
             let i = usize::try_from(rng.below(len)).unwrap_or(0);
-            return draw_from_int(w, bounds.get(i).copied().unwrap_or(0));
+            return bounds.get(i).copied().unwrap_or(0);
         }
         if pick < 60 {
             let small = i128::from(rng.below(511)) - 255;
             let v = if w.is_signed() { small } else { small.abs() };
-            return draw_from_int(w, v.clamp(w.min_val(), w.max_val()));
+            return v.clamp(w.min_val(), w.max_val());
         }
-        rng.next_u64() & prop_width_mask(w)
+        if w.bit_width() == 128 {
+            i128::from(rng.next_u64()) | (i128::from(rng.next_u64()) << 64)
+        } else {
+            int_from_draw(w, rng.next_u64())
+        }
     }
 }
 
 // @sace-calls draw_index
 // @sace-calls draw_int
 // @sace-calls int_from_draw
-/// Decodes one value of `shape` from `src`, recording every draw on `tape`.
-fn prop_draw_value(shape: &PropShape, src: &mut DrawSource<'_, '_>, tape: &mut ChoiceTape) -> PropValue {
-    let fields_of = |fields: &[(String, PropShape)], src: &mut DrawSource<'_, '_>, tape: &mut ChoiceTape| {
-        fields.iter().map(|(n, s)| (n.clone(), prop_draw_value(s, src, tape))).collect::<Vec<_>>()
+/// Decodes one value of `shape` from `src`.
+fn prop_draw_value(shape: &PropShape, src: &mut DrawSource<'_, '_>) -> PropValue {
+    let fields_of = |fields: &[(String, PropShape)], src: &mut DrawSource<'_, '_>| {
+        fields.iter().map(|(n, s)| (n.clone(), prop_draw_value(s, src))).collect::<Vec<_>>()
     };
     match shape {
         PropShape::Unit => PropValue::Unit,
         PropShape::Bool => {
             let d = src.draw_index(2);
-            tape.push(d);
             PropValue::Bool(d == 1)
         }
         PropShape::Int(w) => {
-            let d = src.draw_int(*w);
-            tape.push(d);
-            PropValue::Int(int_from_draw(*w, d), *w)
+            PropValue::Int(src.draw_int(*w), *w)
         }
-        PropShape::Record { name, fields } => PropValue::Record(name.clone(), fields_of(fields, src, tape)),
+        PropShape::Record { name, fields } => PropValue::Record(name.clone(), fields_of(fields, src)),
         PropShape::Choice { name, variants } => {
             let d = src.draw_index(u64::try_from(variants.len()).unwrap_or(u64::MAX));
-            tape.push(d);
             let Some(v) = usize::try_from(d).ok().and_then(|i| variants.get(i)) else {
                 return PropValue::Unit;
             };
-            PropValue::Choice(name.clone(), v.name.clone(), v.tag, fields_of(&v.fields, src, tape))
+            PropValue::Choice(name.clone(), v.name.clone(), v.tag, fields_of(&v.fields, src))
         }
-        PropShape::Array(elem, n) => PropValue::Array((0..*n).map(|_| prop_draw_value(elem, src, tape)).collect()),
+        PropShape::Array(elem, n) => PropValue::Array((0..*n).map(|_| prop_draw_value(elem, src)).collect()),
     }
 }
 
@@ -304,17 +323,15 @@ fn prop_draw_value(shape: &PropShape, src: &mut DrawSource<'_, '_>, tape: &mut C
 #[must_use]
 pub fn decode_tape(shapes: &[PropShape], tape: &ChoiceTape) -> Vec<PropValue> {
     let mut src = DrawSource::Tape(tape.reader());
-    let mut sink = ChoiceTape::new();
-    shapes.iter().map(|s| prop_draw_value(s, &mut src, &mut sink)).collect()
+    shapes.iter().map(|s| prop_draw_value(s, &mut src)).collect()
 }
 
 // @sace-calls prop_draw_value
 /// A fresh random case: its tape and decoded values.
 pub fn random_tape(shapes: &[PropShape], rng: &mut SplitMix64, mode: GenMode) -> (ChoiceTape, Vec<PropValue>) {
     let mut src = DrawSource::Random(rng, mode);
-    let mut tape = ChoiceTape::new();
-    let values = shapes.iter().map(|s| prop_draw_value(s, &mut src, &mut tape)).collect();
-    (tape, values)
+    let values: Vec<_> = shapes.iter().map(|s| prop_draw_value(s, &mut src)).collect();
+    (values_to_tape(shapes, &values), values)
 }
 
 // @sace-calls draw_from_int
@@ -324,6 +341,11 @@ pub fn values_to_tape(shapes: &[PropShape], values: &[PropValue]) -> ChoiceTape 
     fn walk(shape: &PropShape, value: &PropValue, tape: &mut ChoiceTape) {
         match (shape, value) {
             (PropShape::Bool, PropValue::Bool(b)) => tape.push(u64::from(*b)),
+            (PropShape::Int(w), PropValue::Int(v, _)) if w.bit_width() == 128 => {
+                let bits = v.cast_unsigned();
+                tape.push(u64::try_from(bits & u128::from(u64::MAX)).unwrap_or_default());
+                tape.push(u64::try_from(bits >> 64).unwrap_or_default());
+            }
             (PropShape::Int(w), PropValue::Int(v, _)) => tape.push(draw_from_int(*w, *v)),
             (PropShape::Record { fields, .. }, PropValue::Record(_, values)) => {
                 fields.iter().zip(values).for_each(|((_, s), (_, v))| walk(s, v, tape));

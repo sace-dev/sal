@@ -3,7 +3,7 @@
 //! agreement theorems against `SAL.Numeric` in `proofs/SAL/Extract/RtBridge/`).
 
 /// `(part, embedded copy, proved copy)` for every prelude part, in inlining order.
-const LEAN_RT_PARTS: [(&str, &str, &str); 8] = [
+const LEAN_RT_PARTS: [(&str, &str, &str); 11] = [
     (
         "Core",
         include_str!("../src/emit/rt/lean_rt_core.lean"),
@@ -15,6 +15,11 @@ const LEAN_RT_PARTS: [(&str, &str, &str); 8] = [
         include_str!("../../../proofs/SAL/Extract/Rt/Seq.lean"),
     ),
     (
+        "Slice",
+        include_str!("../src/emit/rt/lean_rt_slice.lean"),
+        include_str!("../../../proofs/SAL/Extract/Rt/Slice.lean"),
+    ),
+    (
         "Signed",
         include_str!("../src/emit/rt/lean_rt_signed.lean"),
         include_str!("../../../proofs/SAL/Extract/Rt/Signed.lean"),
@@ -23,6 +28,16 @@ const LEAN_RT_PARTS: [(&str, &str, &str); 8] = [
         "Unsigned",
         include_str!("../src/emit/rt/lean_rt_unsigned.lean"),
         include_str!("../../../proofs/SAL/Extract/Rt/Unsigned.lean"),
+    ),
+    (
+        "Wide",
+        include_str!("../src/emit/rt/lean_rt_wide.lean"),
+        include_str!("../../../proofs/SAL/Extract/Rt/Wide.lean"),
+    ),
+    (
+        "CastWide",
+        include_str!("../src/emit/rt/lean_rt_cast_wide.lean"),
+        include_str!("../../../proofs/SAL/Extract/Rt/CastWide.lean"),
     ),
     (
         "CastSigned",

@@ -12,6 +12,7 @@ pub(super) fn int_const(n: i128, ty: &MirType) -> String {
         Some(ScalarRepr::I8) => (n as i8).to_string(),
         Some(ScalarRepr::I16) => (n as i16).to_string(),
         Some(ScalarRepr::I32) => (n as i32).to_string(),
+        Some(ScalarRepr::I128) => n.to_string(),
         _ => (n as i64).to_string(),
     }
 }
@@ -337,7 +338,8 @@ impl FnEmitter<'_> {
         }
         let rty = ret_llvm(ret, is_extern);
         let rsig = ret_sig_llvm(ret, is_extern);
-        let call = format!("call {rsig} {}({})", global(&callable_symbol(callee, is_extern)), vals.join(", "));
+        let symbol = self.st.slice_bodies.get(callee).cloned().unwrap_or_else(|| callable_symbol(callee, is_extern));
+        let call = format!("call {rsig} {}({})", global(&symbol), vals.join(", "));
         let result = if rty == "void" {
             self.emit(&call);
             "0".to_string()

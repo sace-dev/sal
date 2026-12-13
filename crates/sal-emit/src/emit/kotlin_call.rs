@@ -48,7 +48,7 @@ fn float_to_int(inner: &str, dw: IntWidth) -> String {
         IntWidth::Int64 => ("-9223372036854775808.0", true, "9223372036854775808.0"),
         IntWidth::UInt8 => ("-1.0", false, "256.0"),
         IntWidth::UInt16 => ("-1.0", false, "65536.0"),
-        IntWidth::UInt32 | IntWidth::UInt64 => ("-1.0", false, "4294967296.0"),
+        IntWidth::UInt32 | IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => ("-1.0", false, "4294967296.0"),
     };
     format!("salFloatToSigned(({inner}).toDouble(), {lo}, {lo_inc}, {hi}).{}()", kt_to_method(dw))
 }

@@ -49,10 +49,16 @@ pub fn c_local(name: &str) -> String {
 
 pub fn c_int_lit_typed(n: i128, width: Option<IntWidth>) -> Result<String, EmitError> {
     if let Some(w) = width {
-        if !w.in_range(n) {
+        if w != IntWidth::UInt128 && !w.in_range(n) {
             return Err(unsupported(TARGET, format!("integer literal `{n}` out of `{w:?}` range")));
         }
         return Ok(match (w, n) {
+            (IntWidth::Int128 | IntWidth::UInt128, v) => {
+                let bits = v.cast_unsigned();
+                let hi = bits >> 64;
+                let lo = bits & u128::from(u64::MAX);
+                format!("(({})(((unsigned __int128){hi}ULL << 64) | {lo}ULL))", c_width_type(w))
+            }
             (IntWidth::Int8, -128) => "INT8_MIN".to_string(),
             (IntWidth::Int16, -32_768) => "INT16_MIN".to_string(),
             (IntWidth::Int32, -2_147_483_648) => "INT32_MIN".to_string(),
@@ -172,7 +178,7 @@ pub fn trap(uses: &mut CUses, code: u8, ret: &str) -> String {
 fn c_slice_type(elem: &MirType, uses: &mut CUses) -> Result<String, EmitError> {
     if uses.native_header {
         let et = c_type(elem, uses)?;
-        let view = format!("sal_slice_{et}");
+        let view = format!("sal_slice_{}", et.replace(' ', "_"));
         uses.slice_typedefs.insert(format!("typedef struct {{ {et} *ptr; int64_t len; int64_t list; }} {view};"));
         return Ok(view);
     }

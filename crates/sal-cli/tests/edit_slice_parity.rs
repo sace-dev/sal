@@ -109,8 +109,8 @@ fn standalone_edit_slice_abi() {
         let art = compile_module_llvm_object(&module, &options).expect("LLVM");
         assert!(!art.needs_sal_runtime());
         for (name, checked) in [("bump", false), ("pastEnd", true)] {
-            let signature = format!("@\"{name}\"(");
-            let body = art.ir.split("define ").find(|f| f.lines().next().is_some_and(|l| l.contains(&signature))).expect("export");
+            let signature = format!("@\".sal.body.{name}\"(");
+            let body = art.ir.split("define ").find(|f| f.lines().next().is_some_and(|l| l.contains(&signature))).expect("private implementation");
             assert_eq!(body.contains("icmp uge i64"), checked, "{name}: {body}");
         }
         let obj = dir.join("edit.o");

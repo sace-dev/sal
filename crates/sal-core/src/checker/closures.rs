@@ -94,7 +94,7 @@ impl CaptureScan {
         for arm in arms {
             let bindings = match &arm.pattern {
                 Pattern::Variant { bindings, .. } => bindings.clone(),
-                Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => Vec::new(),
+                Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => Vec::new(),
             };
             self.scoped(bindings, &arm.body);
         }

@@ -32,8 +32,8 @@ impl Parser {
                 Ok(Pattern::Variant { name, bindings })
             }
             TokenKind::Int(n) => {
-                let sp = self.advance().span;
-                Ok(Pattern::Int(self.u128_to_i128(n, sp)?))
+                self.advance();
+                Ok(i128::try_from(n).map_or(Pattern::UInt128(n), Pattern::Int))
             }
             TokenKind::Minus => {
                 let sp = self.advance().span;

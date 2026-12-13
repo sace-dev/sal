@@ -162,6 +162,12 @@ impl<'a> FnChecker<'a> {
             }
         }
         let inner_ty = self.check_expr(expr)?;
+        let wide = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if matches!(n.as_str(), "Int128" | "UInt128"));
+        let real = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if matches!(n.as_str(), "Decimal" | "Float" | "Float32" | "Float64"));
+        if (wide(ty) && real(&inner_ty)) || (wide(&inner_ty) && real(ty)) {
+            self.push(span, "128-bit integer casts require integer operands", None);
+            return None;
+        }
         let allowed = self.table.types_equal(&inner_ty, ty)
             || matches!(&inner_ty, TypeExpr::Named(u) if self.table.units.get(u).is_some_and(|ud| self.table.types_equal(&ud.base, ty)))
             || matches!(ty, TypeExpr::Named(u) if self.table.units.get(u).is_some_and(|ud| self.table.types_equal(&ud.base, &inner_ty)))

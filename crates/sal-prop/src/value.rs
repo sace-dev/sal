@@ -10,6 +10,7 @@ use sal_core::numeric::IntWidth;
 pub enum PropValue {
     Unit,
     Bool(bool),
+    /// Full-width bits for `UInt128` (as in MIR/FIR); other widths store the signed carrier value.
     Int(i128, IntWidth),
     /// MIR record name and its fields in declaration order.
     Record(String, Vec<(String, PropValue)>),
@@ -42,6 +43,10 @@ fn prop_encode_value(shape: &PropShape, value: Option<&PropValue>, out: &mut Vec
     let start = out.len();
     match (shape, value) {
         (PropShape::Bool, Some(PropValue::Bool(b))) => out.push(i64::from(*b)),
+        (PropShape::Int(w), Some(PropValue::Int(v, _))) if w.bit_width() == 128 => {
+            out.push(prop_int_word(*v & i128::from(u64::MAX)));
+            out.push(prop_int_word(*v >> 64));
+        }
         (PropShape::Int(_), Some(PropValue::Int(v, _))) => out.push(prop_int_word(*v)),
         (PropShape::Record { fields, .. }, Some(PropValue::Record(_, values))) => {
             for (i, (_, f)) in fields.iter().enumerate() {
@@ -92,6 +97,10 @@ fn prop_decode_value(shape: &PropShape, words: &[i64], pos: &mut usize) -> Optio
         },
         PropShape::Int(w) => {
             let word = next(pos)?;
+            if w.bit_width() == 128 {
+                let hi = i128::from(next(pos)?) << 64;
+                return Some(PropValue::Int(hi | i128::from(word.cast_unsigned()), *w));
+            }
             let v = if *w == IntWidth::UInt64 { i128::from(word.cast_unsigned()) } else { i128::from(word) };
             w.in_range(v).then_some(PropValue::Int(v, *w))
         }
@@ -202,6 +211,7 @@ fn prop_write_literal(value: &PropValue, out: &mut String) {
     match value {
         PropValue::Unit => out.push_str("()"),
         PropValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        PropValue::Int(v, IntWidth::UInt128) => out.push_str(&v.cast_unsigned().to_string()),
         PropValue::Int(v, _) => out.push_str(&v.to_string()),
         PropValue::Record(name, fields) => {
             out.push_str(&prop_display_name(name));

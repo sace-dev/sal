@@ -1,7 +1,10 @@
 import SAL.Extract.Rt.Core
 import SAL.Extract.Rt.Seq
+import SAL.Extract.Rt.Slice
 import SAL.Extract.Rt.Signed
 import SAL.Extract.Rt.Unsigned
+import SAL.Extract.Rt.Wide
+import SAL.Extract.Rt.CastWide
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
 import SAL.Extract.Rt.LeadingWidth
@@ -17,8 +20,8 @@ byte-identical to these files; `crates/sal-emit/tests/lean_rt_embed.rs` enforces
 
 * `Core` — `SalFault`, `SalResult`, the `bind`/`holds` combinators extracted code is built from.
 * `Seq` — array and slice reads/writes with `Int64` indices that trap `.bounds`; `forRange`.
-* `Signed`, `Unsigned` — per width: exact value, FIR check predicates, checked operations.
-* `CastSigned`, `CastUnsigned` — checked integer casts (`.cast` when out of range).
+* `Signed`, `Unsigned`, `Wide` — per width: exact value, FIR check predicates, checked operations.
+* `CastSigned`, `CastUnsigned`, `CastWide` — checked integer casts (`.cast` when out of range).
 * `LeadingWidth` — leading-zero bounds and the shifts at and above the highest set bit.
 * `Tactic` — `sal_ok`, the kernel-checked closing tactic of every emitted obligation.
 

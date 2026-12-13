@@ -150,20 +150,12 @@ pub enum FirCmp {
 /// so a wrapped value is never observed. `Shr` is arithmetic on signed widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirPrim {
-    Add(IntWidth),
-    Sub(IntWidth),
-    Mul(IntWidth),
+    Add(IntWidth), Sub(IntWidth), Mul(IntWidth),
     Div(IntWidth),
     Rem(IntWidth),
     Neg(IntWidth),
-    BitAnd(IntWidth),
-    BitOr(IntWidth),
-    BitXor(IntWidth),
-    BitNot(IntWidth),
-    Shl(IntWidth),
-    Shr(IntWidth),
-    RotL(IntWidth),
-    RotR(IntWidth),
+    BitAnd(IntWidth), BitOr(IntWidth), BitXor(IntWidth), BitNot(IntWidth),
+    Shl(IntWidth), Shr(IntWidth), RotL(IntWidth), RotR(IntWidth),
     /// Count over the width-bit two's-complement pattern, as an `Int64` in `0..=bits`.
     BitCount(crate::mir::BitCount, IntWidth),
     Cast { from: IntWidth, to: IntWidth },
@@ -191,9 +183,16 @@ pub enum FirPrim {
     /// `0 <= index < sliceLength(s)`.
     SliceIndexOk,
     SliceGet,
+    SliceSet,
     /// `0 <= start <= stop <= sliceLength(s)`.
     SubSliceOk,
     SubSlice,
+    /// Unary loop-step constructors, only at tails of exiting loop bodies.
+    /// Next and Break carry the packed current state; Return carries the
+    /// function result (including any edit outputs) and bypasses the loop's Let.
+    LoopNext,
+    LoopBreak,
+    LoopReturn,
 }
 
 /// A `FIR` expression.

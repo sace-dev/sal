@@ -1,4 +1,5 @@
 import SAL.Extract.Rt.Seq
+import SAL.Extract.Rt.Wide
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
 import SAL.Extract.Rt.LeadingWidth
@@ -76,7 +77,11 @@ macro "sal_ok" : tactic =>
           SalRt.divOkI8, SalRt.valI16, SalRt.inRangeI16, SalRt.addOkI16, SalRt.subOkI16,
           SalRt.mulOkI16, SalRt.negOkI16, SalRt.nonZeroI16, SalRt.divOkI16, SalRt.valI32,
           SalRt.inRangeI32, SalRt.addOkI32, SalRt.subOkI32, SalRt.mulOkI32, SalRt.negOkI32,
-          SalRt.nonZeroI32, SalRt.divOkI32, SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64,
+          SalRt.nonZeroI32, SalRt.divOkI32, SalRt.valI128, SalRt.inRangeI128, SalRt.addOkI128,
+          SalRt.subOkI128, SalRt.mulOkI128, SalRt.negOkI128, SalRt.nonZeroI128, SalRt.divOkI128,
+          SalRt.valU128, SalRt.inRangeU128, SalRt.addOkU128, SalRt.subOkU128, SalRt.mulOkU128,
+          SalRt.negOkU128, SalRt.nonZeroU128, SalRt.divOkU128,
+          SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64,
           SalRt.subOkI64, SalRt.mulOkI64, SalRt.negOkI64, SalRt.nonZeroI64, SalRt.divOkI64,
           SalRt.valU8, SalRt.inRangeU8, SalRt.addOkU8, SalRt.subOkU8, SalRt.mulOkU8, SalRt.negOkU8,
           SalRt.nonZeroU8, SalRt.divOkU8, SalRt.valU16, SalRt.inRangeU16, SalRt.addOkU16,

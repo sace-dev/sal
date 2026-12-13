@@ -49,7 +49,7 @@ pub struct CEmitOptions {
 /// `Own<T>` boxes, and runtime containers need the SAL heap runtime. Aggregate views
 /// are enabled only for native headers, never for standalone C bodies.
 const C_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: false,
+    allow_128bit: true, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: false,
     allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
     allow_hash: true, allow_slice_scalar: true, allow_slice_agg: false, allow_own: false,
     allow_containers: false, allow_externs: true,
@@ -191,11 +191,19 @@ fn header(body: &str, types_end: usize, uses: &CUses, opts: CEmitOptions) -> Str
 // @sace-calls emit_fn
 // @sace-calls emit_c_preamble
 fn emit_mir(mir: &MirModule, opts: CEmitOptions) -> Result<String, EmitError> {
-    // A header that needs aggregate views targets the native object, not
+    // A header that needs mutable or aggregate views targets the native object, not
     // standalone C. Keep one calling convention across all its prototypes.
-    let native_header = opts.emit_header && mir.functions.iter().flat_map(|f| &f.params)
+    let mut native_header = opts.emit_header && mir.functions.iter().flat_map(|f| &f.params)
         .chain(mir.externs.iter().flat_map(|e| &e.params))
-        .any(|p| matches!(&p.ty, MirType::Slice(elem) if elem.is_aggregate()));
+        .any(|p| matches!(&p.ty, MirType::Slice(elem) if p.mode == sal_core::ast::ParamMode::Edit || elem.is_aggregate()));
+    if opts.emit_header && !native_header {
+        // A temporary asEditSlice can be written without a slice parameter.
+        use super::mir_common::{MirNode, walk_module};
+        walk_module(mir, &mut |node| {
+            native_header |= matches!(node, MirNode::Stmt(sal_mir::mir::MirStmt::ArraySet { place, .. })
+                if matches!(place.ty, MirType::Slice(_)));
+        });
+    }
     let mut uses = CUses { native_header, fault_flag: opts.fault_flag, ..CUses::default() };
     let mut body = String::new();
     emit_types(mir, &mut uses, &mut body)?;

@@ -162,6 +162,14 @@ impl HarnessBuilder {
                 *cursor += 1;
                 match w {
                     IntWidth::Int64 => self.word(*cursor - 1),
+                    IntWidth::Int128 | IntWidth::UInt128 => {
+                        let extend = |word| MirExpr::new(ty.clone(), MirExprKind::Cast(Box::new(word)));
+                        let lo = extend(self.uint64(*cursor - 1, out));
+                        let hi = extend(self.uint64(*cursor, out));
+                        *cursor += 1;
+                        let shifted = prop_binary(BinOp::Shl, hi, prop_int_lit(64, ty.clone()), ty.clone());
+                        prop_binary(BinOp::BitOr, shifted, lo, ty)
+                    }
                     IntWidth::UInt64 => self.uint64(*cursor - 1, out),
                     _ => MirExpr::new(ty, MirExprKind::Cast(Box::new(self.word(*cursor - 1)))),
                 }

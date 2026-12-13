@@ -44,7 +44,7 @@ const TARGET: &str = "wgsl";
 /// The strict GPU subset: no 64-bit scalars, decimals, strings, bytes, payload choices,
 /// `match`, recursion, effects, structural hashes, slices, `Own`, containers, or externs.
 const WGSL_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_64bit: false,
+    allow_128bit: false, allow_64bit: false,
     allow_decimal: false,
     allow_string: false,
     allow_bytes: false,

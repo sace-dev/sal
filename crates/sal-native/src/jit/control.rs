@@ -151,11 +151,11 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 MirPattern::Variant { tag, .. } => i128::from(*tag),
                 // A literal outside the scrutinee's width never matches (like WASM and the
                 // interpreter); narrowing it to an immediate would alias an in-range value.
-                MirPattern::Int(n) if matches!(&scrutinee.ty, MirType::Int(w) if !w.in_range(*n)) => continue,
+                MirPattern::Int(n) if matches!(&scrutinee.ty, MirType::Int(w) if disc_ty != types::I128 && !w.in_range(*n)) => continue,
                 MirPattern::Int(n) => *n,
                 MirPattern::Bool(v) => i128::from(*v),
             };
-            let k = self.b.ins().iconst(disc_ty, int_imm(expected, disc_ty));
+            let k = if disc_ty == types::I128 { self.wide_const(expected) } else { self.b.ins().iconst(disc_ty, int_imm(expected, disc_ty)) };
             let c = self.b.ins().icmp(IntCC::Equal, disc, k);
             let (arm_b, next) = (self.b.create_block(), self.b.create_block());
             self.b.ins().brif(c, arm_b, &[], next, &[]);

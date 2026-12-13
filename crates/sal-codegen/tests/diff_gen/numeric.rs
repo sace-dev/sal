@@ -50,6 +50,8 @@ const fn width_type_name(w: IntWidth) -> &'static str {
         IntWidth::Int8 => "Int8",
         IntWidth::Int16 => "Int16",
         IntWidth::Int32 => "Int32",
+        IntWidth::Int128 => "Int128",
+        IntWidth::UInt128 => "UInt128",
         IntWidth::Int64 => "Int",
         IntWidth::UInt8 => "UInt8",
         IntWidth::UInt16 => "UInt16",
@@ -69,8 +71,8 @@ fn pick_width_val(rng: &mut SplitMix, w: IntWidth, high_bit: bool) -> i128 {
         IntWidth::UInt32 if high_bit => 2_147_483_648 + i128::from(rng.next_u64() % 2_000_000_000),
         IntWidth::UInt32 => 1 + i128::from(rng.next_u64() % 1_000_000_000),
         IntWidth::Int32 => -1_000_000_000 + i128::from(rng.next_u64() % 2_000_000_001),
-        IntWidth::UInt64 => 1 + i128::from(rng.next_u64() % 1_000_000_000_000),
-        IntWidth::Int64 => -500_000_000_000 + i128::from(rng.next_u64() % 1_000_000_000_001),
+        IntWidth::UInt64 | IntWidth::UInt128 => 1 + i128::from(rng.next_u64() % 1_000_000_000_000),
+        IntWidth::Int64 | IntWidth::Int128 => -500_000_000_000 + i128::from(rng.next_u64() % 1_000_000_000_001),
     }
 }
 

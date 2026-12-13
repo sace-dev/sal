@@ -138,7 +138,8 @@ impl FnEmitter<'_> {
     // @sace-calls binop_range
     // @sace-calls ll_proved
     // @sace-calls int_divrem
-    /// Integer `op` on `l` / `r` (expression `node`); `operands` are their proved ranges when
+    // @sace-calls checked_integer_op
+/// Integer `op` on `l` / `r` (expression `node`); `operands` are their proved ranges when
     /// known. A check the proofs certify for `node` is dropped: the plain wrapping instruction
     /// equals the checked one whenever it cannot fault (no `nsw` / `nuw`, so never poison).
     fn int_binop(&mut self, op: BinOp, w: IntWidth, (l, r): (&str, &str), operands: Option<(IntRange, IntRange)>, node: &MirExpr) -> Result<String, LlvmError> {
@@ -167,13 +168,7 @@ impl FnEmitter<'_> {
                     return Ok(self.assign(&format!("{base} {ty} {l}, {r}")));
                 }
                 let intrinsic = format!("llvm.{}{base}.with.overflow.{ty}", if signed { 's' } else { 'u' });
-                let pair = format!("{{ {ty}, i1 }}");
-                self.st.declare(&intrinsic, &pair, &format!("{ty}, {ty}"));
-                let res = self.assign(&format!("call {pair} @\"{intrinsic}\"({ty} {l}, {ty} {r})"));
-                let value = self.assign(&format!("extractvalue {pair} {res}, 0"));
-                let overflow = self.assign(&format!("extractvalue {pair} {res}, 1"));
-                self.trap_if(&overflow, TRAP_OVERFLOW);
-                Ok(value)
+                Ok(checked_integer_op(self, &intrinsic, ty, l, r))
             }
             BinOp::Div | BinOp::Rem => Ok(self.int_divrem(op, w, (l, r), operands, node)),
             _ => self.err(format!("unsupported integer operator `{op}`")),
@@ -329,28 +324,22 @@ impl FnEmitter<'_> {
         if in_range {
             return self.assign(&format!("trunc {st} {v} to {dt}"));
         }
-        let v64 = self.widen_i64(v, &MirType::Int(sw));
-        let max = int_const(dw.max_val(), &MirType::Int(IntWidth::Int64));
-        let bad = match (sw.is_signed(), dw.is_signed()) {
-            (true, true) => {
-                let min = int_const(dw.min_val(), &MirType::Int(IntWidth::Int64));
-                let lo = self.assign(&format!("icmp slt i64 {v64}, {min}"));
-                let hi = self.assign(&format!("icmp sgt i64 {v64}, {max}"));
-                self.assign(&format!("or i1 {lo}, {hi}"))
-            }
-            (false, _) => self.assign(&format!("icmp ugt i64 {v64}, {max}")),
-            (true, false) => {
-                let neg = self.assign(&format!("icmp slt i64 {v64}, 0"));
-                if dw.max_val() < sw.max_val() {
-                    let hi = self.assign(&format!("icmp sgt i64 {v64}, {max}"));
-                    self.assign(&format!("or i1 {neg}, {hi}"))
-                } else {
-                    neg
-                }
-            }
-        };
-        self.trap_if(&bad, TRAP_CAST);
-        if dw.bit_width() < 64 { self.assign(&format!("trunc i64 {v64} to {dt}")) } else { v64 }
+        if sw.is_signed() {
+            let min = dw.min_val();
+            let lo = self.assign(&format!("icmp slt {st} {v}, {min}"));
+            self.trap_if(&lo, TRAP_CAST);
+        }
+        if !sw.is_signed() || dw.bit_width() < sw.bit_width() {
+            let max = dw.max_val();
+            let pred = if sw.is_signed() { "sgt" } else { "ugt" };
+            let hi = self.assign(&format!("icmp {pred} {st} {v}, {max}"));
+            self.trap_if(&hi, TRAP_CAST);
+        }
+        match sw.bit_width().cmp(&dw.bit_width()) {
+            std::cmp::Ordering::Less => self.assign(&format!("zext {st} {v} to {dt}")),
+            std::cmp::Ordering::Greater => self.assign(&format!("trunc {st} {v} to {dt}")),
+            std::cmp::Ordering::Equal => v.to_string(),
+        }
     }
 
     /// `fptosi` / `fptoui` of `v`, guarded against NaN and out-of-range values unless `in_range`.
@@ -374,4 +363,14 @@ impl FnEmitter<'_> {
         self.trap_if(&bad, TRAP_CAST);
         self.assign(&format!("{instr} {ft} {v} to {}", int_ty(dw)))
     }
+}
+
+pub(super) fn checked_integer_op(e: &mut FnEmitter<'_>, intrinsic: &str, ty: &str, l: &str, r: &str) -> String {
+    let pair = format!("{{ {ty}, i1 }}");
+    e.st.declare(intrinsic, &pair, &format!("{ty}, {ty}"));
+    let res = e.assign(&format!("call {pair} @\"{intrinsic}\"({ty} {l}, {ty} {r})"));
+    let value = e.assign(&format!("extractvalue {pair} {res}, 0"));
+    let overflow = e.assign(&format!("extractvalue {pair} {res}, 1"));
+    e.trap_if(&overflow, TRAP_OVERFLOW);
+    value
 }

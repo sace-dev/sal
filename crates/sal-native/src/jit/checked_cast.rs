@@ -27,6 +27,8 @@ pub fn float_to_int_bounds_f32(dw: IntWidth) -> (FloatCC, f32, f32) {
         IntWidth::UInt8 => (FloatCC::GreaterThan, -1.0, 256.0),
         IntWidth::UInt16 => (FloatCC::GreaterThan, -1.0, 65_536.0),
         IntWidth::UInt32 => (FloatCC::GreaterThan, -1.0, 4_294_967_296.0),
+        IntWidth::Int128 => (FloatCC::GreaterThanOrEqual, -2_f32.powi(127), 2_f32.powi(127)),
+        IntWidth::UInt128 => (FloatCC::GreaterThan, -1.0, f32::INFINITY),
         IntWidth::UInt64 => (FloatCC::GreaterThan, -1.0, 18_446_744_073_709_551_616.0),
     }
 }
@@ -42,6 +44,8 @@ pub fn float_to_int_bounds_f64(dw: IntWidth) -> (FloatCC, f64, f64) {
         IntWidth::UInt8 => (FloatCC::GreaterThan, -1.0, 256.0),
         IntWidth::UInt16 => (FloatCC::GreaterThan, -1.0, 65_536.0),
         IntWidth::UInt32 => (FloatCC::GreaterThan, -1.0, 4_294_967_296.0),
+        IntWidth::Int128 => (FloatCC::GreaterThanOrEqual, -2_f64.powi(127), 2_f64.powi(127)),
+        IntWidth::UInt128 => (FloatCC::GreaterThan, -1.0, 2_f64.powi(128)),
         IntWidth::UInt64 => (FloatCC::GreaterThan, -1.0, 18_446_744_073_709_551_616.0),
     }
 }
@@ -100,6 +104,21 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         }
         if IntWidth::can_widen(sw, dw) {
             return if sw.is_signed() { self.b.ins().sextend(dt, v) } else { self.b.ins().uextend(dt, v) };
+        }
+        if sw.bit_width() == 128 || dw.bit_width() == 128 {
+            let wide = if sw.bit_width() == 128 { v } else { self.b.ins().sextend(types::I128, v) };
+            let max = self.wide_const(dw.max_val());
+            if sw.is_signed() {
+                let min = self.wide_const(dw.min_val());
+                let low = self.b.ins().icmp(IntCC::SignedLessThan, wide, min);
+                self.trap_if(low, TRAP_CAST);
+            }
+            if dw != IntWidth::UInt128 {
+                let cc = if sw.is_signed() { IntCC::SignedGreaterThan } else { IntCC::UnsignedGreaterThan };
+                let high = self.b.ins().icmp(cc, wide, max);
+                self.trap_if(high, TRAP_CAST);
+            }
+            return if dt == types::I128 { wide } else { self.b.ins().ireduce(dt, wide) };
         }
         let v64 = self.widen_i64(v, &MirType::Int(sw));
         #[allow(clippy::cast_possible_truncation)]

@@ -3,6 +3,7 @@
 
 use super::{Env, TIER0_UNROLL, Tier0};
 use crate::tier0_iv::{Abs, Iv, tier0_prim};
+use sal_core::numeric::wide::WideInt;
 use sal_mir::fir::{FirBind, FirExpr, FirLit, FirPattern, FirPrim, FirType};
 
 /// Fixpoint iterations tried before a loop's state is havocked.
@@ -148,9 +149,10 @@ impl<'a> Tier0<'a> {
     fn walk_prim(&mut self, op: FirPrim, args: &'a [FirExpr], env: &mut Env<'a>) -> Abs {
         let vals: Vec<Abs> = args.iter().map(|x| self.walk(x, env)).collect();
         match (op, args, vals.as_slice()) {
+            (FirPrim::SliceSet, _, [s, _, _]) => s.clone(),
             (FirPrim::SliceLen, [s], _) => {
                 let len_of = Self::var_of(env, s);
-                Abs::Int { iv: Iv { lo: 0, hi: i128::from(i64::MAX) }, len_of, below_len: None }
+                Abs::Int { iv: Iv { lo: WideInt::ZERO, hi: WideInt::from(i64::MAX) }, len_of, below_len: None }
             }
             (FirPrim::SliceIndexOk, [s, _], [_, Abs::Int { iv, below_len, .. }]) => {
                 let s = Self::var_of(env, s);
@@ -195,7 +197,7 @@ impl<'a> Tier0<'a> {
         let FirType::Int(w) = var.ty else { return Abs::top_of(&FirType::Tuple(state.iter().map(|b| b.ty.clone()).collect())) };
         let (s, e) = (s.unwrap_or(Iv::of_width(w)), e_abs.iv().unwrap_or(Iv::of_width(w)));
         let len_bound = if let Abs::Int { len_of, .. } = &e_abs { *len_of } else { None };
-        let var_iv = Iv { lo: s.lo, hi: e.hi.saturating_sub(1).max(s.lo) };
+        let var_iv = Iv { lo: s.lo, hi: e.hi.saturating_sub(WideInt::ONE).max(s.lo) };
         let var_abs = Abs::Int { iv: var_iv, len_of: None, below_len: len_bound };
         let init_abs = if inits.len() == 1 { inits[0].clone() } else { Abs::Tuple(inits) };
         let saved = self.recording;
@@ -204,7 +206,7 @@ impl<'a> Tier0<'a> {
         let mut inv = init_abs.clone();
         let mut fixed = false;
         if trips <= TIER0_UNROLL {
-            for _ in 0..trips.max(0) {
+            for _ in 0..trips.max(WideInt::ZERO).as_i128() {
                 let next = self.loop_pass(var, var_abs.clone(), state, &inv, body, env);
                 inv = inv.join(&next);
             }

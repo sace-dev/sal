@@ -42,6 +42,8 @@ pub enum EvalValue {
     UInt16(u16),
     UInt32(u32),
     UInt64(u64),
+    Int128(i128),
+    UInt128(u128),
     Float32(f32),
     Float64(f64),
     Decimal(i128, u8),

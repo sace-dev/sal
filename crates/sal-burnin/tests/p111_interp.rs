@@ -49,6 +49,11 @@ fn shift_and_rotate_counts_trap_outside_bit_width() {
     let shift = |ty: &str, count: &str| {
         format!("function entry() returns {ty}\n  let x: {ty} = 1\n  let n: {ty} = {count}\n  return x << n\nend\n")
     };
+    assert_eq!(fault(&shift("UInt128", "UInt128::MAX")), SalFault::Overflow);
+    assert_eq!(
+        fault("function entry() returns UInt128\n let x: UInt128 = 1\n let n: UInt128 = 0x80000000000000000000000000000000\n return rotateLeft(x, n)\nend\n"),
+        SalFault::Overflow
+    );
     assert_eq!(fault(&shift("Int", "64")), SalFault::Overflow);
     assert_eq!(fault(&shift("Int", "-1")), SalFault::Overflow);
     assert_eq!(fault(&shift("UInt8", "8")), SalFault::Overflow);

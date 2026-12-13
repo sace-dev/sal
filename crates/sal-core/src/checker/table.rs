@@ -31,7 +31,7 @@ pub fn is_primitive_numeric_type(ty: &TypeExpr) -> bool {
                     | "UInt8"
                     | "UInt16"
                     | "UInt32"
-                    | "UInt64"
+                    | "UInt64" | "Int128" | "UInt128"
                     | "Float"
                     | "Float32"
                     | "Float64"

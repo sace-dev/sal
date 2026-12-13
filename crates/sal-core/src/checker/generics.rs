@@ -17,8 +17,8 @@ pub(super) fn builtin_generic_arity(name: &str) -> Option<Option<usize>> {
     })
 }
 
-const SCALARS: [&str; 18] = [
-    "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float",
+const SCALARS: [&str; 20] = [
+    "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Int128", "UInt128", "Float",
     "Float32", "Float64", "Decimal", "Bool", "Unit", "String", "Bytes", "StrSlice",
 ];
 

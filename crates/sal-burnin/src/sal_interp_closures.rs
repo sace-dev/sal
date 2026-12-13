@@ -322,6 +322,8 @@ fn each_closure<'v>(roots: impl IntoIterator<Item = &'v mut Value>, visit: &mut 
             | Value::UInt16(_)
             | Value::UInt32(_)
             | Value::UInt64(_)
+            | Value::Int128(_)
+            | Value::UInt128(_)
             | Value::Float32(_)
             | Value::Float64(_)
             | Value::Decimal(..)

@@ -109,12 +109,14 @@ impl Node {
         use TargetId::{C11, Js, St, Wasm, Wgsl};
         match name {
             "Bool" | "Unit" | "Float32" | "Int32" | "UInt32" => {}
-            "Int8" | "Int16" | "UInt8" | "UInt16" => {
-                self.reject(&[Wgsl], &Why::UsesNarrowScalar(name.to_string()));
-            }
+            "Int8" | "Int16" | "UInt8" | "UInt16" => self.reject(&[Wgsl], &Why::UsesNarrowScalar(name.to_string())),
             "Int" | "Int64" | "UInt64" | "Float" | "Float64" => {
                 self.raise(CapabilityTier::Core64);
                 self.reject(&[Wgsl], &Why::Uses64BitScalar(name.to_string()));
+            }
+            "Int128" | "UInt128" => {
+                self.raise(CapabilityTier::Core64);
+                self.reject(&[Wasm, Wgsl, St, Js, TargetId::Swift, TargetId::Kotlin], &Why::Uses128BitScalar(name.to_string()));
             }
             "Decimal" => {
                 self.facts.uses_decimal = true;
@@ -125,7 +127,6 @@ impl Node {
                 self.raise(CapabilityTier::Alloc);
                 self.reject(&[Wasm, Wgsl, St], &Why::UsesHeapType(name.to_string()));
             }
-            // A zero-copy view like `Slice<T>`: its owner's `String` carries the heap cost.
             "StrSlice" => {
                 self.reject(EMITTED, &Why::UsesGenericType(name.to_string()));
                 self.reject(&[Wasm], &Why::UsesGenericType(name.to_string()));
@@ -134,7 +135,6 @@ impl Node {
                 self.raise(CapabilityTier::Alloc);
                 self.reject(&[Wasm, C11, Js, Wgsl, St], &Why::UsesHeapType(name.to_string()));
             }
-            // Opaque type parameters are erased; their instantiations are scanned at use sites.
             param if crate::ast::is_type_param_name(param) => {}
             user => {
                 self.types.insert(user.to_string());

@@ -26,7 +26,7 @@ pub const fn kt_int_tag(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "U8",
         IntWidth::UInt16 => "U16",
         IntWidth::UInt32 => "U32",
-        IntWidth::UInt64 => "U64",
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => "U64",
     }
 }
 
@@ -39,7 +39,7 @@ pub const fn kt_to_method(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "toUByte",
         IntWidth::UInt16 => "toUShort",
         IntWidth::UInt32 => "toUInt",
-        IntWidth::UInt64 => "toULong",
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => "toULong",
     }
 }
 
@@ -67,7 +67,7 @@ pub fn format_kt_int(w: IntWidth, n: i128) -> String {
         IntWidth::Int16 => format!("({n}).toShort()"),
         IntWidth::Int8 if n == i128::from(i8::MIN) => "Byte.MIN_VALUE".to_string(),
         IntWidth::Int8 => format!("({n}).toByte()"),
-        IntWidth::UInt64 => format!("{n}uL"),
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => format!("{n}uL"),
         IntWidth::UInt32 => format!("{n}u"),
         IntWidth::UInt16 => format!("({n}u).toUShort()"),
         IntWidth::UInt8 => format!("({n}u).toUByte()"),

@@ -11,6 +11,7 @@
 //! false-proves (it never refutes either).
 
 use crate::tier0_iv::{Abs, Iv};
+use sal_core::numeric::wide::WideInt;
 use sal_mir::fir::{FirCmp, FirExpr, FirFn, FirLaw, FirLit, FirModule, FirParam, FirPrim, FirVar, SiteId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,7 +64,11 @@ pub fn tier0_fn(fir: &FirModule, f: &FirFn) -> BTreeSet<SiteId> {
     let mut t = Tier0 { fir, seen: BTreeSet::new(), failed: BTreeSet::new(), recording: true, fuel: TIER0_FUEL };
     let mut env = Env::default();
     for p in &f.params {
-        env.vals.insert(p.bind.var, Abs::top_of(&p.bind.ty));
+        let value = match &p.bind.ty {
+            sal_mir::fir::FirType::Slice(_) => Abs::Slice(p.bind.var),
+            ty => Abs::top_of(ty),
+        };
+        env.vals.insert(p.bind.var, value);
     }
     let params: Vec<FirVar> = f.params.iter().map(|p| p.bind.var).collect();
     for c in &f.requires {
@@ -161,10 +166,10 @@ const fn tier0_negate(op: FirCmp) -> FirCmp {
 /// The values `a` may take when `a op b` holds for some `b` in `b`.
 fn tier0_narrow(op: FirCmp, a: Iv, b: Iv) -> Option<Iv> {
     match op {
-        FirCmp::Lt => a.meet(Iv { lo: i128::MIN, hi: b.hi.checked_sub(1)? }),
-        FirCmp::Le => a.meet(Iv { lo: i128::MIN, hi: b.hi }),
-        FirCmp::Gt => a.meet(Iv { lo: b.lo.checked_add(1)?, hi: i128::MAX }),
-        FirCmp::Ge => a.meet(Iv { lo: b.lo, hi: i128::MAX }),
+        FirCmp::Lt => a.meet(Iv { lo: WideInt::MIN, hi: b.hi.checked_sub(WideInt::ONE)? }),
+        FirCmp::Le => a.meet(Iv { lo: WideInt::MIN, hi: b.hi }),
+        FirCmp::Gt => a.meet(Iv { lo: b.lo.checked_add(WideInt::ONE)?, hi: WideInt::MAX }),
+        FirCmp::Ge => a.meet(Iv { lo: b.lo, hi: WideInt::MAX }),
         FirCmp::Eq => a.meet(b),
         FirCmp::Ne if b.lo == b.hi && a.lo == b.lo && a.lo < a.hi => Some(Iv { lo: a.lo + 1, hi: a.hi }),
         FirCmp::Ne if b.lo == b.hi && a.hi == b.lo && a.lo < a.hi => Some(Iv { lo: a.lo, hi: a.hi - 1 }),
@@ -189,9 +194,13 @@ impl<'a> Tier0<'a> {
         }
     }
 
-    /// The variable `e` names (after aliasing), if it is a plain variable.
+    /// Resolve scalar aliases and the original length identity for slice bounds.
     fn var_of(env: &Env<'_>, e: &FirExpr) -> Option<FirVar> {
-        if let FirExpr::Var(v) = e { Some(env.resolve(*v)) } else { None }
+        let FirExpr::Var(v) = e else { return None };
+        match env.get(*v) {
+            Abs::Slice(input) => Some(input),
+            _ => Some(env.resolve(*v)),
+        }
     }
 
     // @sace-calls get
@@ -284,15 +293,15 @@ impl<'a> Tier0<'a> {
     /// Refines the operands of a check predicate that held.
     fn refine_pred(env: &mut Env<'_>, op: FirPrim, args: &[FirExpr]) {
         match (op, args) {
-            (FirPrim::CountOk(w), [c]) => Self::pin_var(env, c, Iv { lo: 0, hi: i128::from(w.bit_width()) - 1 }, None),
+            (FirPrim::CountOk(w), [c]) => Self::pin_var(env, c, Iv { lo: WideInt::ZERO, hi: WideInt::from(w.bit_width()) - 1 }, None),
             (FirPrim::IndexOk(n), [i]) => {
                 if let Ok(n) = i128::try_from(n) {
-                    Self::pin_var(env, i, Iv { lo: 0, hi: n - 1 }, None);
+                    Self::pin_var(env, i, Iv { lo: WideInt::ZERO, hi: WideInt::from(n) - 1 }, None);
                 }
             }
             (FirPrim::SliceIndexOk, [s, i]) => {
                 let s = Self::var_of(env, s);
-                Self::pin_var(env, i, Iv { lo: 0, hi: i128::from(i64::MAX) - 1 }, s);
+                Self::pin_var(env, i, Iv { lo: WideInt::ZERO, hi: WideInt::from(i64::MAX) - 1 }, s);
             }
             (FirPrim::CastOk { to, .. }, [v]) => Self::pin_var(env, v, Iv::of_width(to), None),
             _ => {}

@@ -32,7 +32,9 @@ const fn width_name(w: IntWidth) -> &'static str {
         IntWidth::Int32 => "Int32",
         IntWidth::UInt32 => "UInt32",
         IntWidth::Int64 => "Int",
+        IntWidth::Int128 => "Int128",
         IntWidth::UInt64 => "UInt64",
+        IntWidth::UInt128 => "UInt128",
     }
 }
 
@@ -48,7 +50,9 @@ fn pick_width_operand(rng: &mut Rng, w: IntWidth, high_bit: bool) -> i128 {
         IntWidth::UInt32 if high_bit => i128::from(rng.range_i64(2_147_483_648, 4_000_000_000)),
         IntWidth::UInt32 => i128::from(rng.range_i64(1, 1_000_000_000)),
         IntWidth::Int64 => i128::from(rng.range_i64(-500_000_000, 500_000_000)),
+        IntWidth::Int128 => i128::from(rng.range_i64(-500_000_000, 500_000_000)),
         IntWidth::UInt64 => i128::from(rng.range_i64(1, 500_000_000_000)),
+        IntWidth::UInt128 => i128::from(rng.range_i64(1, 500_000_000_000)),
     }
 }
 

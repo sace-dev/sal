@@ -81,6 +81,9 @@ pub(super) fn lean_const_call<'f>(fir: &'f FirModule, e: &FirExpr) -> Option<&'f
 /// `true` when `e` is a plain Lean term (no fault, no call other than structural equality and
 /// constant helpers).
 fn lean_is_pure(fir: &FirModule, e: &FirExpr) -> bool {
+    if lean_loop::step_tag(e).is_some() {
+        return false;
+    }
     match e {
         FirExpr::Call { callee, .. } if !lean_is_eq_helper(callee) => lean_const_call(fir, e).is_some(),
         FirExpr::Requires { .. } | FirExpr::Check { .. } | FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } | FirExpr::ForRange { .. } => false,
@@ -265,6 +268,11 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
 // @sace-calls lean_unsupported
 // @sace-calls lean_wrap
 pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, EmitError> {
+    if let FirExpr::Prim { args, .. } = e && let Some(tag) = lean_loop::step_tag(e) {
+        let [arg] = args.as_slice() else { return Err(lean_unsupported("malformed loop step")) };
+        let value = lean_indent(&lean_monadic(cx, arg)?, 2);
+        return Ok(format!("SalRt.bind ({value}) fun «$v» => .ok (SalRt.LoopStep.{tag} «$v»)"));
+    }
     if lean_is_pure(cx.fir, e) {
         return Ok(format!(".ok {}", lean_arg(&lean_pure(cx, e)?)));
     }
@@ -289,15 +297,19 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
         }
         FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } =>
             lean_quant(cx, var, lo, hi, body, matches!(e, FirExpr::Forall { .. })),
-        FirExpr::ForRange { var, start, end, state, init, body, invariants } if invariants.is_empty() =>
+        FirExpr::ForRange { var, start, end, state, init, body, invariants } if invariants.is_empty()
+            && !state.iter().any(|b| matches!(b.ty, FirType::Slice(_))) =>
             lean_for_range(cx, var, (start, end), state, init, body),
-        FirExpr::While { .. } | FirExpr::ForRange { .. } => lean_loop::annotated_loop(cx, e),
+        FirExpr::While { .. } | FirExpr::ForRange { .. } => lean_loop::annotated_loop(cx, e, None),
         _ => Err(lean_unsupported("a faulting operand inside a constructor or operator")),
     }
 }
 
 /// A (non-pure) `Let`: `let v : T := e` for a pure value, `SalRt.bind (e : M T) fun v =>` otherwise.
 fn lean_let(cx: &mut LeanExprCx<'_>, binds: &[FirBind], value: &FirExpr, body: &FirExpr) -> Result<String, EmitError> {
+    if matches!(value, FirExpr::ForRange { .. } | FirExpr::While { .. }) && lean_loop::exiting(value) {
+        return lean_loop::annotated_loop(cx, value, Some((binds, body)));
+    }
     if lean_is_pure(cx.fir, value) {
         if binds.is_empty() {
             return lean_monadic(cx, body);

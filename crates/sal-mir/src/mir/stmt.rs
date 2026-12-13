@@ -322,6 +322,7 @@ impl FnLower<'_, '_> {
         Ok(match pattern {
             Pattern::Wildcard => MirPattern::Wildcard,
             Pattern::Int(n) => MirPattern::Int(*n),
+            Pattern::UInt128(n) => MirPattern::Int(n.cast_signed()),
             Pattern::Bool(b) => MirPattern::Bool(*b),
             Pattern::Variant { name, bindings } => {
                 let Some(c) = choice else {

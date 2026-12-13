@@ -128,7 +128,7 @@ impl Interpreter<'_> {
                 let y = self.expr(frame, &b.expr, type_of(&x).as_ref())?;
                 (x, y)
             };
-            let (Some(left), Some(right)) = (x.integer(), y.integer()) else {
+            let (Some(left), Some(right)) = (x.ordered_integer(), y.ordered_integer()) else {
                 return Err(runtime("integer extrema require integer operands").into());
             };
             return Ok(if (left <= right) == (name == "min") { x } else { y });

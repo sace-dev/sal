@@ -154,14 +154,12 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     }
 
     // @sace-calls zero_bytes
-    /// A fresh 8-byte-aligned stack slot big enough for one value of `ty`. Aggregate slots are
-    /// zeroed, so padding (narrow fields, shorter variants) never carries stale stack bytes
-    /// into word-wise copies such as `Own` boxes.
+    /// Align wide scalars and aggregates naturally. Clear aggregate padding before word copies.
     pub fn new_slot(&mut self, ty: &MirType) -> StackSlot {
-        let aggregate = ty.is_aggregate();
-        let size = if aggregate { self.mir().size_of(ty) } else { 8 };
-        let slot = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
-        if aggregate {
+        let size = self.mir().size_of(ty).max(8);
+        let shift = if self.mir().align_of(ty) > 8 { 4 } else { 3 };
+        let slot = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, shift));
+        if ty.is_aggregate() {
             let dst = self.b.ins().stack_addr(self.env.ptr_ty, slot, 0);
             self.zero_bytes(dst, size);
         }
@@ -248,6 +246,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
 
     pub fn zero_of(&mut self, ty: Type) -> Value {
         match ty {
+            types::I128 => self.wide_const(0),
             types::F32 => self.b.ins().f32const(0.0),
             types::F64 => self.b.ins().f64const(0.0),
             other => self.b.ins().iconst(other, 0),

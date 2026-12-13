@@ -236,6 +236,37 @@ mod elide_body_tests {
         m
     }
 
+    /// Exercise the consumer independently of FIR support for mutable views.
+    #[test]
+    fn slice_checks_are_node_and_kind_specific() -> Result<(), String> {
+        use crate::llvm::{LlvmOptLevel, emit_ir_proved};
+        let src = "function f(edit s: Slice<Int>, i: Int, j: Int) returns Unit
+          sliceSet(edit s, i, sliceGet(s, j))
+        end";
+        let module = sal_core::parse_module(src).map_err(|e| e.to_string())?;
+        sal_core::check_module(&module).map_err(|e| e.to_string())?;
+        let mir = lower_module_to_mir(&module, None).map_err(|e| e.to_string())?;
+        let slice = SiteKind::SliceBounds;
+        for (kind, proved, checks) in [
+            (slice, &[0][..], 1), (slice, &[1][..], 1), (slice, &[0, 1][..], 0),
+            (SiteKind::ArrayBounds, &[0, 1][..], 2),
+        ] {
+            let m = matched(&mir, &cert(&[], &[slice, kind], proved));
+            // The RHS read precedes the store in the MIR site walk.
+            if let [index] = proved {
+                assert_eq!(m.nodes.keys().map(|(node, _)| node.stmt).collect::<Vec<_>>(), [*index == 1]);
+            }
+            let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes).map_err(|e| e.to_string())?;
+            // Count access guards in the implementation, not C entry validation.
+            let (_, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
+            assert_eq!(ir.matches("icmp uge i64").count(), checks, "{ir}");
+            for guard in ["icmp slt i64", "icmp ne i64", "icmp eq ptr"] {
+                assert_eq!(ir.matches(guard).count(), 2, "{ir}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_an_exactly_aligned_certificate_elides() -> Result<(), String> {
         let mir = mir()?;

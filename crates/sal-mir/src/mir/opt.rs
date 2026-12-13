@@ -129,6 +129,11 @@ fn fold_stmt(stmt: MirStmt, out: &mut Vec<MirStmt>) {
 // @sace-calls expr_children_mut
 fn fold_expr(e: &mut MirExpr) {
     expr_children_mut(e).into_iter().for_each(fold_expr);
+    // The positive upper half of UInt128 has no signed literal node.
+    // Leave operations producing it intact rather than creating a negative literal.
+    if e.ty == MirType::Int(IntWidth::UInt128) {
+        return;
+    }
     let folded = match &e.kind {
         MirExprKind::Unary { op, operand } => fold_unary(*op, operand),
         MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => fold_bitwise(*op, lhs, rhs),
@@ -226,7 +231,7 @@ fn fold_cast(inner: &MirExpr, dst: &MirType) -> Option<MirExprKind> {
 }
 
 const fn bit_mask(w: IntWidth) -> u128 {
-    (1u128 << w.bit_width()) - 1
+    u128::MAX >> (128 - w.bit_width())
 }
 
 /// Two's-complement bit pattern of an in-range `n` in the low `w.bit_width()` bits.
@@ -239,7 +244,7 @@ const fn to_bits(n: i128, w: IntWidth) -> u128 {
 #[allow(clippy::cast_possible_wrap)]
 const fn from_bits(bits: u128, w: IntWidth) -> i128 {
     let b = bits & bit_mask(w);
-    if w.is_signed() && b >> (w.bit_width() - 1) == 1 { b as i128 - (1i128 << w.bit_width()) } else { b as i128 }
+    if w.bit_width() < 128 && w.is_signed() && b >> (w.bit_width() - 1) == 1 { b as i128 - (1i128 << w.bit_width()) } else { b as i128 }
 }
 
 /// Shift / rotate count when it is inside `0..bit_width` (otherwise the runtime trap stays).

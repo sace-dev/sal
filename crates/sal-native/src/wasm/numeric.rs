@@ -22,7 +22,7 @@ pub enum WasmScalar {
 /// and heap-runtime types.
 pub const fn scalar_of(ty: &MirType) -> Option<WasmScalar> {
     match ty {
-        MirType::Int(w) => Some(WasmScalar::Int(*w)),
+        MirType::Int(w) if w.bit_width() <= 64 => Some(WasmScalar::Int(*w)),
         MirType::Unit => Some(WasmScalar::Int(IntWidth::Int64)),
         MirType::Bool => Some(WasmScalar::Bool),
         MirType::Float32 => Some(WasmScalar::F32),
@@ -54,7 +54,7 @@ pub const fn wasm_val_type(s: WasmScalar) -> ValType {
             | IntWidth::UInt16
             | IntWidth::UInt32,
         ) => ValType::I32,
-        WasmScalar::Int(IntWidth::Int64 | IntWidth::UInt64)
+        WasmScalar::Int(IntWidth::Int64 | IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128)
         | WasmScalar::Bool
         | WasmScalar::Decimal => ValType::I64,
         WasmScalar::F32 => ValType::F32,
@@ -84,7 +84,7 @@ pub fn emit_narrow_mask(code: &mut CodeBuf, w: IntWidth) {
             code.i32_const(16);
             code.op(0x75);
         }
-        IntWidth::Int32 | IntWidth::UInt32 | IntWidth::Int64 | IntWidth::UInt64 => {}
+        IntWidth::Int32 | IntWidth::UInt32 | IntWidth::Int64 | IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => {}
     }
 }
 

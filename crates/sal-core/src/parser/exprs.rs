@@ -77,12 +77,13 @@ impl Parser {
     // @sace-calls qualified_tail
     // @sace-calls parse_args
     // @sace-calls parse_quantifier
+    // @sace-calls parse_magnitude
+    // @sace-calls parse_int_bound
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         match self.peek_kind().clone() {
             TokenKind::Int(n) => {
                 let sp = self.advance().span;
-                self.last_expr_height = 1;
-                Ok(Expr::IntLit(self.u128_to_i128(n, sp)?, sp))
+                self.parse_magnitude(n, sp)
             }
             TokenKind::Float(f, raw) => {
                 let sp = self.advance().span;
@@ -127,6 +128,7 @@ impl Parser {
                     return self.parse_quantifier(&name, sp);
                 }
                 let name = self.qualified_tail(name)?;
+                if let Some(bound) = self.parse_int_bound(&name, sp) { return Ok(bound); }
                 // @sace-calls parse_call_type_args
                 let type_args = self.parse_call_type_args()?;
                 if type_args.is_some() || matches!(self.peek_kind(), TokenKind::LParen) {

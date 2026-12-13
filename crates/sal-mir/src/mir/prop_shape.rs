@@ -66,6 +66,7 @@ impl PropShape {
     pub fn prop_word_count(&self) -> usize {
         match self {
             Self::Unit => 0,
+            Self::Int(w) if w.bit_width() == 128 => 2,
             Self::Bool | Self::Int(_) => 1,
             Self::Record { fields, .. } => prop_fields_words(fields),
             Self::Choice { .. } => self.prop_payload_words().saturating_add(1),

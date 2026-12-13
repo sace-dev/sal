@@ -188,14 +188,19 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
 // @sace-calls fir_slice
 // @sace-calls fir_binders
 // @sace-calls lean_proof_name
-/// `f::sal_site<s>` for every `requires` call site `s` in the body of `f`: the body cut after
+/// `f::sal_site<s>` for each slice access or `requires` site `s` in the body of `f`: the body cut after
 /// `s` and sliced to what `s` reads, when that leaves no loop (loop sites get loop goals).
 fn lean_isolated_sites(f: &FirFn, synth: &mut Vec<Synth>, set: &mut LeanGoalSet) {
     let mut spine = Vec::new();
     fir_binders(&f.body, &mut spine);
     let spine: BTreeSet<FirVar> = spine.into_iter().collect();
-    for s in f.sites.iter().filter(|s| s.kind == SiteKind::Requires && s.part == SitePart::Body) {
-        let cut = fir_cut_after(&fir_isolate(&f.body, s.id), s.id, &FirExpr::Default(f.ret.clone()));
+    // The cutoff must still return the full edit ABI, even though only
+    // noFault (not the dummy result) is used by the certificate.
+    let mut result = vec![FirExpr::Default(f.ret.clone())];
+    result.extend(f.params.iter().filter(|p| p.edit).map(|p| FirExpr::Var(p.bind.var)));
+    let dummy = if result.len() == 1 { result.remove(0) } else { FirExpr::Tuple(result) };
+    for s in f.sites.iter().filter(|s| matches!(s.kind, SiteKind::Requires | SiteKind::SliceBounds) && s.part == SitePart::Body) {
+        let cut = fir_cut_after(&fir_isolate(&f.body, s.id), s.id, &dummy);
         let (body, _) = fir_slice(&cut, Some(s.id), &spine);
         if fir_has_loop(&body) {
             continue;

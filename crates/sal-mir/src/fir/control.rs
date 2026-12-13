@@ -153,8 +153,9 @@ impl FnCx<'_> {
             return Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) });
         }
         let (clauses, body) = split_clauses(body)?;
-        if fir_has_exit(body) {
-            return Err(unsupported(&self.fn_name, "early exit inside a `for` loop"));
+        let exits = fir_has_exit(body);
+        if exits && !matches!(tail, Tail::Ret) {
+            return Err(unsupported(&self.fn_name, "nested exiting loop"));
         }
         let state_names = fir_assigned_outer(std::iter::once(body));
         let mut init = Vec::new();
@@ -165,8 +166,14 @@ impl FnCx<'_> {
         let (state, mut body_env) = self.fir_rebind(&state_names, env.clone())?;
         let iv = self.fresh(var_ty, var);
         body_env.insert(var.clone(), (iv.var, iv.ty.clone()));
-        let invariants = self.fir_clauses(&clauses, &body_env)?;
-        let body_e = self.fir_seq(&[body], body_env, &Tail::Join(&state_names))?;
+        let mut invariants = self.fir_clauses(&clauses, &body_env)?;
+        // A scan without annotations still needs total correctness, never a
+        // per-site fold proof. Its state assertion is simply True.
+        if exits && invariants.is_empty() {
+            invariants.push(FirExpr::Lit(super::FirLit::Bool(true)));
+        }
+        let step = if exits { Tail::Step(&state_names) } else { Tail::Join(&state_names) };
+        let body_e = self.fir_seq(&[body], body_env, &step)?;
         let fold = FirExpr::ForRange { var: iv, invariants, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
         let (outs, env) = self.fir_rebind(&state_names, env)?;
         let after = self.fir_seq(rest, env, tail)?;
@@ -179,8 +186,19 @@ pub(super) fn fir_has_exit(stmts: &[MirStmt]) -> bool {
     stmts.iter().any(|s| match s {
         MirStmt::Return(_) | MirStmt::Break | MirStmt::Continue => true,
         MirStmt::If { then_body, else_body, .. } => fir_has_exit(then_body) || fir_has_exit(else_body),
-        // Nested loops handle their own exits, including generated quantifier breaks.
-        MirStmt::While { .. } | MirStmt::ForRange { .. } => false,
+        // A return escapes the enclosing branch too; breaks remain local.
+        MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => {
+            fn returns(block: &[MirStmt]) -> bool {
+                block.iter().any(|stmt| match stmt {
+                    MirStmt::Return(_) => true,
+                    MirStmt::If { then_body, else_body, .. } => returns(then_body) || returns(else_body),
+                    MirStmt::Match { arms, .. } => arms.iter().any(|a| returns(&a.body)),
+                    MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => returns(body),
+                    _ => false,
+                })
+            }
+            returns(body)
+        }
         MirStmt::Match { arms, .. } => arms.iter().any(|a| fir_has_exit(&a.body)),
         _ => false,
     })
@@ -200,6 +218,12 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
             match s {
                 MirStmt::Let { name, value, .. } => {
                     declared.insert(name.clone());
+                    if name.starts_with("$view")
+                        && let MirExprKind::View { op: crate::mir::ViewOp::AsSlice, args } = &value.kind
+                        && let Some(MirExpr { kind: MirExprKind::Local(owner), .. }) = args.first()
+                    {
+                        assigned.push(owner.clone());
+                    }
                     exprs.push(value);
                 }
                 MirStmt::Assign { place, value } => {
@@ -295,8 +319,12 @@ impl FnCx<'_> {
             return Err(unsupported(&self.fn_name, "malformed while guard"));
         };
         let (measures, body) = split_clauses(body)?;
-        if !matches!(then_body.as_slice(), [MirStmt::Break]) || !else_body.is_empty() || fir_has_exit(body) {
-            return Err(unsupported(&self.fn_name, "early exit in while"));
+        if !matches!(then_body.as_slice(), [MirStmt::Break]) || !else_body.is_empty() {
+            return Err(unsupported(&self.fn_name, "malformed while exit"));
+        }
+        let exits = fir_has_exit(body);
+        if exits && !matches!(tail, Tail::Ret) {
+            return Err(unsupported(&self.fn_name, "nested exiting loop"));
         }
         let names = fir_assigned_outer(std::iter::once(body));
         let init = names.iter().map(|n| env.get(n).map(|(v, _)| FirExpr::Var(*v))
@@ -305,7 +333,8 @@ impl FnCx<'_> {
         let invariants = self.fir_clauses(&clauses, &inner)?;
         let decreases = self.fir_clauses(&measures, &inner)?.pop().map(Box::new);
         let cond = self.fir_seq(&[condition], inner.clone(), &Tail::Join(std::slice::from_ref(guard)))?;
-        let body = self.fir_seq(&[body], inner, &Tail::Join(&names))?;
+        let step = if exits { Tail::Step(&names) } else { Tail::Join(&names) };
+        let body = self.fir_seq(&[body], inner, &step)?;
         let value = FirExpr::While { cond: Box::new(cond), invariants, decreases, body: Box::new(body), state, init };
         let (binds, env) = self.fir_rebind(&names, env)?;
         let after = self.fir_seq(rest, env, tail)?;

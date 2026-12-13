@@ -71,4 +71,14 @@ theorem leadingWidth64 (x : UInt64) :
       exact top (by omega)
 scoped grind_pattern leadingWidth64 => countZeros true 64 x.toBitVec.toNat
 
+-- The wide emitter uses BitVec directly, rather than a UInt wrapper.
+@[simp] theorem leadingWidth128 (x : BitVec 128) :
+    Int64.ofNat (countZeros true 128 x.toNat) ≤ 128 := by
+  have upper : x.toNat >>> 128 = 0 := by
+    rw [Nat.shiftRight_eq_div_pow]; exact Nat.div_eq_of_lt x.isLt
+  have bound := (leadingWidth x.toNat 128 upper).1
+  generalize countZeros true 128 x.toNat = k at *
+  rw [Int64.le_iff_toInt_le, Int64.toInt_ofNat', show (128 : Int64).toInt = 128 by rfl,
+    Int.bmod_eq_of_le] <;> (try simp only [Int64.size]) <;> omega
+
 end SalRt

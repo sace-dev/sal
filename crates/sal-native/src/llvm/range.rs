@@ -1,6 +1,6 @@
 //! Sound integer interval analysis for LLVM IR check elision.
 //!
-//! An [`IntRange`] `[lo, hi]` over-approximates, in exact `i128` arithmetic, every value an
+//! An [`IntRange`] `[lo, hi]` over-approximates, in exact `WideInt` arithmetic, every value an
 //! integer expression can hold on a path that has not trapped. A local missing from a
 //! [`RangeEnv`] is unconstrained (its full type range), so a join keeps only the locals both
 //! sides know. Every checked SAL operation either produces an in-range value or traps, so a
@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) use super::range_field::{forget_root, key_root};
 pub(super) use super::range_visit::{Touch, assigned_locals, range_visit_expr, range_visit_stmts};
+use sal_core::numeric::wide::WideInt;
 
 /// Known integer ranges of locals and of record-local field paths; an absent key may hold any
 /// value of its type.
@@ -37,17 +38,20 @@ pub(super) type RetFacts = Option<RangeEnv>;
 /// Closed mathematical integer interval `[lo, hi]` with `lo <= hi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IntRange {
-    pub lo: i128,
-    pub hi: i128,
+    pub lo: WideInt,
+    pub hi: WideInt,
 }
 
 impl IntRange {
-    pub(super) const fn exact(v: i128) -> Self {
+    pub(super) fn exact(v: impl Into<WideInt>) -> Self {
+        let v = v.into();
         Self { lo: v, hi: v }
     }
 
-    pub(super) const fn full(w: IntWidth) -> Self {
-        Self { lo: w.min_val(), hi: w.max_val() }
+    pub(super) fn full(w: IntWidth) -> Self {
+        let signed = w.is_signed();
+        let limit = WideInt::ONE << (w.bit_width() - u32::from(signed));
+        Self { lo: if signed { -limit } else { WideInt::ZERO }, hi: limit - 1 }
     }
 
     pub(super) fn join(self, other: Self) -> Self {
@@ -56,15 +60,18 @@ impl IntRange {
 
     /// `self` restricted to the values of `w` (`full(w)` when disjoint: such a path always traps).
     pub(super) fn clamp(self, w: IntWidth) -> Self {
-        let (lo, hi) = (self.lo.max(w.min_val()), self.hi.min(w.max_val()));
-        if lo <= hi { Self { lo, hi } } else { Self::full(w) }
+        let bounds = Self::full(w);
+        let (lo, hi) = (self.lo.max(bounds.lo), self.hi.min(bounds.hi));
+        if lo <= hi { Self { lo, hi } } else { bounds }
     }
 
-    pub(super) const fn fits(self, w: IntWidth) -> bool {
-        self.lo >= w.min_val() && self.hi <= w.max_val()
+    pub(super) fn fits(self, w: IntWidth) -> bool {
+        let bounds = Self::full(w);
+        self.lo >= bounds.lo && self.hi <= bounds.hi
     }
 
-    pub(super) const fn contains(self, v: i128) -> bool {
+    pub(super) fn contains(self, v: impl Into<WideInt>) -> bool {
+        let v = v.into();
         self.lo <= v && v <= self.hi
     }
 
@@ -83,19 +90,19 @@ impl IntRange {
 
 /// `[0, 2^k - 1]` for the smallest `k` covering non-negative `v`: every `|` / `^` of values
 /// in `[0, v]` stays below the next power of two.
-fn ll_ones_cover(v: i128) -> i128 {
-    let bits = 128 - v.max(0).leading_zeros();
-    if bits >= 127 { i128::MAX } else { (1_i128 << bits) - 1 }
+fn ll_ones_cover(v: WideInt) -> WideInt {
+    // The caller supplies a non-negative SAL value (at most 128 bits).
+    (WideInt::ONE << (256 - v.leading_zeros())) - 1
 }
 
 /// Truncating remainder (sign of the dividend, `|result| <= min(|l|, |divisor| - 1)`) by a
 /// divisor of magnitude at most `m + 1`; a non-negative dividend below the divisor is itself.
-fn ll_rem_range(l: IntRange, m: i128, min_divisor: i128) -> IntRange {
+fn ll_rem_range(l: IntRange, m: WideInt, min_divisor: WideInt) -> IntRange {
     if l.lo >= 0 && l.hi < min_divisor {
         return l;
     }
-    let lo = if l.lo >= 0 { 0 } else { l.lo.max(-m) };
-    let hi = if l.hi <= 0 { 0 } else { l.hi.min(m) };
+    let lo = if l.lo >= 0 { WideInt::ZERO } else { l.lo.max(-m) };
+    let hi = if l.hi <= 0 { WideInt::ZERO } else { l.hi.min(m) };
     IntRange { lo, hi }
 }
 
@@ -117,15 +124,15 @@ pub(super) fn binop_range(op: BinOp, l: IntRange, r: IntRange) -> Option<IntRang
         BinOp::Rem if r.lo >= 1 => Some(ll_rem_range(l, r.hi - 1, r.lo)),
         BinOp::Rem if r.hi <= -1 => Some(ll_rem_range(l, r.lo.checked_neg()? - 1, r.hi.checked_neg()?)),
         BinOp::BitAnd => match (l.lo >= 0, r.lo >= 0) {
-            (true, true) => Some(IntRange { lo: 0, hi: l.hi.min(r.hi) }),
-            (true, false) => Some(IntRange { lo: 0, hi: l.hi }),
-            (false, true) => Some(IntRange { lo: 0, hi: r.hi }),
+            (true, true) => Some(IntRange { lo: WideInt::ZERO, hi: l.hi.min(r.hi) }),
+            (true, false) => Some(IntRange { lo: WideInt::ZERO, hi: l.hi }),
+            (false, true) => Some(IntRange { lo: WideInt::ZERO, hi: r.hi }),
             (false, false) => None,
         },
         BinOp::BitOr if l.lo >= 0 && r.lo >= 0 => Some(IntRange { lo: l.lo.max(r.lo), hi: ll_ones_cover(l.hi.max(r.hi)) }),
-        BinOp::BitXor if l.lo >= 0 && r.lo >= 0 => Some(IntRange { lo: 0, hi: ll_ones_cover(l.hi.max(r.hi)) }),
+        BinOp::BitXor if l.lo >= 0 && r.lo >= 0 => Some(IntRange { lo: WideInt::ZERO, hi: ll_ones_cover(l.hi.max(r.hi)) }),
         BinOp::Shr if r.lo >= 0 => {
-            let (few, many) = (r.lo.min(127), r.hi.min(127));
+            let (few, many) = (r.lo.min(WideInt::from(127)).as_u32(), r.hi.min(WideInt::from(127)).as_u32());
             let lo = if l.lo >= 0 { l.lo >> many } else { l.lo >> few };
             let hi = if l.hi >= 0 { l.hi >> few } else { l.hi >> many };
             Some(IntRange { lo, hi })
@@ -206,7 +213,7 @@ impl<'a> RangeCx<'a> {
                 }
                 Some(range)
             }
-            MirExprKind::BitCount(_, x) => x.ty.int_width().map(|xw| IntRange { lo: 0, hi: i128::from(xw.bit_width()) }),
+            MirExprKind::BitCount(_, x) => x.ty.int_width().map(|xw| IntRange { lo: WideInt::ZERO, hi: WideInt::from(xw.bit_width()) }),
             MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),
             MirExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs, env).zip(self.eval(rhs, env)).and_then(|(l, r)| binop_range(*op, l, r))

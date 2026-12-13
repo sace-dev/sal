@@ -91,5 +91,7 @@ pub enum Pattern {
         bindings: Vec<String>,
     },
     Int(i128),
+    /// Positive magnitude above `i128::MAX`, distinct from a negative pattern.
+    UInt128(u128),
     Bool(bool),
 }

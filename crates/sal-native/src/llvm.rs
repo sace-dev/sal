@@ -166,6 +166,8 @@ pub fn emit_module_llvm_ir_with(module: &Module, options: &LlvmBuildOptions) -> 
 /// Module-wide IR state shared by every function: string constants and declarations.
 #[derive(Debug, Default)]
 pub(crate) struct ModState {
+    /// Exported functions whose C entry checks pointer disjointness before calling this symbol.
+    slice_bodies: BTreeMap<String, String>,
     strings: BTreeMap<Vec<u8>, usize>,
     decls: BTreeMap<String, String>,
     /// SSA return shape of each `internal` function returning a small plain aggregate.
@@ -237,6 +239,7 @@ pub(crate) const fn scalar_llvm(repr: ScalarRepr) -> &'static str {
         ScalarRepr::I16 => "i16",
         ScalarRepr::I32 => "i32",
         ScalarRepr::I64 => "i64",
+        ScalarRepr::I128 => "i128",
         ScalarRepr::F32 => "float",
         ScalarRepr::F64 => "double",
     }
@@ -371,6 +374,19 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     for f in mir.functions.iter().filter(|f| is_internal(&f.name)) {
         if let Some(shape) = small_ret::small_agg_ret(mir, &f.ret) {
             st.small_ret.insert(f.name.clone(), shape);
+        }
+    }
+    for f in mir.functions.iter().filter(|f| !is_internal(&f.name)) {
+        // Each slice contributes both a read-only descriptor and a buffer.
+        // Even a lone edit slice can point back into its own descriptor.
+        let mut writable = f.ret.is_aggregate();
+        let mut spans = usize::from(writable);
+        for p in f.params.iter().filter(|p| by_pointer(p)) {
+            writable |= p.mode == ParamMode::Edit;
+            spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
+        }
+        if writable && spans >= 2 {
+            st.slice_bodies.insert(f.name.clone(), format!(".sal.body.{}", mangle_symbol(&f.name)));
         }
     }
     let inline_once = inline::ll_force_inline(mir, opt, &is_internal);

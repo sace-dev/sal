@@ -21,6 +21,7 @@ fn unsigned_of(w: IntWidth) -> IntWidth {
         IntWidth::Int16 | IntWidth::UInt16 => IntWidth::UInt16,
         IntWidth::Int32 | IntWidth::UInt32 => IntWidth::UInt32,
         IntWidth::Int64 | IntWidth::UInt64 => IntWidth::UInt64,
+        IntWidth::Int128 | IntWidth::UInt128 => IntWidth::UInt128,
     }
 }
 
@@ -33,13 +34,14 @@ pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> St
     let name = format!("sal_{op}_{}_{}", c_width_suffix(w), c_width_suffix(cw));
     let (t, ct, ut) = (c_width_type(w), c_width_type(cw), c_width_type(unsigned_of(w)));
     let bits = w.bit_width();
+    let carrier = if bits == 128 { ut } else { "uint64_t" };
     let neg = if cw.is_signed() { "n < 0 || " } else { "" };
     let body = match op {
-        "shl" => format!("return ({t})({ut})((uint64_t)({ut})a << n);"),
+        "shl" => format!("return ({t})({ut})(({carrier})({ut})a << n);"),
         "shr" if w.is_signed() => format!("return ({t})(a < 0 ? ~(~a >> n) : a >> n);"),
         "shr" => format!("return ({t})(a >> n);"),
-        "rotl" => format!("uint64_t u = ({ut})a; return ({t})({ut})((u << n) | (u >> (({bits} - n) % {bits})));"),
-        _ => format!("uint64_t u = ({ut})a; return ({t})({ut})((u >> n) | (u << (({bits} - n) % {bits})));"),
+        "rotl" => format!("{carrier} u = ({ut})a; return ({t})({ut})((u << n) | (u >> (({bits} - n) % {bits})));"),
+        _ => format!("{carrier} u = ({ut})a; return ({t})({ut})((u >> n) | (u << (({bits} - n) % {bits})));"),
     };
     let ov = trap(uses, 1, " 0");
     uses.p111_helpers.insert(format!("static inline {t} {name}({t} a, {ct} n) {{ if ({neg}n >= {bits}) {ov} {body} }}"));
@@ -54,14 +56,15 @@ pub fn popcount_helper(uses: &mut CUses, op: sal_mir::mir::BitCount, w: IntWidth
     use sal_mir::mir::BitCount;
     let (t, ut) = (c_width_type(w), c_width_type(unsigned_of(w)));
     let bits = w.bit_width();
+    let carrier = if bits == 128 { ut } else { "uint64_t" };
     let (stem, body) = match op {
         BitCount::Ones => ("popcnt", "while (u) { u &= u - 1; c++; }".to_string()),
-        BitCount::Leading => ("clz", format!("while (c < {bits} && !(u & (UINT64_C(1) << ({bits} - 1)))) {{ u <<= 1; c++; }}")),
+        BitCount::Leading => ("clz", format!("while (c < {bits} && !(u & (({carrier})1 << ({bits} - 1)))) {{ u <<= 1; c++; }}")),
         BitCount::Trailing => ("ctz", format!("while (c < {bits} && !(u & 1)) {{ u >>= 1; c++; }}")),
     };
     let name = format!("sal_{stem}_{}", c_width_suffix(w));
     uses.p111_helpers.insert(format!(
-        "static inline int64_t {name}({t} a) {{ uint64_t u = ({ut})a; int64_t c = 0; {body} return c; }}"
+        "static inline int64_t {name}({t} a) {{ {carrier} u = ({ut})a; int64_t c = 0; {body} return c; }}"
     ));
     name
 }
@@ -116,7 +119,7 @@ pub fn cast(src: &MirType, dst: &MirType, inner: &str, uses: &mut CUses) -> Resu
     }
     Ok(match (src, dst) {
         _ if src == dst => (inner.to_string(), false),
-        (MirType::Int(s), MirType::Int(d)) if s.min_val() >= d.min_val() && s.max_val() <= d.max_val() => {
+        (MirType::Int(s), MirType::Int(d)) if IntWidth::can_widen(*s, *d) => {
             (format!("({})({inner})", c_width_type(*d)), false)
         }
         (MirType::Int(s), MirType::Int(d)) => {

@@ -193,6 +193,7 @@ fn format_pattern(pattern: &Pattern) -> String {
         Pattern::Variant { name, bindings } if bindings.is_empty() => name.clone(),
         Pattern::Variant { name, bindings } => format!("{name}({})", bindings.join(", ")),
         Pattern::Int(n) => n.to_string(),
+        Pattern::UInt128(n) => n.to_string(),
         Pattern::Bool(b) => b.to_string(),
     }
 }

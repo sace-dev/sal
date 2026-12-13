@@ -252,6 +252,20 @@ fn prefilter_finds_and_shrinks_or_reports_clean() {
 
 #[test]
 fn word_layout_and_tapes_round_trip() {
+    let wide = [PropShape::Int(IntWidth::UInt128)];
+    for n in [1_u128 << 127, (1 << 127) + 1, u128::MAX - 1, u128::MAX] {
+        assert!(boundary_values(IntWidth::UInt128).contains(&n.cast_signed()));
+        let values = vec![PropValue::Int(n.cast_signed(), IntWidth::UInt128)];
+        assert_eq!(decode_tape(&wide, &values_to_tape(&wide, &values)), values);
+        assert_eq!(decode_words(&wide, &encode_words(&wide, &values)).as_ref(), Some(&values));
+        assert_eq!(format_sal_literal(&values[0]), n.to_string());
+    }
+    let mut rng = sal_prop::SplitMix64::new(17);
+    assert!((0..100).any(|_| {
+        let (tape, values) = sal_prop::generate::random_tape(&wide, &mut rng, sal_prop::GenMode::Mixed);
+        assert_eq!(decode_tape(&wide, &tape), values);
+        matches!(values[0], PropValue::Int(v, _) if v < 0 && !boundary_values(IntWidth::UInt128).contains(&v))
+    }));
     let shapes = [option_bool(), rights(), PropShape::Int(IntWidth::Int8), PropShape::Array(Box::new(PropShape::Bool), 2)];
     assert_eq!(shapes.iter().map(PropShape::prop_word_count).collect::<Vec<_>>(), [2, 2, 1, 2]);
     let values = vec![

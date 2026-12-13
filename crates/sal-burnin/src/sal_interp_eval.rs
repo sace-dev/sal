@@ -433,8 +433,8 @@ fn pattern(pattern: &Pattern, value: &Value) -> Option<Bindings> {
         (Pattern::Wildcard, _) => Some(Bindings::new()),
         (Pattern::Int(n), v) if v.integer() == Some(*n) => Some(Bindings::new()),
         (Pattern::Bool(a), Value::Bool(b)) if a == b => Some(Bindings::new()),
-        (Pattern::Variant { name, bindings }, Value::Choice(_, variant, values))
-            if name == variant =>
+        (Pattern::UInt128(n), Value::UInt128(v)) if n == v => Some(Bindings::new()),
+        (Pattern::Variant { name, bindings }, Value::Choice(_, variant, values)) if name == variant =>
         {
             Some(
                 bindings

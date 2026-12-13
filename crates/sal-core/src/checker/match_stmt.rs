@@ -146,19 +146,19 @@ fn check_variant_pattern(
 fn check_int_pattern(
     checker: &mut FnChecker<'_>,
     scr_ty: Option<&TypeExpr>,
-    n: i128,
+    n: crate::numeric::wide::WideInt,
     arm_span: Span,
 ) {
     match scr_ty {
         Some(TypeExpr::Named(tname)) => {
             if let Some(width) = IntWidth::from_type_name(tname) {
-                if !width.in_range(n) {
+                if n < width.min_val() || n > width.wide_max() {
                     checker.push(
                         arm_span,
                         format!(
                             "integer pattern `{n}` is out of range for `{tname}` (valid range {}..={})",
                             width.min_val(),
-                            width.max_val()
+                            width.wide_max()
                         ),
                         None,
                     );
@@ -328,7 +328,8 @@ pub fn check_match_stmt(
                 covered_variants.insert(name.clone());
                 check_variant_pattern(checker, scr_ty.as_ref(), name, bindings, arm.span);
             }
-            Pattern::Int(n) => check_int_pattern(checker, scr_ty.as_ref(), *n, arm.span),
+            Pattern::Int(n) => check_int_pattern(checker, scr_ty.as_ref(), (*n).into(), arm.span),
+            Pattern::UInt128(n) => check_int_pattern(checker, scr_ty.as_ref(), (*n).into(), arm.span),
             Pattern::Bool(b) => {
                 if let Some(other) = scr_ty.as_ref()
                     && *other != TypeExpr::named("Bool")

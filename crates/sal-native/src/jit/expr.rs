@@ -44,10 +44,12 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls own_scalar
     // @sace-calls view_scalar
     // @sace-calls runtime_call
+    // @sace-calls wide_const
     /// Lower a scalar expression to one SSA value of its exact Cranelift type.
     pub fn scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let ty = scalar_type(&e.ty);
         match &e.kind {
+            MirExprKind::Int(n) if ty == types::I128 => Ok(self.wide_const(*n)),
             MirExprKind::Int(n) => Ok(self.b.ins().iconst(ty, int_imm(*n, ty))),
             #[allow(clippy::cast_possible_truncation)]
             MirExprKind::Float(f) if ty == types::F32 => Ok(self.b.ins().f32const(*f as f32)),

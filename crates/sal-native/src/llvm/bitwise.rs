@@ -96,6 +96,6 @@ impl FnEmitter<'_> {
         let intrinsic = format!("llvm.{stem}.{vt}");
         self.st.declare(&intrinsic, vt, &format!("{vt}{param}"));
         let n = self.assign(&format!("call {vt} @\"{intrinsic}\"({vt} {v}{arg})"));
-        Ok(if vt == "i64" { n } else { self.assign(&format!("zext {vt} {n} to i64")) })
+        Ok(if vt == "i128" { self.assign(&format!("trunc i128 {n} to i64")) } else if vt == "i64" { n } else { self.assign(&format!("zext {vt} {n} to i64")) })
     }
 }

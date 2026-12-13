@@ -68,35 +68,10 @@ fn aot_error(err: JitError) -> AotError {
 /// Compile a checked SAL module into a standalone relocatable native object file (`.o`).
 /// The module is lowered through `SAL-MIR` (namespaces resolved, generics monomorphized,
 /// contracts and `Own<T>` drops made explicit); `test` items are skipped.
-// @sace-calls lower_module_to_mir
-// @sace-calls mir_error
-// @sace-calls aot_error
-// @sace-calls declare_mir
-// @sace-calls define_mir
+// @sace-calls object_for_isa
 pub fn compile_module_object(sal_mod: &Module) -> Result<AotArtifact, AotError> {
-    let start = Instant::now();
-    let mir = sal_mir::mir::lower_module_to_mir(sal_mod, None).map_err(|e| aot_error(mir_error(e)))?;
-    let mut flag_builder = settings::builder();
-    flag_builder.set("opt_level", "speed").map_err(|e| AotError::Isa(e.to_string()))?;
-    flag_builder.set("is_pic", "true").map_err(|e| AotError::Isa(e.to_string()))?;
     let isa_builder = cranelift_native::builder().map_err(|e| AotError::Isa(e.to_string()))?;
-    let isa = isa_builder.finish(settings::Flags::new(flag_builder)).map_err(|e| AotError::Isa(e.to_string()))?;
-    let target_triple = isa.triple().to_string();
-    let frontend_config = isa.frontend_config();
-    let ptr_ty = isa.pointer_type();
-    let builder = ObjectBuilder::new(isa, "sal_aot_module", cranelift_module::default_libcall_names())
-        .map_err(|e| AotError::Module(e.to_string()))?;
-    let mut obj_mod = ObjectModule::new(builder);
-    let declared = declare_mir(&mut obj_mod, &mir, ptr_ty, |_| true).map_err(aot_error)?;
-    define_mir(&mut obj_mod, &mir, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
-    let product = obj_mod.finish();
-    let object_bytes = product.emit().map_err(|e| AotError::ObjectEmit(e.to_string()))?;
-    Ok(AotArtifact {
-        object_bytes,
-        target_triple,
-        compile_micros: start.elapsed().as_micros(),
-        exports: declared.exports,
-    })
+    object_for_isa(sal_mod, isa_builder)
 }
 
 /// Package a compiled `.o` object file into a static library archive (`.a`) via `ar rcs`.
@@ -195,4 +170,65 @@ pub fn ensure_runtime_staticlib_for_object(
         archive_path,
         native_flags,
     }))
+}
+
+// @sace-calls lower_module_to_mir
+// @sace-calls mir_error
+// @sace-calls aot_error
+// @sace-calls declare_mir
+// @sace-calls define_mir
+fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder) -> Result<AotArtifact, AotError> {
+    let start = Instant::now();
+    let mir = sal_mir::mir::lower_module_to_mir(sal_mod, None).map_err(|e| aot_error(mir_error(e)))?;
+    let mut flag_builder = settings::builder();
+    flag_builder.set("opt_level", "speed").map_err(|e| AotError::Isa(e.to_string()))?;
+    flag_builder.set("enable_llvm_abi_extensions", "true").map_err(|e| AotError::Isa(e.to_string()))?;
+    flag_builder.set("is_pic", "true").map_err(|e| AotError::Isa(e.to_string()))?;
+    let isa = isa_builder.finish(settings::Flags::new(flag_builder)).map_err(|e| AotError::Isa(e.to_string()))?;
+    let target_triple = isa.triple().to_string();
+    let frontend_config = isa.frontend_config();
+    let ptr_ty = isa.pointer_type();
+    let builder = ObjectBuilder::new(isa, "sal_aot_module", cranelift_module::default_libcall_names())
+        .map_err(|e| AotError::Module(e.to_string()))?;
+    let mut obj_mod = ObjectModule::new(builder);
+    let declared = declare_mir(&mut obj_mod, &mir, ptr_ty, |_| true).map_err(aot_error)?;
+    define_mir(&mut obj_mod, &mir, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
+    let product = obj_mod.finish();
+    let object_bytes = product.emit().map_err(|e| AotError::ObjectEmit(e.to_string()))?;
+    Ok(AotArtifact {
+        object_bytes,
+        target_triple,
+        compile_micros: start.elapsed().as_micros(),
+        exports: declared.exports,
+    })
+}
+
+/// With cranelift-codegen/arm64 enabled, exercise AArch64 instruction
+/// selection even on an x86 build host (and conversely for x86).
+#[test]
+fn wide_cross_isa() -> Result<(), String> {
+    let src = "
+function wide(x: Int128, y: Int128, count: UInt32) returns Int128
+  let d = (x * y) / y
+  let m = x % y
+  let a = rotateRight(x, count) + (m >> count)
+  return (a - d) + (popCount(a) as Int128)
+end
+function unsignedWide(x: UInt128, k: UInt128) returns UInt128
+  return ((x << k) | (x >> k)) ^ rotateLeft(x, k)
+end";
+    let module = sal_core::parse_module(src).map_err(|e| e.to_string())?;
+    sal_core::check_module(&module).map_err(|e| e.to_string())?;
+    let mut tested = 0;
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        let triple = target.parse().map_err(|e| format!("{e:?}"))?;
+        let Ok(builder) = cranelift_codegen::isa::lookup(triple) else { continue };
+        let artifact = object_for_isa(&module, builder).map_err(|e| e.to_string())?;
+        assert_eq!(artifact.target_triple, target);
+        assert!(!artifact.object_bytes.is_empty());
+        eprintln!("emitted {target}");
+        tested += 1;
+    }
+    assert!(tested > 0);
+    Ok(())
 }

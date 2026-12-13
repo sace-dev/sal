@@ -134,6 +134,7 @@ fn lean_may_fault(fir: &FirModule, f: &FirFn) -> bool {
 // @sace-calls lean_callees
 // @sace-calls lean_ref
 // @sace-calls lean_proof_name
+// @sace-calls exiting
 // @sace-calls annotated
 // @sace-calls lean_may_fault
 // @sace-calls lean_unfold_set
@@ -145,6 +146,34 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
     let call = if args.is_empty() { name.clone() } else { format!("{name} {args}") };
     let hyps: Vec<String> = f.requires.iter().map(|c| format!("{name}.requires_{} {args}", c.index)).collect();
     let roots: BTreeSet<String> = [f.name.clone()].into_iter().collect();
+    // Contract ABI: post-state parameters, original edits, non-Unit result.
+    // FIR packs (result, edits...) as a right-nested product.
+    let mut vars = LeanVars::default();
+    let mut post_args = Vec::new();
+    let mut old = Vec::new();
+    let edits = f.params.iter().filter(|p| p.edit).count();
+    let mut tail = String::from("«$r»");
+    for p in &f.params {
+        let arg = lean_bind_param(&mut vars, &p.bind);
+        if p.edit {
+            if !f.ensures.is_empty() && !matches!(p.bind.ty, FirType::Slice(_)) {
+                return Err(lean_unsupported("postcondition over a non-slice edit"));
+            }
+            old.push(arg);
+            tail.push_str(".2");
+            post_args.push(if old.len() == edits { tail.clone() } else { format!("{tail}.1") });
+        } else {
+            post_args.push(arg);
+        }
+    }
+    post_args.extend(old);
+    if f.ret != FirType::Unit {
+        post_args.push(if edits == 0 { "«$r»" } else { "«$r».1" }.to_string());
+    }
+    if f.ensures.iter().any(|c| c.params.len() != post_args.len()) {
+        return Err(lean_unsupported("postcondition arity"));
+    }
+    let post_args = post_args.join(" ");
     let mut out = Vec::new();
     let base = |oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| LeanObligation {
         name: oname,
@@ -162,26 +191,21 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
         let mut clauses = Vec::new();
         let mut post = String::from("True");
         for c in &f.ensures {
-            if c.params.len() != f.params.len() + 1 {
-                return Err(lean_unsupported("loop postcondition over edit parameters"));
-            }
             lean_callees(&c.body, &mut deps);
             let clause = format!("{name}.ensures_{}", c.index);
-            post.push_str(&format!(" ∧ {clause} {args} «$r» = .ok true"));
+            post.push_str(&format!(" ∧ {clause} {post_args} = .ok true"));
             clauses.push(clause);
         }
-        let stmt = format!("«$SalProof».«$vc».wp ({call}) (fun «$r» => {post})");
+        let wp = if super::lean_expr::lean_loop::exiting(&f.body) { "SalRt.exitWP" } else { "«$SalProof».«$vc».wp" };
+        let stmt = format!("{wp} ({call}) (fun «$r» => {post})");
         return Ok(vec![base(lean_proof_name(&f.name, "«$total»"), stmt, "", deps, &clauses)]);
     }
     if lean_may_fault(fir, f) {
         out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
-        if c.params.len() != f.params.len() + 1 {
-            return Err(lean_unsupported(format!("an `ensures` clause of `{}` over `edit` parameters", f.name)));
-        }
         let clause = format!("{name}.ensures_{}", c.index);
-        let stmt = format!("SalRt.holds ({call}) (fun «$r» => {clause} {args} «$r»)");
+        let stmt = format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})");
         let mut clause_roots = roots.clone();
         lean_callees(&c.body, &mut clause_roots);
         out.push(base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), stmt, "", clause_roots, std::slice::from_ref(&clause)));
@@ -237,7 +261,9 @@ fn lean_theorem(o: &LeanObligation, out: &mut String) {
         let _ = write!(tactic, "rcases {var} with {pat} <;> ");
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
-    let close = if o.name.ends_with(".«$total»") {
+    let close = if o.stmt.starts_with("SalRt.exitWP ") {
+        "(try simp) <;> apply SalRt.exitRule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | omega | grind"
+    } else if o.name.ends_with(".«$total»") {
         "simp <;> apply «$SalProof».«$vc».rule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat\x27 (first | split | simp_all)) <;> first | omega | grind"
     } else if out.contains("def «$SalProof».«$vc».quant ") {
         "(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp_all [SalRt.indexOk, SalRt.valI64]) <;> intros <;> first | omega | grind | (refine ⟨0, ?_⟩; simp <;> grind)"
@@ -260,6 +286,7 @@ fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmi
     emitted.theorem_lines.push((start, start + out[at..].trim_end().matches('\n').count()));
 }
 
+// @sace-calls lean_obligation_name
 /// `o` as an unproved `Prop` definition (never `sorry`).
 fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
     let mut prop = o.stmt.clone();
@@ -269,7 +296,7 @@ fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
     if !o.binders.is_empty() {
         prop = format!("∀ {}, {prop}", o.binders);
     }
-    let _ = writeln!(out, "-- {note}\ndef {}_obligation : Prop :=\n  {prop}\n", o.name);
+    let _ = writeln!(out, "-- {note}\ndef {name} : Prop :=\n  {prop}\n", name = lean_obligation_name(&o.name));
 }
 
 /// Every obligation of `fns` and `fir.laws`, appended to `out` and recorded in `emitted`.
@@ -303,7 +330,11 @@ pub(super) fn lean_obligations(
                 continue;
             }
         }
-        emitted.obligations.push(format!("{}_obligation", o.name));
+        emitted.obligations.push(lean_obligation_name(&o.name));
     }
     Ok(())
+}
+
+fn lean_obligation_name(name: &str) -> String {
+    name.strip_suffix('»').map_or_else(|| format!("{name}_obligation"), |base| format!("{base}_obligation»"))
 }

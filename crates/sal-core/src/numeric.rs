@@ -32,6 +32,8 @@ pub enum IntWidth {
     UInt16,
     UInt32,
     UInt64,
+    Int128,
+    UInt128,
 }
 
 impl IntWidth {
@@ -47,13 +49,15 @@ impl IntWidth {
             "UInt16" => Some(Self::UInt16),
             "UInt32" => Some(Self::UInt32),
             "UInt64" => Some(Self::UInt64),
+            "Int128" => Some(Self::Int128),
+            "UInt128" => Some(Self::UInt128),
             _ => None,
         }
     }
 
     #[must_use]
     pub const fn is_signed(self) -> bool {
-        matches!(self, Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64)
+        matches!(self, Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64 | Self::Int128)
     }
 
     #[must_use]
@@ -63,6 +67,7 @@ impl IntWidth {
             Self::Int16 | Self::UInt16 => 16,
             Self::Int32 | Self::UInt32 => 32,
             Self::Int64 | Self::UInt64 => 64,
+            Self::Int128 | Self::UInt128 => 128,
         }
     }
 
@@ -73,10 +78,13 @@ impl IntWidth {
             Self::Int16 => -32_768,
             Self::Int32 => -2_147_483_648,
             Self::Int64 => -9_223_372_036_854_775_808,
-            Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64 => 0,
+            Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64 | Self::UInt128 => 0,
+            Self::Int128 => i128::MIN,
         }
     }
 
+    /// Largest representable value in the signed i128 literal carrier.
+    /// Mathematical ranges (notably UInt128) must use the full bit width.
     #[must_use]
     pub const fn max_val(self) -> i128 {
         match self {
@@ -88,6 +96,7 @@ impl IntWidth {
             Self::UInt16 => 65_535,
             Self::UInt32 => 4_294_967_295,
             Self::UInt64 => 18_446_744_073_709_551_615,
+            Self::Int128 | Self::UInt128 => i128::MAX,
         }
     }
 
@@ -99,7 +108,11 @@ impl IntWidth {
     /// Lossless widening relation matching `SAL.Numeric.CanWiden`.
     #[must_use]
     pub const fn can_widen(src: Self, dst: Self) -> bool {
-        dst.min_val() <= src.min_val() && src.max_val() <= dst.max_val()
+        if src.is_signed() == dst.is_signed() {
+            src.bit_width() <= dst.bit_width()
+        } else {
+            dst.is_signed() && src.bit_width() < dst.bit_width()
+        }
     }
 
     const fn check_arith(self, v: i128) -> Result<i128, ArithError> {
@@ -165,3 +178,5 @@ impl IntWidth {
         }
     }
 }
+
+pub mod wide;

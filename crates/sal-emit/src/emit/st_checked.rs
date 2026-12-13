@@ -159,7 +159,7 @@ pub fn st_int_width(w: IntWidth) -> &'static str {
         IntWidth::UInt8 => "USINT",
         IntWidth::UInt16 => "UINT",
         IntWidth::UInt32 => "UDINT",
-        IntWidth::UInt64 => "ULINT",
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => "ULINT",
     }
 }
 
@@ -356,7 +356,7 @@ fn emit_float_cast_helper(out: &mut String, is_f32: bool, dst: IntWidth) {
         IntWidth::UInt8 => (">", "-1.0", "256.0"),
         IntWidth::UInt16 => (">", "-1.0", "65536.0"),
         IntWidth::UInt32 => (">", "-1.0", "4294967296.0"),
-        IntWidth::UInt64 => (">", "-1.0", "18446744073709551616.0"),
+        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => (">", "-1.0", "18446744073709551616.0"),
     };
     // `TRUNC` is overloaded on its result type, and an untyped one defaults to `DINT` on many
     // PLCs: assign it only to a 64-bit `LINT` / `ULINT` (the result itself, or `t`), then narrow

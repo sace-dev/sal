@@ -71,7 +71,8 @@ fn lean_prim_type(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr]) -> Option<
         | FirPrim::RotR(w)
         | FirPrim::Cast { to: w, .. } => Some(FirType::Int(w)),
         FirPrim::ArrayGet | FirPrim::SliceGet => first().and_then(elem),
-        FirPrim::ArraySet | FirPrim::SubSlice => first(),
+        FirPrim::LoopNext | FirPrim::LoopBreak | FirPrim::LoopReturn => None,
+        FirPrim::ArraySet | FirPrim::SliceSet | FirPrim::SubSlice => first(),
         FirPrim::AsSlice => first().and_then(elem).map(|e| FirType::Slice(Box::new(e))),
         FirPrim::SliceLen | FirPrim::BitCount(..) => Some(FirType::Int(IntWidth::Int64)),
         _ => Some(FirType::Bool),
@@ -148,6 +149,8 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::Add(_) => infix("+")?,
         FirPrim::Sub(_) => infix("-")?,
         FirPrim::Mul(_) => infix("*")?,
+        FirPrim::Div(IntWidth::Int128) => two().map(|(a,b)| format!("BitVec.sdiv {a} {b}"))?,
+        FirPrim::Rem(IntWidth::Int128) => two().map(|(a,b)| format!("BitVec.srem {a} {b}"))?,
         FirPrim::Div(_) => infix("/")?,
         FirPrim::Rem(_) => infix("%")?,
         FirPrim::BitAnd(_) => infix("&&&")?,
@@ -156,6 +159,15 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::Neg(_) => format!("-{}", one()?),
         FirPrim::BitNot(_) => format!("~~~{}", one()?),
         FirPrim::Not => format!("!{}", one()?),
+        FirPrim::Shl(w) | FirPrim::Shr(w) if w.bit_width() == 128 => {
+            let (a, c) = two()?;
+            let count = lean_val(cx, last_arg, &c)?;
+            match op {
+                FirPrim::Shl(_) => format!("{a} <<< {count}.toNat"),
+                _ if w.is_signed() => format!("BitVec.sshiftRight {a} {count}.toNat"),
+                _ => format!("{a} >>> {count}.toNat"),
+            }
+        }
         FirPrim::Shl(w) | FirPrim::Shr(w) => {
             let (a, c) = two()?;
             let sym = if matches!(op, FirPrim::Shl(_)) { "<<<" } else { ">>>" };
@@ -172,12 +184,14 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
                 BitCount::Ones => format!("SalRt.popcnt{} {}", int_tag(w), one()?),
                 BitCount::Leading | BitCount::Trailing => {
                     let leading = kind == BitCount::Leading;
-                    format!("Int64.ofNat (SalRt.countZeros {leading} {} ({}).toBitVec.toNat)", int_bits(w), one()?)
+                    let bits = if w.bit_width() == 128 { "" } else { ".toBitVec" };
+                    format!("Int64.ofNat (SalRt.countZeros {leading} {} ({}{bits}).toNat)", int_bits(w), one()?)
                 }
             }
         }
         FirPrim::Cast { from, to } if from == to => one()?,
         FirPrim::Cast { from, to } => format!("SalRt.cvt{}{} {}", int_tag(from), int_tag(to), one()?),
+        FirPrim::Cmp(c, Some(IntWidth::Int128)) => two().map(|(a, b)| format!("_root_.Decidable.decide (SalRt.valI128 {a} {} SalRt.valI128 {b})", lean_cmp(c)))?,
         FirPrim::Cmp(c, _) => two().map(|(a, b)| format!("_root_.Decidable.decide ({a} {} {b})", lean_cmp(c)))?,
         FirPrim::AddOk(w) => two().map(|(a, b)| format!("SalRt.addOk{} {a} {b}", int_tag(w)))?,
         FirPrim::SubOk(w) => two().map(|(a, b)| format!("SalRt.subOk{} {a} {b}", int_tag(w)))?,
@@ -189,7 +203,9 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::CastOk { from, to } => format!("SalRt.inRange{} (SalRt.val{} {})", int_tag(to), int_tag(from), one()?),
         FirPrim::IndexOk(n) => format!("SalRt.indexOk {n} {}", lean_val(cx, last_arg, last)?),
         FirPrim::ArrayGet | FirPrim::SliceGet => two().map(|(a, i)| format!("SalRt.arrayGetD {a} {}", index(1, &i)))?,
+        FirPrim::SliceSet => three().map(|(a, i, v)| format!("SalRt.sliceSet {a} {} {v}", index(1, &i)))?,
         FirPrim::ArraySet => three().map(|(a, i, v)| format!("SalRt.arraySetD {a} {} {v}", index(1, &i)))?,
+        FirPrim::LoopNext | FirPrim::LoopBreak | FirPrim::LoopReturn => return Err(lean_unsupported("loop step as pure operand")),
         FirPrim::AsSlice => one()?,
         FirPrim::SliceLen => format!("SalRt.sliceLen {}", one()?),
         FirPrim::SliceIndexOk => {
@@ -213,6 +229,7 @@ pub(super) fn lean_literal_match(s: &str, ty: Option<&FirType>, arms: &[(&FirPat
             (FirPattern::Wildcard, _) => None,
             (FirPattern::Bool(_), Some(FirType::Bool)) if i + 1 == arms.len() && i > 0 => None,
             (FirPattern::Bool(b), Some(FirType::Bool)) => Some(format!("{s} = {b}")),
+            (FirPattern::Int(v), Some(FirType::Int(IntWidth::UInt128))) => Some(format!("{s} = ({} : SalRt.U128)", v.cast_unsigned())),
             (FirPattern::Int(v), Some(FirType::Int(w))) => Some(format!("{s} = ({v} : {})", int_lean(*w))),
             _ => return Err(lean_unsupported("a match pattern that does not fit its scrutinee")),
         };
