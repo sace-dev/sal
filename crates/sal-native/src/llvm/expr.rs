@@ -339,6 +339,11 @@ impl FnEmitter<'_> {
         for (arg, p) in args.iter().zip(params) {
             let v = match arg {
                 MirArg::Place(place) => self.place_addr(place)?.0,
+                // @sace-calls internal_choice_arg
+                // Every SAL-called export has a private body; only internal callees
+                // rely on normalized value arguments. Never redirect an edit place.
+                MirArg::Value(e) if matches!(p.ty, MirType::Choice(_))
+                    && !is_extern && !self.st.slice_bodies.contains_key(callee) => self.internal_choice_arg(e)?,
                 MirArg::Value(e) if p.ty.is_aggregate() => self.agg_ptr(e)?,
                 MirArg::Value(e) => self.scalar(e)?,
             };

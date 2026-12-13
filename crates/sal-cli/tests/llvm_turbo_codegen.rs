@@ -113,6 +113,21 @@ end
 ";
 
 const VIEWS: &str = "
+function chooseWide(go: Bool, x: UInt128) returns Option<UInt128>
+  if go
+    return Some(x)
+  end
+  return None
+end
+function echoOpt(p: Option<UInt64>) returns Option<UInt64>
+  return p
+end
+function forwardOpt(p: Option<UInt64>) returns Option<UInt64>
+  return echoOpt(p)
+end
+function forwardElement(s: Slice<Option<UInt64>>) returns Option<UInt64>
+  return echoOpt(sliceGet(s, 0))
+end
 function holdLocal(n: Int, k: Int, x: UInt64) returns Option<UInt64>
   var held: Option<UInt64> = None
   for i in 0..n
@@ -159,6 +174,9 @@ function lazyRead(s: Slice<Int>, n: Int) returns Int
   end
   return sliceGet(s, 0)
 end
+function subLength(s: Slice<Int>, first: Int, stop: Int) returns Int
+  return sliceLength(subSlice(s, first, stop))
+end
 function shifted(s: Slice<Int>) returns Int
   var tail = s
   tail = subSlice(tail, 1, sliceLength(tail))
@@ -179,6 +197,7 @@ typedef struct { uint8_t tag, bit; } Flag;
 typedef struct { uint8_t tag; U payload; } Opt;
 typedef struct { Opt *base; I len, list; } Options;
 extern I holdLocal(I,I,U,Opt*), holdParam(Opt*,I,Opt*), holdSlice(Options*,Opt*);
+extern I subLength(View*,I,I);
 extern I touchOne(View*), touchTwo(View*,View*), lazyRead(View*,I), shifted(View*);
 extern I unsafeAdd(I,I), unsafeSub(I,I), unsafeDiv(I,I), unsafeShift(I,I), guarded(I);
 extern I signedLo(I,I), signedHi(I,I), bumpLoop(I,I), copyRow(Row*,Row*), copyWide(Wide*,Wide*);
@@ -199,6 +218,8 @@ int main(int argc, char **argv) {
     if (k == 15) return unsafeDiv(1,0);
     if (k == 16) return unsafeShift(1,64);
     if (k == 17) return bumpLoop(1,INT64_MAX);
+    if (k == 18) return subLength(&(View){NULL,5,0},1,2);
+    if (subLength(&empty,0,0) || subLength(&x,1,2)!=1) return 13;
     if (touchOne(&empty) || touchTwo(&empty,&empty) || lazyRead(&bad[0],0)!=7) return 1;
     if (shifted(&x)!=7 || touchOne(&x)!=2 || a[1]!=8 || touchTwo(&x,&y)!=2 || a[0]!=5) return 2;
     if (unsafeAdd(0,INT64_MAX)!=9 || unsafeSub(0,INT64_MIN)!=9 ||
@@ -250,6 +271,8 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
     for helper in [".sal.body.bumpStep", ".sal.body.readLength"] {
         assert_eq!(definition(ir, helper).contains("alwaysinline"), opt == LlvmOptLevel::O3);
     }
+    let wide = definition(ir, "chooseWide");
+    assert!(wide.contains("br i1") && !wide.contains("select i1") && !wide.contains("memcpy"), "{wide}");
     // The loop selects exactly a tag and payload. Only foreign inputs need masking.
     let local = definition(ir, "holdLocal");
     assert_eq!(local.matches("select i1").count(), 2, "{local}");
@@ -316,19 +339,55 @@ fn wrapping_and_trapping_jit() {
 #[test]
 fn optimized_loop_and_foreign_entries() {
     let Some(clang) = find_clang() else { return };
-    let module = checked(&format!("{SAL}{VIEWS}"));
+    // A loop-free helper above 64 MIR nodes, called both as an internal and a private body.
+    let adds = "  v = v + 1\n".repeat(20);
+    let medium = format!("function medium(x: Int) returns Int\n  var v = x\n{adds}  return v\nend\n
+function viaMedium(x: Int) returns Int
+  return medium(x)
+end
+");
+    let module = checked(&format!("{SAL}{VIEWS}{medium}"));
     let dir = temp_dir("turbo");
     let obj = dir.join("turbo.o");
     let exe = dir.join("run");
     for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
         let art = compile_module_llvm_object(&module, &LlvmBuildOptions { opt, ..Default::default() }).expect("LLVM");
         check_ir(&art.ir, opt);
+        let roots = ["viaMedium", "forwardOpt", "forwardElement", "decode"];
+        let solo = LlvmBuildOptions { opt, entries: Some(roots.map(String::from).into()), ..Default::default() };
+        let internal = compile_module_llvm_object(&module, &solo).expect("internal helper");
+        for helper in [definition(&art.ir, ".sal.body.medium"), definition(&internal.ir, "medium")] {
+            assert_eq!(helper.contains("alwaysinline"), opt == LlvmOptLevel::O3, "{helper}");
+        }
+        let echo = definition(&internal.ir, "echoOpt");
+        assert!(!echo.contains("select i1"), "{echo}");
+        assert!(definition(&art.ir, ".sal.body.echoOpt").contains("select i1"));
+        std::fs::write(&obj, internal.object_bytes).expect("internal object");
+        let forward = r"
+#include <stdint.h>
+typedef struct { uint8_t tag; uint64_t payload; } Opt;
+typedef struct { Opt *base; int64_t len, list; } View;
+typedef struct { uint8_t tag, bit; } Flag;
+extern int64_t forwardOpt(Opt*,Opt*), forwardElement(View*,Opt*), decode(uint8_t,Flag*);
+int main(void) {
+    Flag n;
+    decode(2,&n);
+    Opt poison = {n.tag, UINT64_C(0xaaaaaaaaaaaaaaaa)}, out = poison;
+    forwardOpt(&poison,&out);
+    if (out.tag!=n.tag || out.payload) return 1;
+    out = poison;
+    forwardElement(&(View){&poison,1,0},&out);
+    return out.tag!=n.tag || out.payload || poison.payload!=UINT64_C(0xaaaaaaaaaaaaaaaa);
+}
+";
+        link_c_harness_with_libs(&obj, &[], &[], forward, &exe).expect("link forwarding");
+        assert!(Command::new(&exe).status().expect("forwarded None").success(), "{opt:?}");
         std::fs::write(&obj, art.object_bytes).expect("object");
         if opt == LlvmOptLevel::O3 { optimized(&dir, &clang, &art.ir, &obj); }
         link_c_harness_with_libs(&obj, &[], &[], C, &exe).expect("link");
         let status = Command::new(&exe).status().expect("valid");
         assert!(status.success(), "{opt:?}: {status}");
-        for case in 1..=17 {
+        for case in 1..=18 {
             let status = Command::new(&exe).arg(case.to_string()).status().expect("invalid");
             assert_eq!((status.signal(), status.code()), (None, Some(77)), "{opt:?}: {case} {status}");
         }

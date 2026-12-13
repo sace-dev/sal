@@ -88,6 +88,24 @@ impl FnEmitter<'_> {
         self.assign(&format!("select i1 {cond}, {ty} {a}, {ty} {b}"))
     }
 
+    fn normalized_option_local(&self, e: &MirExpr) -> bool {
+        let MirExprKind::Local(n) = &e.kind else { return false };
+        !self.rcx.is_escaped(n) && self.f.params.iter().find(|p| p.name == *n)
+            .is_none_or(|p| self.internal_only && p.mode != super::ParamMode::Edit)
+    }
+
+    /// A SAL caller can forward a foreign parameter or borrow a projected element.
+    /// Snapshot those options with normalized lanes, without changing the original.
+    pub(in crate::llvm) fn internal_choice_arg(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
+        let MirType::Choice(name) = &e.ty else { return self.agg_ptr(e) };
+        if self.normalized_option_local(e) || self.mir.choices.get(name).and_then(option_layout).is_none() {
+            return self.agg_ptr(e);
+        }
+        let slot = self.alloca(&e.ty);
+        self.agg_into(e, &slot)?;
+        Ok(slot)
+    }
+
     // @sace-calls load_option
     fn option_lanes(&mut self, e: &MirExpr, full: i64, field: &MirField) -> Result<(String, String), LlvmError> {
         let zero = zero_const(&field.ty);
@@ -99,10 +117,7 @@ impl FnEmitter<'_> {
             return Ok((tag.to_string(), value));
         }
         let base = self.agg_ptr(e)?;
-        // Only unescaped SAL slots have exclusively normalized writers. Parameters
-        // can name C memory; projections and slice elements inherit no such guarantee.
-        let normalized = matches!(&e.kind, MirExprKind::Local(n)
-            if !self.rcx.is_escaped(n) && !self.f.params.iter().any(|p| p.name == *n));
+        let normalized = self.normalized_option_local(e);
         Ok(self.load_option(&base, &e.ty, full, field, normalized))
     }
 
@@ -158,7 +173,9 @@ impl FnEmitter<'_> {
         self.rcx.refine_on_edge(cond, false, &mut right);
         let choice = match &a.ty {
             MirType::Choice(name) if pure_option(self, &left, a) && pure_option(self, &right, b) => {
-                let Some(ch) = self.mir.choices.get(name).filter(|ch| option_layout(ch).is_some()) else { return Ok(false) };
+                // Keep wide payload copies scalar, but avoid speculating both i128 arms.
+                let Some(ch) = self.mir.choices.get(name).filter(|ch| ch.size <= 16 && option_layout(ch).is_some())
+                    else { return Ok(false) };
                 Some(ch)
             }
             _ if pure_scalar(self, &left, a) && pure_scalar(self, &right, b) => None,

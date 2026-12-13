@@ -137,6 +137,13 @@ impl FnEmitter<'_> {
         self.emit(&format!("br i1 {array}, label %{arr_l}, label %{list_l}"));
         self.start_block(&arr_l);
         let base = self.view_base_ptr(addr);
+        if !self.slices.get(addr).is_some_and(|s| s.validated) {
+            // Check the original descriptor before an offset can hide a null base.
+            let nonempty = self.assign(&format!("icmp sgt i64 {n}, 0"));
+            let null = self.assign(&format!("icmp eq ptr {base}, null"));
+            let invalid = self.assign(&format!("and i1 {nonempty}, {null}"));
+            self.trap_if(&invalid, TRAP_OVERFLOW);
+        }
         let bytes = self.assign(&format!("mul nsw i64 {start}, {}", self.mir.size_of(elem)));
         let shifted = self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {bytes}"));
         self.emit(&format!("store ptr {shifted}, ptr {dst}, align 8"));

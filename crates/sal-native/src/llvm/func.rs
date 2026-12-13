@@ -21,6 +21,7 @@ pub(super) struct FnEmitter<'a> {
     pub mir: &'a MirModule,
     pub st: &'a mut ModState,
     f: &'a MirFunction,
+    internal_only: bool,
     allocas: String,
     code: String,
     next_tmp: u32,
@@ -40,7 +41,6 @@ pub(super) struct FnEmitter<'a> {
     pub loop_stack: Vec<(String, String)>,
     /// Callee return ranges and escaping locals of this function.
     pub(super) rcx: RangeCx<'a>,
-    /// Integer ranges of locals at the current emission point.
     pub(super) ranges: RangeEnv,
     /// `(index, view, length word)` of enclosing `for index in 0..len(view)` loops (`0 <= index < len`).
     pub(super) view_bounds: Vec<(String, String, u32)>,
@@ -76,8 +76,10 @@ pub(super) fn emit_function(
     rcx.byte_casts = st.proved.iter().filter_map(|((node, kind), trust)| {
         (!node.stmt && *kind == sal_mir::fir::SiteKind::CastOverflow && *trust == sal_mir::facts::FactTrust::CertifiedByte).then_some(node.addr)
     }).collect();
+    let body = st.slice_bodies.get(&f.name).cloned();
+    let wrapped = body.is_some();
     let mut e = FnEmitter {
-        mir, st, f, allocas: String::new(), code: String::new(),
+        mir, st, f, internal_only: attrs.internal && !wrapped, allocas: String::new(), code: String::new(),
         next_tmp: 0, next_label: 0, cur: "entry".to_string(),
         locals: BTreeMap::new(), slices: BTreeMap::new(),
         sret: f.ret.is_aggregate().then(|| "%sret".to_string()),
@@ -85,8 +87,6 @@ pub(super) fn emit_function(
         selecting: false, terminated: false, loop_stack: Vec::new(),
         rcx, ranges: RangeEnv::new(), view_bounds: Vec::new(),
     };
-    let body = e.st.slice_bodies.get(&f.name).cloned();
-    let wrapped = body.is_some();
     let mut out = body.as_deref().map_or_else(String::new, |name| e.slice_entry(f, name, attrs.checked));
     let symbol = body.unwrap_or_else(|| callable_symbol(&f.name, false));
     if let Some(bytes) = e.small_ret.as_ref().map(|r| r.slot) {

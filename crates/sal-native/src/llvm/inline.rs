@@ -102,11 +102,13 @@ fn ll_has_loop(stmts: &[MirStmt]) -> bool {
 // @sace-calls ll_has_loop
 // @sace-calls reaches_itself
 /// The `alwaysinline` helpers for `opt`, including private bodies behind public wrappers.
-pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: LlvmOptLevel, is_internal: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
-    const LL_O3_LEAF_INLINE_NODES: usize = 64;
+pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: LlvmOptLevel, is_internal_or_body: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+    const LL_O3_TINY_LEAF_NODES: usize = 64;
+    const LL_O3_LEAF_INLINE_NODES: usize = 180;
+    const LL_O3_LEAF_MAX_SITES: usize = 8;
     mir.functions
         .iter()
-        .filter(|f| is_internal(&f.name))
+        .filter(|f| is_internal_or_body(&f.name))
         .filter(|f| {
             let calls = graph.sites.get(f.name.as_str()).copied().unwrap_or(0);
             let size = graph.nodes.get(f.name.as_str()).copied().unwrap_or(usize::MAX);
@@ -117,7 +119,8 @@ pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: Llv
                 // loop too costly to inline anywhere: the multi-export cliff.
                 LlvmOptLevel::O3 if ll_has_loop(&f.body) => (1..=LL_INLINE_MAX_SITES).contains(&calls),
                 // Pointer arguments and cold traps inflate LLVM's cost even for tiny accessors.
-                LlvmOptLevel::O3 => calls >= 1 && size <= LL_O3_LEAF_INLINE_NODES,
+                LlvmOptLevel::O3 => calls >= 1 && (size <= LL_O3_TINY_LEAF_NODES
+                    || (size <= LL_O3_LEAF_INLINE_NODES && calls <= LL_O3_LEAF_MAX_SITES)),
                 LlvmOptLevel::Oz => calls >= 1 && size <= LL_OZ_INLINE_NODES && !ll_has_loop(&f.body),
             }
         })
