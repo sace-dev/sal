@@ -176,6 +176,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             intro: "intro «$e»; ",
             cases: cases.clone(),
             calls: Vec::new(),
+            range_index: None,
             unfold: lean_unfold_set(fir, roots, &extra),
         };
         out.push((o, sites));

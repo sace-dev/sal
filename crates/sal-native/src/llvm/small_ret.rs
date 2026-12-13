@@ -1,6 +1,6 @@
 //! Small-aggregate SSA returns of `internal` LLVM helpers.
 //!
-//! A plain record or choice of at most 16 bytes (no `Decimal`, `Own` box or view) whose
+//! A plain record or choice of at most 32 bytes (no `Decimal`, `Own` box or view) whose
 //! value flattens into at most [`LL_MAX_LANES`] non-overlapping scalar lanes returns as the
 //! typed struct `{ T0, T1, .. }` of those lanes in their in-memory classes (`i8` for a
 //! `Bool` or a `u8` tag, `i32` for a `UInt32`, ...; a lone lane as the bare scalar). The
@@ -10,7 +10,7 @@
 //!
 //! A choice flattens to its tag plus the union of every variant's lanes, provided variants
 //! agree on the class of each shared offset and no lanes overlap; a variant's dead lanes are
-//! the slot's deterministic zeros. Every other small plain aggregate (e.g. `Result<Int, Bool>`
+//! the slot's deterministic zeros. Only a remaining 1..=16 byte plain aggregate (e.g. `Result<Int, Bool>`
 //! with an `i64` and an `i8` payload at one offset) falls back to an opaque zero-padded
 //! `i64` / `{ i64, i64 }` copied through a staging slot.
 
@@ -29,7 +29,7 @@ pub(crate) struct LlSmallRet {
     pub ty: String,
     /// `(byte offset, memory class)` of each lane in offset order; empty for the opaque fallback.
     pub lanes: Vec<(u32, ScalarRepr)>,
-    /// Bytes of the zeroed 8-aligned slot the callee builds its result in (8 or 16).
+    /// Bytes of the zeroed return slot, aligned to 16 for slots of at least 16 bytes.
     pub slot: u32,
 }
 
@@ -77,7 +77,7 @@ fn ll_flat_lanes(mir: &MirModule, ty: &MirType, base: u32, out: &mut Vec<(u32, S
 
 // @sace-calls ll_flat_lanes
 // @sace-calls scalar_llvm
-/// SSA return shape for a small plain aggregate `ty` (1..=16 bytes holding no `Decimal`
+/// SSA return shape for a small plain aggregate `ty` (1..=32 bytes holding no `Decimal`
 /// handle, `Own` box, or view), or `None` when it must return through `sret`.
 pub(crate) fn small_agg_ret(mir: &MirModule, ty: &MirType) -> Option<LlSmallRet> {
     if !matches!(ty, MirType::Record(_) | MirType::Choice(_)) || mir.contains_decimal(ty) || mir.needs_drop(ty) || mir.holds_view(ty) {
@@ -86,16 +86,21 @@ pub(crate) fn small_agg_ret(mir: &MirModule, ty: &MirType) -> Option<LlSmallRet>
     let slot = match mir.size_of(ty) {
         1..=8 => 8,
         9..=16 => 16,
+        17..=32 => 32,
         _ => return None,
     };
     let mut lanes = Vec::new();
-    if ll_flat_lanes(mir, ty, 0, &mut lanes) && (1..=LL_MAX_LANES).contains(&lanes.len()) {
+    let limit = if slot > 16 { 3 } else { LL_MAX_LANES };
+    if ll_flat_lanes(mir, ty, 0, &mut lanes) && (1..=limit).contains(&lanes.len()) {
         lanes.sort_by_key(|lane| lane.0);
         if lanes.windows(2).all(|w| matches!(w, [(a, r), (b, _)] if a + r.bytes() <= *b)) {
             let tys: Vec<&str> = lanes.iter().map(|lane| scalar_llvm(lane.1)).collect();
             let ty = if let [one] = tys.as_slice() { (*one).to_string() } else { format!("{{ {} }}", tys.join(", ")) };
             return Some(LlSmallRet { ty, lanes, slot });
         }
+    }
+    if slot > 16 {
+        return None;
     }
     let ty = if slot == 8 { "i64" } else { "{ i64, i64 }" };
     Some(LlSmallRet { ty: ty.to_string(), lanes: Vec::new(), slot })

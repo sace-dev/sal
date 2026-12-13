@@ -67,7 +67,7 @@ fn body<'a>(ir: &'a str, name: &str) -> &'a str {
 
 /// Follow the small-trip-count edge of the guard. LLVM can reorder, vectorize
 /// and unroll the two loops, so textual order is not a fast-path boundary.
-fn check_fast_loop(f: &str) {
+fn check_fast_loop(f: &str, guard_prefix: &str) {
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut blocks = BTreeMap::new();
@@ -80,8 +80,8 @@ fn check_fast_loop(f: &str) {
         }
     }
     let entry = &blocks["entry"];
-    let cmp = entry.iter().find(|l| l.contains("icmp ") && l.contains("131762457669353940"))
-        .expect("i64::MAX / 7 guard");
+    let cmp = entry.iter().find(|l| l.contains("icmp ") && l.contains(guard_prefix))
+        .expect("trip count guard");
     let fast = if cmp.contains("icmp sl") { 0 } else {
         assert!(cmp.contains("icmp sg"), "{cmp}");
         1
@@ -141,5 +141,160 @@ fn optimized_trap_counts() {
     for f in [body(&ir, "benchCheck"), wide] {
         assert!(!f.contains("uadd.with.overflow.i128"), "{f}");
     }
-    check_fast_loop(body(&opt, "guarded"));
+    check_fast_loop(body(&opt, "guarded"), "131762457669353940");
+}
+
+const WINDOW: &str = r"
+record Ring
+  capacity: UInt64
+  oldest: UInt64
+  next: UInt64
+end
+record Push
+  ring: Ring
+  evicted: Bool
+end
+record Catchup
+  missed: UInt64
+  resume: UInt64
+end
+function ringValid(r: Ring) returns Bool
+  return r.capacity > 0 and r.oldest <= r.next and r.next - r.oldest <= r.capacity
+end
+function ringNew(n: UInt64) returns Ring
+  requires n > 0
+  ensures ringValid(result) and result.capacity == n and result.next == 0
+  return Ring(capacity: n, oldest: 0, next: 0)
+end
+function one(b: Bool) returns UInt64
+  return if b
+    1
+  else
+    0
+  end
+end
+function boolCode(b: Bool) returns Int
+  return if b
+    1
+  else
+    0
+  end
+end
+function ringFull(r: Ring) returns Bool
+  requires ringValid(r)
+  return r.next - r.oldest == r.capacity
+end
+function ringPush(r: Ring, retired: UInt64) returns Push
+  requires ringValid(r)
+  requires r.next < 0xFFFFFFFFFFFFFFFF
+  requires retired <= r.next + 1 - r.oldest - one(r.next - r.oldest == r.capacity)
+  ensures ringValid(result.ring) and result.ring.capacity == r.capacity
+  ensures result.ring.next == r.next + 1
+  ensures result.evicted == ringFull(r)
+  ensures result.ring.oldest == retired + r.oldest + one(result.evicted)
+  let evicted = ringFull(r)
+  let updated = Ring(capacity: r.capacity, oldest: retired + r.oldest + one(evicted), next: r.next + 1)
+  return Push(ring: updated, evicted: evicted)
+end
+function ringSlot(r: Ring, seq: UInt64) returns UInt64
+  requires ringValid(r)
+  requires r.oldest <= seq and seq < r.next
+  ensures result < r.capacity and result == seq % r.capacity
+  return seq % r.capacity
+end
+function ringCatchup(r: Ring, cursor: UInt64) returns Catchup
+  requires ringValid(r)
+  requires cursor <= r.next
+  ensures cursor >= r.oldest or (result.missed == r.oldest - cursor and result.resume == r.oldest)
+  ensures cursor < r.oldest or (result.missed == 0 and result.resume == cursor)
+  ensures r.oldest <= result.resume and result.resume <= r.next
+  ensures r.next - result.resume <= r.capacity
+  ensures result.missed + (r.next - result.resume) == r.next - cursor
+  if cursor < r.oldest
+    return Catchup(missed: r.oldest - cursor, resume: r.oldest)
+  end
+  return Catchup(missed: 0, resume: cursor)
+end
+function benchWindow(iterations: Int) returns Int
+  var acc = 0
+  var ring = ringNew(16)
+  for i in 0..iterations
+    invariant ringValid(ring) and ring.capacity == 16 and ring.next == (i as UInt64)
+    let pushed = ringPush(ring, 0)
+    ring = pushed.ring
+    let lag = (i as UInt64) & 31
+    let cursor: UInt64 = if lag > ring.next
+      0
+    else
+      ring.next - lag
+    end
+    let catchup = ringCatchup(ring, cursor)
+    acc = acc + ((ringSlot(ring, ring.next - 1) as Int) + (catchup.missed as Int) + boolCode(pushed.evicted))
+  end
+  return acc
+end
+";
+
+#[test]
+fn unsigned_window_preconditions() {
+    check_window("window", WINDOW, None);
+}
+
+#[test]
+fn unsigned_window_bad_capacity() {
+    check_window("wrong_capacity", &WINDOW.replace("ring.capacity == 16", "ring.capacity == 17"), Some(2));
+}
+
+#[test]
+fn unsigned_window_past_end() {
+    check_window("past_end", &WINDOW.replace("ring.next - 1)", "ring.next)"), Some(11));
+}
+
+fn check_window(label: &str, source: &str, rejected: Option<usize>) {
+    use std::os::unix::process::ExitStatusExt;
+    if !backend_parity::lean_available() { return; }
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let dir = backend_parity::temp_dir(label);
+    std::fs::write(dir.join("window.sal"), source).expect("source");
+    std::fs::write(dir.join("check.c"), r"
+#include <stdint.h>
+extern int64_t benchWindow(int64_t);
+int main(void) { return benchWindow(64) != 768; }
+").expect("harness");
+    let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
+    let (report, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--emit-facts", "facts", "window.sal"]);
+    if let Some(site) = rejected {
+        let prefix = format!("UNKNOWN        benchWindow#s{site} ");
+        assert!(report.lines().any(|l| l.starts_with(&prefix)), "{label} {report}");
+    } else {
+        for site in 2..=14 {
+            let prefix = format!("PROVED  kernel benchWindow#s{site} ");
+            assert!(report.lines().any(|l| l.starts_with(&prefix)), "{report}");
+        }
+        let (raw, _) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "benchWindow", "window.sal"]);
+        std::fs::write(dir.join("window.ll"), raw).expect("IR");
+        let (opt, _) = run(&dir, &clang, &["-O3", "-S", "-emit-llvm", "window.ll", "-o", "-"]);
+        let ir = body(&opt, "benchWindow");
+        // Slot < 16, certified byte for missed, and one eviction bit.
+        // LLVM may compare against either the inclusive bound or its successor.
+        check_fast_loop(ir, "340345831618257");
+        assert_eq!(ir.matches("call void @abort(").count(), 1, "{ir}");
+        assert_eq!(ir.matches("call { i64, i1 } @llvm.sadd.with.overflow.i64").count(), 1, "{ir}");
+    }
+    for mode in ["--release", "--size"] {
+        let (built, _) = run(&dir, sal, &["build", mode, "--proofs", "facts", "--entry", "benchWindow", "window.sal", "-o", "case.o"]);
+        if rejected.is_none() {
+            assert!(built.contains("benchWindow: 6 body check(s)"), "{built}");
+            for (helper, count) in [("ringPush", 3), ("ringCatchup", 2), ("ringSlot", 2)] {
+                for clause in 0..count {
+                    assert!(built.contains(&format!("{helper} requires {clause}")), "{built}");
+                }
+            }
+        }
+        assert!(Command::new("cc").current_dir(&dir).args(["check.c", "case.o", "-o", "check"]).status().expect("link").success());
+        let status = Command::new(dir.join("check")).current_dir(&dir).status().expect("run");
+        if rejected.is_some() { assert_eq!(status.signal(), Some(6), "{label} {mode}"); }
+        else { assert!(status.success(), "{label} {mode}"); }
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }

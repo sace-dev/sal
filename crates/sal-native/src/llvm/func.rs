@@ -92,7 +92,7 @@ pub(super) fn emit_function(
     if let Some(bytes) = e.small_ret.as_ref().map(|r| r.slot) {
         // Padding and dead variant payload bytes are deterministic zeros (constant lanes after SROA).
         let slot = e.ll_byte_slot(bytes);
-        e.ll_zero_bytes(&slot, bytes, 8);
+        e.ll_zero_bytes(&slot, bytes, if bytes >= 16 { 16 } else { 8 });
         e.sret = Some(slot);
     }
     for (idx, p) in f.params.iter().enumerate() {
@@ -188,7 +188,7 @@ impl FnEmitter<'_> {
         name
     }
 
-    /// Entry-block 8-aligned stack slot of `bytes` raw bytes (a zero-padded staging buffer).
+    /// Entry-block 8- or 16-aligned stack slot of `bytes` raw bytes (a zero-padded staging buffer).
     pub fn ll_byte_slot(&mut self, bytes: u32) -> String {
         self.next_tmp += 1;
         let name = format!("%t{}", self.next_tmp);

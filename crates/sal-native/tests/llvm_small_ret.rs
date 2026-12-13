@@ -4,7 +4,7 @@
 //! returns by value with no `sret` pointer, as a typed struct of its scalar lanes (`Pair` ->
 //! `{ i64, i64 }`, the 2-byte `Option<Bool>` -> `{ i8, i8 }`, `Policy` -> `{ i8, i64 }`, the
 //! one-lane `Meters` -> bare `i64`) built with `insertvalue` and unpacked with `extractvalue`;
-//! larger aggregates and every exported function keep the `sret` C ABI.
+//! large or incompatible wide aggregates and every exported function keep the `sret` C ABI.
 //! Execution (LLVM `-O3` / `-Oz`) is pinned against the Cranelift JIT, including structural
 //! `==` on choices whose dead payload words differ, nested choices, and closure calls.
 
@@ -57,7 +57,7 @@ fn internal_small_aggregates_return_by_ssa_and_exported_abi_is_unchanged() {
         assert!(ir.contains(&format!("call {ty} @\"{name}\"(i64 ")), "{name} call site must take the SSA result:\n{ir}");
     }
     let outer = ssa_define_line(&ir, "wrapPolicy");
-    assert!(outer.starts_with("define internal i64 ") && outer.contains("dereferenceable(24) %sret"), "24-byte Outer keeps sret: {outer}");
+    assert!(outer.starts_with("define internal { i8, i8, i64 } "), "{outer}");
     assert_eq!(
         ssa_define_line(&ir, "pubPair"),
         "define i64 @\"pubPair\"(i64 %p0, ptr noalias nocapture nonnull dereferenceable(16) %sret) #0 {",
@@ -127,5 +127,104 @@ fn small_ssa_returns_match_the_jit_including_equality_nesting_and_closures() {
         for (idx, a) in args.iter().enumerate() {
             assert_eq!(ssa_run(&exe, idx), expected[idx], "{opt:?} entryMain({a})");
         }
+    }
+}
+
+const WIDE: &str = r"
+record Ring
+  capacity: UInt64
+  oldest: UInt64
+  next: UInt64
+end
+record Stamps
+  first: UInt128
+  last: UInt128
+end
+record Four
+  a: UInt64
+  b: UInt64
+  c: UInt64
+  d: UInt64
+end
+function stampMax(a: Option<UInt128>, b: Option<UInt128>) returns Option<UInt128>
+  return match a
+    case None
+      b
+    case Some(x)
+      match b
+        case None
+          a
+        case Some(y)
+          if x > y
+            a
+          else
+            b
+          end
+      end
+  end
+end
+function settleStamps(x: UInt128) returns Stamps
+  return Stamps(first: x, last: x)
+end
+function ringPush(x: UInt64) returns Ring
+  return Ring(capacity: x, oldest: x, next: x)
+end
+function fourWords(x: UInt64) returns Four
+  return Four(a: x, b: x, c: x, d: x)
+end
+function benchSummary(a: Option<UInt128>, b: Option<UInt128>, n: Int) returns Option<UInt128>
+  var acc = a
+  for i in 0..n
+    acc = stampMax(acc, b)
+  end
+  return acc
+end
+function wide(x: UInt64) returns Stamps
+  return settleStamps(ringPush(fourWords(x).a).next as UInt128)
+end
+";
+
+#[test]
+fn wide_returns_keep_c_boundary() {
+    let module = check_sal(WIDE);
+    let ir = emit_module_llvm_ir(&module, Some(&["benchSummary", "wide"])).expect("IR");
+    for (name, ty) in [("stampMax", "{ i8, i128 }"), ("settleStamps", "{ i128, i128 }"), ("ringPush", "{ i64, i64, i64 }")] {
+        assert!(ssa_define_line(&ir, name).starts_with(&format!("define internal {ty} ")), "{ir}");
+        assert!(ir.contains(&format!("call {ty} @\"{name}\"(")), "{ir}");
+    }
+    for name in ["benchSummary", "wide", "fourWords"] {
+        assert!(ssa_define_line(&ir, name).contains(" %sret)"), "{ir}");
+    }
+    assert!(ir.contains("alloca [32 x i8], align 16"));
+    if Command::new("clang").arg("--version").output().is_err() { return; }
+    let dir = TempDir::new("wide_returns");
+    fs::write(dir.path().join("wide.ll"), ir).expect("IR");
+    fs::write(dir.path().join("test.c"), r"
+#include <stdint.h>
+typedef unsigned __int128 U;
+typedef struct { uint8_t tag; U value; } Opt;
+extern int64_t benchSummary(const Opt *, const Opt *, int64_t, Opt *);
+extern int64_t wide(uint64_t, U *);
+int main(void) {
+    Opt a = {0, ~(U)0}, b = {1, (U)1 << 110}, out = {0};
+    U stamps[2];
+    wide(42, stamps);
+    if (stamps[0] != 42 || stamps[1] != 42) return 1;
+    benchSummary(&a, &b, 5, &out);
+    if (out.tag != 1 || out.value != b.value) return 2;
+    benchSummary(&b, &a, 5, &out);
+    if (out.tag != 1 || out.value != b.value) return 3;
+    Opt other = a;
+    benchSummary(&a, &other, 5, &out);
+    return out.tag != 0 || out.value != 0;
+}
+").expect("harness");
+    for opt in ["-O3", "-Oz"] {
+        let status = Command::new("clang").current_dir(dir.path())
+            .args([opt, "wide.ll", "test.c", "-fsanitize=undefined,alignment", "-fno-sanitize-recover=all", "-o", "check"])
+            .status().expect("clang");
+        assert!(status.success());
+        let status = Command::new(dir.path().join("check")).status().expect("run");
+        assert!(status.success(), "{opt} {status}");
     }
 }

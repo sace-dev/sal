@@ -22,7 +22,8 @@ use super::lean_names::{LeanFir, LeanVars, lean_bind_param, lean_proof_name, lea
 use super::lean_types::{ChoiceKind, choice_kind, lean_type};
 use super::{EmitError, LeanEmitted, lean_unsupported};
 use sal_core::ast::LawProof;
-use sal_mir::fir::{FirBind, FirFn, FirLaw, FirModule, FirType};
+use sal_core::numeric::IntWidth;
+use sal_mir::fir::{FirBind, FirExpr, FirFn, FirLaw, FirModule, FirType};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -39,6 +40,7 @@ struct LeanObligation {
     cases: Vec<(String, String)>,
     unfold: Vec<String>,
     calls: Vec<lean_call::Rule>,
+    range_index: Option<String>,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -161,6 +163,19 @@ fn lean_post_args(f: &FirFn) -> Result<String, EmitError> {
     Ok(post_args.join(" "))
 }
 
+/// Restrict branch splitting to a direct loop precondition. Splitting an
+/// entire iteration with several calls can exhaust the proof budget.
+// @sace-calls lean_bind_param
+fn range_precondition(f: &FirFn) -> Option<String> {
+    let index = &f.params.first()?.bind;
+    if !f.name.contains("$sal_loop") || index.ty != FirType::Int(IntWidth::Int64) {
+        return None;
+    }
+    let FirExpr::Check { cond, .. } = &f.body else { return None };
+    matches!(cond.as_ref(), FirExpr::Requires { .. }).then(|| lean_bind_param(&mut LeanVars::default(), index))
+}
+
+// @sace-calls range_precondition
 // @sace-calls rules
 // @sace-calls lean_post_args
 /// The `noFault` and `ensures` obligations of function `f`.
@@ -192,6 +207,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec
         cases: cases.clone(),
         unfold: lean_unfold_set(fir, roots, extra),
         calls: calls.clone(),
+        range_index: range_precondition(f),
     };
     // One total-correctness theorem makes preservation, termination, body safety
     // and every postcondition atomic even in the per-theorem isolation path.
@@ -251,6 +267,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
             intro: "",
             cases: cases.clone(),
             calls: Vec::new(),
+            range_index: None,
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -274,6 +291,8 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
     let quantified = out.contains("def «$SalProof».«$vc».quant ");
+    let arithmetic = "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok";
+    let range_tactic;
     let quant_tactic;
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
         "(try simp) <;> apply SalRt.exitRule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | omega | grind"
@@ -289,8 +308,20 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         };
         quant_tactic = format!("(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp [SalRt.indexOk, SalRt.valI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.inRangeI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt] at *) <;> {finish}");
         &quant_tactic
+    } else if let Some(index) = &o.range_index {
+        // simp rewrites Int.toNat to toNatClampNeg. Expose the integer
+        // again only after resolving the checked arithmetic branches.
+        range_tactic = format!(
+            "first | (solve | (have := Int64.toInt_lt {index}) <;> \
+             (repeat' (first | simp_all [SalRt.valI64, SalRt.inRangeU64, SalRt.valU64, SalRt.addOkU64, \
+             SalRt.subOkU64, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, Int64.le_iff_toInt_le, \
+             Int64.lt_iff_toInt_lt, SalRt.cvtI64U64_toNat] | split at *)) <;> \
+             simp only [Int64.toNatClampNeg, UInt64.toNat_sub, UInt64.toNat_add, UInt64.toNat_ofNat, \
+             SalRt.cvtI64U64_toNat] at * <;> omega) | ({arithmetic})"
+        );
+        &range_tactic
     } else {
-        "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
+        arithmetic
     };
     // Request the single unfolding equation, not a family of equations for
     // nested matches (which can fail for repeated matches on one Option).
