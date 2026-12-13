@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 84" width="512" height="512" role="img" aria-label="SAL">
+  <title>SAL Apollo Symbol Prism mark (monochrome)</title>
+    <path fill="currentColor" d="M 25.55 14.50 L 42.00 5.00 L 74.04 23.50 L 74.04 38.50 L 43.30 20.75 L 25.55 31.00 Z"/>
+    <path fill="currentColor" opacity="0.72" transform="rotate(120 42 42)" d="M 25.55 14.50 L 42.00 5.00 L 74.04 23.50 L 74.04 38.50 L 43.30 20.75 L 25.55 31.00 Z"/>
+    <path fill="currentColor" opacity="0.48" transform="rotate(240 42 42)" d="M 25.55 14.50 L 42.00 5.00 L 74.04 23.50 L 74.04 38.50 L 43.30 20.75 L 25.55 31.00 Z"/>
+    <polygon fill="currentColor" points="42,29.5 52.8,35.75 52.8,48.25 42,54.5 31.2,48.25 31.2,35.75"/>
+</svg>
