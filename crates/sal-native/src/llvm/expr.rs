@@ -162,8 +162,12 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls ll_memcpy_bytes
+    // @sace-calls copy_register_fields
     /// Copy one in-memory value of aggregate type `ty` (its exact size and alignment).
     pub fn memcpy(&mut self, dst: &str, src: &str, ty: &MirType) {
+        if self.copy_register_fields(dst, src, ty) {
+            return;
+        }
         let (size, align) = (self.mir.size_of(ty), self.mir.align_of(ty));
         self.ll_memcpy_bytes(dst, src, size, align);
     }

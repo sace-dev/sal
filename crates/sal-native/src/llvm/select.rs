@@ -18,17 +18,31 @@ fn direct_load(e: &MirExpr) -> bool {
     }
 }
 
-/// No edge refinements or site proofs here: they may only hold on the taken arm.
-/// In particular, never speculate checked arithmetic, casts, shifts or indexing.
-fn pure_scalar(e: &MirExpr) -> bool {
+/// Validate the entire tree before speculating it. Only wrapping instructions
+/// can use a proof that holds on the taken edge but not at the predecessor.
+fn pure_scalar(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
+    use sal_mir::mir::SiteKind;
+    let pure = |x| pure_scalar(cx, env, x);
     register(&e.ty) && match &e.kind {
         MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero => true,
-        MirExprKind::Unary { op: UnaryOp::Not | UnaryOp::BitNot, operand } => pure_scalar(operand),
-        MirExprKind::Binary {
-            op: BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
-            lhs, rhs,
-        } => pure_scalar(lhs) && pure_scalar(rhs),
+        MirExprKind::Unary { op: UnaryOp::Not | UnaryOp::BitNot, operand } => pure(operand),
+        MirExprKind::Binary { op, lhs, rhs } if pure(lhs) && pure(rhs) => match op {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
+            BinOp::Shl | BinOp::Shr => matches!((&rhs.kind, &lhs.ty), (MirExprKind::Int(n), MirType::Int(w))
+                if (0..i128::from(w.bit_width())).contains(n)),
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let MirType::Int(w) = e.ty else { return false };
+                let site = match op {
+                    BinOp::Add => SiteKind::AddOverflow,
+                    BinOp::Sub => SiteKind::SubOverflow,
+                    _ => SiteKind::MulOverflow,
+                };
+                cx.ll_proved(e, site) || cx.rcx.eval(lhs, env).zip(cx.rcx.eval(rhs, env))
+                    .and_then(|(l, r)| range::binop_range(*op, l, r)).is_some_and(|out| out.fits(w))
+            }
+            _ => false,
+        },
         _ => direct_load(e),
     }
 }
@@ -38,12 +52,12 @@ fn option_layout(choice: &MirChoice) -> Option<(i64, &MirField)> {
     let [a, b] = choice.variants.as_slice() else { return None };
     let full = if a.fields.is_empty() { b } else if b.fields.is_empty() { a } else { return None };
     let [field] = full.fields.as_slice() else { return None };
-    (choice.size <= 16 && register(&field.ty)).then_some((full.tag, field))
+    (choice.size <= 32 && register(&field.ty)).then_some((full.tag, field))
 }
 
-fn pure_option(e: &MirExpr) -> bool {
+fn pure_option(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
     match &e.kind {
-        MirExprKind::Variant { fields, .. } => fields.iter().all(|(_, v)| pure_scalar(v)),
+        MirExprKind::Variant { fields, .. } => fields.iter().all(|(_, v)| pure_scalar(cx, env, v)),
         _ => direct_load(e),
     }
 }
@@ -99,14 +113,12 @@ impl FnEmitter<'_> {
         let (tb, vb) = self.option_lanes(b, full, field)?;
         let tag = self.choose(c, "i64", &ta, &tb);
         let val = self.choose(c, llvm_ty(&field.ty), &va, &vb);
-        let t = scalar_llvm(choice.tag_repr());
-        let tag = if t == "i64" { tag } else { self.assign(&format!("trunc i64 {tag} to {t}")) };
-        self.emit(&format!("store {t} {tag}, ptr {dst}, align {}", choice.tag_bytes));
-        let at = self.gep(dst, field.offset);
-        self.store(&field.ty, &val, &at);
+        // @sace-calls store_option
+        self.store_option(dst, choice, field, tag, &val);
         Ok(())
     }
 
+    // @sace-calls integer_extrema
     pub(super) fn select_if(&mut self, cond: &MirExpr, yes: &[MirStmt], no: &[MirStmt], rest: &[MirStmt]) -> Result<bool, LlvmError> {
         let (place, a, b) = match (yes, no) {
             ([MirStmt::Assign { place, value: a }], [MirStmt::Assign { place: other, value: b }])
@@ -119,15 +131,21 @@ impl FnEmitter<'_> {
             _ => return Ok(false),
         };
         if a.ty != b.ty { return Ok(false); }
+        let mut left = self.ranges.clone();
+        let mut right = self.ranges.clone();
+        self.rcx.refine_on_edge(cond, true, &mut left);
+        self.rcx.refine_on_edge(cond, false, &mut right);
         let choice = match &a.ty {
-            MirType::Choice(name) if pure_option(a) && pure_option(b) => {
+            MirType::Choice(name) if pure_option(self, &left, a) && pure_option(self, &right, b) => {
                 let Some(ch) = self.mir.choices.get(name).filter(|ch| option_layout(ch).is_some()) else { return Ok(false) };
                 Some(ch)
             }
-            _ if pure_scalar(a) && pure_scalar(b) => None,
+            _ if pure_scalar(self, &left, a) && pure_scalar(self, &right, b) => None,
             _ => return Ok(false),
         };
-        let c = self.cond_i1(cond)?;
+        let extrema = self.integer_extrema(cond, a, b)?;
+        let c = if extrema.is_some() { String::new() } else { self.cond_i1(cond)? };
+        self.selecting = true;
         let addr = match place {
             Some(p) => Some(self.place_addr(p)?.0),
             None => self.sret.clone(),
@@ -137,12 +155,15 @@ impl FnEmitter<'_> {
             self.select_option(&c, a, b, dst, ch)?;
             "0".to_owned()
         } else {
-            let x = self.scalar(a)?;
-            let y = self.scalar(b)?;
-            let v = self.choose(&c, llvm_ty(&a.ty), &x, &y);
+            let v = if let Some(v) = extrema { v } else {
+                let x = self.scalar(a)?;
+                let y = self.scalar(b)?;
+                self.choose(&c, llvm_ty(&a.ty), &x, &y)
+            };
             if let Some(dst) = addr { self.store(&a.ty, &v, &dst); }
             v
         };
+        self.selecting = false;
         if let Some(p) = place {
             let mut other = self.ranges.clone();
             self.rcx.assign(&mut self.ranges, p, a);
@@ -168,6 +189,130 @@ impl FnEmitter<'_> {
         let v = self.assign(&format!("zext i1 {test} to i64"));
         self.store(&ty, &v, &addr);
         range::forget_root(&mut self.ranges, &place.local);
+        Ok(true)
+    }
+    /// Snapshot live lanes before writing, including for self-assignment.
+    pub(crate) fn copy_register_fields(&mut self, dst: &str, src: &str, ty: &MirType) -> bool {
+        let mir = self.mir;
+        match ty {
+            MirType::Choice(name) => {
+                let Some(choice) = mir.choices.get(name) else { return false };
+                let Some((full, field)) = option_layout(choice) else { return false };
+                let tag = self.ll_load_tag(ty, src);
+                let at = self.gep(src, field.offset);
+                let raw = self.load(&field.ty, &at);
+                let active = self.assign(&format!("icmp eq i64 {tag}, {full}"));
+                let value = self.choose(&active, llvm_ty(&field.ty), &raw, zero_const(&field.ty));
+                self.store_option(dst, choice, field, tag, &value);
+            }
+            MirType::Record(name) => {
+                let Some(record) = mir.records.get(name) else { return false };
+                if record.fields.len() > 4 || !record.fields.iter().all(|f| register(&f.ty)) {
+                    return false;
+                }
+                let mut lanes = Vec::new();
+                for field in &record.fields {
+                    let at = self.gep(src, field.offset);
+                    lanes.push((field, self.load(&field.ty, &at)));
+                }
+                for (field, value) in lanes {
+                    let at = self.gep(dst, field.offset);
+                    self.store(&field.ty, &value, &at);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// Recognize both arm orders, including the monomorphized min/max helpers.
+    /// Only fold leaves: a checked condition must never disappear on an arm proof.
+    fn integer_extrema(&mut self, cond: &MirExpr, a: &MirExpr, b: &MirExpr) -> Result<Option<String>, LlvmError> {
+        let MirExprKind::Binary { op, lhs, rhs } = &cond.kind else { return Ok(None) };
+        let MirType::Int(w) = a.ty else { return Ok(None) };
+        let leaf = |e: &MirExpr| direct_load(e) || matches!(e.kind, MirExprKind::Int(_) | MirExprKind::Zero);
+        if !leaf(a) || !leaf(b) { return Ok(None); }
+        let less = match op {
+            BinOp::Lt | BinOp::Le => true,
+            BinOp::Gt | BinOp::Ge => false,
+            _ => return Ok(None),
+        };
+        let min = if **lhs == *a && **rhs == *b { less }
+            else if **lhs == *b && **rhs == *a { !less }
+            else { return Ok(None) };
+        let sign = if w.is_signed() { "s" } else { "u" };
+        let op = if min { "min" } else { "max" };
+        let ty = llvm_ty(&a.ty);
+        let name = format!("llvm.{sign}{op}.{ty}");
+        self.st.declare(&name, ty, &format!("{ty}, {ty}"));
+        let x = self.scalar(a)?;
+        let y = self.scalar(b)?;
+        Ok(Some(self.assign(&format!("call {ty} @\"{name}\"({ty} {x}, {ty} {y})"))))
+    }
+    fn store_option(&mut self, dst: &str, choice: &MirChoice, field: &MirField, tag: String, val: &str) {
+        let t = scalar_llvm(choice.tag_repr());
+        let tag = if t == "i64" { tag } else { self.assign(&format!("trunc i64 {tag} to {t}")) };
+        self.emit(&format!("store {t} {tag}, ptr {dst}, align {}", choice.tag_bytes));
+        let at = self.gep(dst, field.offset);
+        self.store(&field.ty, val, &at);
+    }
+    /// Small literal tables with a final default, lowered in reverse for first-match priority.
+    pub(in crate::llvm) fn select_literal_match(&mut self, disc: &str, ty: &MirType, arms: &[MirArm]) -> Result<bool, LlvmError> {
+        if !(2..=5).contains(&arms.len()) || !matches!(ty, MirType::Int(_) | MirType::Bool) {
+            return Ok(false);
+        }
+        let mut rows = Vec::new();
+        let mut target = None;
+        for (i, arm) in arms.iter().enumerate() {
+            let key = match arm.pattern {
+                MirPattern::Int(n) => n,
+                MirPattern::Bool(b) => i128::from(b),
+                MirPattern::Wildcard if i + 1 == arms.len() => 0,
+                _ => return Ok(false),
+            };
+            let (place, value) = match arm.body.as_slice() {
+                [MirStmt::Assign { place, value }] if place.fields.is_empty() => (Some(place), value),
+                [MirStmt::Return(Some(value))] => (None, value),
+                _ => return Ok(false),
+            };
+            if i > 0 && place != target { return Ok(false); }
+            target = place;
+            let literal = |e: &MirExpr| matches!(e.kind, MirExprKind::Int(_) | MirExprKind::Bool(_) | MirExprKind::Float(_) | MirExprKind::Zero);
+            if !literal(value) && !matches!(&value.kind, MirExprKind::Variant { fields, .. }
+                if fields.iter().all(|(_, v)| literal(v))) { return Ok(false); }
+            rows.push((key, value));
+        }
+        if !arms.last().is_some_and(|a| matches!(a.pattern, MirPattern::Wildcard)) { return Ok(false); }
+        let Some((_, default)) = rows.pop() else { return Ok(false) };
+        let dst = if let Some(p) = target { Some(self.place_addr(p)?.0) } else { self.sret.clone() };
+        let test = |cx: &mut Self, key| {
+            let k = crate::llvm::expr::int_const(key, ty);
+            cx.assign(&format!("icmp eq {} {disc}, {k}", llvm_ty(ty)))
+        };
+        let result = if let MirType::Choice(n) = &default.ty {
+            let Some(choice) = self.mir.choices.get(n) else { return Ok(false) };
+            let Some((full, field)) = option_layout(choice) else { return Ok(false) };
+            let Some(addr) = dst else { return Ok(false) };
+            let (mut tag, mut val) = self.option_lanes(default, full, field)?;
+            for (key, e) in rows.into_iter().rev() {
+                let c = test(self, key);
+                let (t, v) = self.option_lanes(e, full, field)?;
+                tag = self.choose(&c, "i64", &t, &tag);
+                val = self.choose(&c, llvm_ty(&field.ty), &v, &val);
+            }
+            self.store_option(&addr, choice, field, tag, &val);
+            "0".to_owned()
+        } else if register(&default.ty) {
+            let mut val = self.scalar(default)?;
+            for (key, e) in rows.into_iter().rev() {
+                let c = test(self, key);
+                let v = self.scalar(e)?;
+                val = self.choose(&c, llvm_ty(&default.ty), &v, &val);
+            }
+            if let Some(addr) = dst { self.store(&default.ty, &val, &addr); }
+            val
+        } else { return Ok(false); };
+        if let Some(p) = target { range::forget_root(&mut self.ranges, &p.local); }
+        else { self.finish_return(true, &result); }
         Ok(true)
     }
 }

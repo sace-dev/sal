@@ -84,8 +84,7 @@ impl FnEmitter<'_> {
             let bounded = matches!(&index.kind, MirExprKind::Local(k)
                 if self.view_bounds.iter().any(|(var, view, word)| var == k && view == &place.local && *word == 1));
             self.check_view_index(&base, &idx, 1, proved || bounded);
-            let ptr = self.view_base_ptr(&base);
-            self.slice_elem_ptr(&ptr, &idx, elem)
+            self.slice_elem_ptr(&base, &idx, elem)
         } else {
             self.elem_addr(&base, &ty, &i, index, proved)?
         };

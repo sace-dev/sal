@@ -166,7 +166,7 @@ pub fn emit_module_llvm_ir_with(module: &Module, options: &LlvmBuildOptions) -> 
 /// Module-wide IR state shared by every function: string constants and declarations.
 #[derive(Debug, Default)]
 pub(crate) struct ModState {
-    /// Exported functions whose C entry checks pointer disjointness before calling this symbol.
+    /// Exported functions with private implementations called directly from SAL.
     slice_bodies: BTreeMap<String, String>,
     strings: BTreeMap<Vec<u8>, usize>,
     decls: BTreeMap<String, String>,
@@ -201,7 +201,7 @@ impl ModState {
 const TRAP_STUB: &str = "\
 define internal void @.sal.trap(i32 %code) cold noreturn nounwind {
 entry:
-  call void @abort()
+  call void @abort() cold noreturn
   unreachable
 }
 
@@ -359,6 +359,7 @@ pub fn emit_mir_llvm_ir_for_entries(
 // @sace-calls module_fn_ranges
 // @sace-calls small_agg_ret
 // @sace-calls ll_force_inline
+// @sace-calls ll_call_graph
 // @sace-calls module_slices_lists
 /// [`emit_mir_llvm_ir_for_entries`] without the runtime checks of the `proved` nodes of `mir`.
 pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proved: elide_body::ProvedNodes) -> Result<String, LlvmError> {
@@ -376,6 +377,8 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
             st.small_ret.insert(f.name.clone(), shape);
         }
     }
+    let graph = inline::ll_call_graph(mir);
+    let mut checked = std::collections::BTreeSet::new();
     for f in mir.functions.iter().filter(|f| !is_internal(&f.name)) {
         // Each slice contributes both a read-only descriptor and a buffer.
         // Even a lone edit slice can point back into its own descriptor.
@@ -386,13 +389,26 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
             spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
         }
         if writable && spans >= 2 {
+            checked.insert(&f.name);
+        }
+        if checked.contains(&f.name) || graph.sites.contains_key(f.name.as_str()) {
             st.slice_bodies.insert(f.name.clone(), format!(".sal.body.{}", mangle_symbol(&f.name)));
         }
     }
-    let inline_once = inline::ll_force_inline(mir, opt, &is_internal);
+    let inline_once = inline::ll_force_inline(&graph, mir, opt, &is_internal);
     let mut bodies = String::new();
     for f in &mir.functions {
-        let attrs = func::LlFnAttrs { internal: is_internal(&f.name), inline_once: inline_once.contains(&f.name) };
+        let attrs = func::LlFnAttrs {
+            internal: is_internal(&f.name),
+            inline: if inline_once.contains(&f.name) {
+                "alwaysinline "
+            } else if opt == LlvmOptLevel::O3 && graph.nodes[f.name.as_str()] <= 128
+                && (is_internal(&f.name) || st.slice_bodies.contains_key(&f.name)) {
+                "inlinehint "
+            } else { "" },
+            checked: checked.contains(&f.name),
+            sites: graph.sites.get(f.name.as_str()).copied().unwrap_or_default(),
+        };
         bodies.push_str(&func::emit_function(mir, &mut st, f, attrs, &fn_ranges)?);
         bodies.push('\n');
     }
@@ -415,6 +431,8 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     out.push_str(TRAP_STUB);
     let size_attrs = if opt == LlvmOptLevel::Oz { " optsize minsize" } else { "" };
     let _ = writeln!(out, "\nattributes #0 = {{ nounwind{size_attrs} }}");
+    // trap_if always puts the failing edge first. Loop IDs start at one.
+    out.push_str("!0 = !{!\"branch_weights\", i32 1, i32 2000}\n");
     // Every fast loop gets its own `distinct` loop ID: LLVM treats a shared ID as one loop.
     for k in 1..=st.fast_loops {
         let (id, count) = (2 * k - 1, 2 * k);

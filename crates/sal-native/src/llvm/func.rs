@@ -26,6 +26,7 @@ pub(super) struct FnEmitter<'a> {
     next_tmp: u32,
     next_label: u32,
     pub cur: String,
+    pub(super) slices: BTreeMap<String, super::view::SliceWords>,
     pub locals: BTreeMap<String, (String, MirType)>,
     /// Where an aggregate result is built: the `%sret` parameter, or the local return slot.
     sret: Option<String>,
@@ -33,6 +34,7 @@ pub(super) struct FnEmitter<'a> {
     small_ret: Option<LlSmallRet>,
     dec_mark: Option<String>,
     trap_blocks: BTreeMap<u8, String>,
+    pub(super) selecting: bool,
     pub terminated: bool,
     /// Innermost-last `(break target, continue target)` labels of enclosing loops.
     pub loop_stack: Vec<(String, String)>,
@@ -49,10 +51,12 @@ pub(super) struct FnEmitter<'a> {
 pub(super) struct LlFnAttrs {
     /// `define internal` (never exported).
     pub internal: bool,
-    /// `alwaysinline` (see [`super::inline::ll_force_inline`]).
-    pub inline_once: bool,
+    pub inline: &'static str,
+    pub checked: bool,
+    pub sites: usize,
 }
 
+// @sace-calls cache_slice_params
 // @sace-calls slice_entry
 // @sace-calls finish_definition
 // @sace-calls new
@@ -75,15 +79,15 @@ pub(super) fn emit_function(
     let mut e = FnEmitter {
         mir, st, f, allocas: String::new(), code: String::new(),
         next_tmp: 0, next_label: 0, cur: "entry".to_string(),
-        locals: BTreeMap::new(),
+        locals: BTreeMap::new(), slices: BTreeMap::new(),
         sret: f.ret.is_aggregate().then(|| "%sret".to_string()),
         small_ret, dec_mark: None, trap_blocks: BTreeMap::new(),
-        terminated: false, loop_stack: Vec::new(),
+        selecting: false, terminated: false, loop_stack: Vec::new(),
         rcx, ranges: RangeEnv::new(), view_bounds: Vec::new(),
     };
     let body = e.st.slice_bodies.get(&f.name).cloned();
     let wrapped = body.is_some();
-    let mut out = body.as_deref().map_or_else(String::new, |name| e.slice_entry(f, name));
+    let mut out = body.as_deref().map_or_else(String::new, |name| e.slice_entry(f, name, attrs.checked));
     let symbol = body.unwrap_or_else(|| callable_symbol(&f.name, false));
     if let Some(bytes) = e.small_ret.as_ref().map(|r| r.slot) {
         // Padding and dead variant payload bytes are deterministic zeros (constant lanes after SROA).
@@ -103,9 +107,7 @@ pub(super) fn emit_function(
             }
         } else {
             let slot = e.alloca(&p.ty);
-            // A C caller may pass any word for an exported `Bool` (`2`, `256`): canonicalize it to
-            // 0 / 1, or the byte store truncates `256` to `false` and an exhaustive `switch` on `2`
-            // reaches `unreachable`.
+            // Canonicalize arbitrary C Bool words before byte truncation or exhaustive switches.
             let incoming = if p.ty == MirType::Bool && !attrs.internal {
                 let nz = e.assign(&format!("icmp ne i64 {incoming}, 0"));
                 e.assign(&format!("zext i1 {nz} to i64"))
@@ -116,6 +118,7 @@ pub(super) fn emit_function(
             e.locals.insert(p.name.clone(), (slot, p.ty.clone()));
         }
     }
+    e.cache_slice_params(f, attrs.checked && attrs.sites == 0);
     if f.dec_frame != MirDecFrame::Skip {
         e.dec_mark = Some(e.rt_call("i64", "sal_rt_dec_mark", &[]));
     }
@@ -129,7 +132,7 @@ pub(super) fn emit_function(
         e.ll_ret_small(&shape, &slot);
     }
     let linkage = if attrs.internal || wrapped { "internal " } else { "" };
-    let inline = if attrs.inline_once { "alwaysinline " } else { "" };
+    let inline = attrs.inline;
     let _ = writeln!(
         out,
         "define {linkage}{} {}({}) {inline}#0 {{\nentry:",
@@ -190,7 +193,7 @@ impl FnEmitter<'_> {
     pub fn ll_byte_slot(&mut self, bytes: u32) -> String {
         self.next_tmp += 1;
         let name = format!("%t{}", self.next_tmp);
-        let _ = writeln!(self.allocas, "  {name} = alloca [{bytes} x i8], align 8");
+        let _ = writeln!(self.allocas, "  {name} = alloca [{bytes} x i8], align {}", if bytes >= 16 { 16 } else { 8 });
         name
     }
 
@@ -223,7 +226,7 @@ impl FnEmitter<'_> {
         let next = self.label("trap_label");
         let trap = self.trap_blocks.entry(code).or_insert(next).clone();
         let ok = self.label("ok");
-        self.emit(&format!("br i1 {cond}, label %{trap}, label %{ok}"));
+        self.emit(&format!("br i1 {cond}, label %{trap}, label %{ok}, !prof !0"));
         self.start_block(&ok);
     }
 

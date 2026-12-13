@@ -1,0 +1,282 @@
+//! Check emitted IR, optimized code, and observable behavior independently.
+
+#![cfg(unix)]
+
+mod backend_parity;
+
+use backend_parity::{checked, temp_dir};
+use sal_codegen::aot::link_c_harness_with_libs;
+use sal_codegen::llvm::find_clang;
+use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native};
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::Command;
+
+const SAL: &str = "
+record Padded
+  small: UInt8
+  big: UInt64
+end
+function copyRow(p: Padded) returns Padded
+  return p
+end
+function copyWide(p: Option<UInt128>) returns Option<UInt128>
+  return p
+end
+function step(cur: Option<UInt64>, x: UInt64) returns Option<UInt64>
+  if isSome(cur)
+    return cur
+  end
+  return Some(x)
+end
+function latchLoop(n: Int, x: UInt64) returns UInt64
+  var acc: Option<UInt64> = None
+  for i in 0..n
+    acc = step(acc, x)
+  end
+  return unwrapOr(acc, 0)
+end
+function guarded(x: Int) returns Int
+  if x < 9223372036854775807
+    return x + 1
+  end
+  return 0
+end
+function bumpStep(x: Int) returns Int
+  return x + 1
+end
+function bumpLoop(n: Int, x: Int) returns Int
+  var v = x
+  for i in 0..n
+    v = bumpStep(v)
+  end
+  return v
+end
+function bitStep(b: Bool, x: UInt64) returns UInt64
+  if b
+    return (x << 3) | 1
+  end
+  return x >> 1
+end
+function signedLo(x: Int, y: Int) returns Int
+  return min(x, y)
+end
+function unsignedHi(x: UInt64, y: UInt64) returns UInt64
+  return max(x, y)
+end
+function signedHi(x: Int, y: Int) returns Int
+  if x < y
+    return y
+  end
+  return x
+end
+function cap(x: UInt64) returns UInt64
+  if x > 1024
+    return 1024
+  end
+  return x
+end
+function decode(x: UInt8) returns Option<Bool>
+  return match x
+  case 0
+    Some(false)
+  case 1
+    Some(true)
+  else
+    None
+  end
+end
+function unsafeAdd(go: Int, x: Int) returns Int
+  if go != 0
+    return x + 1
+  end
+  return 9
+end
+function unsafeSub(go: Int, x: Int) returns Int
+  if go != 0
+    return x - 1
+  end
+  return 9
+end
+function unsafeDiv(go: Int, x: Int) returns Int
+  if go != 0
+    return 1 / x
+  end
+  return 9
+end
+function unsafeShift(go: Int, x: Int) returns Int
+  if go != 0
+    return 1 << x
+  end
+  return 9
+end
+";
+
+const VIEWS: &str = "
+function touchOne(edit s: Slice<Int>) returns Int
+  for i in 0..sliceLength(s)
+    sliceSet(edit s, i, sliceGet(s, i) + 1)
+  end
+  return sliceLength(s)
+end
+function touchTwo(edit a: Slice<Int>, b: Slice<Int>) returns Int
+  for i in 0..sliceLength(b)
+    sliceSet(edit a, i, sliceGet(b, i))
+  end
+  return sliceLength(a)
+end
+function lazyRead(s: Slice<Int>, n: Int) returns Int
+  if n == 0
+    return 7
+  end
+  return sliceGet(s, 0)
+end
+function shifted(s: Slice<Int>) returns Int
+  var tail = s
+  tail = subSlice(tail, 1, sliceLength(tail))
+  return sliceGet(tail, 0)
+end
+";
+
+const C: &str = r"
+#include <stdint.h>
+#include <stdlib.h>
+#include <signal.h>
+typedef int64_t I;
+typedef uint64_t U;
+typedef struct { I *base; I len, list; } View;
+typedef struct { uint8_t small; U big; } Row;
+typedef struct { uint8_t tag; __uint128_t big; } Wide;
+typedef struct { uint8_t tag, bit; } Flag;
+extern I touchOne(View*), touchTwo(View*,View*), lazyRead(View*,I), shifted(View*);
+extern I unsafeAdd(I,I), unsafeSub(I,I), unsafeDiv(I,I), unsafeShift(I,I), guarded(I);
+extern I signedLo(I,I), signedHi(I,I), bumpLoop(I,I), copyRow(Row*,Row*), copyWide(Wide*,Wide*);
+extern U latchLoop(I,U), unsignedHi(U,U), cap(U), bitStep(I,U);
+extern I decode(uint8_t,Flag*);
+static void trapped(int sig) { _Exit(sig == SIGABRT ? 77 : 1); }
+int main(int argc, char **argv) {
+    signal(SIGABRT, trapped);
+    int k = argc > 1 ? atoi(argv[1]) : 0;
+    I a[] = {3,7}, b[] = {5,9};
+    View x = {a,2,0}, y = {b,2,0}, empty = {0};
+    View bad[] = {{a,-1,0},{a,INT64_MIN,0},{a,1,1},{NULL,1,0}};
+    if (k > 0 && k <= 4) return touchOne(&bad[k-1]);
+    if (k > 4 && k <= 8) return touchTwo(&y,&bad[k-5]);
+    if (k > 8 && k <= 12) return lazyRead(&bad[k-9],1);
+    if (k == 13) return unsafeAdd(1,INT64_MAX);
+    if (k == 14) return unsafeSub(1,INT64_MIN);
+    if (k == 15) return unsafeDiv(1,0);
+    if (k == 16) return unsafeShift(1,64);
+    if (k == 17) return bumpLoop(1,INT64_MAX);
+    if (touchOne(&empty) || touchTwo(&empty,&empty) || lazyRead(&bad[0],0)!=7) return 1;
+    if (shifted(&x)!=7 || touchOne(&x)!=2 || a[1]!=8 || touchTwo(&x,&y)!=2 || a[0]!=5) return 2;
+    if (unsafeAdd(0,INT64_MAX)!=9 || unsafeSub(0,INT64_MIN)!=9 ||
+        unsafeDiv(0,0)!=9 || unsafeShift(0,64)!=9 || guarded(INT64_MAX)) return 3;
+    if (latchLoop(0,42) || latchLoop(100,UINT64_MAX)!=UINT64_MAX || bumpLoop(9,-5)!=4) return 4;
+    if (signedLo(-3,0)!=-3 || signedHi(-3,0)!=0 || cap(UINT64_MAX)!=1024 ||
+        unsignedHi(UINT64_MAX,0)!=UINT64_MAX || bitStep(1,2)!=17 || bitStep(0,4)!=2) return 5;
+    Row r = {8,UINT64_MAX}, out = {0};
+    copyRow(&r,&out);
+    if (out.small!=8 || out.big!=UINT64_MAX) return 6;
+    Flag f, t, n;
+    decode(0,&f); decode(1,&t); decode(2,&n);
+    if (f.tag!=t.tag || f.tag==n.tag || f.bit || !t.bit) return 7;
+    Wide w = {t.tag,((__uint128_t)1<<121)+7}, z = {0};
+    copyWide(&w,&z);
+    if (z.tag!=w.tag || z.big!=w.big) return 8;
+    w.tag=n.tag;
+    copyWide(&w,&z);
+    return z.tag!=n.tag || z.big!=0;
+}
+";
+
+fn definition<'a>(ir: &'a str, name: &str) -> &'a str {
+    let needle = format!("@{name}(");
+    let quoted = format!("@\"{name}\"(");
+    ir.split("define ").find(|s| s.lines().next().is_some_and(|l| l.contains(&needle) || l.contains(&quoted)))
+        .expect("definition").split("\n}").next().expect("body")
+}
+
+fn check_ir(ir: &str, opt: LlvmOptLevel) {
+    for name in ["copyRow", "copyWide", "latchLoop", ".sal.body.step"] {
+        let f = definition(ir, name);
+        assert!(!f.contains("memcpy"), "{f}");
+    }
+    assert!(ir.contains("!0 = !{!\"branch_weights\", i32 1, i32 2000}"));
+    assert!(ir.lines().filter(|l| l.contains("br i1") && l.contains("trap_label")).all(|l| l.ends_with("!prof !0")));
+    assert!(definition(ir, ".sal.body.bumpStep").contains("!prof !0"));
+    assert_eq!(definition(ir, ".sal.body.bumpStep").contains("inlinehint"), opt == LlvmOptLevel::O3);
+    for op in ["smin", "smax", "umin", "umax"] {
+        assert!(ir.contains(&format!("call i64 @\"llvm.{op}.i64\"")), "{op}");
+    }
+    for name in ["guarded", "bitStep", "decode"] {
+        let f = definition(ir, name);
+        assert!(f.contains("select i1") && !f.contains("br i1") && !f.contains("switch "), "{f}");
+    }
+    let guarded = definition(ir, "guarded");
+    assert!(guarded.contains("add i64") && !guarded.contains("nsw") && !guarded.contains("nuw"));
+    for name in ["unsafeAdd", "unsafeSub", "unsafeDiv", "unsafeShift"] {
+        let f = definition(ir, name);
+        assert!(f.contains("label %then") && f.contains("!prof !0"), "{f}");
+    }
+    let one = definition(ir, ".sal.body.touchOne");
+    assert_eq!(one.matches("load ptr, ptr %p0").count(), 1, "{one}");
+    assert!(!one.contains("icmp uge") && !one.contains("icmp eq ptr"), "{one}");
+    let two = definition(ir, ".sal.body.touchTwo");
+    assert_eq!(two.matches("icmp uge i64").count(), 1, "{two}");
+}
+
+fn optimized(dir: &Path, clang: &Path, ir: &str, obj: &Path) {
+    let src = dir.join("turbo.ll");
+    std::fs::write(&src, ir).expect("IR");
+    let out = Command::new(clang).args(["-O3", "-S", "-emit-llvm"]).arg(src)
+        .args(["-o", "-"]).output().expect("optimize");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).expect("LLVM text");
+    let latch = definition(&text, "latchLoop");
+    assert!(!latch.contains("alloca") && !latch.contains("memcpy") && !latch.contains("[7 x i8]"), "{latch}");
+    let bump = definition(&text, "bumpLoop");
+    assert!(!bump.lines().any(|l| l.contains("call ") && l.contains("bumpStep")), "{bump}");
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let dump = Command::new("objdump").arg("-d").arg(obj).output().expect("objdump");
+        let asm = String::from_utf8(dump.stdout).expect("assembly");
+        let code = asm.split("<latchLoop>:").nth(1).expect("loop").split("\n\n").next().expect("body");
+        assert!(!code.contains("%rsp") && !code.contains("%rbp") && !code.contains("push"), "{code}");
+    }
+}
+
+#[test]
+fn wrapping_and_trapping_jit() {
+    let jit = compile_module_native(&checked(SAL)).expect("JIT");
+    for (name, x) in [("unsafeAdd", i64::MAX), ("unsafeSub", i64::MIN), ("unsafeDiv", 0), ("unsafeShift", 64)] {
+        assert_eq!(jit.call_i64(name, &[0, x]).ok(), Some(9));
+        assert!(jit.call_i64(name, &[1, x]).is_err(), "{name}");
+    }
+    assert_eq!(jit.call_i64("guarded", &[i64::MAX]).ok(), Some(0));
+    assert_eq!(jit.call_i64("latchLoop", &[0, 42]).ok(), Some(0));
+    assert_eq!(jit.call_i64("latchLoop", &[100, -1]).ok(), Some(-1));
+    assert!(jit.call_i64("bumpLoop", &[1, i64::MAX]).is_err());
+}
+
+#[test]
+fn optimized_loop_and_foreign_entries() {
+    let Some(clang) = find_clang() else { return };
+    let module = checked(&format!("{SAL}{VIEWS}"));
+    let dir = temp_dir("turbo");
+    let obj = dir.join("turbo.o");
+    let exe = dir.join("run");
+    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
+        let art = compile_module_llvm_object(&module, &LlvmBuildOptions { opt, ..Default::default() }).expect("LLVM");
+        check_ir(&art.ir, opt);
+        std::fs::write(&obj, art.object_bytes).expect("object");
+        if opt == LlvmOptLevel::O3 { optimized(&dir, &clang, &art.ir, &obj); }
+        link_c_harness_with_libs(&obj, &[], &[], C, &exe).expect("link");
+        let status = Command::new(&exe).status().expect("valid");
+        assert!(status.success(), "{opt:?}: {status}");
+        for case in 1..=17 {
+            let status = Command::new(&exe).arg(case.to_string()).status().expect("invalid");
+            assert_eq!((status.signal(), status.code()), (None, Some(77)), "{opt:?}: {case} {status}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

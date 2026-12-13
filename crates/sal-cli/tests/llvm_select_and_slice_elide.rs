@@ -86,9 +86,9 @@ fn option_loops() {
     link_c_harness_with_libs(&obj, &[], &[], LOOPS_C, &exe).expect("link");
     assert!(Command::new(exe).status().expect("loops").success());
     let _ = std::fs::remove_dir_all(dir);
-    for name in ["boolFromByte", "boolToByte", ".sal.body.latch", "pick"] {
+    for name in [".sal.body.boolFromByte", ".sal.body.boolToByte", ".sal.body.latch", "pick"] {
         let f = body(&art.ir, name);
-        let lanes = if matches!(name, "boolToByte" | "pick") { 1 } else { 2 };
+        let lanes = if matches!(name, ".sal.body.boolToByte" | "pick") { 1 } else { 2 };
         assert!(f.matches("select i1").count() >= lanes && !f.contains("br i1") && !f.contains("switch "), "{f}");
     }
 }
@@ -167,7 +167,9 @@ fn traps_stay_conditional() {
     for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
         let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(&module, &options).expect("LLVM");
-        for name in ["quotient", "inc", "lookup", "doomed"] {
+        let inc = body(&art.ir, "inc");
+        assert!(inc.contains("select i1") && inc.contains("add i64") && !inc.contains("br i1"), "{inc}");
+        for name in ["quotient", "lookup", "doomed"] {
             let f = body(&art.ir, name);
             assert!(f.contains("label %then"), "{f}");
         }

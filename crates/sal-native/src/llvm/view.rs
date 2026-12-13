@@ -58,8 +58,14 @@ impl FnEmitter<'_> {
     /// Proofs concern the index, not the validity of a foreign view. Keep the
     /// signed length guard even when a certificate or enclosing loop proves the index.
     pub(super) fn check_view_index(&mut self, addr: &str, idx: &str, len_word: u32, proved: bool) {
-        let at = self.gep(addr, len_word * 8);
-        let len = self.load(&I64, &at);
+        let len = self.slice_word(addr, len_word);
+        if self.slices.get(addr).is_some_and(|s| s.validated) {
+            if !proved {
+                let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
+                self.trap_if(&oob, TRAP_OVERFLOW);
+            }
+            return;
+        }
         let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
         let bad = if proved {
             neg
@@ -82,17 +88,23 @@ impl FnEmitter<'_> {
 
     /// The `ptr` base word of the array-backed view at `addr`.
     pub(super) fn view_base_ptr(&mut self, addr: &str) -> String {
-        let list_at = self.gep(addr, 16);
-        let list = self.load(&I64, &list_at);
+        if let Some(s) = self.slices.get(addr).filter(|s| s.validated) {
+            return s.base.clone();
+        }
+        let list = self.slice_word(addr, 2);
         let listed = self.assign(&format!("icmp ne i64 {list}, 0"));
         self.trap_if(&listed, TRAP_OVERFLOW);
+        if let Some(s) = self.slices.get(addr) { return s.base.clone(); }
         self.assign(&format!("load ptr, ptr {addr}, align 8"))
     }
 
     /// Address of array-backed slice element `idx` (`gep base, idx * stride`).
-    pub(super) fn slice_elem_ptr(&mut self, base: &str, idx: &str, elem: &MirType) -> String {
-        let null = self.assign(&format!("icmp eq ptr {base}, null"));
-        self.trap_if(&null, TRAP_OVERFLOW);
+    pub(super) fn slice_elem_ptr(&mut self, addr: &str, idx: &str, elem: &MirType) -> String {
+        let base = self.view_base_ptr(addr);
+        if !self.slices.get(addr).is_some_and(|s| s.validated) {
+            let null = self.assign(&format!("icmp eq ptr {base}, null"));
+            self.trap_if(&null, TRAP_OVERFLOW);
+        }
         let stride = self.mir.size_of(elem);
         let off = self.assign(&format!("mul nsw i64 {idx}, {stride}"));
         self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {off}"))
@@ -108,8 +120,7 @@ impl FnEmitter<'_> {
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
         let (addr, idx) = self.view_index(s, i, 1, self.ll_proved(e, SiteKind::SliceBounds))?;
-        let base = self.view_base_ptr(&addr);
-        Ok(self.slice_elem_ptr(&base, &idx, &e.ty))
+        Ok(self.slice_elem_ptr(&addr, &idx, &e.ty))
     }
 
     // @sace-calls gep
@@ -118,8 +129,7 @@ impl FnEmitter<'_> {
     /// `subSlice` of the view at `addr` into `dst`: range check, then the shifted base (`gep` over an
     /// array, index `add` over a list) with `len = stop - start` and the same list word.
     fn sub_slice_into(&mut self, elem: &MirType, addr: &str, (start, stop): (&str, &str), dst: &str, proved: bool) {
-        let (len_at, list_at) = (self.gep(addr, 8), self.gep(addr, 16));
-        let (n, list) = (self.load(&I64, &len_at), self.load(&I64, &list_at));
+        let (n, list) = (self.slice_word(addr, 1), self.slice_word(addr, 2));
         self.check_range(start, stop, &n, proved);
         let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
         let array = self.assign(&format!("icmp eq i64 {list}, 0"));
@@ -132,7 +142,7 @@ impl FnEmitter<'_> {
         self.emit(&format!("store ptr {shifted}, ptr {dst}, align 8"));
         self.emit(&format!("br label %{done}"));
         self.start_block(&list_l);
-        let first = self.load(&I64, addr);
+        let first = self.slice_word(addr, 0);
         let from = self.assign(&format!("add i64 {first}, {start}"));
         self.store(&I64, &from, dst);
         self.emit(&format!("br label %{done}"));
@@ -206,8 +216,8 @@ impl FnEmitter<'_> {
         match (op, args.as_slice()) {
             (ViewOp::SliceLength | ViewOp::StrLength, [s]) => {
                 let addr = self.agg_ptr(s)?;
-                let at = self.gep(&addr, if *op == ViewOp::SliceLength { 8 } else { 16 });
-                let len = self.load(&I64, &at);
+                let len = self.slice_word(&addr, if *op == ViewOp::SliceLength { 1 } else { 2 });
+                if self.slices.get(&addr).is_some_and(|s| s.validated) { return Ok(len); }
                 let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
                 self.trap_if(&neg, TRAP_OVERFLOW);
                 Ok(len)
@@ -222,26 +232,23 @@ impl FnEmitter<'_> {
             }
             (ViewOp::SliceGet, [s, i]) if !self.st.list_slices || e.ty.int_width().is_some_and(|w| w.bit_width() == 128) => {
                 let (addr, idx) = self.view_index(s, i, 1, proved)?;
-                let base = self.view_base_ptr(&addr);
-                let p = self.slice_elem_ptr(&base, &idx, &e.ty);
+                let p = self.slice_elem_ptr(&addr, &idx, &e.ty);
                 Ok(self.load(&e.ty, &p))
             }
             (ViewOp::SliceGet, [s, i]) => {
                 let (addr, idx) = self.view_index(s, i, 1, proved)?;
-                let list_at = self.gep(&addr, 16);
-                let list = self.load(&I64, &list_at);
+                let list = self.slice_word(&addr, 2);
                 let slot = self.alloca(&e.ty);
                 let array = self.assign(&format!("icmp eq i64 {list}, 0"));
                 let (arr_l, list_l, done) = (self.label("slice_arr"), self.label("slice_list"), self.label("slice_done"));
                 self.emit(&format!("br i1 {array}, label %{arr_l}, label %{list_l}"));
                 self.start_block(&arr_l);
-                let base = self.view_base_ptr(&addr);
-                let p = self.slice_elem_ptr(&base, &idx, &e.ty);
+                let p = self.slice_elem_ptr(&addr, &idx, &e.ty);
                 let v = self.load(&e.ty, &p);
                 self.store(&e.ty, &v, &slot);
                 self.emit(&format!("br label %{done}"));
                 self.start_block(&list_l);
-                let first = self.load(&I64, &addr);
+                let first = self.slice_word(&addr, 0);
                 let k = self.assign(&format!("add nsw i64 {first}, {idx}"));
                 let w = self.rt_call("i64", "sal_rt_list_get", &[("i64", list), ("i64", k)]);
                 self.check_rt_error();
@@ -288,4 +295,43 @@ impl FnEmitter<'_> {
         self.check_rt_error();
         Ok(self.load(&MirType::Bool, &result))
     }
+    /// SAL calls bypass the C guard; only wrapper-exclusive bodies inherit validation.
+    /// Snapshot words without introducing a trap on paths that never access the slice.
+    pub(super) fn cache_slice_params(&mut self, f: &sal_mir::mir::MirFunction, validated: bool) {
+        let mut slices = f.params.iter().filter(|p| matches!(p.ty, MirType::Slice(_))).peekable();
+        if slices.peek().is_none() { return; }
+        let written = super::range::assigned_locals(&f.body);
+        for p in slices {
+            if written.contains(&p.name) || self.rcx.is_escaped(&p.name) { continue; }
+            let Some((addr, _)) = self.locals.get(&p.name).cloned() else { continue };
+            let base = self.assign(&format!("load ptr, ptr {addr}, align 8"));
+            let at = self.gep(&addr, 8);
+            let len = self.load(&I64, &at);
+            let list = if validated {
+                "0".to_owned()
+            } else {
+                let at = self.gep(&addr, 16);
+                self.load(&I64, &at)
+            };
+            self.slices.insert(addr, SliceWords { base, len, list, validated });
+        }
+    }
+    fn slice_word(&mut self, addr: &str, word: u32) -> String {
+        if let Some(s) = self.slices.get(addr) {
+            return match word {
+                0 => self.assign(&format!("ptrtoint ptr {} to i64", s.base)),
+                1 => s.len.clone(),
+                _ => s.list.clone(),
+            };
+        }
+        let at = self.gep(addr, word * 8);
+        self.load(&I64, &at)
+    }
+}
+
+pub(super) struct SliceWords {
+    base: String,
+    len: String,
+    list: String,
+    validated: bool,
 }

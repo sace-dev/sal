@@ -51,8 +51,9 @@ fn ir(module: &Module, facts: ProvedFacts, entries: Option<&[&str]>) -> (String,
 /// `true` when `good` calls the clone (and `bad` always the checked `need`).
 fn good_calls_clone(ir: &str) -> bool {
     let (good, bad) = (range_fn_ir(ir, "good"), range_fn_ir(ir, "bad"));
-    assert!(bad.contains(CHECKED_CALL) && !bad.contains(CLONE_CALL), "an unproved call site keeps the check:\n{bad}");
-    assert!(good.contains(CLONE_CALL) != good.contains(CHECKED_CALL), "{good}");
+    let checked = if ir.contains("@\".sal.body.need\"(") { "@\".sal.body.need\"(" } else { CHECKED_CALL };
+    assert!(bad.contains(checked) && !bad.contains(CLONE_CALL), "an unproved call site keeps the check:\n{bad}");
+    assert!(good.contains(CLONE_CALL) != good.contains(checked), "{good}");
     good.contains(CLONE_CALL)
 }
 

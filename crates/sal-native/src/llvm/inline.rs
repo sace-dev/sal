@@ -29,16 +29,16 @@ const LL_INLINE_MAX_SITES: usize = 4;
 const LL_OZ_INLINE_NODES: usize = 24;
 
 /// Call sites per callee and the callees of each function, in MIR.
-struct LlCallGraph<'m> {
-    sites: BTreeMap<&'m str, usize>,
+pub(super) struct LlCallGraph<'m> {
+    pub(super) sites: BTreeMap<&'m str, usize>,
     edges: BTreeMap<&'m str, BTreeSet<&'m str>>,
     /// MIR statements plus expression nodes per function.
-    nodes: BTreeMap<&'m str, usize>,
+    pub(super) nodes: BTreeMap<&'m str, usize>,
 }
 
 // @sace-calls range_visit_stmts
 // @sace-calls ll_count_stmts
-fn ll_call_graph(mir: &MirModule) -> LlCallGraph<'_> {
+pub(super) fn ll_call_graph(mir: &MirModule) -> LlCallGraph<'_> {
     let mut graph = LlCallGraph { sites: BTreeMap::new(), edges: BTreeMap::new(), nodes: BTreeMap::new() };
     for f in &mir.functions {
         let mut nodes = ll_count_stmts(&f.body);
@@ -99,12 +99,10 @@ fn ll_has_loop(stmts: &[MirStmt]) -> bool {
     })
 }
 
-// @sace-calls ll_call_graph
 // @sace-calls ll_has_loop
 // @sace-calls reaches_itself
 /// The `alwaysinline` helpers for `opt` (none for builds that export every function).
-pub(super) fn ll_force_inline(mir: &MirModule, opt: LlvmOptLevel, is_internal: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
-    let graph = ll_call_graph(mir);
+pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: LlvmOptLevel, is_internal: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
     mir.functions
         .iter()
         .filter(|f| is_internal(&f.name))

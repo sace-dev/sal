@@ -155,6 +155,10 @@ impl FnEmitter<'_> {
                     BinOp::Sub => "sub",
                     _ => "mul",
                 };
+                // select_if proved the operation on its own edge only.
+                if self.selecting {
+                    return Ok(self.assign(&format!("{base} {ty} {l}, {r}")));
+                }
                 if operands.and_then(|(a, b)| binop_range(op, a, b)).is_some_and(|out| out.fits(w)) {
                     let no_wrap = if signed { "nsw" } else { "nuw" };
                     return Ok(self.assign(&format!("{base} {no_wrap} {ty} {l}, {r}")));

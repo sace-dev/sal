@@ -322,6 +322,8 @@ impl FnEmitter<'_> {
         };
         // @sace-calls select_tag_test
         if base.is_some() && self.select_tag_test(&disc, arms)? { return Ok(()); }
+        // @sace-calls select_literal_match
+        if base.is_none() && self.select_literal_match(&disc, &scrutinee.ty, arms)? { return Ok(()); }
         let merge = self.label("endmatch");
         let mut cases: Vec<(i128, String, &MirArm)> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

@@ -19,9 +19,9 @@ impl FnEmitter<'_> {
     // @sace-calls reject_overlap
     // @sace-calls finish_definition
     // @sace-calls fixed_span
-    /// The public signature deliberately carries no pointer attributes. Only the
+    /// The checked public signature deliberately carries no pointer attributes. Only the
     /// successful edge calls the private implementation with its original attributes.
-    pub(super) fn slice_entry(&mut self, f: &MirFunction, body: &str) -> String {
+    pub(super) fn slice_entry(&mut self, f: &MirFunction, body: &str, checked: bool) -> String {
         let mut args = Vec::new();
         let mut spans = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -31,6 +31,7 @@ impl FnEmitter<'_> {
                 continue;
             }
             args.push(format!("ptr {addr}"));
+            if !checked { continue; }
             let edit = p.mode == ParamMode::Edit;
             let size = self.mir.size_of(&p.ty);
             if let MirType::Slice(elem) = &p.ty {
@@ -43,7 +44,7 @@ impl FnEmitter<'_> {
         }
         if f.ret.is_aggregate() {
             args.push("ptr %sret".to_owned());
-            spans.push(self.fixed_span("%sret", self.mir.size_of(&f.ret), true));
+            if checked { spans.push(self.fixed_span("%sret", self.mir.size_of(&f.ret), true)); }
         }
         for (i, a) in spans.iter().enumerate() {
             for b in &spans[..i] {
@@ -57,6 +58,9 @@ impl FnEmitter<'_> {
         let result = self.assign(&format!("call {ret} {}({args})", global(body)));
         self.emit(&format!("ret {} {result}", ret_llvm(&f.ret, false)));
         let name = global(&callable_symbol(&f.name, false));
+        let args = if checked { args } else {
+            super::param_list(self.mir, &f.params, &f.ret, true, sal_mir::mir::body_slices_arrays(&f.body))
+        };
         let mut out = format!("define {ret} {name}({args}) #0 {{\nentry:\n");
         self.finish_definition(&mut out);
         out
@@ -67,7 +71,7 @@ impl FnEmitter<'_> {
         out.push_str(&self.allocas);
         out.push_str(&self.code);
         for (code, label) in std::mem::take(&mut self.trap_blocks) {
-            let _ = writeln!(out, "{label}:\n  call void @.sal.trap(i32 {code})\n  unreachable");
+            let _ = writeln!(out, "{label}:\n  call void @.sal.trap(i32 {code}) cold noreturn\n  unreachable");
         }
         out.push_str("}\n");
         self.allocas.clear();

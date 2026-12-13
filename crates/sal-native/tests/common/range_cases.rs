@@ -94,7 +94,9 @@ pub fn range_check_cases(label: &str, src: &str, cases: &[RangeCase]) {
 
 /// The IR text of `define ... @"name"(...) { ... }`.
 pub fn range_fn_ir<'a>(ir: &'a str, name: &str) -> &'a str {
-    let head = format!("@\"{name}\"(");
+    // Check the implementation, not a forwarding C entry.
+    let body = format!("@\".sal.body.{name}\"(");
+    let head = if ir.contains(&body) { body } else { format!("@\"{name}\"(") };
     let start = ir
         .lines()
         .scan(0usize, |pos, line| {

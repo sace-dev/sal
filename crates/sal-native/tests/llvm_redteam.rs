@@ -155,7 +155,9 @@ fn p0_1_take_aggregate_params_do_not_clobber_caller_storage() {
         "mutateTake take param must be readonly:\n{ir}"
     );
     assert!(
-        ir.contains("llvm.memcpy.p0.p0.i64"),
+        ir.split("@\".sal.body.mutateTake\"(ptr noalias").nth(1)
+            .and_then(|s| s.split_once("\n}"))
+            .is_some_and(|(body, _)| body.contains("load i64, ptr %p0") && body.contains("store i64 %")),
         "take aggregate param must copy into callee alloca:\n{ir}"
     );
     let cases: &[Case] = &[

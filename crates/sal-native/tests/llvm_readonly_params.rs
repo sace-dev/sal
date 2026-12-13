@@ -39,7 +39,7 @@ fn read_aggregates_pass_zero_copy_and_callee_copies_stay_private() {
     let driver = fn_ir(&ir, "driver");
     assert!(!driver.contains("i64 136, i1 false"), "read argument copied by the caller:\n{driver}");
     // The callee's `var c = b` is the only copy, and it is what `arraySet` / `c.n =` write.
-    let shadow = fn_ir(&ir, "shadow");
+    let shadow = fn_ir(&ir, ".sal.body.shadow");
     assert_eq!(shadow.matches("i64 136, i1 false").count(), 1, "exactly one private copy:\n{shadow}");
     let jit = compile_module_native(&module).expect("JIT");
     for x in [0_i64, 7, 999] {
