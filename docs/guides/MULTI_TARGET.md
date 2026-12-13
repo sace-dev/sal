@@ -5,26 +5,28 @@
 
 # Build SAL for a target
 
-**Phase 0 (live).** From the SAL repository root with Rust 1.96 or later, check the ledger projection before compiling it.
+SAL ships 12 compilation and emission paths from one checked module. From the repository root with Rust 1.96 or later, check the ledger fixture first:
 
 ```bash
 cargo run -p sal-cli -- check examples/bank.sal
 ```
 
-Expect six verified symbols. The CLI reads `.sal` text projections. In SACE, the symbols carry identity, contracts, and dependencies. Each recipe below starts from a checked projection and names the host tools it needs.
+Expect `6 symbol(s) verified`. Every CLI command that accepts `<path>...` (`check`, `test`, `build`, `emit`, `prove`) takes one or more `.sal` files or directories (expanding immediate `.sal` children without following symlinks) and merges them into one checked module with file-local diagnostics.
 
-## 1. Cranelift JIT
+To tree-shake a build or emission down to the transitive closure of specific entry points, pass `--entry <fn>` (repeatable, or `--entry=<fn>`). Supported by `sal build` (native Cranelift and LLVM), `sal emit <target>`, `sal emit llvm`, `sal emit lean`, and `sal prove`.
+
+## 1. Cranelift JIT (`sal run`, `sal bench`)
 
 ```bash
 cargo run -p sal-cli -- run examples/bank.sal transferDemo 1000 250
 cargo run -p sal-cli -- bench examples/bank.sal transferDemo 1000 250
 ```
 
-Expect `transferDemo([1000, 250]) = 250` and a benchmark for one million calls with the same result. Use an entry point with 64-bit integer arguments and return. Wrap a richer function with a scalar demo entry if the CLI reports a signature mismatch.
+Expect `transferDemo([1000, 250]) = 250` and a 1,000,000-call benchmark. JIT entry points accept and return 64-bit `Int` arguments; wrap record or unit APIs in a thin integer entry when invoking from the CLI.
 
-## 2. Native AOT
+## 2. Cranelift Native AOT (`sal build`)
 
-On a host with a C compiler, build an object for the current native target, then link it to a C-ABI caller. Save the following as `bank-main.c`. Reuse it for C11 below.
+Compile a standalone native object (`.o`) for the host architecture and link it with a C-ABI caller. Save `bank-main.c` (reused for LLVM and C11 below):
 
 ```c
 #include <stdint.h>
@@ -38,38 +40,53 @@ int main(void) {
 
 ```bash
 cargo run -p sal-cli -- build --target native examples/bank.sal -o bank.o
-cc bank-main.c bank.o -o bank-native
-./bank-native
+cc bank-main.c bank.o -o bank-native && ./bank-native
 ```
 
-The build lists `transferDemo` among the C-ABI exports, and the executable prints `250`. Match the generated calling convention and target architecture when linking. This integer-only example links directly. Programs using runtime helpers may need those helpers at link time.
+`--target native` is the default and prints the C-ABI export list (`transferDemo`, `applyTransfer`, `fibonacci`). Whenever a module references runtime helpers (such as `Decimal`, `String`, `Bytes`, or containers), `sal build` automatically stages `libsal_rt.a` next to the `.o` file and prints the archive path and link flags.
 
-## 3. WASM 1.0
+## 3. LLVM Optimized Native (`sal build --release`, `sal emit llvm`)
+
+`--release` lowers through `SAL-MIR` to LLVM IR and compiles at `-O3`; `--size` compiles at `-Oz -ffunction-sections -fdata-sections`. `sal` locates `clang` via `$SAL_CLANG`, `clang` / `clang-NN` on `PATH`, or toolchains bundled with Lean/Swift.
+
+```bash
+cargo run -p sal-cli -- build --release --entry transferDemo examples/bank.sal -o bank.o
+cc bank-main.c bank.o -o bank-release && ./bank-release
+```
+
+Add `--proofs <facts>` (from `sal prove --emit-facts`) to elide certified runtime checks, or `--elide=smt` to include two-solver SMT facts. Inspect the exact LLVM IR with:
+
+```bash
+cargo run -p sal-cli -- emit llvm [--size] [--proofs bank.facts [--elide=smt]] [--entry transferDemo] examples/bank.sal
+```
+
+## 4. WebAssembly 1.0 (`sal build --target wasm`)
 
 ```bash
 cargo run -p sal-cli -- build --target wasm examples/bank.sal -o bank.wasm
 node --input-type=module -e 'import {readFileSync} from "node:fs"; import {instantiateSal} from "./bank.wasm.mjs"; console.log((await instantiateSal(readFileSync("bank.wasm"))).transferDemo(1000n, 250n).toString());'
 ```
 
-Keep the `.wasm` and generated `.mjs` together. The Node.js smoke test prints `250`. Use JavaScript `BigInt` for WASM `i64` values and retain the generated loader for modules with Decimal host imports.
+Keep `bank.wasm` and its generated `bank.wasm.mjs` loader together; the loader provides `Decimal` host imports and exposes exported functions. Pass JavaScript `BigInt` for 64-bit `Int` parameters. `--release`, `--size`, and `--entry` apply to `--target native` only.
 
-## 4–8. C11, Rust, Swift 6, Kotlin/JVM, and JavaScript/V8
+## 5–9. C11, Rust, Swift 6, Kotlin/JVM, and JavaScript
 
-Run the command for your target. `emit` writes source to standard output. The next step in each row uses your target toolchain. The C, Kotlin and JS smoke tests print `250`.
+`sal emit <target>` writes source to stdout and supports `--entry <fn>` tree-shaking.
 
 | Target | Emit with SAL | Compile or run |
 | --- | --- | --- |
 | C11 | `cargo run -p sal-cli -- emit c examples/bank.sal > bank.c` | `cc -std=c11 bank-main.c bank.c -o bank-c && ./bank-c` |
-| Rust | `cargo run -p sal-cli -- emit rust examples/bank.sal > bank.rs` | `rustc --crate-type lib bank.rs -o libbank.rlib` |
+| Rust | `cargo run -p sal-cli -- emit rust examples/bank.sal > bank.rs` | `rustc --edition 2024 --crate-type lib bank.rs -o libbank.rlib` |
 | Swift 6 | `cargo run -p sal-cli -- emit swift examples/bank.sal > Bank.swift` | `swiftc -swift-version 6 -typecheck Bank.swift` |
-| Kotlin/JVM | `cargo run -p sal-cli -- emit kotlin examples/bank.sal > Bank.kt` | Save `fun main() { println(transferDemo(1000L, 250L)) }` as `Main.kt`. Run `kotlinc Bank.kt Main.kt -include-runtime -d bank.jar && java -jar bank.jar`. |
-| JavaScript/V8 | `cargo run -p sal-cli -- emit js examples/bank.sal > bank.mjs` | `node --input-type=module -e 'import {transferDemo} from "./bank.mjs"; console.log(transferDemo(1000n, 250n).toString());'` |
+| Kotlin/JVM | `cargo run -p sal-cli -- emit kotlin examples/bank.sal > Bank.kt` | Save `fun main() { println(transferDemo(1000L, 250L)) }` as `Main.kt`; run `kotlinc Bank.kt Main.kt -include-runtime -d bank.jar && java -jar bank.jar` |
+| JavaScript | `cargo run -p sal-cli -- emit js examples/bank.sal > bank.mjs` | `node --input-type=module -e 'import {transferDemo} from "./bank.mjs"; console.log(transferDemo(1000n, 250n).toString());'` |
 
-Rust produces a library and Swift type-checks the source. For an application, call the generated `transferDemo` with two `i64` or `Int64` arguments in the respective host. Kotlin and JavaScript run under their host memory managers. If emission rejects a construct, start with the scalar fixture above and add the constructs you need one at a time.
+- **C11 options:** Pass `--header` to emit a matching C11 header (`sal emit c --header`), and `--fault=abort` (default) or `--fault=flag` to choose between aborting on traps and propagating a fault flag.
+- **Rust 2024:** Emitted crates use `#![forbid(unsafe_code)]` and compile cleanly under `rustc --edition 2024 -D warnings`.
 
-## 9. WebGPU WGSL
+## 10. WebGPU WGSL (`sal emit wgsl`)
 
-Save this compute projection as `adjust.sal`.
+Save a 32-bit compute function as `adjust.sal`:
 
 ```sal
 function adjust() returns Int32
@@ -86,19 +103,51 @@ cargo run -p sal-cli -- emit wgsl adjust.sal > adjust.wgsl
 cargo run --manifest-path tools/wgsl-runner/Cargo.toml -- adjust.wgsl --entry adjust --expect-i32 42
 ```
 
-With a compatible GPU backend, the [shader runner](../../tools/wgsl-runner/src/main.rs) wraps the emitted function in a compute entry, dispatches it, and prints `RESULT=42 FAULT=0`. For WebGPU integration, supply your own compute entry and bindings. Use supported fixed-width types such as `Int32`, `UInt32`, and `Float32`. The subset excludes heap types and `Decimal`. If the runner cannot find an adapter, check your GPU backend and driver before dispatching.
+With a compatible GPU backend, [tools/wgsl-runner](../../tools/wgsl-runner/src/main.rs) wraps `adjust` in a compute shader and prints `RESULT=42 FAULT=0`. For WebGPU integration, supply your own compute entry and buffer bindings.
 
-## 10. IEC 61131-3 Structured Text
+## 11. IEC 61131-3 Structured Text (`sal emit st`)
 
-Use the PLC interlock projection for an emission and translation smoke test. With MatIEC installed, set `MATIEC_LIB` to its library directory.
+With MatIEC installed (`MATIEC_LIB` pointing to its library directory):
 
 ```bash
 cargo run -p sal-cli -- check examples/plc_interlock.sal
 cargo run -p sal-cli -- emit st examples/plc_interlock.sal > interlock.st
-mkdir -p plc-c
-iec2c -I "$MATIEC_LIB" -T plc-c interlock.st
+mkdir -p plc-c && iec2c -I "$MATIEC_LIB" -T plc-c interlock.st
 ```
 
-The translator writes C files, including `plc-c/POUS.c`. For a PLC application, import the emitted declarations into your toolchain and call the generated function from a scan program. Pass writable variables to `VAR_IN_OUT` parameters, including `SAL_FAULT` and `SAL_FAULT_CODE`. Initialize the flag to false and the code to zero before the top-level call. Nested calls propagate the pair. If the flag is set, disregard the return value and handle the fault before using outputs. Choose integer units for this target because the emitter rejects `Decimal`. [Fault propagation tests](../../crates/sal-emit/tests/st_faults.rs)
+Import the emitted declarations into your PLC scan program and pass writable variables for `VAR_IN_OUT` parameters, including `SAL_FAULT` (`FALSE`) and `SAL_FAULT_CODE` (`0`) initialized before each top-level call. Nested calls propagate both; disregard return values whenever `SAL_FAULT` is set. [Fault propagation tests](../../crates/sal-emit/tests/st_faults.rs)
 
-**Phase 3 (planned).** Packaged platform bridges and device I/O integration are tracked in the [roadmap](../ROADMAP.md#phase-3--structured-concurrency-and-platform-bridges).
+## 12. Lean 4.36 (`sal emit lean`)
+
+Extract a module's pure `FIR` fragment into a self-contained Lean 4.36 file with the proved `SalRt` prelude and kernel-checked theorems:
+
+```bash
+cargo run -p sal-cli -- emit lean --prove examples/bank.sal -o bank.lean
+```
+
+Flags: `--prove` / `--prove=kernel` (standard axioms only), `--prove=native` (permits `native_decide` / `bv_decide` axioms), `--allow-unproved` (emits `def .._obligation : Prop` without `sorry`), `--entry <fn>`, and `-o out.lean`. See [Prove and test SAL](PROVING_AND_TESTING.md) for toolchain and companion-proof details.
+
+## Target capability & fail-closed gate matrix
+
+Every backend enforces its subset fail-closed: unsupported constructs are rejected at check/emit time rather than silently miscompiled.
+
+| Target | 64-bit scalars | 128-bit ints | `Decimal` | `String` / `Bytes` | Choices & `match` | Recursion & effects | `Slice<T>` | Heap runtime (`Own`, containers) | `extern` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Native (JIT / AOT / LLVM) | Yes | Yes | Yes | Yes / Yes | Full | Yes / Yes | All `T` | Yes (`libsal_rt.a`) | Yes |
+| WASM 1.0 | Yes | No | Yes (JS host) | No / No | Full | Yes / Yes | Scalar `T` | No | Yes |
+| C11 | Yes | Yes | Yes | Yes / No | Full | Yes / Yes | Scalar `T` (bodies) | No | Yes |
+| Rust 2024 | Yes | Yes | Yes | Yes / Yes | Full | Yes / Yes | All `T` | No | No (`forbid(unsafe)`) |
+| Swift 6 | Yes | No | Yes | Yes / Yes | Full | Yes / Yes | All `T` | No | Yes |
+| Kotlin/JVM | Yes | No | Yes | Yes / Yes | Full | Yes / Yes | All `T` | No | Yes |
+| JavaScript | Yes (`BigInt`) | No | Yes | Yes / No | Full | Yes / Yes | All `T` | No | Yes |
+| WGSL | No (32-bit only) | No | No | No / No | No | No / No | No | No | No |
+| Structured Text (ST) | Yes | No | No | No / No | Tag-only | No / Yes | No | No | No |
+| Lean 4.36 (`FIR`) | Yes | Yes | No | No / No | Pure FIR | Pure FIR | Pure FIR | No | No |
+
+Additional fail-closed rules enforced by `sal-core` / `sal-emit`:
+- **Source emitters** (`c`, `rust`, `swift`, `kotlin`, `js`, `wgsl`, `st`) do not link the SAL heap runtime and reject `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`, `StrSlice`, `Secret<T>`, `Id<T>`, and interfaces.
+- **WGSL** also rejects 8/16-bit scalars (`Int8`, `Int16`, `UInt8`, `UInt16`), zero-length fixed arrays, and structural `hash`.
+- **C11** rejects returning fixed `Array<T, N>` by value and rejects aggregate `Slice<T>` in emitted C bodies.
+- **`edit` parameters:** Kotlin rejects non-record `edit` parameters; JavaScript rejects scalar `edit` parameters (allowing records and choices).
+
+[Prove and test SAL](PROVING_AND_TESTING.md) · [First program](../tutorials/FIRST_PROGRAM.md) · [Syntax cheat sheet](../reference/CHEATSHEET.md)

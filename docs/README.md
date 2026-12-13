@@ -5,20 +5,22 @@
 
 # SAL documentation
 
-Check and run SAL's symbol-addressed core today. Choose a page by what you want to do.
+Check, prove, test, and build SAL's symbol-addressed core today. Choose a page by what you want to do.
 
-| Quadrant | Reader's goal | Pages |
+| Section | Reader's goal | Pages |
 | --- | --- | --- |
 | Tutorials | Learn by running a small program | [Run the ledger](tutorials/FIRST_PROGRAM.md) |
-| How-to guides | Build and validate an output for a target | [Multi-target build guide](guides/MULTI_TARGET.md) |
-| Explanation | Understand the design and its tradeoffs | [Philosophy](explanation/PHILOSOPHY.md) · [Architecture decisions](explanation/ARCHITECTURE_DECISIONS.md) · [Concurrency](explanation/CONCURRENCY.md) · [Formal verification](explanation/FORMAL_VERIFICATION.md) |
-| Reference | Look up syntax, a contract, or an asset | [Cheat sheet](reference/CHEATSHEET.md) · [Spec](reference/SPEC.md) · [Symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) · [Cryptography architecture (planned)](reference/CRYPTO_ARCHITECTURE.md) · [UI and HMI architecture](reference/UI_AND_HMI_ARCHITECTURE.md) · [Apollo brand and logo kit](reference/BRAND.md) |
+| How-to guides | Build for a target, run tests, or prove contracts | [Multi-target build guide](guides/MULTI_TARGET.md) · [Proving and testing guide](guides/PROVING_AND_TESTING.md) |
+| Explanation | Understand the design, proofs, and speed wins | [Philosophy](explanation/PHILOSOPHY.md) · [Concurrency](explanation/CONCURRENCY.md) · [Formal verification](explanation/FORMAL_VERIFICATION.md) · [Safety drives speed](explanation/SAFETY_DRIVES_SPEED.md) |
+| Reference | Look up syntax, semantics, contracts, or brand assets | [Cheat sheet](reference/CHEATSHEET.md) · [Spec](reference/SPEC.md) · [Symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) · [Apollo brand and logo kit](reference/BRAND.md) |
+| Academic papers | Read deep technical papers on SAL's compiler and proofs | [Proof-carrying compilation](papers/PROOF_CARRYING_COMPILATION.md) · [Verified core and SACE](papers/VERIFIED_CORE_AND_SACE.md) |
+| Planned design notes | Review post-1.1 host, UI/HMI, and cryptography designs | [Future architecture](design/FUTURE_ARCHITECTURE.md) |
 
 ## Where should I start?
 
 - **New to SAL.** Run the [ledger demo](../README.md#quick-start), then keep the [cheat sheet](reference/CHEATSHEET.md) nearby.
-- **Systems engineer.** Pick a [compilation target](../README.md#how-one-core-reaches-10-targets), then read about [ownership and concurrency](explanation/CONCURRENCY.md).
-- **Formal methods.** Start with the [verification evidence](explanation/FORMAL_VERIFICATION.md), then look up the [language semantics](reference/SPEC.md).
+- **Systems engineer.** Pick a [compilation target](../README.md#how-one-core-reaches-10-targets), read [safety drives speed](explanation/SAFETY_DRIVES_SPEED.md), then review [ownership and concurrency](explanation/CONCURRENCY.md).
+- **Formal methods.** Start with [proving and testing](guides/PROVING_AND_TESTING.md) and [verification evidence](explanation/FORMAL_VERIFICATION.md), then read the [academic papers](papers/PROOF_CARRYING_COMPILATION.md).
 - **Contributor.** Read the [symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) and [SAL agent rules](../AGENTS.md). Use the [documentation skill](../.agents/skills/sal-docs/SKILL.md) when editing docs.
 
 [Project overview](../README.md) · [Roadmap and phase status](ROADMAP.md)

@@ -5,53 +5,27 @@
 
 # SAL cheat sheet
 
-Look up SAL syntax, types, and CLI commands. A `.sal` file is a text projection. Symbols carry identity and dependencies in [SalStore v1](SYMBOL_STORE_CONTRACT.md).
+Quick lookup for SAL syntax, types, intrinsics, contracts, and CLI commands. See [SPEC.md](SPEC.md) for normative semantics and [SYMBOL_STORE_CONTRACT.md](SYMBOL_STORE_CONTRACT.md) for symbol identity.
 
-## Phase 0 · Syntax and effects
+## Declarations and visibility
 
-| Need | Syntax |
+| Construct | Syntax |
 | --- | --- |
-| Declare a symbol | `unit Cents: Int`, `record Account … end`, `must record Receipt … end`, `choice Outcome … end` |
-| Define a function | `function total(read account: Account) returns Cents do … end` |
-| Declare a host function | `extern function write(text: String) effects [io]` |
-| Bind or assign | `let total = 0`, `let mut count: Int = 0`, `count = count + 1` |
-| Branch or loop | `if … else if … else … end`, `while … end` |
-| Match exhaustively | `match … case Applied(fee) … else … end` |
-| Compare and combine | `==` `!=` `<` `<=` `>` `>=` · `and` `or` `not` |
-| Work with bits | `&` `\|` `^` `~` `<<` `>>` on integer types. Use `and`, `or`, and `not` for `Bool`. `rotateLeft(x, n)` / `rotateRight(x, n)` trap unless `0 <= n < width`. `popCount(x)` counts the set bits of `x`'s own width as an `Int` (`popCount(-1 as Int8) == 8`). It never traps and compiles to one `CNT` / `POPCNT`. |
-| Compute and convert | `+` `-` `*` `/` `%` where supported by the type · `value as Int8` · `20 Cents` |
-| Declare effects | Omit the clause or use `effects none` for purity. Declare effects with `effects [alloc, io, log, net, hw, ffi]`. Printing builtins use `io`. |
-| State contracts | Put Boolean `requires` and `ensures` clauses before `do`. Use `old(expression)` in `ensures` for the entry value. |
-| Comment and name | `--` starts a line comment. Use complete words in `PascalCase` for types and variants and `camelCase` for other names. |
+| Unit / Record | `unit Cents: Int` · `record Pair<a, b> ... end` · `must record Token ... end` |
+| Choice / Interface | `choice Status<a> Ok(val: a) Err(code: Int) end` · `interface Reader ... end` |
+| Function | `function f<a>(mode x: a) returns Int effects [alloc] [do] ... end` (`do` optional) |
+| Extern function | `extern function write(text: String) returns Unit effects [io]` |
+| Test / Law | `test "adds" [effects ...] [do] ... end` · `law comm(a: Int, b: Int) ... end` |
+| Namespace / Visibility | `namespace bank.core ... end` (refer via `bank::core::Name`) · `public` (default) / `private` |
+| Comments / Naming | `--` line comment · `PascalCase` types/units/variants · `camelCase` values/functions/fields |
 
-| Mode | At the call |
+| Parameter mode / Effect | Meaning and call-site form |
 | --- | --- |
-| `read` | Pass `value` for immutable access. This is the default. |
-| `edit` | Pass `edit value` for exclusive mutable access to a writable place. |
-| `take` | Pass `take value` to transfer ownership. The moved value is unavailable to the caller. |
-
-## Phase 1.1 · Everyday syntax
-
-| Need | Syntax |
-| --- | --- |
-| Declare a mutable local | `var count = 0` or `var count: Int = 0`. This is shorthand for `let mut`. |
-| Skip `do` | `do` is optional before a function or `test` body. `function f() returns Int` can go straight to the body on the next line. |
-| Loop over a range | `for index in 0..limit … end` runs `index` from `0` up to, but not including, `limit`. Both bounds share one integer type. `index` is immutable. |
-| Leave a loop | `break` and `continue` inside `while` or `for`. They cannot abandon an unconsumed `must` value. |
-| Branch to a value | `let sign = if x > 0`, then `1` / `else` / `-1` / `end`. `match` also works as a value. Each branch's last line is its value. Expression `if` needs `else`, and all branches share one type. Bare integers take the width of a typed sibling or the expected result, with range checks. |
-| Return success without data | In a `Result<Unit, E>` context, `Ok()` means `Ok(Unit)`. Match with `case Ok(v)` (where `v` is `Unit`) and `case Err(e)`. |
-| Compare integers | `min(a, b)` and `max(a, b)` are pure and never trap. Both operands and the result share one signed or unsigned integer type. |
-| Build an array | `let xs = [1, 2, 3]` or `let ys: Array<UInt8, 2> = [250, 5]`. Literals need at least one element and the declared size. |
-| Repeat one value | `var counts = [0; 128]` or `[blank; 8]` builds `Array<T, N>` from one value evaluated once. `N` is a positive integer literal of at most 65536. The value must be plain data, so `String`, `Bytes`, containers, `Own`, `must` values, and closures are rejected. Native code fills zero values with one `memset`. |
-| Read or write an element | `arrayGet(xs, index)` and `arraySet(edit xs, index, value)`. Indices can be `Int`, `Int32`, or `UInt32`. Out-of-range access traps. The index and value are read before the store, so `arraySet(edit s.counts, i, arrayGet(s.counts, i) + 1)` is allowed for plain-data elements. |
-| Update nested arrays | `arraySet(edit a[i], j, value)`, `arraySet(edit s.pages[p], off, value)` or `arraySet(edit rows[i].cells, j, value)`. Use a mutable plain-data root. Each outer index is checked before the next operand. Reads may overlap the destination, but nested edits of the root are forbidden. |
-| Borrow a temporary array | `sliceGet(asSlice([1, 2, 3]), 0)` or `sum(asSlice(makeArr()))`. To keep the view in a binding, name the array first. |
-| Edit disjoint fields | `move(edit bank.low, edit bank.high, 5)` is allowed. Overlapping paths such as `bank` and `bank.low` still conflict. `take` moves only whole variables. |
-| Group names | `namespace bank.core … end`. Blocks nest. Refer to members from outside as `bank::core::open`, `bank::core::Account`, or `bank::core::Outcome::Applied`. |
-| Hide a declaration | Prefix an item with `private` so only its namespace can use it. Items are `public` by default. |
-| Write a test | `test "adds totals" … end`, with `assert(condition)` and `assertEq(actual, expected)` in the body. Tests take no arguments and are not callable. |
-
-`namespace`, `public`, `private`, and `test` are keywords only at the start of a declaration. Elsewhere they work as ordinary names. Check target capabilities before exporting: backend support varies.
+| `read` (default) | Immutable access; pass `value`. |
+| `edit` | Exclusive mutable access to a writable place; pass `edit place`. |
+| `take` | Transfers ownership of a whole variable; pass `take varName`. |
+| `effects none` (default) | Pure function (clause may be omitted). |
+| `effects [...]` | Declared effect budget from `alloc`, `io`, `log`, `net`, `hw`, `ffi`. |
 
 ```sal
 namespace bank
@@ -75,50 +49,100 @@ namespace bank
 end
 
 test "withdraw charges a fee"
-  let mut account = bank::Account(balance: 10)
+  var account = bank::Account(balance: 10)
   assertEq(bank::withdraw(edit account, 3), 5)
 end
 ```
 
-## Phase 0 · Types
+## Types
 
-| Type | Use |
+| Category | Types and notes |
 | --- | --- |
-| `Int` / `Int64` | Signed 64-bit integer with checked arithmetic. Also `Int8`, `Int16`, `Int32`, `UInt8`, `UInt16`, `UInt32`, `UInt64`. |
-| `Decimal` | Exact base-10 arithmetic within the supported range. For example, `0.1 + 0.2 == 0.3` with `Decimal` operands. |
-| `Float32`, `Float64` / `Float` | Binary floating point. `Float` means `Float64`. |
-| `Bool`, `Unit` | `true` / `false` for conditions and an empty return value, respectively. |
-| `String`, `Bytes`, `Array<Item, size>` | UTF-8 text, raw bytes, and fixed-size arrays. Support varies by target. |
-| `unit Name: NumericType` | Distinct numeric units. Assignments and arithmetic must respect unit identity. |
-| `Secret<Value>`, `must record` | Secret tracking at covered effectful sinks and resources that must be consumed or transferred exactly once. |
+| Signed integers | `Int8`, `Int16`, `Int32`, `Int64` (`Int`), `Int128` (`Int128::MIN`, `Int128::MAX`) |
+| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `UInt128` (`UInt128::MIN`, `UInt128::MAX`) |
+| Floating / Decimal | `Float32`, `Float64` (`Float`), `Decimal` (exact base-10: ≤ 34 digits, scale ≤ 28) |
+| Core scalars / text | `Bool` (`true`/`false`), `Unit`, `String` (UTF-8), `Bytes`, `unit Name: NumericType` |
+| Fixed arrays | `Array<T, N>` (`N > 0`); literals `[1, 2, 3]` or plain-data repeat `[0; 128]` (`N <= 65536`) |
+| Borrowed views | `Slice<T>`, `edit Slice<T>`, `StrSlice` (non-escaping; never returned or stored in structs) |
+| Heap box / Secrets | `Own<T>` (heap-allocated owned box) · `Secret<T>` (confidentiality-tracked) |
+| Typed outcomes | `Option<T>` (`Some(v)`, `None`) · `Result<T, E>` (`Ok(v)`, `Ok()` for `Unit`, `Err(e)`) |
+| Containers / Pool | `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, `Pool<T>`, generational `Id<T>` |
+| Functions / Generics | `Fn(mode T, ...) returns R effects [...]`, `FnOnce(...)` · lowercase type params `<a>`, `<a, b>` |
 
-Phase 0 includes prototype collection and typed-outcome features. Phase 1 plans the standard `List<Item>`, `Map<Key, Value>`, `Set<Item>`, `Queue<Item>`, `Option<Value>`, and `Result<Value, Error>` APIs and generic functions. See the [spec](SPEC.md) for the boundary and the [roadmap](../ROADMAP.md) for phase status.
+## Control flow, bindings, and patterns
 
-## Phase 0 · CLI
-
-Run from the workspace with `cargo run -q -p sal-cli --` followed by a command.
-
-`check`, `test`, `prove`, `emit` and `build` accept one or more files or directories (e.g. `sal check src/`, `sal build a.sal b.sal -o out.o`). `run` and `bench` take one file or directory. Each directory contributes its immediate `.sal` files. Write complete declarations in each file: SAL checks one symbol graph in canonical path order, with no file imports or folder namespaces. The default cache sits beside the first file in that order.
-
-| Command | Result |
+| Construct | Syntax and notes |
 | --- | --- |
-| `check projection.sal` | Parse and check the declarations. |
-| `run projection.sal functionName [intArgs...]` | Call a supported integer entry point in the native JIT. |
-| `bench projection.sal functionName [intArgs...]` | Time repeated native JIT calls. |
-| `build --target native projection.sal -o program.o` | Write a native object file. |
-| `build --target wasm projection.sal -o program.wasm` | Write a WebAssembly module. |
-| `emit c`, `emit rust`, `emit swift`, `emit kotlin`, `emit js`, `emit st`, `emit wgsl`, each followed by `projection.sal` | Write the selected target source to stdout. WGSL accepts supported 32-bit types such as `Int32` and excludes `Int`. |
+| Immutable local | `let x = 0` · `let x: Int = 0` |
+| Mutable local / Assign | `var n = 0` (shorthand for `let mut n = 0`) · `place = expr` |
+| Record destructuring | `let Rec(f1, f2: x, f3: _) = take src` (moves `src` into field bindings) |
+| Branch (stmt or expr) | `if c ... else if c2 ... else ... end` (expression `if` requires `else`) |
+| Match (stmt or expr) | `match x case Variant(a, b) ... case _ ... end` (or `else ... end`; exhaustive) |
+| Range loop | `for i in lo..hi ... end` (half-open `lo <= i < hi`, same int type, immutable `i`) |
+| Condition loop / Jump | `while cond ... end` · `break` · `continue` (cannot drop unconsumed `must`) |
+| Return / Propagate | `return [expr]` · `try expr` (unwraps `Result::Ok` or early-returns `Err`) |
+| Postfix / Nested index | `xs[i]` (`= arrayGet(xs, i)`) · `arraySet(edit xs, i, v)` · `arraySet(edit a[i], j, v)` |
+| Closure literal | `function(mode x: T) returns R effects [...] do ... end` (`do` is mandatory) |
 
-## Phase 0 · Try the CLI
+## Operators and built-in intrinsics
 
-Save this projection as `projection.sal`.
+Precedence (highest to lowest): postfix (`[]`, `.`, `()`, `as`, unit) → unary (`-`, `not`, `~`, `try`) → `* / %` → `+ -` → `<< >>` → `&` → `^` → `|` → comparisons (`== != < <= > >=`) → `and` → `or` → `implies` (right-associative).
+
+| Group | Operators and core intrinsics |
+| --- | --- |
+| Arithmetic / Cast / Unit | `+` `-` `*` `/` `%` (checked on ints) · `min(a, b)` `max(a, b)` · `x as T` · `20 Cents` |
+| Compare / Logic | `==` `!=` `<` `<=` `>` `>=` · `and` `or` `not` (`Bool` only) |
+| Bitwise / Shifts | `&` `\|` `^` `~` `<<` `>>` (integers only; shift count must match operand type or be `UInt32`) |
+| Rotates / Bit counts | `rotateLeft(x, n)` `rotateRight(x, n)` (count `T` or `UInt32`, traps outside `0..width`) · `popCount(x)` `leadingZeros(x)` `trailingZeros(x)` (`-> Int`, pure) |
+| Hashing / Boxing | `hash(x)` (`-> UInt64`) · `own(v)` (`effects [alloc] -> Own<T>`) · `unbox(b)` (`-> T`) |
+| Assertions | `assert(cond: Bool)` · `assertEq(actual, expected)` (traps on failure) |
+
+| Family | Built-in functions |
+| --- | --- |
+| `Slice<T>` | `asSlice`, `asEditSlice`, `subSlice`, `subSliceEdit`, `sliceGet`, `sliceSet`, `sliceLength` |
+| `StrSlice` | `asStrSlice`, `strSubSlice`, `strSliceByteAt`, `strSliceLength`, `strSliceEquals` |
+| `Option` / `Result` | `isSome`, `isNone`, `isOk`, `isErr`, `unwrapOr`, `okOr`, `withContext` |
+| `Array<T, N>` | `arrayLength`, `arrayGet`, `arraySet` (`Int`, `Int32`, or `UInt32` index) |
+| `String` / `Bytes` | `stringLength`, `stringByteAt`, `stringEquals`, `stringSlice`\*, `stringConcat`\* · `bytesNew`\*, `bytesLength`, `bytesGet`, `bytesPush`\*, `bytesSet`\* |
+| `Decimal` / I/O | `decimalFromInt`, `decimalFromScaled`, `decimalAdd`/`Sub`/`Mul`/`Equals`/`LessThan`/`Mantissa`/`Scale` · `printInt`, `printText` (`effects [io]`) |
+| `List` / `Queue` | `listNew`\*/`Clone`\*/`Drop`\*/`RefCount`/`Push`\*/`Length`/`Get`/`Set`\* · `queueNew`\*/`Clone`\*/`Drop`\*/`RefCount`/`Push`\*/`Pop`\*/`Peek`/`Length` |
+| `Map` / `Set` | `mapNew`\*/`Clone`\*/`Drop`\*/`RefCount`/`Set`\*/`Get`/`Has`/`Length`/`Remove`\*/`KeyAt`/`ValAt` · `setNew`\*/`Clone`\*/`Drop`\*/`RefCount`/`Insert`\*/`Contains`/`Remove`\*/`Length`/`GetAt` |
+| `Pool` / `Id` | `poolNew`\*, `poolNewBounded`\*, `poolAlloc`\*, `poolGet`, `poolSet`\*, `poolFree`\*, `poolIsLive`, `poolLength`, `poolCapacity` |
+
+\* Requires `effects [alloc]`; unmarked container and text queries are pure.
+
+## Contracts, specs, and laws
+
+| Form | Syntax and placement |
+| --- | --- |
+| Pre / Postconditions | `requires <Bool>` · `ensures <Bool>` before `do`/body; `result` and `old(paramExpr)` in `ensures` |
+| Loop specs | `invariant <Bool>` (in `while` and `for`) · `decreases <Int>` (in `while` only) |
+| Quantifiers / Logic | `forall x in lo..hi => <Bool>` · `exists x in lo..hi => <Bool>` · `a implies b` |
+| Law declaration | `law name(params)` with `requires`, `let`, `ensures` clauses and `end` |
+| Law proof mode | `proof auto` (default Lean kernel tactic) · `proof lean Module.Thm` · `proof tested` (property-test only) |
 
 ```sal
-function addAmounts(left: Int, right: Int) returns Int do
-  return left + right
+law addCommutes(a: Int32, b: Int32)
+  requires a >= 0 and b >= 0 and a <= 1000 and b <= 1000
+  ensures a + b == b + a
+  proof auto
 end
 ```
 
-Run `cargo run -q -p sal-cli -- run projection.sal addAmounts 20 22`. The result starts with `addAmounts([20, 22]) = 42`.
+## CLI reference
 
-[Documentation hub](../README.md) · [Language specification](SPEC.md)
+Run from the workspace with `cargo run -q -p sal-cli -- <subcommand>`. Multi-path commands accept files or directories (each directory contributes its immediate `.sal` files in canonical order; no file imports).
+
+| Command | Synopsis and flags |
+| --- | --- |
+| `check` | `sal check <path>...` — Verify types, units, MVS aliasing, effects, linearity, and secrets. |
+| `run` | `sal run <path> <functionName> [intArgs...]` — Execute an integer entry point in the native Cranelift JIT. |
+| `bench` | `sal bench <path> <functionName> [intArgs...]` — Time 1,000,000 native JIT calls. |
+| `test` | `sal test [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex\|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...` — Run `test` items and `law` property tests natively. |
+| `prove` | `sal prove [--solver auto\|rust\|bitwuzla\|z3\|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...` — Discharge obligations and optionally emit signed `sal-proved-facts/1`. |
+| `build` | `sal build [--target native\|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>` — Compile native `.o` (Cranelift or LLVM `--release`) or `.wasm`. |
+| `emit <target>` | `sal emit <c\|rust\|swift\|kotlin\|js\|st\|wgsl> [--header] [--fault=abort\|flag] [--entry <fn>]... <path>...` — Emit target source (`--header` and `--fault` apply to `c` only). |
+| `emit llvm` | `sal emit llvm [--size] [--entry <fn>]... <path>...` — Emit optimized LLVM IR to stdout. |
+| `emit lean` | `sal emit lean [--prove[=kernel\|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...` — Emit Lean 4 extraction and optionally check proofs. |
+
+[Documentation hub](../README.md) · [First program](../tutorials/FIRST_PROGRAM.md) · [Language specification](SPEC.md) · [Symbol-store contract](SYMBOL_STORE_CONTRACT.md)

@@ -5,38 +5,41 @@
 
 # Write your first SAL program
 
-**Phase 0 (live).** In about five minutes, write a zero-GC ledger that transfers $2.50 between two accounts, run it in the JIT, and build it for WebAssembly. Start in the SAL repository root with Rust 1.96 or later. Allow extra time for the first Cargo build.
+In about five minutes, write a zero-GC ledger in SAL, test and formally prove its balance-conservation contract, run it in the native JIT, and build it for WebAssembly and optimized native code. Start in the SAL repository root with Rust 1.96 or later (allow extra time for the first Cargo build).
 
 ## 1. Write the ledger
 
 Save this complete projection as `ledger.sal`.
 
 ```sal
-unit Dollars: Decimal
+unit Cents: Int
 
 record Account
-  balance: Dollars
+  balance: Cents
 end
 
-function transfer(edit source: Account, edit destination: Account, amount: Dollars) returns Bool
+function transfer(edit source: Account, edit destination: Account, amount: Cents) returns Bool
   effects none
+  requires source.balance >= 0 Cents and source.balance <= 1000000000 Cents
+  requires destination.balance >= 0 Cents and destination.balance <= 1000000000 Cents
+  requires amount <= 1000000000 Cents
+  ensures source.balance + destination.balance == old(source.balance) + old(destination.balance)
 do
-  if amount <= 0.00 Dollars or source.balance < amount
+  if amount <= 0 Cents or source.balance < amount
     return false
   end
-  let nextDestination = destination.balance + amount
   source.balance = source.balance - amount
-  destination.balance = nextDestination
+  destination.balance = destination.balance + amount
   return true
 end
 
 function transferDemo() returns Int
   effects none
 do
-  let mut checking = Account(balance: 10.00 Dollars)
-  let mut savings = Account(balance: 0.10 Dollars)
-  if transfer(edit checking, edit savings, 2.50 Dollars)
-    if checking.balance == 7.50 Dollars and savings.balance == 2.60 Dollars
+  var checking = Account(balance: 1000 Cents)
+  var savings = Account(balance: 10 Cents)
+  if transfer(edit checking, edit savings, 250 Cents)
+    if checking.balance == 750 Cents and savings.balance == 260 Cents
       return 1
     end
   end
@@ -44,9 +47,7 @@ do
 end
 ```
 
-`Dollars` is a nominal unit backed by `Decimal`. The checker keeps amounts in this unit distinct from untagged numbers and other units. The two `edit` parameters grant exclusive access to the account records during the call. `effects none` allows the edits through those parameters and rules out ambient I/O. The ledger needs no tracing collector, and the decimal runtime manages its temporary handles by scope.
-
-The transfer checks for a positive amount and sufficient funds before changing either balance. It computes the recipient's new balance before writing either record, so an overflow in that calculation happens before mutation.
+`Cents` is a nominal unit backed by `Int`, so amounts never mix silently with untagged integers or other units. The two `edit` parameters enforce exclusive mutable access (Mutable Value Semantics) so `source` and `destination` cannot alias. `effects none` guarantees zero ambient I/O or heap allocation, and `requires` / `ensures` state the checked contract with `old(...)` capturing entry values.
 
 ## 2. Check and run it
 
@@ -55,16 +56,59 @@ cargo run -p sal-cli -- check ledger.sal
 cargo run -p sal-cli -- run ledger.sal transferDemo
 ```
 
-The checker reports `4 symbol(s) verified`. The JIT prints `transferDemo([]) = 1` before its timing line. The demo returns `1` when checking holds exactly $7.50 and savings holds exactly $2.60. The wrapper returns an `Int` because the CLI accepts integer arguments and results at its JIT entry point.
+The checker verifies types, nominal units, MVS exclusivity, effects, and linearity and reports `4 symbol(s) verified`. The Cranelift JIT executes `transferDemo` natively and prints `transferDemo([]) = 1` before its timing line.
 
-## 3. Build it
+## 3. Test and prove the contract
+
+Append a helper, a unit `test`, and a universal `law` to `ledger.sal`:
+
+```sal
+function totalAfterTransfer(src: Int, dst: Int, amount: Int) returns Int
+  effects none
+  requires src >= 0 and src <= 1000000000
+  requires dst >= 0 and dst <= 1000000000
+  requires amount <= 1000000000
+  ensures result == src + dst
+do
+  var checking = Account(balance: src Cents)
+  var savings = Account(balance: dst Cents)
+  if transfer(edit checking, edit savings, amount Cents)
+    return (checking.balance + savings.balance) as Int
+  end
+  return (checking.balance + savings.balance) as Int
+end
+
+test "transfer moves 250 cents"
+  assertEq(transferDemo(), 1)
+  assertEq(totalAfterTransfer(1000, 10, 250), 1010)
+  assertEq(totalAfterTransfer(100, 10, 250), 110)
+end
+
+law transferConservesTotal(src: UInt16, dst: UInt16, amount: UInt16)
+  let total = totalAfterTransfer(src as Int, dst as Int, amount as Int)
+  ensures total == (src as Int) + (dst as Int)
+end
+```
+
+Run the unit test and property-based law harness, then discharge every overflow, contract, and law obligation formally:
+
+```bash
+cargo run -p sal-cli -- test ledger.sal
+cargo run -p sal-cli -- prove ledger.sal
+```
+
+`sal test` executes `test` blocks on the native JIT and tests `transferConservesTotal` over 1,000 boundary-biased inputs. `sal prove` proves the obligations mathematically via Tier 0 and any installed SMT solvers (`bitwuzla` / `z3`); pass `--lean` to upgrade proofs to the Lean 4.36 kernel.
+
+## 4. Build for WebAssembly or native
 
 ```bash
 cargo run -p sal-cli -- build --target wasm ledger.sal -o ledger.wasm
 ```
 
-Look for `ledger.wasm` and `ledger.wasm.mjs`. The loader supplies the Decimal host imports and exposes the exported functions after instantiation.
+Look for `ledger.wasm` and its JS loader `ledger.wasm.mjs`. For an LLVM `-O3` native object (and optional proof-carrying check elision with `--proofs`), run:
 
-You wrote a `.sal` text projection for the prototype CLI. In SACE, the declarations are symbols with stable identities, checked contracts, and resolved dependency edges.
+```bash
+cargo run -p sal-cli -- build --release ledger.sal -o ledger.o
+```
 
-[Build for another target](../guides/MULTI_TARGET.md) · [Why SAL uses these rules](../explanation/PHILOSOPHY.md)
+[Prove and test SAL](../guides/PROVING_AND_TESTING.md) · [Build for another target](../guides/MULTI_TARGET.md) · [Syntax cheat sheet](../reference/CHEATSHEET.md)

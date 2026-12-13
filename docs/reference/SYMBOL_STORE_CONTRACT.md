@@ -3,136 +3,123 @@
   <img src="../../assets/logo/sal-apollo-mark-light.svg" alt="SAL" width="40" />
 </picture>
 
-# SalStore v1 contract
+# Symbol store and artifact contract
 
-Use this boundary to read and update SAL's symbol graph. Phase 0 ships the SACE `SalAdapter` library for import and scoped validation. `SalStore` v1 defines the interface for native integration and portable snapshots. See the [roadmap](../ROADMAP.md) for rollout.
+Normative boundary between SAL's compiler, SACE symbol storage, derived portability metadata, and authenticated proof artifacts. This specification clearly separates the **live contract** (`sal-core`, `sal-sace`, `sal-mir`, `sal-prove`) from **planned Phase 2 extensions**.
 
-## Symbol records
+## Live `sal-sace` adapter (`SalAdapter`)
 
-A `.sal` projection can display declarations. The store carries identity, types, and dependency metadata at write time, independent of declaration order and paths.
+`SalAdapter` ([crates/sal-sace/src/lib.rs](../../crates/sal-sace/src/lib.rs)) is a zero-sized, lock-free `Send + Sync` SACE `LanguageAdapter` (`SoundnessMode::StaticSound`).
 
-| Field | Invariant |
-| --- | --- |
-| `sym_id` | Stable, globally unique symbol identity. |
-| `contract` | Parameter types and `read`/`edit`/`take` modes, return type, effect budget, `must` obligations, `Secret` labels, and ABI/layout hash. Body-only edits preserve this contract. |
-| `body` | Parsed IR with references resolved to `SymId`. |
-| `refs` | Exact outgoing `SymId` edges. |
-| `reverse_index` | Exact incoming caller edges, maintained with each edit (`IndexExact`). |
-| `artifacts` | Content-addressed compiled code or verification certificates. `ContentKey` identifies the body, its contract, and the referenced contracts. |
+- **Symbol IDs and containers.** Every SAL symbol is addressed as `sal:<namespace>:<qualified_name>`, where `<namespace>` is `type` (`unit`, `record`, `must_record`, `choice`, `interface`), `value` (`fn`, `extern_fn`), `test`, or `law`, and `<qualified_name>` is `a::b::name` (or plain `name` at top level). Containers use `ctr:<path_meta>` ([crates/sal-sace/src/import.rs](../../crates/sal-sace/src/import.rs)).
+- **Visibility.** Stored as `"pub"` (default `public`) or `"private"`; `is_public` accepts `"pub"` / `"public"`.
 
-## Operations
+| Operation | Surface | Role |
+| --- | --- | --- |
+| `import_source`, `import_map` | `SalAdapter` inherent | Zero-disk-I/O import of one or many `.sal` projections into a linked `Snapshot`. |
+| `symbol_contracts` | `SalAdapter` inherent | Extract `SymbolContract` with derived `resource_facts` and `target_compat` for every live symbol. |
+| `validate_scoped` | `LanguageAdapter` | True `O(\|to_check\| + deg)` scoped parse and semantic check over a snapshot overlay. |
+| `impacted`, `analyze_symbol` | `LanguageAdapter` | Exact reverse callers and outgoing `(DependencyEdge, Contract)` extraction. |
+| `parse_symbol`, `project_container` | `LanguageAdapter` | Single-item parse/contract decode and deterministic container text projection. |
+| `rename_symbol_body` | `LanguageAdapter` | Token-aware body identifier rename preserving comments and string literals. |
+| `import_repo`, `import_files`, `parse_in_memory`, `classify_compat` | `LanguageAdapter` | Repository/file import, in-memory parse, and contract-hash compatibility classification. |
 
-| Operation | Contract |
-| --- | --- |
-| `get_symbol(sym_id) -> Option<SymbolRecord>` | Read the identity, contract, body, and outgoing references. |
-| `get_contract(sym_id) -> Option<Contract>` | Read boundary metadata. |
-| `get_callers(sym_id) -> Vec<SymId>` | Read exact incoming caller IDs. |
-| `get_artifact(content_key) -> Option<CompiledBlob>` | Read the artifact for that content key, if available. |
-| `changed_since(rev) -> Vec<SymId>` | Read the exact set of symbol IDs edited since the supplied revision. |
-| `apply_edit(edit_batch) -> Result<Rev, StoreError>` | Atomically insert, update, or delete a batch of symbols and maintain incoming edges. Return the committed revision or fail the batch. |
+- **Validation cache and work-set planner** ([crates/sal-sace/src/cache.rs](../../crates/sal-sace/src/cache.rs)). `SalValidationCache` (`compute_key`, `validate_scoped_cached`, `stats`, `clear`) caches both `Ok(())` and `Err(Vec<Diagnostic>)` outcomes by `ContentKey`. `plan_work_set(old, new, edited)` plans `{edited}` for body-only edits and adds the transitive contract-exposed reverse-dependency closure whenever any symbol's live contract hash changes (including additions, deletions, and renames).
 
-The versioned wire format carries `protocol_version = 1`, uses deterministic serialization with sorted maps and sets, and permits additive evolution. A breaking change requires a separate v2 with side-by-side compatibility.
+| Digest | Algorithm and inputs | Purpose |
+| --- | --- | --- |
+| `SymbolContract.hash` | SHA-256 over `"sal\0" \|\| surface` (64 hex chars; excludes body and derived facts) | Canonical semantic contract identity ([crates/sal-core/src/contract.rs](../../crates/sal-core/src/contract.rs)). |
+| `ContentKey` | 128-bit dual-lane FNV-1a + SplitMix64 over `(symbol_id, body, contract_hash, sorted transitive contract-exposed callee hashes)` + 64-bit `body_hash` | Fast deterministic in-memory validation cache key ([crates/sal-sace/src/cache.rs](../../crates/sal-sace/src/cache.rs)); non-cryptographic. |
 
-## Derived contract fields
+## Live `SymbolContract` derived facts (`sal-core`)
 
-**Phase 1.0 (live).** `SalAdapter::symbol_contracts(&snapshot)` returns each symbol's `surface` and `hash` plus three optional fields:
+`SalAdapter::symbol_contracts(&snapshot)` (via `extract_module_contracts`) populates `surface`, `hash`, and three additive fields excluded from `hash`:
 
 | Field | Contents | Omitted when |
 | --- | --- | --- |
-| `resource_facts` | `may_alloc`, `may_suspend`, `uses_decimal`, `uses_ffi`, `is_recursive`, `capability_tier`, `compatible_targets` | Not derived |
-| `target_compat` | For each target, `Compatible` or `Incompatible` with reason codes | Empty |
-| `opt_deps` | Reserved for Phase 4 inlining, region, and specialization dependencies. Always empty today. | Empty |
+| `resource_facts` | `may_alloc`, `may_suspend` (`io`/`net`), `uses_decimal`, `uses_ffi`, `is_recursive`, `capability_tier`, `compatible_targets` | Not derived |
+| `target_compat` | Per-target `Compatible` or `Incompatible([reasons...])` across all 9 targets | Empty |
+| `opt_deps` | Reserved for Phase 4 inlining, region, and specialization dependencies (always empty today) | Empty |
 
-None of these fields enters `hash`. A body edit can change a symbol's facts, or an optimizer can change its `opt_deps`, without invalidating callers' semantic contracts. A consumer that caches facts must therefore key them by the bodies in the dependency closure, not by the contract hash.
-
-The fields are additive. A v1 payload without them still deserializes, and serializing it again produces no new keys.
-
-For `function addFee(amount: Decimal, fee: Decimal) returns Decimal`, the contract serializes as follows (formatted, hash shortened):
+Because derived fields never enter `hash`, body-only edits that alter facts do not invalidate callers' semantic contracts; consumers caching derived facts must key by the dependency closure. Compact v1 JSON sketch:
 
 ```json
 {
   "surface": "function addFee(amount: Decimal, fee: Decimal) returns Decimal effects none",
   "hash": "8520812343be2766…",
   "resource_facts": {
-    "may_alloc": false,
-    "may_suspend": false,
-    "uses_decimal": true,
-    "uses_ffi": false,
-    "is_recursive": false,
-    "capability_tier": "Core64",
+    "may_alloc": false, "may_suspend": false, "uses_decimal": true, "uses_ffi": false,
+    "is_recursive": false, "capability_tier": "Core64",
     "compatible_targets": ["Native", "Wasm", "C11", "Rust", "Swift", "Kotlin", "Js"]
   },
-  "target_compat": {
-    "Native": "Compatible",
-    "Wasm": "Compatible",
-    "C11": "Compatible",
-    "Rust": "Compatible",
-    "Swift": "Compatible",
-    "Kotlin": "Compatible",
-    "Js": "Compatible",
-    "Wgsl": { "Incompatible": ["UsesDecimal"] },
-    "St": { "Incompatible": ["UsesDecimal"] }
-  }
+  "target_compat": { "Native": "Compatible", "Wgsl": { "Incompatible": ["UsesDecimal"] }, "St": { "Incompatible": ["UsesDecimal"] } }
 }
 ```
 
-### Capability tiers
+### Capability tiers and target compatibility
 
-A symbol's tier is the highest tier it or any dependency needs.
+A symbol's `CapabilityTier` is the maximum tier required across itself and its dependency closure ([crates/sal-core/src/checker/targets.rs](../../crates/sal-core/src/checker/targets.rs)):
 
 | Tier | Admits | Typical host |
 | --- | --- | --- |
-| `Core32` | `Bool`, integers up to 32 bits, `Float32`, and aggregates of them | MCU, GPU, PLC |
-| `Core64` | Adds 64-bit scalars and `Decimal` | CPU, WASM, JVM |
-| `Alloc` | Adds heap values and the `alloc`, `io`, `net`, and `log` effects | Hosted applications |
+| `Core32` | `Bool`, `Unit`, integers ≤ 32 bits, `Float32`, and aggregates | MCU, GPU, PLC |
+| `Core64` | Adds 64-bit scalars, `Int128`/`UInt128`, and `Decimal` | CPU, WASM, JVM |
+| `Alloc` | Adds heap values (`String`, `Bytes`, `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`) and `alloc`, `io`, `net`, `log` | Hosted applications |
 
-A tier is a summary. Use `target_compat` to decide whether a target compiles a symbol: for example, the PLC target accepts `Float64`, and WGSL rejects `Int8`.
+`analyze_module_targets` formats a one-line report (`Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✗ (UsesDecimal) / PLC ✗ (UsesDecimal)`) backed by all 18 live `TargetIncompatibilityReason` variants:
 
-### Target compatibility
+| Reason code | Trigger |
+| --- | --- |
+| `UsesEffect(name)` | Effect unsupported by the target |
+| `UsesHeapType(name)` | `String`, `Bytes`, `Own`, or heap collection (`List`/`Map`/`Set`/`Queue`/`Pool`) |
+| `UsesGenericType(name)` | Built-in non-heap generic (`Option`, `Result`, `Slice`, `StrSlice`, `Secret`, `Id`) |
+| `UsesDecimal` | `Decimal` arithmetic |
+| `Uses128BitScalar(name)`, `Uses64BitScalar(name)`, `UsesNarrowScalar(name)` | Scalar width unsupported by the target (`Int128`/`UInt128`, 64-bit, or 8/16-bit) |
+| `UsesChoiceOrMatch`, `UsesPayloadChoice` | `choice`/`match`, or a variant carrying payload fields |
+| `UsesScalarEdit`, `UsesFixedArray` | Non-referenceable `edit` parameter, or unsupported fixed `Array` form |
+| `UsesRecursion`, `UsesExternFn`, `UsesInterface` | Direct/mutual recursion, `extern function`, or `interface` |
+| `UsesBuiltin(name)` | Built-in not lowered by the target |
+| `PendingLowering(name)` | Item not exported by the target (e.g., `test` items outside Native JIT) |
+| `UnknownType(name)`, `TransitiveCallee(name)` | Undeclared type, or incompatible/undeclared callee |
 
-`analyze_module_targets` in `sal-core` computes verdicts from declared types, effects, constructs, builtins, and the call graph. Its text form is one line:
+The analysis inspects declared types, effects, constructs, builtins, and the call graph without full expression type inference; backends remain final authority and fail closed.
+
+## Live authenticated proof-artifact contract (`sal-proved-facts/1`)
+
+`sal prove --emit-facts <path>` writes and `sal build --release --proofs <path>` consumes authenticated proof facts for runtime-check elision ([crates/sal-mir/src/facts.rs](../../crates/sal-mir/src/facts.rs), [crates/sal-prove/src/facts_sig.rs](../../crates/sal-prove/src/facts_sig.rs)):
 
 ```text
-Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✗ (UsesDecimal) / PLC ✗ (UsesDecimal)
+sal-proved-facts/1
+fn <name> <64-hex SHA-256 fir_fn_hash>
+site <id> certified|certified-byte|smt
+prover <prover_build_id>
+mac <64-hex HMAC-SHA256(key, "SAL-FACTS-MAC\0" || all lines above)>
 ```
 
-| Reason code | The symbol uses |
+- **Transitive FIR binding (`fir_fn_hash`).** SHA-256 under `"SAL-FIR-FACT\0"` over `FACTS_SCHEMA`, the function's canonical `FIR` (contract, sites, reachable types), and the canonical `FIR` of every function transitively called from its body or contract clauses. Backends recompute this hash at build time and ignore stale functions.
+- **Trust tiers (`FactTrust`).** `Certified` (`certified`, Lean kernel or Tier 0) and `CertifiedByte` (`certified-byte`, certified cast safety + kernel `UInt8` range proof) elide checks by default; `SmtChecked` (`smt`, two independent SMT solvers) elides only when `--elide=smt` is passed.
+- **Fail-closed verification (`verify_signed_facts`).** Authenticated with HMAC-SHA256 under the per-user proof-cache key and domain separator `"SAL-FACTS-MAC\0"`, bound to `prover_build_id()`. Unsigned, tampered, foreign-key, malformed, or cross-build files yield zero facts.
+
+## Planned Phase 2 extensions
+
+Standalone native integration (`sace-adapter-stdio`, optional `sal=builtin`) and offline `.salstore` archives will expose six deterministic operations over a sorted `protocol_version = 1` wire format (additive evolution; breaking changes require v2):
+
+| Operation | Contract |
 | --- | --- |
-| `UsesEffect(name)` | An effect the target cannot provide |
-| `UsesHeapType(name)` | `String`, `Bytes`, or a heap collection |
-| `UsesGenericType(name)` | A generic type such as `Option`, `Result`, or `Secret` |
-| `UsesDecimal` | `Decimal` |
-| `Uses64BitScalar(name)`, `UsesNarrowScalar(name)` | A scalar width the target lacks |
-| `UsesChoiceOrMatch`, `UsesPayloadChoice` | A `choice` or `match`, or a variant with fields |
-| `UsesScalarEdit` | An `edit` parameter the target cannot pass by reference |
-| `UsesFixedArray` | A fixed-size `Array` |
-| `UsesRecursion` | Direct or mutual recursion |
-| `UsesExternFn`, `UsesInterface` | An `extern` declaration, or an interface |
-| `UsesBuiltin(name)` | A builtin the backend does not lower |
-| `TransitiveCallee(name)` | A call to an incompatible or undeclared function |
+| `get_symbol(sym_id) -> Option<SymbolRecord>` | Read identity, contract, parsed body, and outgoing `SymId` edges. |
+| `get_contract(sym_id) -> Option<Contract>` | Read boundary metadata only. |
+| `get_callers(sym_id) -> Vec<SymId>` | Read exact incoming caller IDs (`IndexExact`). |
+| `get_artifact(content_key) -> Option<CompiledBlob>` | Read content-addressed compiled code or certificate. |
+| `changed_since(rev) -> Vec<SymId>` | Read exact symbol IDs modified since `rev`. |
+| `apply_edit(edit_batch) -> Result<Rev, StoreError>` | Atomically apply symbol edits and maintain incoming edges. |
 
-The analysis does not infer expression types, so a backend can still reject an expression it accepts, such as `%` on floats in WASM. Backends stay the final authority and fail closed. `Native` also assumes that every `extern` symbol is supplied at link or JIT registration time.
+### Signed package certificates (Phase 2, planned)
 
-## Signed package certificates (Phase 2, planned)
+Published symbols will carry a certificate binding a cryptographic `ContentKey` (BLAKE3 or SHA3-256 over body, contract, and referenced contracts), the contract hash, and an ML-DSA-65 or SLH-DSA signature with signer key ID. Consumers verify the content key and signature before use and re-derive `resource_facts` and `target_compat` locally instead of trusting publisher copies. See [FUTURE_ARCHITECTURE.md](../design/FUTURE_ARCHITECTURE.md).
 
-A published symbol will carry a certificate that binds:
+## Incremental proof scope and isolation
 
-- A cryptographic `ContentKey` (BLAKE3 or SHA3-256) over the body, its contract, and the referenced contracts.
-- The contract hash.
-- An ML-DSA-65 or SLH-DSA signature and the signer's key identifier.
+- **Mechanized guarantees.** Body-only edits plan a single-symbol work set ([Locality](../../proofs/SAL/Sace/Locality.lean), [CompilerComplexity](../../proofs/SAL/CompilerComplexity.lean)); contract edits include direct callers with exact reverse-index updates ([Impact](../../proofs/SAL/Sace/Impact.lean), [IndexMaint](../../proofs/SAL/Sace/IndexMaint.lean)); contract-preserving hot-swaps flip one dispatch entry while active calls pin their entered epoch ([HotSwap](../../proofs/SAL/HotSwap.lean)).
+- **Crate isolation.** Keep SACE dependencies strictly inside `sal-sace` (pinned to an exact revision for releases). `sal-core`, `sal-codegen`, `sal-cli`, and `proofs/` depend only on symbol identities and edges independent of projection paths.
 
-A consumer verifies the content key and signature before use and derives `resource_facts` and `target_compat` locally instead of trusting the publisher's copy. The Phase 0 `ContentKey` is a non-cryptographic cache key and cannot serve this purpose. See the [cryptography architecture](CRYPTO_ARCHITECTURE.md).
-
-## Incremental work and proof scope
-
-- A body-only edit checks and emits one symbol in the locality model. The constant bound counts the size of the work set. Checking that symbol still scales with its body. [Locality](../../proofs/SAL/Sace/Locality.lean) · [Compiler complexity](../../proofs/SAL/CompilerComplexity.lean)
-- A contract edit includes the changed symbols and their direct callers. Maintaining the reverse index for an edit visits its old and new edges. [Impact](../../proofs/SAL/Sace/Impact.lean) · [Index maintenance](../../proofs/SAL/Sace/IndexMaint.lean)
-- A contract-preserving hot-swap flips one dispatch entry in the runtime model. Active calls pin their entered epoch. Incompatible swaps preserve the previous dispatch. [Hot-swap model](../../proofs/SAL/HotSwap.lean)
-
-## Implementations and isolation
-
-- **Phase 0 (live).** `SalAdapter` implements in-memory import and scoped validation over SACE snapshots. SACE supplies symbol-level MVCC and maintains the graph relationships used by `callers` and `impacted`. [Adapter](../../crates/sal-sace/src/lib.rs)
-- **Phase 2 (planned).** Native integration uses the versioned SACE stdio/IPC extension boundary (`sace-adapter-stdio`) or optional `sal=builtin` host registration. An embedded `.salstore` implements the same six operations for offline builds, archives, and self-hosting bootstrap. Model guarantees apply when an implementation preserves the contract invariants.
-- Keep the SACE-specific dependency in `sal-sace` and pin it to an exact revision or tag for releases. Keep SACE internals out of `sal-core`, `sal-codegen`, `sal-cli`, and the proofs. The compiler contract uses symbol identities and edges independent of projection paths.
-
-[Documentation hub](../README.md) · [Language specification](SPEC.md) · [Cryptography architecture](CRYPTO_ARCHITECTURE.md)
+[Documentation hub](../README.md) · [Cheat sheet](CHEATSHEET.md) · [Language specification](SPEC.md)

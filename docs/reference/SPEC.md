@@ -5,65 +5,99 @@
 
 # SAL language specification
 
-This reference defines the Phase 0 language and distinguishes checked behavior, backend coverage, and planned extensions. The [cheat sheet](CHEATSHEET.md) lists CLI commands. The [roadmap](../ROADMAP.md) tracks future phases.
+Normative reference for SAL's symbol model, grammar, type system, ownership and aliasing rules, effects, specifications, and formal proof boundary. See [CHEATSHEET.md](CHEATSHEET.md) for quick lookup and [SYMBOL_STORE_CONTRACT.md](SYMBOL_STORE_CONTRACT.md) for symbol storage.
 
-## Symbols and projections
+## Symbols, projections, and visibility
 
-Top-level `unit`, `record`, `must record`, `choice`, `interface`, `function`, and `extern function` declarations are symbols. The [SalStore v1 contract](SYMBOL_STORE_CONTRACT.md) gives each symbol stable identity, a typed contract, resolved `SymId` references, and an exact reverse index.
+SAL is symbol-addressed: every top-level declaration carries stable identity (`sal:<namespace>:<qualified_name>`), a typed contract, and resolved dependency edges independent of file layout.
 
-A `.sal` text projection contains declarations for the prototype CLI. Declaration order has no semantic effect (`ordering_sensitive = false`). SAL resolves symbols without `import`, `mod`, header files, include paths, or file-private visibility. Domain libraries and hosts define HMI, PLC, and web behavior using the same domain-agnostic core. See the [UI and HMI architecture](UI_AND_HMI_ARCHITECTURE.md) for the host boundary.
+| Top-level item | Symbol namespace | Notes |
+| --- | --- | --- |
+| `unit`, `record`, `must record`, `choice`, `interface` | `type` | Nominal types, algebraic sums, and method contracts. |
+| `function`, `extern function` | `value` | Checked functions and typed host FFI boundaries. |
+| `test` | `test` | Parameterless test bodies (`sal test`); always public, not callable. |
+| `law` | `law` | Universally quantified specifications; always public, not callable. |
 
-## Lexical rules and declarations
+- **Namespaces and visibility.** Declarations may be nested inside `namespace a.b ... end` blocks and referenced from outside as `a::b::Name` (choice variants as `a::b::Choice::Variant` or `a::b::Variant`). Items are `public` by default; `private` restricts visibility to the declaring namespace.
+- **Order-independent projections.** A `.sal` file is a text projection (`ordering_sensitive = false`). Declaration order has no semantic effect, and SAL has no `import`, `mod`, header files, include paths, or file-private visibility.
+- **Domain-agnostic core.** Host libraries supply UI, HMI, PLC, and cryptographic bindings over the same core. Planned host and cryptographic extensions are tracked in [FUTURE_ARCHITECTURE.md](../design/FUTURE_ARCHITECTURE.md).
 
-- `--` begins a line comment. Indentation is for readability. Blocks close with `end`. Functions open their bodies with `do`. Records, choices, interfaces, `if`, `while`, and `match` open directly.
-- Use complete English words, `PascalCase` for types, units, and variants, and `camelCase` for functions, variables, parameters, and fields. Treat acronyms as words (`userId`, `apiKey`, `httpUrl`, `HttpClient`). The canonical naming convention excludes underscores in names.
-- Parentheses delimit parameter lists and calls or group an expression. Braces, semicolon separators, and arrow syntax are outside the grammar. Use `function`, `returns`, and `Int` in place of early `fn`, `->`, and `I64` forms.
-- Records declare named, typed fields. Choices declare named variants with optional typed payload fields. Construct records and payload variants using named fields. Match variant payloads with positional bindings.
-- Function and member contracts specify parameter and field types. An omitted function return type means `Unit`. Interfaces contain function signatures. An `extern function` declares the type and effect boundary for a host call.
+## Lexical rules and grammar
 
-## Values and control flow
+- `--` begins a line comment. Indentation is non-significant, and blocks close with `end`.
+- Canonical names use complete English words without underscores: `PascalCase` for types, units, and variants; `camelCase` for functions, locals, parameters, and fields.
+- **`do` rules.** `do` is optional before a `function` or `test` body and **mandatory** before a closure literal body (`function(...) [returns T] [effects ...] do ... end`). Records, choices, interfaces, `if`, `while`, `for`, `match`, `namespace`, and `law` open directly without `do`.
+- **Punctuation.** Braces and statement semicolons are outside the grammar. `;` is valid exclusively inside `[value; count]` repeat array literals.
+- **Contextual words.** `namespace`, `public`, `private`, `test`, `law`, `proof`, `auto`, `lean`, `tested`, `var`, `invariant`, `decreases`, `forall`, and `exists` are contextual and remain usable as ordinary identifiers elsewhere.
+- **Expression-valued `if` and `match`.** Both work as statements or expressions. Expression `if` requires `else`; `match` must be exhaustive (all variants or a `case _` / `else` catch-all; open integer domains require a catch-all). Each arm's last statement yields its value, all arms unify to one type, and bare integer literals inherit a typed sibling's or expected result's width with compile-time range checks.
+- **Bindings, construction, and literals.** `var` is shorthand for `let mut`. Records and payload variants are constructed with named fields and matched positionally. `let Rec(f1, f2: x, f3: _) = take src` moves a whole record variable into field bindings. Postfix `xs[i]` desugars to `arrayGet(xs, i)`. Integer literals accept decimal, hex (`0x...`), binary (`0b...`), and `_` separators; `Int128::MIN`, `Int128::MAX`, `UInt128::MIN`, and `UInt128::MAX` name 128-bit extrema.
 
-- `let name = expression` infers the local type. `let name: Type = expression` supplies it. `let mut` declares a writable local. Assignment uses `=` and requires a writable place and a value of the matching type.
-- `if` and `while` require `Bool`. `if` optionally includes `else if` and `else` branches. Blocks scope local bindings. `return` exits the function, with a value when the return type requires one.
-- A statement `match` must cover its input. For a `choice`, cover all variants or supply a catch-all. Boolean patterns can cover both values. An open integer domain needs a catch-all. Use `else` or `case _` for the wildcard.
-- Arithmetic uses `+`, `-`, `*`, `/`, and `%` where the operand type supports them. Comparison uses `==`, `!=`, `<`, `<=`, `>`, `>=`. Boolean operators are `not` and short-circuiting `and` and `or`.
-- `requires` and `ensures` are Boolean clauses over the function boundary. `result` binds the return value in `ensures`. `old(expression)` in `ensures` refers to the entry state. The checker checks clause types and restricts effects and moves. Runtime enforcement depends on the execution path. See the [interpreter contract tests](../../crates/sal-burnin/tests/sal_interp_oracle.rs).
+## Type system
 
-## Portable types and numeric rules
-
-| Type | Phase 0 semantics |
+| Type family | Normative semantics |
 | --- | --- |
-| `Int`, `Int8`, `Int16`, `Int32`, `Int64` | Checked signed integers with the indicated widths. `Int` is identical to `Int64`. |
-| `UInt8`, `UInt16`, `UInt32`, `UInt64` | Checked unsigned integers with the indicated widths. |
-| `Float32`, `Float64`, `Float` | Binary floating point. `Float` aliases `Float64`. |
-| `Decimal` | Exact base-10 coefficient and scale. The Stage 0 implementation supports up to 34 coefficient digits and a scale up to 28. It checks range and scale for exact addition, subtraction, and multiplication. |
-| `Bool`, `Unit`, `String`, `Bytes` | Booleans, the empty return value, UTF-8 text, and raw bytes. |
-| `Array<Item, size>` | Fixed-size array with a positive integer size. Lowering and allocation depend on the target. |
-| `unit Name: NumericType` | Nominal numeric wrapper. `expression Name` constructs the unit from its base. `as` can convert to the base explicitly. Matching numeric representation alone does not make two units interchangeable. |
-| `Secret<Value>`, `must record` | Confidentiality and linearity annotations. See the safety rules below. |
+| `Int8`, `Int16`, `Int32`, `Int64` (`Int`), `Int128` | Checked signed fixed-width integers. Overflow, underflow, divide/remainder by zero, and `MIN / -1` or `MIN % -1` trap. |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64`, `UInt128` | Checked unsigned fixed-width integers. |
+| `Float32`, `Float64` (`Float`) | IEEE binary floating point (`Float` aliases `Float64`). |
+| `Decimal` | Exact base-10 arithmetic: up to 34 coefficient digits and scale ≤ 28; `+`, `-`, `*` check range and scale. |
+| `Bool`, `Unit`, `String`, `Bytes` | Booleans, empty unit type, UTF-8 text, and raw byte buffers. |
+| `unit Name: NumericType` | Nominal numeric wrapper (`expr Name` wraps; explicit `as` converts to base). Distinct units never mix. |
+| `Array<T, N>` | Fixed-size array with positive integer length `N`. |
+| `Slice<T>`, `edit Slice<T>`, `StrSlice` | Non-escaping zero-copy borrowed views over `Array`, `List`, or `String`. |
+| `Own<T>` | Heap-allocated owned box (`own(v)` requires `alloc`; `unbox(b)` extracts `T`). |
+| `Option<T>`, `Result<T, E>` | Built-in sum types (`Some`/`None`, `Ok`/`Err`). In `Result<Unit, E>` context, `Ok()` means `Ok(Unit)`. |
+| `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, `Pool<T>`, `Id<T>` | Deterministic heap collections (`Map`/`Set` ordered, `Queue` FIFO) and generational arena pools (`Pool<T>` / `Id<T>`). |
+| `Fn(...)`, `FnOnce(...)` | Checked function/closure types carrying parameter modes, return type, and effect set. |
 
-Literals include decimal integers, hexadecimal (`0xFF`), binary (`0b1010`), and fractional values. Expected types guide literal interpretation. An explicit `as` conversion narrows a checked integer. A standalone integer literal can take the cast type. Arithmetic inside the conversion uses its own operand width before conversion, so `(128 - 1) as Int8` computes `127` as `Int` before narrowing.
+**Numeric casts and bit operations.** Explicit `as` performs checked conversion; arithmetic inside `(expr) as T` evaluates at its own operand width before converting. Bitwise `&`, `|`, `^`, `~`, `<<`, `>>`, `rotateLeft`, and `rotateRight` require fixed-width integers (never `Bool`, floats, `Decimal`, or units). Shift and rotate counts must match the operand's integer width or be `UInt32`; constant counts outside `0..bitWidth` are rejected statically and dynamic counts outside `0..bitWidth` trap. `popCount`, `leadingZeros`, `trailingZeros` (returning `Int`) and `min`/`max` (identical integer types) are pure and never trap.
 
-The checker recognizes `List`, `Map`, `Set`, `Queue`, `Pool`, `Id`, `Option`, and `Result` type forms. Phase 0 contains prototype collection builtins and interpreter coverage for typed outcomes, including `try` propagation. Availability varies by backend. The planned APIs give `List` ordered elements, `Map` and `Set` deterministic ordering, `Queue` FIFO order, `Pool<Node>` generational `Id<Node>` handles for cyclic structures, `Option` the variants `Some` and `None`, and `Result` the variants `Ok` and `Err`.
+**Generics.** `record`, `choice`, and `function` declarations accept Gleam-style lowercase opaque type parameters (`<a>`, `<a, b>`), explicit or inferred in order of first appearance in function signatures, and lower via monomorphization. Any function type parameter not physically contained in a `read` or `edit` parameter may instantiate to a linear `must` type and is checked linearly in the generic body.
 
-## Ownership, effects, and checked boundaries
+### Structural traits (`Eq`, `Ord`, `Hash`)
 
-1. **Mutable Value Semantics.** `read` gives immutable access, `edit` requires an exclusive writable place, and `take` moves the value. Call-site modes must match their parameter contracts. An overlapping access that conflicts with an exclusive edit is invalid. Use after move is invalid.
-2. **Effects.** A function is pure by default (`effects none`). Its call effects must fit its declared budget. The recognized effects are `alloc`, `io`, `log`, `net`, `hw`, and `ffi`.
-3. **Linearity.** A `must` value must be consumed or transferred exactly once along each path. Returning it transfers the obligation to the caller. The obligation also applies to values that contain a linear field.
-4. **Confidentiality.** `Secret<Value>` marks secret-bearing values, including nested fields. The checker rejects covered secret flows to calls with `log`, `net`, `io`, `ffi`, or `hw` effects. Host code must honor its declared boundary.
-5. **Target support.** Passing `check` establishes the checker’s rules for the projection. A target can still reject a feature it cannot lower. In particular, the JIT CLI accepts integer arguments and calls supported integer entry points.
+Structural equality (`==`, `!=`, `assertEq`), ordering (`<`, `<=`, `>`, `>=`), and hashing (`hash(x) -> UInt64`) are derived directly from type shape:
 
-## Formal scope
+| Trait | Supported shapes | Exact exclusions |
+| --- | --- | --- |
+| `Eq` | Scalars, `String`, `Bytes`, `Decimal`, `StrSlice`, `Id<T>`, units, `Array`, concrete records/choices, `Option`, `Result`, `Own`. | `Secret<T>` (or any secret-bearing aggregate), linear `must` values, opaque type parameters, interfaces, `Fn`/`FnOnce`, `List`/`Map`/`Set`/`Queue`/`Pool`/`Slice`. |
+| `Ord` | Lexicographic over `Eq` shapes (choice variants in declaration order, then fields; `None < Some`; `Ok < Err`); top-level scalar floats and float units retain IEEE `<`. | All `Eq` exclusions, plus `StrSlice`, `Id<T>`, and floats inside any aggregate (NaN breaks total order). |
+| `Hash` | `Eq` shapes without floats or `Id<T>`. | All `Eq` exclusions, plus `Float`, `Float32`, `Float64` (top-level or nested; NaN/`-0.0`) and `Id<T>`. |
 
-| Evidence | Model result |
+## Memory, aliasing, and mutable value semantics
+
+1. **Parameter modes (`read` / `edit` / `take`).** SAL provides Mutable Value Semantics without a tracing garbage collector. `read` (default, the in-mode) grants immutable access; `edit` grants exclusive mutable access to a writable place; `take` transfers ownership of a whole variable, making it unavailable thereafter. Call-site modes must match parameter contracts.
+2. **Disjoint field-path prefix rules.** Each argument of a call accesses a place path (`bank`, `bank.low`, ...). Two accesses conflict iff one path is a segment-prefix of (or equal to) the other and at least one access is `edit` or `take`. Disjoint sibling fields may be edited concurrently (`move(edit bank.low, edit bank.high, 5)`), while overlapping paths (`edit bank.low` with `read bank`, or `take bank` with `read bank.high`) are rejected. `take` moves only whole variables.
+3. **Non-escaping slice and handle borrow rules.** `Slice<T>` and `StrSlice` never escape: they cannot be returned, stored in records/choices/arrays/containers, or captured by escaping closures. A `let` slice binding must borrow a named variable or field (`asSlice([1, 2, 3])` is valid only as a call-argument temporary). While any local view or call temporary borrows storage (including transitively via `subSlice`/`strSubSlice`, view copies, or handle alias closures), mutating (`edit`, assignment, `arraySet`, container mutators) or moving (`take`) that backing storage is rejected. Reassigning a mutable view retains earlier origins and requires new storage to outlive the view; branch-valued views cannot borrow branch-local bindings.
+4. **`[value; count]` plain-data restrictions.** `count` must be a positive integer literal of at most `65536`. `value` is evaluated once and must be plain data: `String`, `Bytes`, containers, `Own<T>`, linear `must` values, and closures are rejected.
+5. **Nested `arraySet` evaluation order.** `arrayGet` and `arraySet` accept `Int`, `Int32`, or `UInt32` indices and trap out of bounds. `arraySet(edit xs, i, v)` evaluates the index and value before writing, allowing plain-data self-reads such as `arraySet(edit s.counts, i, arrayGet(s.counts, i) + 1)`. Nested updates (`arraySet(edit a[i], j, v)`, `arraySet(edit s.pages[p], off, v)`, `arraySet(edit rows[i].cells, j, v)`) require a mutable plain-data root, bounds-check each outer index before evaluating the next operand, permit overlapping reads, and forbid nested edits of the root.
+
+## Effects, linearity, confidentiality, and closures
+
+- **Effects.** Functions are pure by default (`effects none`). Recognized effects are `alloc`, `io`, `log`, `net`, `hw`, and `ffi`. Callee effects must be a subset of the caller's declared budget.
+- **Linearity (`must`).** Every `must record`, aggregate containing a linear field, or `FnOnce` value must be consumed or transferred (`take`, `return`, or constructor sink) exactly once along every path. `break` and `continue` cannot abandon an unconsumed `must` value, and loops cannot consume an outer `must` binding.
+- **Confidentiality (`Secret<T>`).** `Secret<T>` propagates structurally and via taint flow across closure bodies. The checker rejects secret flows to calls with `io`, `log`, `net`, `ffi`, or `hw` effects, to non-secret closure return values or outer `edit` captures, and to `==`, `assertEq`, `<`, or `hash`. Host `extern` functions must honor their declared boundary.
+- **Closures and `may_suspend` polymorphism.** A closure captures each free outer local by the weakest mode its body needs: `take` when moved or linear `must`, `edit` when mutated, else `read`. Any `take` capture produces a linear single-use `FnOnce` (consumed on its first call; uncallable through a borrowed binding or field path). Closures capturing by `edit` or borrowing non-escaping views/closures cannot escape their scope, and no call argument may alias a closure's live `edit` captures. Higher-order calls instantiate effects as `sig(ho) ∪ sig(cb)`, propagating `may_suspend` (`io` or `net`) polymorphically through callbacks.
+
+## Specifications, contracts, laws, and runtime traps
+
+- **Function contracts.** `requires` and `ensures` place pure Boolean clauses before a function body. In `ensures`, `result` binds the return value and `old(expr)` evaluates entry parameter state (never locals). Pure spec contexts forbid moves, `edit` arguments, closures, and `try`.
+- **Loops and quantifiers.** `while` and `for` accept `invariant <Bool>` clauses at loop entry; `while` also accepts `decreases <Int>`. Bounded quantifiers `forall x in lo..hi => P` and `exists x in lo..hi => P` range over `lo <= x < hi`. `a implies b` is lowest-precedence, right-associative, and lowers to `(not a) or b`.
+- **Laws.** `law name(params)` declares universally quantified properties over read-only parameters with `requires`, `let`, and at least one `ensures` clause, paired with `proof auto` (default Lean kernel tactic), `proof lean Module.Theorem` (companion Lean theorem), or `proof tested` (`sal test` property testing only).
+- **Runtime traps and check elision.** Integer overflow/underflow, division/remainder by zero, out-of-range casts/shifts/rotates/indices, failed `assert`/`assertEq`, and violated runtime contracts trap fail-closed (`abort`, or `--fault=flag` in emitted C). Obligations proved via `sal prove --emit-facts` can elide proved runtime checks under `sal build --release --proofs` (SMT-checked sites require `--elide=smt`). Passing `sal check` validates language semantics; backends remain final authority for target lowering limits.
+
+## Formal proof scope
+
+All Lean 4 proof suites compile with zero `sorry` and standard axioms only ([AxiomAudit.lean](../../proofs/SAL/AxiomAudit.lean), [VERIFIED_CORE_AND_SACE.md](../papers/VERIFIED_CORE_AND_SACE.md)). Bounded Quint models and [differential_conformance.rs](../../crates/sal-codegen/tests/differential_conformance.rs) provide complementary executable checks.
+
+| Lean 4 suite | Mechanized guarantees |
 | --- | --- |
-| [CoreSoundness](../../proofs/SAL/CoreSoundness.lean), [Check](../../proofs/SAL/Check.lean) | Typing, effect budgets, pure determinism, secret non-flow, linear conservation, and correctness of the modeled checker. |
-| [MvsMemory](../../proofs/SAL/MvsMemory.lean) | Exclusive access and deep-copy-equivalent copy-on-write. Unique storage mutates in place, shared storage clones on edit, and modeled scope exit drops values deterministically without a tracing GC. |
-| [ChoiceAndArena](../../proofs/SAL/ChoiceAndArena.lean), [Numeric](../../proofs/SAL/Numeric.lean) | Exhaustive choice elimination, generational handle safety, exact decimal operations, and checked integer widths. |
-| [CodegenRefinement](../../proofs/SAL/CodegenRefinement.lean) | Behavior-preserving lowering of the modeled erased core to WASM, including caller-frame preservation. Units, secret labels, effect budgets, and zero-sized linear tokens are compile-time metadata in the erasure model. |
-| [SaceLocality](../../proofs/SAL/SaceLocality.lean), [HotSwap](../../proofs/SAL/HotSwap.lean), [InterSymbolCalls](../../proofs/SAL/InterSymbolCalls.lean), [UnifiedSoundness](../../proofs/SAL/UnifiedSoundness.lean) | Single-symbol body-edit work sets, direct-caller impact, contract-preserving dispatch swaps, epoch-pinned execution, and rollback on incompatibility. |
+| [CoreSoundness](../../proofs/SAL/CoreSoundness.lean), [Check](../../proofs/SAL/Check.lean) | Typing, effect budgets, pure determinism, `Secret` non-flow, linear conservation, checker soundness. |
+| [MvsMemory](../../proofs/SAL/MvsMemory.lean) | Exclusive mutation, copy-on-write deep-copy equivalence, deterministic scope-exit deallocation. |
+| [ChoiceAndArena](../../proofs/SAL/ChoiceAndArena.lean), [Numeric](../../proofs/SAL/Numeric.lean) | Exhaustive `choice` elimination, generational `Pool`/`Id` safety, exact `Decimal128`, checked integer widths. |
+| [SaceLocality](../../proofs/SAL/SaceLocality.lean), [HotSwap](../../proofs/SAL/HotSwap.lean), [InterSymbolCalls](../../proofs/SAL/InterSymbolCalls.lean), [UnifiedSoundness](../../proofs/SAL/UnifiedSoundness.lean) | `O(1)` body-edit work set, direct-caller impact, reverse-index exactness, epoch-pinned contract-preserving hot-swap and rollback. |
+| [CodegenRefinement](../../proofs/SAL/CodegenRefinement.lean) | Behavior-preserving erasure and lowering of the core calculus to WASM with caller-frame preservation. |
+| [Phase1](../../proofs/SAL/Phase1.lean) | Closure capture exclusivity, linear conservation across cancellation (`CancelSafety`), `SuspendPoly`, `SymbolicRegions`, `CryptoSecret` scrub-on-drop and PQ non-downgrade. |
+| [Prove](../../proofs/SAL/Prove.lean) | Tier 0 interval soundness, SMT VC and model-replay soundness, check-elision soundness, proof-cache soundness. |
+| [Extract/RtBridge](../../proofs/SAL/Extract/RtBridge.lean), [Extract/Rt](../../proofs/SAL/Extract/Rt.lean) | Machine-checked semantics and bridge proofs for `sal emit lean` extracted integer, wide, slice, and sequence runtime operations. |
 
-Lean theorems cover their formal models. Bounded Quint checks and interpreter and backend comparisons supply separate evidence. See the [differential conformance tests](../../crates/sal-codegen/tests/differential_conformance.rs) for executable comparisons. Live deployment and hot-swap integration are planned in Phase 3. Phase 1 plans `var`, expression-valued `if` and `match`, generic collections and closures, and function bodies without the standalone `do`.
-
-[Documentation hub](../README.md) · [Symbol-store contract](SYMBOL_STORE_CONTRACT.md)
+[Documentation hub](../README.md) · [Cheat sheet](CHEATSHEET.md) · [Symbol-store contract](SYMBOL_STORE_CONTRACT.md)

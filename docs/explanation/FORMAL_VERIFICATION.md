@@ -3,80 +3,108 @@
   <img src="../../assets/logo/sal-apollo-mark-light.svg" alt="SAL" width="40" />
 </picture>
 
-# How SAL verifies its core
+# Formal Verification in SAL
 
-**Phase 0 (live).** SAL checks its core at three levels. Lean 4 proves properties of the formal semantics, Quint and Apalache exercise state machines, and an execution oracle compares real implementations. The [Phase 0 scorecard](../../README.md#verified-by-numbers) summarizes the measured results.
+SAL verifies both its **language & runtime core** and **user programs** through a **5-layer verification architecture**:
 
-## Lean 4 defines what must hold
+1. **Lean 4.36 metatheory & full kernel replay gate** — machine-checked semantics and prover soundness.
+2. **Quint & Apalache planted-bug model checking** — concurrency, memory, crypto, and proof-cache state machines.
+3. **Native `law` property testing (`sal-prop` / `sal test`)** — exhaustive small-domain checks, boundary-biased fuzzing, and a 5 ms prover pre-filter.
+4. **Multi-tier program proving (`sal prove` + `FIR` v2.5 + Lean extraction)** — `WideInt` intervals → dual-solver SMT with replay → Lean 4.36 kernel theorems.
+5. **Authenticated proof cache & fail-closed `ProvedFacts`** — HMAC-SHA256 signed certificates driving release-mode LLVM check elision.
 
-Run 4 passed **12/12 proof suites** with **zero `sorry`, `admit`, or custom axioms**. The clean build (`lake clean && lake build`) and **21/21** oracle checks completed in **27 s**. Theorems establish unbounded properties under the formal model's hypotheses. For example, the memory model proves that copy-on-write preserves deep-copy value semantics. The lowering proof relates execution of modeled erased SAL to the modeled WASM stack machine. These properties give implementers an explicit refinement target. [Proof entry point](../../proofs/SAL.lean) · [MVS](../../proofs/SAL/MvsMemory.lean) · [WASM refinement](../../proofs/SAL/CodegenRefinement.lean)
+For hands-on commands, see the [Proving and Testing Guide](../guides/PROVING_AND_TESTING.md). For deep formal and empirical treatments, see [Proof-Carrying Compilation](../papers/PROOF_CARRYING_COMPILATION.md) and [Verified Core and SACE](../papers/VERIFIED_CORE_AND_SACE.md). For how certified proofs translate into faster machine code, see [Safety Drives Speed](SAFETY_DRIVES_SPEED.md).
 
-Lean's executable specification also provides a native batch oracle. The compiled batch oracle answered **10,003 queries in 22 ms**. That figure measures batch evaluation separately from proof checking. [Lean verification harness](../../burnin/lean_verify.sh) · [Batch oracle](../../proofs/SAL/BatchOracleMain.lean)
+## 1. Lean 4.36 Metatheory & Kernel Replay Gate
 
-## Quint and Apalache explore failure states
+SAL's formal semantics live in **20 top-level suites, 191 `.lean` files, and 717 proved `theorem`s** ([`proofs/SAL.lean`](../../proofs/SAL.lean)). Suites cover core type soundness, MVS copy-on-write memory, SACE locality, choice/arena layout, WASM codegen refinement, epoch hot-swap, compiler complexity, host evaluation and reads, exact numeric semantics, inter-symbol calls, GPU shaders, Phase 1 concurrency and crypto, Lean runtime extraction (`SAL.Extract.Rt` / `RtBridge`), and prover soundness (`SAL.Prove.*`).
 
-The seven Quint models cover allocator budgets, capability use, hot-swap, message interleaving, compiler scheduling, decimal frame lifetimes, and GPU shaders. Apalache returned **`NoError` for 38/38 named-invariant checks across verified runs** at the configured depths. The harness defaults to depth six, with depth five for the allocator and depth four for the compiler scheduler. [Bounded-check configuration](../../burnin/quint_burnin.sh)
+- **Zero shortcuts:** Every theorem compiles with **0 `sorry`, 0 `admit`, and 0 custom axioms**, depending strictly on Lean's three standard axioms `{propext, Classical.choice, Quot.sound}`.
+- **Direct-body axiom audit:** `lake exe sal-axiom-audit` ([`proofs/SAL/AxiomAudit.lean`](../../proofs/SAL/AxiomAudit.lean)) walks the raw type and value expression of every audited declaration transitively instead of consulting `.olean` summaries.
+- **4 planted axiom probes:** [`burnin/lean_verify.sh`](../../burnin/lean_verify.sh) compiles and audits four external probes (`native_decide`, `bv_decide`, `sorry`, and a custom `axiom`), failing the gate unless all four are rejected.
+- **Full kernel replay + `skipKernelTC` probe:** [`burnin/lean_kernel_check.sh`](../../burnin/lean_kernel_check.sh) replays every SAL `.olean` module sequentially through `leanchecker --fresh`, and self-tests against a planted zero-axiom `debug.skipKernelTC` proof of `False` that both the forbidden-token scanner and `leanchecker` must reject.
+- **Executable specification oracle:** `lake exe sal-oracle` ([`proofs/SAL/BatchOracleMain.lean`](../../proofs/SAL/BatchOracleMain.lean)) evaluates compiled Lean semantics directly against Rust execution (answering 10,003 batch queries in 22 ms).
 
-Quint simulation recorded **1.12 million traces** and caught **12/12 planted negative bugs**. The negative cases make the checks demonstrate a real failure. For example, retiring a still-pinned artifact violates code lifetime, and a replay bug violates at-most-once execution. A simulation count describes sampled choices. Apalache's result covers the configured encoding and depth. [Model checks and bug seeds](../../models/check.sh) · [Premature-retirement bug](../../models/sal_hotswap_bug.qnt) · [Replay bug](../../models/sal_dst_interleaving_bug.qnt)
+## 2. Quint & Apalache Planted-Bug Model Checking
 
-## Four layers compare execution
+Protocol and state-machine invariants are checked across **10 Quint models, 51 named invariants, and 26 planted negative bugs** ([`models/check.sh`](../../models/check.sh)):
 
-| Layer | What it checks |
+| Domain | Models | Planted negative bugs |
+| --- | --- | --- |
+| Core runtime & compiler (7 models) | Allocator budgets, capability sandbox, epoch hot-swap, multi-actor DST interleaving, parallel compiler/cache scheduler, Decimal128 frame scoping, WGSL GPU shaders | 12 (leaks, alias edits, token replay, code UAF, stale cache, deadlock, duplicate work, decimal UAF, GPU OOB) |
+| Closures & task-scoped regions | `sal_closures_regions.qnt` (captures, cancellation, `may_suspend`, regions) | 6 (`InvCaptureExclusivity`, `InvMustConservation`, `InvNonSuspendingNeverSuspends`, `InvEffectPolymorphism`, `InvRegionNonEscape`, `InvCollectiveReclaim`) |
+| Post-quantum cryptography | `sal_crypto_policy.qnt` (`CryptoPolicy`, `KeyRing`, `EphemeralNonce`) | 3 (`InvStrictNoDowngrade`, `InvNonceSingleUse`, `InvKeyRingAtomic`) |
+| Proof pipeline & elision | `sal_proof_cache.qnt` (proof cache, check elision, solver protocol) | 5 (stale key, omitted callee hash, exported `requires` elision, solver desync, forged cache entry) |
+
+Every planted bug must actively violate its expected invariant under simulation (`run_bug`), proving that no invariant is vacuous. Apalache bounded model checking ([`burnin/quint_burnin.sh`](../../burnin/quint_burnin.sh)) exhaustively explores state spaces up to configured depths.
+
+## 3. Native `law` Property Testing (`sal-prop` / `sal test`)
+
+First-class `law` declarations execute directly on the native JIT via `sal-prop` (`crates/sal-prop/`) and `sal test`:
+
+- **Exhaustive small-domain enumeration:** Small domains (`Bool`, `Int8`/`UInt8`, compact enums and records) are enumerated exhaustively up to `--exhaustive-limit`.
+- **Boundary-biased `SplitMix64` sampling:** Larger domains draw deterministic cases (`--prop-cases`) biased toward `0`, `±1`, width extrema, and edge lengths.
+- **Site-preserving shrinking & regression replay:** Counterexamples shrink while preserving the exact failing obligation site and persist in a regression replay cache (`crates/sal-prop/src/regressions.rs`).
+- **5 ms pre-filter & soundness tripwire:** Inside `sal prove`, `sal-prop` runs a 5 ms pre-filter (`crates/sal-prove/src/prefilter.rs`) that refutes broken laws or contracts immediately before invoking SMT or Lean. If any concrete execution ever traps a site marked proved, `sal prove` records a soundness error and disables check elision.
+
+## 4. Multi-Tier Program Proving (`sal prove` + `FIR` v2.5 + Lean Extraction)
+
+Pure `effects none` functions and `law`s lower through canonical **`FIR` v2.5** (`crates/sal-mir/src/fir/`) into one ordered list of obligation sites (`SiteId` — arithmetic overflow, casts, division/remainder, shift/rotate counts, array/slice bounds, `requires`, and `ensures`). `sal prove` (`crates/sal-prove/`) cascades obligations across three tiers:
+
+1. **Tier 0 — `WideInt` interval prover:**
+   - Fast in-process interval and known-bits engine (`tier0.rs`, `tier0_iv.rs`), formalized in [`proofs/SAL/Prove/Interval.lean`](../../proofs/SAL/Prove/Interval.lean).
+2. **Tier 1 — Persistent SMT worker pool (`bitwuzla` / `z3` / `--solver=cross`):**
+   - Encodes obligations into bit-exact `QF_ABV` and `QF_LIA` (`crates/sal-prove/src/smt/`), guarded by an encoder differential check (`smt/diffcheck.rs`).
+   - Every solver counterexample undergoes **mandatory concrete replay** on both the `FIR` interpreter and native JIT (`replay.rs`).
+   - VC generation soundness is proved in [`proofs/SAL/Prove/SmtVcSoundness.lean`](../../proofs/SAL/Prove/SmtVcSoundness.lean).
+3. **Tier 2 — Lean 4.36 kernel extraction (`sal prove --lean` / `sal emit lean --prove`):**
+   - Slices each obligation's `FIR` against the verified runtime (`SalRt` / `RtBridge`, `sal_ok` / `sal_bits`).
+   - Synthesizes inductive `for`-loop invariants via Houdini base/step pruning (`lean_goal_loop.rs`) and composes cross-function contracts modularly.
+   - Judges every theorem in the isolated `«$SalProof»` namespace via `(← getEnv).toKernelEnv` and `collectAxioms` (`crates/sal-cli/src/lean_check.rs`), rejecting timed-out elaborations and non-standard axioms.
+
+## 5. Authenticated Proof Cache & Fail-Closed `ProvedFacts`
+
+- **Split shallow/deep HMAC-SHA256 proof cache:** `crates/sal-prove/src/cache/` caches verdicts keyed by canonical `FIR` hashes of the target function and all transitive callees plus prover build identity. Cache lookup soundness and negative counterexamples (`contractOnlyKey_unsound`) are proved in [`proofs/SAL/Prove/ProofCacheSoundness.lean`](../../proofs/SAL/Prove/ProofCacheSoundness.lean) and model-checked in `models/sal_proof_cache.qnt`.
+- **Signed `sal-proved-facts/1` artifacts:** `sal prove --lean --emit-facts <path>` writes canonical per-site certificates (`crates/sal-mir/src/facts.rs`) authenticated with a domain-separated HMAC-SHA256 (`SAL-FACTS-MAC\0`, `crates/sal-prove/src/facts_sig.rs`).
+- **Fail-closed LLVM consumption:** `sal build --release --proofs <path>` validates the MAC, prover build ID, recomputed transitive `FIR` hash, and exact `SiteId`/`SiteKind` walk before eliding any runtime check ([`proofs/SAL/Prove/CheckElisionSoundness.lean`](../../proofs/SAL/Prove/CheckElisionSoundness.lean)). Any edit, tampering, or alignment mismatch silently retains every runtime trap for that function.
+
+## Differential Oracles & Burn-In Evidence
+
+### Four layers compare execution
+
+| Layer | Oracle & verification scope |
 | --- | --- |
-| 1 · Checked AST | `sal-interp` evaluates checked programs directly and supplies a reference for compiled execution. [Interpreter](../../crates/sal-burnin/src/sal_interp.rs) |
-| 2 · Executable specification | The Lean batch oracle supplies an independent executable reference for supported operations. [Batch evaluator](../../proofs/SAL/BatchOracleMain.lean) |
-| 3 · Independent arithmetic and target voting | Python Decimal128 reference arithmetic and parity across the ten target paths check results in their covered subsets. [Python Decimal oracle test](../../crates/sal-burnin/tests/sal_interp_oracle.rs) · [Target parity](../../crates/sal-burnin/tests/cross_target_parity.rs) |
-| 4 · Transformations and reproducibility | Metamorphic tests compare related programs. Earlier checks recorded 8/8 emitted artifacts byte-identical under reversed SACE insertion order and 128/128 formatter round trips with execution parity. [Metamorphic checks](../../crates/sal-burnin/src/metamorphic.rs) · [Determinism and round-trip harness](../../crates/sal-burnin/src/quality_suites/roundtrip.rs) |
+| 1 · Checked AST | `sal-interp` evaluates checked programs directly as the reference oracle ([`sal_interp.rs`](../../crates/sal-burnin/src/sal_interp.rs)). |
+| 2 · Executable specification | Compiled Lean batch oracle cross-checks supported operations ([`BatchOracleMain.lean`](../../proofs/SAL/BatchOracleMain.lean)). |
+| 3 · Independent arithmetic & targets | Python Decimal128 reference arithmetic and parity voting across all 10 live target paths ([`cross_target_parity.rs`](../../crates/sal-burnin/tests/cross_target_parity.rs)). |
+| 4 · Metamorphic & reproducibility | SACE insertion-order determinism (8/8 byte-identical targets), metamorphic transforms, and formatter round-trip parity ([`roundtrip.rs`](../../crates/sal-burnin/src/quality_suites/roundtrip.rs)). |
 
-Agreement gives a way to detect discrepancies between independently executed paths. A disagreement gives a concrete case to reduce. The parity harness exercises overlapping target subsets, since targets differ in the types, ABI shapes, and host facilities they can represent.
+### 96-core AWS burn-in
 
-## 96-core AWS burn-in
+#### AWS Run 4
 
-### AWS Run 4
+Run 4 tested commit `2c93bfc` on an AWS `c8id.24xlarge` (**96 vCPU, 192 GB RAM, 20m 34s, ~$1.82**; [`burnin/run_bigbox.sh`](../../burnin/run_bigbox.sh)) and recorded **`unique_bugs: 0` across all 10 live targets**:
 
-Run 4 tested commit `2c93bfc` on an AWS `c8id.24xlarge` with **96 vCPU and 192 GB RAM**. It ran for **20m 34s** and cost **about $1.82**. It used stable Rust throughout and recorded **`unique_bugs: 0` across all 10 live targets**. [Burn-in driver](../../burnin/run_bigbox.sh)
+- **Runtime & fuzzing:** 687.3M concurrent runtime ops (0 races/leaks), 20.3M hostile parser/checker/IR inputs (0 crashes), 1.63M Decimal128 oracle ops.
+- **Native, host, GPU & PLC parity:** 142.3k JIT, 92.4k WASM, and 5.0k native AOT binaries; 17.4k host-emitter runs (C11, Rust, Swift 6, Kotlin/JVM, JS/V8); 12,936 live Vulkan WGSL shaders on LavaPipe; 842 live PLC Structured Text binaries.
+- **Scale & integration:** 34,541 edits on 50k-symbol SACE graphs (35.9 ms p50 / 65.6 ms p99) and 37/37 stable integration suites across all 15 toolchains.
 
-| Workload | Observed result |
-| --- | --- |
-| Concurrent runtime | **687,291,018** operations, zero races or leaks. [Harness](../../crates/sal-burnin/src/concurrency.rs) |
-| Hostile input | **20,295,547** parser, checker, and IR inputs, zero crashes. [Harness](../../crates/sal-burnin/src/hostile.rs) |
-| Decimal128 | **1,629,936** oracle operations, zero bugs. [Decimal workload](../../crates/sal-burnin/src/bigdec.rs) |
-| JIT, WASM, and AOT | **142,296** differential JIT programs, **92,386** WASM runs, and **5,049** native AOT binaries, zero bugs. [Execution](../../crates/sal-burnin/src/diff_exec.rs) · [Native AOT parity](../../crates/sal-burnin/src/diff_aot_parity.rs) |
-| Host emitters | **4,380 each** for C11, Rust, and Swift 6, **2,192** Kotlin/JVM runs, and **2,019** JS/V8 runs, zero bugs. [Host parity](../../crates/sal-burnin/src/diff_emit_parity.rs) |
-| GPU | **12,936/12,936** live WGSL shaders on Mesa LavaPipe Vulkan, with full-`i64` oracle value parity and zero bugs. [GPU workload](../../crates/sal-burnin/src/diff_wgsl.rs) |
-| PLC | **842/842** live Structured Text binaries, translated by `iec2c`, compiled by `cc`, and executed with `VAR_IN_OUT` propagation of `SAL_FAULT`. Zero bugs. [PLC parity tests](../../crates/sal-burnin/tests/cross_target_parity.rs) |
-| Symbol graph | **34,541** edits on **50k-symbol** SACE graphs, with **35.9 ms p50**, **65.6 ms p99**, and zero bugs. [SACE stress harness](../../crates/sal-burnin/src/sace_stress.rs) |
-| Integration | **37/37** stable Phase 0 integration tests passed across all **15/15** active non-nightly toolchains. [Burn-in driver](../../burnin/run_bigbox.sh) |
+See [Verified Core and SACE](../papers/VERIFIED_CORE_AND_SACE.md) for the complete Runs 1–4 empirical analysis and lessons learned.
 
-Under 96-core load, **37/38** Apalache checks finished with `NoError` within Run 4's **360 s** cap. That includes every check for `sal_allocator_budget` at depth 5 and `sal_compiler_scheduler` at depth 4.
+## Trust Levels & Verification Boundaries
 
-The `sal_gpu_shader` check for `InvBoundedFuel` reached the cap under load. A dedicated Apalache run had already returned `NoError` at depth 6 for that invariant. Neither run reported a violation. [Bounded-check harness](../../burnin/quint_burnin.sh) · [GPU model](../../models/sal_gpu_shader.qnt)
+| Trust level | What checked it | Elides release checks? | TCB / verification scope |
+| --- | --- | --- | --- |
+| `kernel` | Lean 4.36 kernel (`toKernelEnv` + `collectAxioms`, std 3 axioms only) | Yes (default) | Lean kernel, `FIR` → Lean extraction, `RtBridge` |
+| `tier0` | In-process `WideInt` interval & known-bits prover (`Interval.lean`) | Yes (default) | Prover Rust code matching `SAL.Prove.Interval` |
+| `smt2` | Both `bitwuzla` and `z3` independently returned `unsat` | Opt-in (`--elide=smt`) | Both solvers + `SMT-LIB` encoder (`SmtVcSoundness.lean`) |
+| `smt` (`smt1`) | Single SMT solver (`bitwuzla` or `z3`) returned `unsat` | Never | Single solver + `SMT-LIB` encoder |
+| `tested` | `sal-prop` exhaustive enumeration or `SplitMix64` sampling | Never | Concrete inputs executed; never a mathematical proof |
 
-## What Runs 1–4 Taught Us
+Compiler-trust Lean tactics (`native` — `bv_decide`, `native_decide`) are rejected by `sal-axiom-audit` and never certify SAL builds.
 
-Run 1 logged **43 bug entries**. Wave 5 caught **11** issues through wider oracles and red-team review. Run 4 found **zero** bugs across its executed workloads. Each layer exposed failures the others had missed.
+**What remains outside formal proofs:**
 
-### Exercise the real execution paths
-
-- **Machine scale.** ASLR on a 96-core, 192 GB instance exposed an x86_64 Cranelift panic from a 32-bit relocation overflow. Smaller machines had missed it.
-- **Real toolchains.** Running through `naga` and LavaPipe, `matiec` and `iec2c`, `kotlinc`, `swiftc`, and GCC exposed target-specific failures. Examples include Kotlin's `Long.MIN_VALUE` case, PLC `END_STRUCT;` syntax, a `naga` struct-field pointer panic, and GCC's `-Wmaybe-uninitialized` warning.
-
-### Check more than the return value
-
-- **Wider oracles.** Formatter round trips, SACE insertion-order checks, and fault parity found silent failures in seconds after more than 30,000 happy-path programs had missed them. A formatted `(1 + 2) * 3` evaluated to `7`, eight emitted targets drifted with SACE insertion order, and Structured Text silently overflowed. [Round-trip and determinism harness](../../crates/sal-burnin/src/quality_suites/roundtrip.rs) · [Fault workload](../../crates/sal-burnin/src/diff_faults.rs)
-- **Blind three-stage red-team review.** Before Run 4, review caught WGSL named-argument reordering around `edit`, wrapper name collisions, checked-cast overflow parity issues, and issues with Quint's 40-step simulation bounds.
-- **Fuzzing budget.** In these runs, pure random fuzzing surfaced bugs within **30–120 s**. About **10 minutes on 96 cores** was the practical sweet spot. Widening what the oracle checked yielded more findings than running the same generator for hours.
-
-### Change the model encoding first
-
-Dynamic `.indices()` and maps nested inside map keys drove up solver cost. Rewriting those encodings and running independent invariants in parallel brought checks for `sal_allocator_budget` at depth 5 and `sal_compiler_scheduler` at depth 4 from **over 35-minute timeouts** to **28–76 s**. [Allocator encoding](../../models/bmc/sal_allocator_budget.qnt) · [Scheduler encoding](../../models/bmc/sal_compiler_scheduler.qnt)
-
-### Read each result at its verification boundary
-
-- **Theorems** establish properties under the hypotheses of the Lean model.
-- **Bounded checks and simulations** cover configured depths and sampled traces, respectively.
-- **Live execution** counts completed workloads and discrepancies the harness could observe.
-
-### Keep zero bugs in scope
-
-Run 4 gives evidence for the tested Phase 0 core and the portions of the 10-target pipeline that actually ran. Untested inputs remain outside that evidence. **Phase 1+ (planned)** features such as closures, cancellation, and I/O will need their own model and execution coverage. [Concurrency](CONCURRENCY.md) · [Roadmap](../ROADMAP.md)
+- `extern` C/FFI function bodies (hardened at the C ABI boundary for slice bounds, overlap, and `Bool` canonicalization, but not proved internally).
+- Host OS, libc, LLVM backend lowering, and physical hardware execution.
+- Unmodeled I/O behavior and untested inputs outside the hypotheses of the formal models.
