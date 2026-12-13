@@ -377,6 +377,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
             st.small_ret.insert(f.name.clone(), shape);
         }
     }
+    // Build after lower_with_proofs has removed certified clauses and redirected calls.
     let graph = inline::ll_call_graph(mir);
     let mut checked = std::collections::BTreeSet::new();
     for f in mir.functions.iter().filter(|f| !is_internal(&f.name)) {

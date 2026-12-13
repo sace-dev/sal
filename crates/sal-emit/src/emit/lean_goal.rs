@@ -135,7 +135,7 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
         lean_fn_defs(&fir2, &s.f, out)?;
     }
     for s in &synth {
-        for o in lean_fn_obligations(&fir2, &s.f)? {
+        for o in lean_fn_obligations(&fir2, &s.f, false)? {
             if s.keep.iter().any(|k| o.name == lean_proof_name(&s.f.name, k)) {
                 lean_push_theorem(&o, out, emitted);
             }
@@ -175,6 +175,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             stmt: format!("∀ «$e», {call} ≠ .error «$e»"),
             intro: "intro «$e»; ",
             cases: cases.clone(),
+            calls: Vec::new(),
             unfold: lean_unfold_set(fir, roots, &extra),
         };
         out.push((o, sites));

@@ -26,6 +26,9 @@ use sal_mir::fir::{FirBind, FirFn, FirLaw, FirModule, FirType};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+#[path = "lean_call.rs"]
+mod lean_call;
+
 /// One obligation before rendering.
 struct LeanObligation {
     name: String,
@@ -35,6 +38,7 @@ struct LeanObligation {
     intro: &'static str,
     cases: Vec<(String, String)>,
     unfold: Vec<String>,
+    calls: Vec<lean_call::Rule>,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -129,23 +133,7 @@ fn lean_may_fault(fir: &FirModule, f: &FirFn) -> bool {
 }
 
 // @sace-calls bind
-/// The `noFault` and `ensures` obligations of function `f`.
-// @sace-calls lean_binders
-// @sace-calls lean_callees
-// @sace-calls lean_ref
-// @sace-calls lean_proof_name
-// @sace-calls exiting
-// @sace-calls annotated
-// @sace-calls lean_may_fault
-// @sace-calls lean_unfold_set
-// @sace-calls lean_unsupported
-fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligation>, EmitError> {
-    let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
-    let (binders, args, cases) = lean_binders(fir, &params)?;
-    let name = lean_ref(fir, &f.name);
-    let call = if args.is_empty() { name.clone() } else { format!("{name} {args}") };
-    let hyps: Vec<String> = f.requires.iter().map(|c| format!("{name}.requires_{} {args}", c.index)).collect();
-    let roots: BTreeSet<String> = [f.name.clone()].into_iter().collect();
+fn lean_post_args(f: &FirFn) -> Result<String, EmitError> {
     // Contract ABI: post-state parameters, original edits, non-Unit result.
     // FIR packs (result, edits...) as a right-nested product.
     let mut vars = LeanVars::default();
@@ -173,7 +161,30 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
     if f.ensures.iter().any(|c| c.params.len() != post_args.len()) {
         return Err(lean_unsupported("postcondition arity"));
     }
-    let post_args = post_args.join(" ");
+    Ok(post_args.join(" "))
+}
+
+// @sace-calls rules
+// @sace-calls lean_post_args
+/// The `noFault` and `ensures` obligations of function `f`.
+// @sace-calls lean_binders
+// @sace-calls lean_callees
+// @sace-calls lean_ref
+// @sace-calls lean_proof_name
+// @sace-calls exiting
+// @sace-calls annotated
+// @sace-calls lean_may_fault
+// @sace-calls lean_unfold_set
+// @sace-calls lean_unsupported
+fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec<LeanObligation>, EmitError> {
+    let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
+    let (binders, args, cases) = lean_binders(fir, &params)?;
+    let name = lean_ref(fir, &f.name);
+    let call = if args.is_empty() { name.clone() } else { format!("{name} {args}") };
+    let hyps: Vec<String> = f.requires.iter().map(|c| format!("{name}.requires_{} {args}", c.index)).collect();
+    let roots: BTreeSet<String> = [f.name.clone()].into_iter().collect();
+    let post_args = lean_post_args(f)?;
+    let calls = lean_call::rules(fir, f)?;
     let mut out = Vec::new();
     let base = |oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| LeanObligation {
         name: oname,
@@ -183,6 +194,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
         intro,
         cases: cases.clone(),
         unfold: lean_unfold_set(fir, roots, extra),
+        calls: calls.clone(),
     };
     // One total-correctness theorem makes preservation, termination, body safety
     // and every postcondition atomic even in the per-theorem isolation path.
@@ -200,7 +212,9 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
         let stmt = format!("{wp} ({call}) (fun «$r» => {post})");
         return Ok(vec![base(lean_proof_name(&f.name, "«$total»"), stmt, "", deps, &clauses)]);
     }
-    if lean_may_fault(fir, f) {
+    // A caller also needs a success witness for an otherwise pure callee:
+    // its holds theorem alone would be vacuous on error.
+    if lean_may_fault(fir, f) || (called && !f.ensures.is_empty()) {
         out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
@@ -239,6 +253,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
             stmt,
             intro: "",
             cases: cases.clone(),
+            calls: Vec::new(),
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -247,7 +262,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
 }
 
 /// `o` as a theorem with its `sal_ok` proof.
-fn lean_theorem(o: &LeanObligation, out: &mut String) {
+fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
     let mut sig = format!("theorem {}", o.name);
     if !o.binders.is_empty() {
@@ -273,7 +288,13 @@ fn lean_theorem(o: &LeanObligation, out: &mut String) {
     // Request the single unfolding equation, not a family of equations for
     // nested matches (which can fail for repeated matches on one Option).
     let defs: Vec<_> = o.unfold.iter().map(|name| format!("{name}.eq_def")).collect();
-    let _ = write!(tactic, "simp only [{}]{at} <;> {close}", defs.join(", "));
+    let direct = format!("simp only [{}]{at} <;> {close}", defs.join(", "));
+    // @sace-calls modular
+    if let Some(proof) = lean_call::modular(o, prior) {
+        let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
+    } else {
+        tactic.push_str(&direct);
+    }
     let _ = writeln!(out, "{sig} :\n    {} := by\n  {tactic}\n", o.stmt);
 }
 
@@ -281,7 +302,7 @@ fn lean_theorem(o: &LeanObligation, out: &mut String) {
 // @sace-calls lean_theorem
 fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmitted) {
     let (start, at) = (out.matches('\n').count() + 1, out.len());
-    lean_theorem(o, out);
+    lean_theorem(o, &emitted.theorems, out);
     emitted.theorems.push(o.name.clone());
     emitted.theorem_lines.push((start, start + out[at..].trim_end().matches('\n').count()));
 }
@@ -309,8 +330,12 @@ pub(super) fn lean_obligations(
     emitted: &mut LeanEmitted,
 ) -> Result<(), EmitError> {
     let mut items: Vec<(LeanObligation, Option<String>)> = Vec::new();
+    let mut called = BTreeSet::new();
     for f in fns {
-        items.extend(lean_fn_obligations(fir, f)?.into_iter().map(|o| (o, None)));
+        lean_callees(&f.body, &mut called);
+    }
+    for f in fns {
+        items.extend(lean_fn_obligations(fir, f, called.contains(&f.name))?.into_iter().map(|o| (o, None)));
     }
     for law in &fir.laws {
         let note = match &law.proof {

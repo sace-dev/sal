@@ -167,7 +167,8 @@ impl FnEmitter<'_> {
         self.copy_aggregate(dst, src, ty, false);
     }
 
-    /// Only fresh temporaries written by agg_into can skip inactive-lane masking.
+    /// Only normalized locals and fresh temporaries can skip inactive-lane masking.
+    // @sace-calls normalize_options
     // @sace-calls copy_register_fields
     pub(super) fn copy_aggregate(&mut self, dst: &str, src: &str, ty: &MirType, normalized: bool) {
         if self.copy_register_fields(dst, src, ty, normalized) {
@@ -175,6 +176,9 @@ impl FnEmitter<'_> {
         }
         let (size, align) = (self.mir.size_of(ty), self.mir.align_of(ty));
         self.ll_memcpy_bytes(dst, src, size, align);
+        if !normalized && matches!(ty, MirType::Record(_)) {
+            self.normalize_options(dst, ty);
+        }
     }
 
     /// Copy `size` bytes between two `align`-aligned addresses.
@@ -293,8 +297,8 @@ impl FnEmitter<'_> {
                 self.call(callee, args, Some(dst))?;
                 // SAL builds both sret and small SSA results via agg_into or selected
                 // lanes. A foreign result, like a foreign parameter, has no invariant.
-                if matches!(e.ty, MirType::Choice(_)) && mir.extern_fn(callee).is_some() {
-                    self.copy_register_fields(dst, dst, &e.ty, false);
+                if mir.extern_fn(callee).is_some() {
+                    self.normalize_options(dst, &e.ty);
                 }
                 Ok(())
             }
@@ -305,15 +309,13 @@ impl FnEmitter<'_> {
             }
             MirExprKind::Local(_) | MirExprKind::Field { .. } | MirExprKind::ArrayGet { .. } => {
                 let src = self.agg_ptr(e)?;
-                self.memcpy(dst, &src, &e.ty);
+                self.copy_aggregate(dst, &src, &e.ty, self.normalized_option_local(e));
                 Ok(())
             }
             MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
                 self.own_agg_into(e, dst)?;
                 // Unboxing transfers raw words, potentially from a nested aggregate.
-                if matches!(e.kind, MirExprKind::Unbox { .. }) && matches!(e.ty, MirType::Choice(_)) {
-                    self.copy_register_fields(dst, dst, &e.ty, false);
-                }
+                self.normalize_options(dst, &e.ty);
                 Ok(())
             }
             MirExprKind::View { .. } => self.view_agg_into(e, dst),
@@ -342,7 +344,7 @@ impl FnEmitter<'_> {
                 // @sace-calls internal_choice_arg
                 // Every SAL-called export has a private body; only internal callees
                 // rely on normalized value arguments. Never redirect an edit place.
-                MirArg::Value(e) if matches!(p.ty, MirType::Choice(_))
+                MirArg::Value(e) if matches!(p.ty, MirType::Choice(_) | MirType::Record(_))
                     && !is_extern && !self.st.slice_bodies.contains_key(callee) => self.internal_choice_arg(e)?,
                 MirArg::Value(e) if p.ty.is_aggregate() => self.agg_ptr(e)?,
                 MirArg::Value(e) => self.scalar(e)?,

@@ -38,6 +38,8 @@ pub(super) struct LlCallGraph<'m> {
 
 // @sace-calls range_visit_stmts
 // @sace-calls ll_count_stmts
+/// MIR is already post-elision (including requires-free clones). Count the actual
+/// remaining checks: body certificates suppress traps, not their operands.
 pub(super) fn ll_call_graph(mir: &MirModule) -> LlCallGraph<'_> {
     let mut graph = LlCallGraph { sites: BTreeMap::new(), edges: BTreeMap::new(), nodes: BTreeMap::new() };
     for f in &mir.functions {

@@ -316,6 +316,8 @@ impl FnEmitter<'_> {
     pub(super) fn emit_match(&mut self, scrutinee: &MirExpr, arms: &[MirArm]) -> Result<(), LlvmError> {
         let (disc, disc_ty, base) = if scrutinee.ty.is_aggregate() {
             let base = self.agg_ptr(scrutinee)?;
+            // @sace-calls select_zero_default
+            if self.select_zero_default(scrutinee, &base, arms)? { return Ok(()); }
             (self.ll_load_tag(&scrutinee.ty, &base), "i64", Some(base))
         } else {
             (self.scalar(scrutinee)?, llvm_ty(&scrutinee.ty), None)

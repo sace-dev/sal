@@ -103,3 +103,21 @@ fn smt_only_stale_unwelldefined_and_unexported_builds_never_call_a_clone() {
     let (text, _) = ir(&module, facts(&module, &|_, _| false), None);
     assert!(!good_calls_clone(&text) && !text.contains("need$proved"), "{text}");
 }
+
+#[test]
+fn inline_budget_counts_only_contracts_that_survive_elision() {
+    let clauses = "  ensures result == x\n".repeat(64);
+    let module = check_sal(&format!("function echo(x: UInt128) returns UInt128
+{clauses}  return x
+end
+function wrapper(x: UInt128) returns UInt128
+  return echo(x)
+end
+"));
+    for certified in [false, true] {
+        let (text, _) = ir(&module, facts(&module, &|_, _| !certified), Some(&["wrapper"]));
+        let helper = range_fn_ir(&text, "echo");
+        assert_eq!(helper.contains(CONTRACT_TRAP), !certified, "{helper}");
+        assert_eq!(helper.contains("alwaysinline"), certified, "{helper}");
+    }
+}

@@ -88,7 +88,38 @@ impl FnEmitter<'_> {
         self.assign(&format!("select i1 {cond}, {ty} {a}, {ty} {b}"))
     }
 
-    fn normalized_option_local(&self, e: &MirExpr) -> bool {
+    fn contains_option(&self, ty: &MirType) -> bool {
+        match ty {
+            MirType::Choice(n) => self.mir.choices.get(n).and_then(option_layout).is_some(),
+            MirType::Record(n) => self.mir.records.get(n)
+                .is_some_and(|r| r.fields.iter().any(|f| self.contains_option(&f.ty))),
+            _ => false,
+        }
+    }
+
+    /// Restore the local invariant after raw transfers. Never follow views or
+    /// descend into variant storage: those projections are not trusted.
+    pub(in crate::llvm) fn normalize_options(&mut self, dst: &str, ty: &MirType) {
+        match ty {
+            MirType::Record(name) => {
+                if let Some(record) = self.mir.records.get(name) {
+                    for field in &record.fields {
+                        if self.contains_option(&field.ty) {
+                            let at = self.gep(dst, field.offset);
+                            self.normalize_options(&at, &field.ty);
+                        }
+                    }
+                }
+            }
+            MirType::Choice(_) => { self.copy_register_fields(dst, dst, ty, false); }
+            _ => {}
+        }
+    }
+
+    pub(in crate::llvm) fn normalized_option_local(&self, e: &MirExpr) -> bool {
+        if let MirExprKind::Field { base, .. } = &e.kind {
+            return matches!(base.ty, MirType::Record(_)) && self.normalized_option_local(base);
+        }
         let MirExprKind::Local(n) = &e.kind else { return false };
         !self.rcx.is_escaped(n) && self.f.params.iter().find(|p| p.name == *n)
             .is_none_or(|p| self.internal_only && p.mode != super::ParamMode::Edit)
@@ -97,8 +128,7 @@ impl FnEmitter<'_> {
     /// A SAL caller can forward a foreign parameter or borrow a projected element.
     /// Snapshot those options with normalized lanes, without changing the original.
     pub(in crate::llvm) fn internal_choice_arg(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
-        let MirType::Choice(name) = &e.ty else { return self.agg_ptr(e) };
-        if self.normalized_option_local(e) || self.mir.choices.get(name).and_then(option_layout).is_none() {
+        if self.normalized_option_local(e) || !self.contains_option(&e.ty) {
             return self.agg_ptr(e);
         }
         let slot = self.alloca(&e.ty);
@@ -134,7 +164,7 @@ impl FnEmitter<'_> {
 
     /// Share lane semantics with if-conversion, including an explicit zero for None.
     pub(in crate::llvm) fn materialize_option(&mut self, e: &MirExpr, dst: &str) -> Result<bool, LlvmError> {
-        if !matches!(e.kind, MirExprKind::Local(_) | MirExprKind::Variant { .. }) { return Ok(false); }
+        if !matches!(e.kind, MirExprKind::Local(_) | MirExprKind::Field { .. } | MirExprKind::Variant { .. }) { return Ok(false); }
         let MirType::Choice(name) = &e.ty else { return Ok(false) };
         let Some(choice) = self.mir.choices.get(name) else { return Ok(false) };
         let Some((full, field)) = option_layout(choice) else { return Ok(false) };
@@ -209,6 +239,50 @@ impl FnEmitter<'_> {
             self.ranges = range::join_env(&self.ranges, &other);
         } else {
             self.finish_return(true, &result);
+        }
+        Ok(true)
+    }
+
+    /// Recognize only identity payload arms and literal zero defaults. The
+    /// monomorphizer rebinds a literal to preserve its contextual integer width.
+    pub(in crate::llvm) fn select_zero_default(&mut self, e: &MirExpr, base: &str, arms: &[MirArm]) -> Result<bool, LlvmError> {
+        let MirType::Choice(name) = &e.ty else { return Ok(false) };
+        let Some((full, field)) = self.mir.choices.get(name).and_then(option_layout) else { return Ok(false) };
+        let [some, none] = arms else { return Ok(false) };
+        let MirPattern::Variant { tag, bindings, .. } = &some.pattern else { return Ok(false) };
+        let [binding] = bindings.as_slice() else { return Ok(false) };
+        if *tag != full || binding.field != field.name
+            || !matches!(none.pattern, MirPattern::Variant { tag, .. } if tag != full) {
+            return Ok(false);
+        }
+        let Some((last, prefix)) = none.body.split_last() else { return Ok(false) };
+        let (place, a, b) = match (some.body.as_slice(), last) {
+            ([MirStmt::Assign { place, value: a }], MirStmt::Assign { place: other, value: b })
+                if place == other && place.fields.is_empty() && place.local != binding.local => (Some(place), a, b),
+            ([MirStmt::Return(Some(a))], MirStmt::Return(Some(b))) => (None, a, b),
+            _ => return Ok(false),
+        };
+        let zero = match prefix {
+            [] => b,
+            [MirStmt::Let { name, value, .. }] if matches!(&b.kind, MirExprKind::Local(n) if n == name)
+                && place.is_none_or(|p| p.local != *name) => value,
+            _ => return Ok(false),
+        };
+        if !matches!(&a.kind, MirExprKind::Local(n) if *n == binding.local)
+            || !matches!(zero.kind, MirExprKind::Int(0) | MirExprKind::Bool(false))
+            || zero.ty != field.ty || a.ty != field.ty { return Ok(false); }
+        let val = if self.normalized_option_local(e) {
+            let at = self.gep(base, field.offset);
+            self.load(&field.ty, &at)
+        } else {
+            self.load_option(base, &e.ty, full, field, false).1
+        };
+        if let Some(p) = place {
+            let (addr, ty) = self.place_addr(p)?;
+            self.store(&ty, &val, &addr);
+            range::forget_root(&mut self.ranges, &p.local);
+        } else {
+            self.finish_return(true, &val);
         }
         Ok(true)
     }

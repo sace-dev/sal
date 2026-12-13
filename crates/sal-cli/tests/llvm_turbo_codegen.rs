@@ -113,6 +113,19 @@ end
 ";
 
 const VIEWS: &str = "
+record Held
+  held: Option<UInt64>
+end
+function readHeld(p: Held) returns UInt64
+  return unwrapOr(p.held, 0)
+end
+function localHeld(p: Held) returns UInt64
+  let next = p
+  return unwrapOr(next.held, 0)
+end
+function readElement(s: Slice<Option<UInt64>>) returns UInt64
+  return unwrapOr(sliceGet(s, 0), 0)
+end
 function chooseWide(go: Bool, x: UInt128) returns Option<UInt128>
   if go
     return Some(x)
@@ -196,6 +209,7 @@ typedef struct { uint8_t tag; __uint128_t big; } Wide;
 typedef struct { uint8_t tag, bit; } Flag;
 typedef struct { uint8_t tag; U payload; } Opt;
 typedef struct { Opt *base; I len, list; } Options;
+extern U readHeld(Opt*), localHeld(Opt*), readElement(Options*);
 extern I holdLocal(I,I,U,Opt*), holdParam(Opt*,I,Opt*), holdSlice(Options*,Opt*);
 extern I subLength(View*,I,I);
 extern I touchOne(View*), touchTwo(View*,View*), lazyRead(View*,I), shifted(View*);
@@ -235,6 +249,7 @@ int main(int argc, char **argv) {
     if (f.tag!=t.tag || f.tag==n.tag || f.bit || !t.bit) return 7;
     Opt poison = {n.tag, UINT64_C(0xaaaaaaaaaaaaaaaa)}, result = poison;
     Options opts = {&poison,1,0};
+    if (readHeld(&poison) || localHeld(&poison) || readElement(&opts)) return 31;
     holdParam(&poison,0,&result);
     if (result.tag!=n.tag || result.payload) return 9;
     result = poison;
@@ -261,6 +276,7 @@ fn definition<'a>(ir: &'a str, name: &str) -> &'a str {
 }
 
 fn check_ir(ir: &str, opt: LlvmOptLevel) {
+    assert!(!ir.contains("sub_list"));
     for name in ["copyRow", "copyWide", "latchLoop", ".sal.body.step"] {
         let f = definition(ir, name);
         assert!(!f.contains("memcpy"), "{f}");
@@ -274,6 +290,12 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
     let wide = definition(ir, "chooseWide");
     assert!(wide.contains("br i1") && !wide.contains("select i1") && !wide.contains("memcpy"), "{wide}");
     // The loop selects exactly a tag and payload. Only foreign inputs need masking.
+    assert!(!definition(ir, "latchLoop").contains("switch "));
+    for name in ["readHeld", "localHeld"] {
+        let f = definition(ir, name);
+        assert_eq!(f.matches("select i1").count(), 1, "{f}");
+        assert!(!f.contains("switch "), "{f}");
+    }
     let local = definition(ir, "holdLocal");
     assert_eq!(local.matches("select i1").count(), 2, "{local}");
     let param = definition(ir, ".sal.body.holdParam");

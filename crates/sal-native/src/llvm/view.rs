@@ -132,10 +132,17 @@ impl FnEmitter<'_> {
         let (n, list) = (self.slice_word(addr, 1), self.slice_word(addr, 2));
         self.check_range(start, stop, &n, proved);
         let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
-        let array = self.assign(&format!("icmp eq i64 {list}, 0"));
-        let (arr_l, list_l, done) = (self.label("sub_arr"), self.label("sub_list"), self.label("sub_done"));
-        self.emit(&format!("br i1 {array}, label %{arr_l}, label %{list_l}"));
-        self.start_block(&arr_l);
+        let list_path = if self.st.list_slices {
+            let array = self.assign(&format!("icmp eq i64 {list}, 0"));
+            let (arr, other) = (self.label("sub_arr"), self.label("sub_list"));
+            self.emit(&format!("br i1 {array}, label %{arr}, label %{other}"));
+            self.start_block(&arr);
+            Some(other)
+        } else {
+            let invalid = self.assign(&format!("icmp ne i64 {list}, 0"));
+            self.trap_if(&invalid, TRAP_OVERFLOW);
+            None
+        };
         let base = self.view_base_ptr(addr);
         if !self.slices.get(addr).is_some_and(|s| s.validated) {
             // Check the original descriptor before an offset can hide a null base.
@@ -147,13 +154,16 @@ impl FnEmitter<'_> {
         let bytes = self.assign(&format!("mul nsw i64 {start}, {}", self.mir.size_of(elem)));
         let shifted = self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {bytes}"));
         self.emit(&format!("store ptr {shifted}, ptr {dst}, align 8"));
-        self.emit(&format!("br label %{done}"));
-        self.start_block(&list_l);
-        let first = self.slice_word(addr, 0);
-        let from = self.assign(&format!("add i64 {first}, {start}"));
-        self.store(&I64, &from, dst);
-        self.emit(&format!("br label %{done}"));
-        self.start_block(&done);
+        if let Some(list_l) = list_path {
+            let done = self.label("sub_done");
+            self.emit(&format!("br label %{done}"));
+            self.start_block(&list_l);
+            let first = self.slice_word(addr, 0);
+            let from = self.assign(&format!("add i64 {first}, {start}"));
+            self.store(&I64, &from, dst);
+            self.emit(&format!("br label %{done}"));
+            self.start_block(&done);
+        }
         let (dst_len, dst_list) = (self.gep(dst, 8), self.gep(dst, 16));
         self.store(&I64, &len, &dst_len);
         self.store(&I64, &list, &dst_list);
