@@ -216,7 +216,10 @@ impl<'a> RangeCx<'a> {
                 if self.byte_casts.contains(&std::ptr::from_ref(e).addr()) {
                     range = range.clamp(IntWidth::UInt8);
                 }
-                Some(range)
+                // A non-trapping integer conversion preserves mathematical values,
+                // including signed induction bounds widened to UInt128. Never use
+                // a partial intersection to justify eliminating an overflow check.
+                return Some(if range.fits(w) { range } else { IntRange::full(w) });
             }
             MirExprKind::BitCount(_, x) => x.ty.int_width().map(|xw| IntRange { lo: WideInt::ZERO, hi: WideInt::from(xw.bit_width()) }),
             MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),

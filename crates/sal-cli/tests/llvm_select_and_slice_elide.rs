@@ -211,11 +211,11 @@ fn signed_slice_bounds() {
     let emit = || sal(&["emit", "llvm", "--entry", "readAt", "--proofs", "proofs", "read.sal"]);
     let (ir, note) = emit();
     assert!(note.contains("readAt: 1 body check(s)"), "{note}");
-    let f = body(&ir, "readAt");
+    let f = body(&ir, ".sal.body.readAt");
     assert!(!f.contains("icmp uge i64"), "{f}");
-    // One signed length guard in sliceLength, another at the certified load.
-    assert!(f.matches("icmp slt i64").count() >= 3, "{f}");
-    assert!(f.contains("icmp ne i64") && f.contains("icmp eq ptr"), "{f}");
+    let entry = body(&ir, "readAt");
+    assert!(entry.contains("1152921504606846975") && entry.contains("icmp eq i64"), "{entry}");
+    assert!(!f.contains("1152921504606846975") && !f.contains("icmp eq ptr"), "{f}");
     std::fs::write(&src, READ.replace("sliceGet(s, i)", "sliceGet(s, 9)")).expect("stale");
     assert!(emit().0.contains("icmp uge i64"));
     std::fs::write(&src, READ).expect("source");
@@ -272,7 +272,7 @@ fn uncertified_slice_access_traps() {
     for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
         let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(&checked(SLICES), &options).expect("LLVM");
-        for name in ["getAt", ".sal.body.putAt"] {
+        for name in [".sal.body.getAt", ".sal.body.putAt"] {
             assert!(body(&art.ir, name).contains("icmp uge i64"));
         }
         std::fs::write(&obj, art.object_bytes).expect("object");

@@ -172,7 +172,7 @@ fn wide_laws() {
 #[test]
 fn wide_c_abi() {
     use std::{fs, process::Command};
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = temp_dir("header128");
     let src = dir.join("wide.sal");
     fs::write(&src, SOURCE).expect("source");
@@ -213,9 +213,9 @@ int main(void) {
     let aot = compile_module_object(&module).expect("aot");
     for bytes in [llvm.object_bytes, aot.object_bytes] {
         fs::write(dir.join("wide.o"), bytes).expect("object");
-        let result = Command::new(&clang).current_dir(&dir)
+        let result = Command::new("cc").current_dir(&dir)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "caller.c", "wide.o", "-o", "caller"])
-            .output().expect("clang");
+            .output().expect("cc");
         assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&header), String::from_utf8_lossy(&result.stderr));
         assert!(Command::new(dir.join("caller")).status().expect("caller").success());
     }
@@ -225,7 +225,7 @@ int main(void) {
     let result = Command::new("rustc").current_dir(&dir).args(["--edition=2024", "--crate-type=lib", "wide.rs"]).output().expect("rustc");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     fs::write(dir.join("wide.c"), sal(&["emit", "c"])).expect("c");
-    let result = Command::new(clang).current_dir(&dir).args(["-std=c11", "-c", "wide.c"]).output().expect("clang");
+    let result = Command::new("cc").current_dir(&dir).args(["-std=c11", "-c", "wide.c"]).output().expect("cc");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let _ = fs::remove_dir_all(dir);
 }

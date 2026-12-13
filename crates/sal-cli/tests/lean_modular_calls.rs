@@ -62,7 +62,7 @@ end
 #[test]
 fn modular_calls() {
     if !backend_parity::lean_available() { return; }
-    let Some(clang) = find_clang() else { return };
+    if find_clang().is_none() { return; }
     let dir = temp_dir("modular");
     std::fs::write(dir.join("calls.sal"), SOURCE).expect("source");
     let sal = |args: &[&str]| {
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
             assert_eq!(built.contains(clause), good, "{built}");
         }
         assert!(built.contains("shapeStep ensures 1"), "{built}");
-        let link = Command::new(&clang).current_dir(&dir).args(["check.c", "calls.o", "-o", "check"]).status().expect("link");
+        let link = Command::new("cc").current_dir(&dir).args(["check.c", "calls.o", "-o", "check"]).status().expect("link");
         assert!(link.success());
         for args in [&[][..], &["shape"][..]] {
             let status = Command::new(dir.join("check")).current_dir(&dir).args(args).status().expect("run");

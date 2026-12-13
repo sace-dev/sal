@@ -67,7 +67,7 @@ fn valid_store() {
 fn only_inductive_clauses_elide() {
     use std::os::unix::process::ExitStatusExt;
     if !backend_parity::lean_available() { return; }
-    let clang = sal_codegen::llvm::find_clang().expect("clang");
+    sal_codegen::llvm::find_clang().expect("clang");
     let source = r"
 function settleStamps(x: Int) returns Int
   requires x >= 0
@@ -122,7 +122,7 @@ int main(void) { return entry(1, 4) != 5; }
         for mode in ["--release", "--size"] {
             let built = sal(&["build", mode, "--proofs", "facts", "--entry", "entry", "case.sal", "-o", "case.o"]);
             assert_eq!(built.contains("entry: 1 body check(s)"), valid, "{label} {built}");
-            assert!(Command::new(&clang).current_dir(&dir).args(["check.c", "case.o", "-o", "check"]).status().expect("link").success());
+            assert!(Command::new("cc").current_dir(&dir).args(["check.c", "case.o", "-o", "check"]).status().expect("link").success());
             let status = Command::new(dir.join("check")).current_dir(&dir).status().expect("run");
             if abort { assert_eq!(status.signal(), Some(6), "{label} {mode}"); }
             else { assert!(status.success(), "{label} {mode}"); }

@@ -11,7 +11,7 @@ use sal_codegen::llvm::find_clang;
 
 fn check(label: &str, source: &str, harness: &str, abort: bool, verify: impl Fn(&str, &str)) {
     if !backend_parity::lean_available() { return; }
-    let clang = find_clang().expect("clang");
+    find_clang().expect("clang");
     let dir = temp_dir(label);
     std::fs::write(dir.join("case.sal"), source).expect("source");
     let sal = |args: &[&str]| {
@@ -24,7 +24,7 @@ fn check(label: &str, source: &str, harness: &str, abort: bool, verify: impl Fn(
     let built = sal(&["build", "--release", "--proofs", "facts", "--entry", "entry", "case.sal", "-o", "case.o"]);
     verify(&report, &built);
     std::fs::write(dir.join("check.c"), harness).expect("harness");
-    assert!(Command::new(clang).current_dir(&dir).args(["check.c", "case.o", "-o", "check"]).status().expect("link").success());
+    assert!(Command::new("cc").current_dir(&dir).args(["check.c", "case.o", "-o", "check"]).status().expect("link").success());
     let status = Command::new(dir.join("check")).current_dir(&dir).status().expect("run");
     if abort { assert_eq!(status.signal(), Some(6)); } else { assert!(status.success()); }
     let _ = std::fs::remove_dir_all(dir);

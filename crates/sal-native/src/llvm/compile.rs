@@ -13,27 +13,46 @@ use std::time::Instant;
 
 static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// `clang` driver names probed on `PATH`, newest first.
+/// `clang` driver names probed on `PATH`, modern versions before the generic name and legacy versions.
 const CLANG_NAMES: &[&str] = &[
-    "clang", "clang-23", "clang-22", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17",
+    "clang-23", "clang-22", "clang-21", "clang-20", "clang", "clang-19", "clang-18", "clang-17",
     "clang-16", "clang-15",
 ];
 
-/// Newest `<root>/<entry>/<rel>` that exists (toolchain directories sorted by name).
+/// Newest `<root>/<entry>/<rel>` that exists (toolchain directories sorted by numeric version).
 fn bundled_clang(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    dirs.sort();
+    dirs.sort_by_cached_key(|dir| {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let version: Vec<u64> = name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+        (version, dir.clone())
+    });
     dirs.into_iter().rev().map(|d| d.join(rel)).find(|c| c.is_file())
 }
 
 /// Locate a `clang` able to compile LLVM IR.
 ///
-/// Search order: `$SAL_CLANG`; `clang` / `clang-NN` on `PATH`; then the full clang drivers
-/// bundled with Lean (`~/.elan/toolchains/*/bin/clang`) and Swift (`~/.local/*/usr/bin/clang`).
+/// Prefer pinned toolchains to system drivers so builds share the same optimizer.
 #[must_use]
 pub fn find_clang() -> Option<PathBuf> {
-    if let Some(explicit) = env::var_os("SAL_CLANG").map(PathBuf::from) {
-        return explicit.is_file().then_some(explicit);
+    if let Some(path) = env::var_os("SAL_CLANG").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    if let Some(exe) = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)) {
+        for rel in ["llvm/bin/clang", "../llvm/bin/clang"] {
+            let path = exe.join(rel);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let home = env::var_os("HOME").map(PathBuf::from);
+    if let Some(root) = &home {
+        for rel in [".sal/toolchains", ".elan/toolchains"] {
+            if let Some(path) = bundled_clang(&root.join(rel), "bin/clang") {
+                return Some(path);
+            }
+        }
     }
     let dirs: Vec<PathBuf> = env::var_os("PATH").map(|p| env::split_paths(&p).collect()).unwrap_or_default();
     for name in CLANG_NAMES {
@@ -41,9 +60,7 @@ pub fn find_clang() -> Option<PathBuf> {
             return Some(found);
         }
     }
-    let home = PathBuf::from(env::var_os("HOME")?);
-    bundled_clang(&home.join(".elan").join("toolchains"), "bin/clang")
-        .or_else(|| bundled_clang(&home.join(".local"), "usr/bin/clang"))
+    bundled_clang(&home?.join(".local"), "usr/bin/clang")
 }
 
 fn io_err(what: &str, path: &Path, e: &std::io::Error) -> LlvmError {

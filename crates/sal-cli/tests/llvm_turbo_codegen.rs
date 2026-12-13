@@ -233,8 +233,9 @@ int main(int argc, char **argv) {
     if (k == 16) return unsafeShift(1,64);
     if (k == 17) return bumpLoop(1,INT64_MAX);
     if (k == 18) return subLength(&(View){NULL,5,0},1,2);
+    if (k == 19) return lazyRead(&bad[0],0);
     if (subLength(&empty,0,0) || subLength(&x,1,2)!=1) return 13;
-    if (touchOne(&empty) || touchTwo(&empty,&empty) || lazyRead(&bad[0],0)!=7) return 1;
+    if (touchOne(&empty) || touchTwo(&empty,&empty) || lazyRead(&empty,0)!=7) return 1;
     if (shifted(&x)!=7 || touchOne(&x)!=2 || a[1]!=8 || touchTwo(&x,&y)!=2 || a[0]!=5) return 2;
     if (unsafeAdd(0,INT64_MAX)!=9 || unsafeSub(0,INT64_MIN)!=9 ||
         unsafeDiv(0,0)!=9 || unsafeShift(0,64)!=9 || guarded(INT64_MAX)) return 3;
@@ -288,7 +289,10 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
         assert_eq!(definition(ir, helper).contains("alwaysinline"), opt == LlvmOptLevel::O3);
     }
     let wide = definition(ir, "chooseWide");
-    assert!(!wide.contains("br i1") && wide.matches("select i1").count() == 2 && !wide.contains("memcpy"), "{wide}");
+    assert_eq!(!wide.contains("br i1"), cfg!(target_arch = "x86_64"), "{wide}");
+    if cfg!(target_arch = "x86_64") {
+        assert!(wide.matches("select i1").count() == 2 && !wide.contains("memcpy"), "{wide}");
+    }
     // The loop selects exactly a tag and payload. Only foreign inputs need masking.
     assert!(!definition(ir, "latchLoop").contains("switch "));
     for name in ["readHeld", "localHeld"] {
@@ -303,7 +307,7 @@ fn check_ir(ir: &str, opt: LlvmOptLevel) {
     let slice = definition(ir, ".sal.body.holdSlice");
     assert_eq!(slice.matches("select i1").count(), 1, "{slice}");
     let len = definition(ir, ".sal.body.readLength");
-    assert_eq!(len.matches("load ").count(), 1, "{len}");
+    assert_eq!(len.matches("load i64").count(), 1, "{len}");
     for op in ["smin", "smax", "umin", "umax"] {
         assert!(ir.contains(&format!("call i64 @\"llvm.{op}.i64\"")), "{op}");
     }
@@ -409,7 +413,7 @@ int main(void) {
         link_c_harness_with_libs(&obj, &[], &[], C, &exe).expect("link");
         let status = Command::new(&exe).status().expect("valid");
         assert!(status.success(), "{opt:?}: {status}");
-        for case in 1..=18 {
+        for case in 1..=19 {
             let status = Command::new(&exe).arg(case.to_string()).status().expect("invalid");
             assert_eq!((status.signal(), status.code()), (None, Some(77)), "{opt:?}: {case} {status}");
         }

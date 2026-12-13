@@ -153,7 +153,7 @@ impl FnEmitter<'_> {
 
     // @sace-calls loop_body
     /// One copy of a `for` loop over the induction slot `slot` (bound `hi`), exiting to `exit`.
-    fn emit_for_loop(&mut self, w: IntWidth, slot: &str, hi: &str, exit: &str, body: &[MirStmt], unroll4: bool) -> Result<(), LlvmError> {
+    fn emit_for_loop(&mut self, (w, head_range): (IntWidth, Option<(&str, IntRange)>), slot: &str, hi: &str, exit: &str, body: &[MirStmt], unroll4: bool) -> Result<(), LlvmError> {
         let ty = &MirType::Int(w);
         let lt = llvm_ty(ty);
         let (head, body_l, step) = (self.label("for"), self.label("forbody"), self.label("forstep"));
@@ -165,6 +165,11 @@ impl FnEmitter<'_> {
             // Body range and view facts depend on i < hi, which is not yet known.
             let ranges = std::mem::take(&mut self.ranges);
             let bounds = std::mem::take(&mut self.view_bounds);
+            // Invariants also run on exit. Keep the inclusive induction interval,
+            // without carrying the body's strict upper bound onto that edge.
+            if let Some((name, interval)) = head_range {
+                self.ranges.insert(name.to_owned(), interval);
+            }
             self.stmts(checks)?;
             self.ranges = ranges;
             self.view_bounds = bounds;
@@ -240,7 +245,9 @@ impl FnEmitter<'_> {
         range::forget_root(&mut entry, var);
         let assigned = range::assigned_locals(body);
         let var_hi = end_r.hi.min(IntRange::full(w).hi) - 1;
-        let var_r = (!assigned.contains(var) && !self.rcx.is_escaped(var) && start_r.lo <= var_hi).then_some(IntRange { lo: start_r.lo, hi: var_hi });
+        let fixed = !assigned.contains(var) && !self.rcx.is_escaped(var);
+        let head_range = fixed.then_some((var, IntRange { lo: start_r.lo, hi: start_r.hi.max(end_r.hi) }));
+        let var_r = (fixed && start_r.lo <= var_hi).then_some(IntRange { lo: start_r.lo, hi: var_hi });
         let enter = |e: &mut RangeEnv| {
             range::forget_root(e, var);
             e.extend(var_r.map(|r| (var.to_string(), r)));
@@ -260,11 +267,11 @@ impl FnEmitter<'_> {
             self.start_block(&fast_l);
             self.ranges = plan.env;
             let unroll4 = self.st.unroll_fast_loops;
-            self.emit_for_loop(w, &slot, &hi, &exit, body, unroll4)?;
+            self.emit_for_loop((w, head_range), &slot, &hi, &exit, body, unroll4)?;
             self.start_block(&checked_l);
         }
         self.ranges = checked_env;
-        self.emit_for_loop(w, &slot, &hi, &exit, body, false)?;
+        self.emit_for_loop((w, head_range), &slot, &hi, &exit, body, false)?;
         if pushed {
             self.view_bounds.pop();
         }

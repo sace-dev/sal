@@ -243,6 +243,7 @@ impl FnEmitter<'_> {
     // @sace-calls slice_get_addr
     // @sace-calls ll_proved
     /// Address of an aggregate value (an existing place when possible, else a fresh temporary).
+    // @sace-calls cache_constructed
     pub fn agg_ptr(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
             MirExprKind::Local(name) => match self.locals.get(name) {
@@ -255,6 +256,7 @@ impl FnEmitter<'_> {
             _ => {
                 let tmp = self.alloca(&e.ty);
                 self.agg_into(e, &tmp)?;
+                self.cache_constructed(e, &tmp, None);
                 Ok(tmp)
             }
         }
@@ -328,6 +330,7 @@ impl FnEmitter<'_> {
     /// Call a SAL function or extern; aggregate results are written to `sret` (or a temporary),
     /// either by the callee or, for an `internal` small-aggregate helper, by storing each lane
     /// of its SSA result at its offset in the destination (see `small_ret`).
+    // @sace-calls check_view_arg
     pub fn call(&mut self, callee: &str, args: &[MirArg], sret: Option<&str>) -> Result<String, LlvmError> {
         let mir = self.mir;
         let (params, ret, is_extern) = if let Some(f) = mir.function(callee) {
@@ -340,6 +343,19 @@ impl FnEmitter<'_> {
         let mut vals = Vec::with_capacity(args.len() + 1);
         for (arg, p) in args.iter().zip(params) {
             let v = match arg {
+                // Foreign code may mutate slice elements, never rebind SAL's descriptor.
+                MirArg::Place(place) if is_extern && matches!(p.ty, MirType::Slice(_) | MirType::StrSlice) => {
+                    let src = self.place_addr(place)?.0;
+                    let copy = self.alloca(&p.ty);
+                    self.memcpy(&copy, &src, &p.ty);
+                    copy
+                }
+                MirArg::Value(e) if is_extern && matches!(p.ty, MirType::Slice(_) | MirType::StrSlice) => {
+                    let src = self.agg_ptr(e)?;
+                    let copy = self.alloca(&p.ty);
+                    self.memcpy(&copy, &src, &p.ty);
+                    copy
+                }
                 MirArg::Place(place) => self.place_addr(place)?.0,
                 // @sace-calls internal_choice_arg
                 // Every SAL-called export has a private body; only internal callees
@@ -349,6 +365,9 @@ impl FnEmitter<'_> {
                 MirArg::Value(e) if p.ty.is_aggregate() => self.agg_ptr(e)?,
                 MirArg::Value(e) => self.scalar(e)?,
             };
+            if !is_extern && matches!(p.ty, MirType::Slice(_) | MirType::StrSlice) {
+                self.check_view_arg(&v, &p.ty);
+            }
             let ty = if by_pointer(p) { "ptr".to_string() } else { scalar_param_llvm(&p.ty) };
             vals.push(format!("{ty} {v}"));
         }

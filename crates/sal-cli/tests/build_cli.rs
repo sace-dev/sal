@@ -383,7 +383,7 @@ end
     let header = run_sal(&["emit", "c", "--header"], &[&src]);
     assert!(header.status.success(), "{}", String::from_utf8_lossy(&header.stderr));
     fs::write(tmp.0.join("views.h"), &header.stdout).expect("header");
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let obj = tmp.0.join("views.o");
     let build = run_sal(&["build", "--release"], &[&src, std::path::Path::new("-o"), &obj]);
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
@@ -421,9 +421,9 @@ int main(void) {
 }
 "#).expect("write caller");
     let exe = tmp.0.join("caller");
-    let link = Command::new(clang).current_dir(&tmp.0)
+    let link = Command::new("cc").current_dir(&tmp.0)
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "caller.c", "views.o", "-o"])
-        .arg(&exe).output().expect("clang");
+        .arg(&exe).output().expect("cc");
     assert!(link.status.success(), "{}\n{}", String::from_utf8_lossy(&header.stdout), String::from_utf8_lossy(&link.stderr));
     assert!(Command::new(exe).status().expect("run C caller").success());
 }

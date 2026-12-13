@@ -40,6 +40,9 @@ impl FnEmitter<'_> {
                 spans.push(self.checked_span(&addr, elem, edit));
             } else {
                 spans.push(self.fixed_span(&addr, size, edit));
+                if p.ty == MirType::StrSlice {
+                    self.check_string(&addr);
+                }
             }
         }
         if f.ret.is_aggregate() {
@@ -79,20 +82,40 @@ impl FnEmitter<'_> {
         self.cur = "entry".to_owned();
     }
 
+    fn check_string(&mut self, addr: &str) {
+        let [_, start, len] = self.view_words(addr);
+        let combined = self.assign(&format!("or i64 {start}, {len}"));
+        let negative = self.assign(&format!("icmp slt i64 {combined}, 0"));
+        self.trap_if(&negative, TRAP_OVERFLOW);
+        crate::llvm::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &start, &len);
+    }
+
+    /// Foreign views forwarded to a trusted SAL callee must satisfy the same invariants.
+    pub(in crate::llvm) fn check_view_arg(&mut self, addr: &str, ty: &MirType) {
+        if self.slices.contains_key(addr) { return; }
+        match ty {
+            MirType::Slice(elem) => { self.checked_span(addr, elem, false); }
+            MirType::StrSlice => self.check_string(addr),
+            _ => {}
+        }
+    }
+
     // @sace-calls checked_arithmetic
     fn checked_span(&mut self, addr: &str, elem: &MirType, edit: bool) -> Span {
         let [base, len, list] = self.view_words(addr);
-        let negative = self.assign(&format!("icmp slt i64 {len}, 0"));
+        // C callers never supply runtime list handles, even in mixed modules.
         let foreign_list = self.assign(&format!("icmp ne i64 {list}, 0"));
-        let invalid = self.assign(&format!("or i1 {negative}, {foreign_list}"));
+        self.trap_if(&foreign_list, TRAP_OVERFLOW);
+        let stride = self.mir.size_of(elem);
+        let limit = i64::MAX.unsigned_abs() / u64::from(stride.max(1));
+        let invalid = self.assign(&format!("icmp ugt i64 {len}, {limit}"));
         self.trap_if(&invalid, TRAP_OVERFLOW);
         let nonempty = self.assign(&format!("icmp ne i64 {len}, 0"));
         let null = self.assign(&format!("icmp eq i64 {base}, 0"));
         let missing = self.assign(&format!("and i1 {nonempty}, {null}"));
         self.trap_if(&missing, TRAP_OVERFLOW);
         // Exactly the stride used by slice_elem_ptr, including aggregate padding.
-        let stride = self.mir.size_of(elem).to_string();
-        let bytes = crate::llvm::checked::checked_integer_op(self, "llvm.umul.with.overflow.i64", "i64", &len, &stride);
+        let bytes = self.assign(&format!("mul nsw i64 {len}, {stride}"));
         let end = crate::llvm::checked::checked_integer_op(self, "llvm.uadd.with.overflow.i64", "i64", &base, &bytes);
         Span { base, end, nonempty, edit }
     }

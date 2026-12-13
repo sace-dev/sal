@@ -260,8 +260,9 @@ mod elide_body_tests {
             let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes).map_err(|e| e.to_string())?;
             // Count access guards in the implementation, not C entry validation.
             let (entry, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
-            // The wrapper checks length, list provenance and nonempty base once.
-            for (guard, count) in [("icmp slt i64", 1), ("icmp ne i64", 2), ("icmp eq i64", 2)] {
+            // One unsigned limit rejects both negative lengths and signed byte overflow.
+            assert!(entry.contains("1152921504606846975"), "{entry}");
+            for (guard, count) in [("icmp ugt i64", 1), ("icmp ne i64", 2), ("icmp eq i64", 2)] {
                 assert_eq!(entry.matches(guard).count(), count, "{entry}");
             }
             assert_eq!(ir.matches("icmp uge i64").count(), checks, "{ir}");

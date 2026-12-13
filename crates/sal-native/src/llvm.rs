@@ -389,7 +389,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
             writable |= p.mode == ParamMode::Edit;
             spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
         }
-        if writable && spans >= 2 {
+        if (writable && spans >= 2) || f.params.iter().any(|p| matches!(p.ty, MirType::Slice(_) | MirType::StrSlice)) {
             checked.insert(&f.name);
         }
         if checked.contains(&f.name) || graph.sites.contains_key(f.name.as_str()) {
@@ -410,7 +410,6 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
                 "inlinehint "
             } else { "" },
             checked: checked.contains(&f.name),
-            sites: graph.sites.get(f.name.as_str()).copied().unwrap_or_default(),
         };
         bodies.push_str(&func::emit_function(mir, &mut st, f, attrs, &fn_ranges)?);
         bodies.push('\n');

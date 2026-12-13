@@ -5,7 +5,7 @@ use backend_parity::temp_dir;
 #[test]
 fn scalar_edit_header_and_wide_matches() {
     use std::{fs, process::Command};
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = temp_dir("edit128");
     fs::write(dir.join("audit.sal"), r"
 choice Tag
@@ -86,9 +86,9 @@ int main(void) {
 "#).expect("caller");
     for opt in ["--release", "--size"] {
         sal(&["build", opt, "audit.sal", "-o", "audit.o"]);
-        let link = Command::new(&clang).current_dir(&dir)
+        let link = Command::new("cc").current_dir(&dir)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined,alignment",
-                   "-fno-sanitize-recover=all", "audit.c", "audit.o", "-o", "caller"]).output().expect("clang");
+                   "-fno-sanitize-recover=all", "audit.c", "audit.o", "-o", "caller"]).output().expect("cc");
         assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
         let status = Command::new(dir.join("caller")).status().expect("caller");
         assert!(status.success(), "{opt}: {status}");

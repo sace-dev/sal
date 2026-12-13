@@ -27,6 +27,7 @@ pub(super) struct FnEmitter<'a> {
     next_tmp: u32,
     next_label: u32,
     pub cur: String,
+    pub(super) reassigned: std::collections::BTreeSet<String>,
     pub(super) slices: BTreeMap<String, super::view::SliceWords>,
     pub locals: BTreeMap<String, (String, MirType)>,
     /// Where an aggregate result is built: the `%sret` parameter, or the local return slot.
@@ -53,7 +54,6 @@ pub(super) struct LlFnAttrs {
     pub internal: bool,
     pub inline: &'static str,
     pub checked: bool,
-    pub sites: usize,
 }
 
 // @sace-calls cache_slice_params
@@ -81,7 +81,7 @@ pub(super) fn emit_function(
     let mut e = FnEmitter {
         mir, st, f, internal_only: attrs.internal && !wrapped, allocas: String::new(), code: String::new(),
         next_tmp: 0, next_label: 0, cur: "entry".to_string(),
-        locals: BTreeMap::new(), slices: BTreeMap::new(),
+        reassigned: super::range::assigned_locals(&f.body), locals: BTreeMap::new(), slices: BTreeMap::new(),
         sret: f.ret.is_aggregate().then(|| "%sret".to_string()),
         small_ret, dec_mark: None, trap_blocks: BTreeMap::new(),
         selecting: false, terminated: false, loop_stack: Vec::new(),
@@ -118,7 +118,7 @@ pub(super) fn emit_function(
             e.locals.insert(p.name.clone(), (slot, p.ty.clone()));
         }
     }
-    e.cache_slice_params(f, attrs.checked && attrs.sites == 0);
+    e.cache_slice_params(f);
     if f.dec_frame != MirDecFrame::Skip {
         e.dec_mark = Some(e.rt_call("i64", "sal_rt_dec_mark", &[]));
     }
@@ -161,7 +161,6 @@ impl FnEmitter<'_> {
         let _ = writeln!(self.code, "  {name} = {rhs}");
         name
     }
-
     pub fn label(&mut self, hint: &str) -> String {
         self.next_label += 1;
         format!("{hint}{}", self.next_label)
@@ -303,6 +302,7 @@ impl FnEmitter<'_> {
             MirStmt::Let { name, ty, value } => {
                 let slot = self.alloca(ty);
                 self.store_value(ty, value, &slot)?;
+                self.cache_constructed(value, &slot, Some(name));
                 self.rcx.bind(&mut self.ranges, name, ty, Some(value));
                 self.locals.insert(name.clone(), (slot, ty.clone()));
             }

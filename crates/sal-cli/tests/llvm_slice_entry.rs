@@ -154,7 +154,7 @@ fn run(dir: &Path, program: &Path, args: &[&str]) -> String {
 #[test]
 fn proved_c_entries_reject_overlapping_mutation() {
     if !backend_parity::lean_available() { return; }
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("slice-entry");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
     std::fs::write(dir.join("entry.sal"), SOURCE).expect("source");
@@ -165,7 +165,7 @@ fn proved_c_entries_reject_overlapping_mutation() {
     assert!(report.contains("PROVED  kernel") && report.contains("SliceBounds in body"), "{report}");
     let ir = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "entry.sal"]);
     assert!(ir.contains("define i64 @\"aliasW\"(ptr %p0, ptr %p1, ptr %p2)"), "{ir}");
-    assert!(!ir.contains(".sal.body.readOnly"), "{ir}");
+    assert!(ir.contains(".sal.body.readOnly"), "{ir}");
     let implementation = ir.split("define internal i64 @\".sal.body.aliasW\"(")
         .nth(1).expect("private body").split("\n}").next().expect("definition");
     assert!(implementation.starts_with("ptr noalias"), "{implementation}");
@@ -175,13 +175,13 @@ fn proved_c_entries_reject_overlapping_mutation() {
         assert!(built.contains("ro_sub00: 1 body check(s)"), "{built}");
         assert!(built.contains("aliasW: 2 body check(s)"), "{built}");
         assert!(built.contains("ro_get_proved: 1 body check(s)"), "{built}");
-        check_entries(&dir, &clang, mode, 22);
+        check_entries(&dir, mode, 22);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn check_entries(dir: &Path, clang: &Path, mode: &str, cases: u32) {
-    run(dir, clang, &["-std=c11", "-Wall", "-Wextra", "-Werror", "check.c", "entry.o", "-o", "check"]);
+fn check_entries(dir: &Path, mode: &str, cases: u32) {
+    run(dir, Path::new("cc"), &["-std=c11", "-Wall", "-Wextra", "-Werror", "check.c", "entry.o", "-o", "check"]);
     let check = dir.join("check");
     run(dir, &check, &["0"]);
     for case in 1..=cases {
@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
 fn mixed_pointer_entries_reject_overlapping_mutation() {
     use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
 
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("mixed-entry");
     let module = backend_parity::checked(MIXED);
     std::fs::write(dir.join("check.c"), MIXED_C).expect("harness");
@@ -311,7 +311,7 @@ fn mixed_pointer_entries_reject_overlapping_mutation() {
             .nth(1).expect("SAL caller").split("\n}").next().expect("definition");
         assert!(caller.contains("call i64 @\".sal.body.twoEditInt\"("), "{caller}");
         std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
-        check_entries(&dir, &clang, &format!("{opt:?}"), 14);
+        check_entries(&dir, &format!("{opt:?}"), 14);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -320,7 +320,7 @@ fn mixed_pointer_entries_reject_overlapping_mutation() {
 fn foreign_string_offsets_trap_before_runtime_access() {
     use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
 
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("string-offset");
     let module = backend_parity::checked(r"
 function subLen(s: StrSlice) returns Int
@@ -344,6 +344,8 @@ int main(int argc, char **argv) {
     View v = {1, 2, 10};
     if (!atoi(argv[1])) return subLen(&v) != 1 || byteOne(&v) != 1;
     v.start = INT64_MAX;
+    if (atoi(argv[1]) == 3) v.start = -1;
+    if (atoi(argv[1]) == 4) { v.start = 2; v.len = -1; }
     if (atoi(argv[1]) == 1) subLen(&v);
     else byteOne(&v);
     return 1;
@@ -353,7 +355,60 @@ int main(int argc, char **argv) {
         let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(&module, &options).expect("LLVM");
         std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
-        check_entries(&dir, &clang, &format!("{opt:?}"), 2);
+        check_entries(&dir, &format!("{opt:?}"), 4);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn extern_edit_slice_cannot_corrupt_descriptor() {
+    use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
+    if sal_codegen::llvm::find_clang().is_none() { return; }
+    let dir = backend_parity::temp_dir("extern_slice_desc");
+    let module = backend_parity::checked("
+extern function corruptSlice(edit s: Slice<Int>) returns Unit
+function readFirst(s: Slice<Int>) returns Int
+  if sliceLength(s) > 0
+    return sliceGet(s, 0)
+  end
+  return -1
+end
+function victim(edit s: Slice<Int>) returns Int
+  corruptSlice(edit s)
+  return readFirst(s)
+end
+");
+    std::fs::write(dir.join("check.c"), r"
+#include <stdint.h>
+typedef struct { int64_t *base; int64_t len, list; } View;
+extern int64_t victim(View *);
+static int64_t secret = 999111;
+static int mode = 0;
+void corruptSlice(View *s) {
+    if (s->len > 0) s->base[0] += 10;
+    if (mode == 0) { s->base = 0; s->len = -1; s->list = 0; }
+    else { s->base = &secret; s->len = INT64_MAX; s->list = 0; }
+}
+int main(void) {
+    int64_t buf[2] = {7, 8};
+    View v = {buf, 2, 0};
+    mode = 0;
+    if (victim(&v) != 17 || v.base != buf || v.len != 2) return 1;
+    mode = 1;
+    if (victim(&v) != 27 || v.base != buf || v.len != 2) return 2;
+    return 0;
+}
+").expect("harness");
+    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
+        let options = LlvmBuildOptions { opt, ..LlvmBuildOptions::default() };
+        let art = compile_module_llvm_object(&module, &options).expect("LLVM");
+        std::fs::write(dir.join("entry.o"), art.object_bytes).expect("object");
+        let status = Command::new("cc").args(["-Wall", "-Wextra", "-Werror", "-O2"])
+            .arg(dir.join("check.c")).arg(dir.join("entry.o")).arg("-o").arg(dir.join("run"))
+            .status().expect("link");
+        assert!(status.success(), "{opt:?} link");
+        let run = Command::new(dir.join("run")).status().expect("run");
+        assert!(run.success(), "{opt:?} run: {run}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

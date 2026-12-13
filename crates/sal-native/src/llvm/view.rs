@@ -39,7 +39,7 @@ impl FnEmitter<'_> {
     /// Trap unless `0 <= start <= stop <= len`.
     fn check_range(&mut self, addr: &str, start: &str, stop: &str, len: &str, proved: bool) {
         if proved {
-            if !self.slices.get(addr).is_some_and(|s| s.validated) {
+            if !self.slices.contains_key(addr) {
                 let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
                 self.trap_if(&neg, TRAP_OVERFLOW);
             }
@@ -63,7 +63,7 @@ impl FnEmitter<'_> {
     /// signed length guard even when a certificate or enclosing loop proves the index.
     pub(super) fn check_view_index(&mut self, addr: &str, idx: &str, len_word: u32, proved: bool) {
         let len = self.slice_word(addr, len_word);
-        if self.slices.get(addr).is_some_and(|s| s.validated) {
+        if self.slices.contains_key(addr) {
             if !proved {
                 let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
                 self.trap_if(&oob, TRAP_OVERFLOW);
@@ -92,25 +92,24 @@ impl FnEmitter<'_> {
 
     /// The `ptr` base word of the array-backed view at `addr`.
     pub(super) fn view_base_ptr(&mut self, addr: &str) -> String {
-        if let Some(s) = self.slices.get(addr).filter(|s| s.validated) {
+        if let Some(s) = self.slices.get(addr) {
             return s.base.clone();
         }
         let list = self.slice_word(addr, 2);
         let listed = self.assign(&format!("icmp ne i64 {list}, 0"));
         self.trap_if(&listed, TRAP_OVERFLOW);
-        if let Some(s) = self.slices.get(addr) { return s.base.clone(); }
         self.assign(&format!("load ptr, ptr {addr}, align 8"))
     }
 
     /// Address of array-backed slice element `idx` (`gep base, idx * stride`).
     pub(super) fn slice_elem_ptr(&mut self, addr: &str, idx: &str, elem: &MirType) -> String {
         let base = self.view_base_ptr(addr);
-        if !self.slices.get(addr).is_some_and(|s| s.validated) {
+        if !self.slices.contains_key(addr) {
             let null = self.assign(&format!("icmp eq ptr {base}, null"));
             self.trap_if(&null, TRAP_OVERFLOW);
         }
         let stride = self.mir.size_of(elem);
-        if stride > 1 && !self.slices.get(addr).is_some_and(|s| s.validated) {
+        if stride > 1 && !self.slices.contains_key(addr) {
             let limit = i64::MAX.unsigned_abs() / u64::from(stride);
             let overflow = self.assign(&format!("icmp ugt i64 {idx}, {limit}"));
             self.trap_if(&overflow, TRAP_OVERFLOW);
@@ -148,12 +147,10 @@ impl FnEmitter<'_> {
             self.start_block(&arr);
             Some(other)
         } else {
-            let invalid = self.assign(&format!("icmp ne i64 {list}, 0"));
-            self.trap_if(&invalid, TRAP_OVERFLOW);
             None
         };
         let base = self.view_base_ptr(addr);
-        if !self.slices.get(addr).is_some_and(|s| s.validated) {
+        if !self.slices.contains_key(addr) {
             let stride = self.mir.size_of(elem);
             if stride > 1 {
                 let limit = i64::MAX.unsigned_abs() / u64::from(stride);
@@ -213,7 +210,7 @@ impl FnEmitter<'_> {
                 let [w0, w1, w2] = self.view_words(&addr);
                 self.check_range(&addr, &start, &stop, &w2, proved);
                 let len = self.assign(&format!("sub nsw i64 {stop}, {start}"));
-                let from = if self.slices.get(&addr).is_some_and(|s| s.validated) {
+                let from = if self.slices.contains_key(&addr) {
                     self.assign(&format!("add nsw i64 {w1}, {start}"))
                 } else {
                     super::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &w1, &start)
@@ -253,7 +250,7 @@ impl FnEmitter<'_> {
             (ViewOp::SliceLength | ViewOp::StrLength, [s]) => {
                 let addr = self.agg_ptr(s)?;
                 let len = self.slice_word(&addr, if *op == ViewOp::SliceLength { 1 } else { 2 });
-                if self.slices.get(&addr).is_some_and(|s| s.validated) { return Ok(len); }
+                if self.slices.contains_key(&addr) { return Ok(len); }
                 let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
                 self.trap_if(&neg, TRAP_OVERFLOW);
                 Ok(len)
@@ -261,7 +258,7 @@ impl FnEmitter<'_> {
             (ViewOp::StrByteAt, [v, i]) => {
                 let (addr, idx) = self.view_index(v, i, 2, proved)?;
                 let [h, start, _] = self.view_words(&addr);
-                let k = if self.slices.get(&addr).is_some_and(|s| s.validated) {
+                let k = if self.slices.contains_key(&addr) {
                     self.assign(&format!("add nsw i64 {start}, {idx}"))
                 } else {
                     super::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &start, &idx)
@@ -305,8 +302,11 @@ impl FnEmitter<'_> {
 
     // @sace-calls view_words
     /// `strSliceEquals(a, b)`: equal lengths, then a byte loop that stops at the first mismatch.
+    // @sace-calls check_view_arg
     fn str_view_equals(&mut self, a: &MirExpr, b: &MirExpr) -> Result<String, LlvmError> {
         let (pa, pb) = (self.agg_ptr(a)?, self.agg_ptr(b)?);
+        self.check_view_arg(&pa, &MirType::StrSlice);
+        self.check_view_arg(&pb, &MirType::StrSlice);
         let [ha, sa, la] = self.view_words(&pa);
         let [hb, sb, lb] = self.view_words(&pb);
         let (result, index) = (self.alloca(&MirType::Bool), self.alloca(&I64));
@@ -335,79 +335,52 @@ impl FnEmitter<'_> {
         self.check_rt_error();
         Ok(self.load(&MirType::Bool, &result))
     }
-    /// SAL calls bypass the C guard; only wrapper-exclusive bodies inherit validation.
-    /// Snapshot words without introducing a trap on paths that never access the slice.
-    pub(super) fn cache_slice_params(&mut self, f: &sal_mir::mir::MirFunction, validated: bool) {
-        use sal_mir::mir::MirStmt;
-        use super::range::{Touch, range_visit_expr, range_visit_stmts};
-        use std::collections::BTreeMap;
-
-        // A loop access alone warrants a snapshot. Count descriptor operations, not
-        // forwarding the parameter by address to another SAL function.
-        fn count<'m>(body: &'m [MirStmt], weight: usize, uses: &mut BTreeMap<&'m str, usize>) {
-            for stmt in body {
-                let reads = if matches!(stmt, MirStmt::While { .. }) { 2 } else { weight };
-                let mut read = |touch: Touch<'m>| {
-                    if let Touch::Read(MirExpr { kind: MirExprKind::View { args, .. }, .. }) = touch
-                        && let Some(MirExpr { kind: MirExprKind::Local(name), .. }) = args.first()
-                    {
-                        *uses.entry(name).or_default() += reads;
-                    }
-                };
-                match stmt {
-                    MirStmt::If { cond, then_body, else_body } => {
-                        range_visit_expr(cond, &mut read);
-                        count(then_body, weight, uses);
-                        count(else_body, weight, uses);
-                    }
-                    MirStmt::Match { scrutinee, arms } => {
-                        range_visit_expr(scrutinee, &mut read);
-                        for arm in arms { count(&arm.body, weight, uses); }
-                    }
-                    MirStmt::While { cond, body } => {
-                        range_visit_expr(cond, &mut read);
-                        count(body, 2, uses);
-                    }
-                    MirStmt::ForRange { start, end, body, .. } => {
-                        range_visit_expr(start, &mut read);
-                        range_visit_expr(end, &mut read);
-                        count(body, 2, uses);
-                    }
-                    _ => {
-                        range_visit_stmts(std::slice::from_ref(stmt), &mut read);
-                        if let MirStmt::ArraySet { place, .. } = stmt {
-                            *uses.entry(&place.local).or_default() += weight;
-                        }
-                    }
-                }
+    /// Only C entry guards and SAL constructions establish descriptor validity.
+    // @sace-calls cache_view
+    pub(super) fn cache_slice_params(&mut self, f: &sal_mir::mir::MirFunction) {
+        for p in &f.params {
+            if matches!(p.ty, MirType::Slice(_) | MirType::StrSlice)
+                && let Some((addr, _)) = self.locals.get(&p.name).cloned()
+            {
+                self.cache_view(addr, &p.ty);
             }
         }
+    }
 
-        let mut slices = f.params.iter().filter(|p| matches!(p.ty, MirType::Slice(_))).peekable();
-        if slices.peek().is_none() { return; }
-        let mut uses = BTreeMap::new();
-        if !validated { count(&f.body, 1, &mut uses); }
-        let written = super::range::assigned_locals(&f.body);
-        for p in slices {
-            if !validated && uses.get(p.name.as_str()).copied().unwrap_or_default() < 2 { continue; }
-            if written.contains(&p.name) || self.rcx.is_escaped(&p.name) { continue; }
-            let Some((addr, _)) = self.locals.get(&p.name).cloned() else { continue };
-            let base = self.assign(&format!("load ptr, ptr {addr}, align 8"));
-            let at = self.gep(&addr, 8);
-            let len = if validated {
-                self.assign(&format!("load i64, ptr {at}, align 8, !range !{{i64 0, i64 -9223372036854775808}}"))
-            } else {
-                self.load(&I64, &at)
-            };
-            let list = if validated {
-                "0".to_owned()
-            } else {
-                let at = self.gep(&addr, 16);
-                self.load(&I64, &at)
-            };
-            self.slices.insert(addr, SliceWords { base, len, list, validated });
+    fn trusted_source(&self, e: &MirExpr) -> bool {
+        match &e.kind {
+            MirExprKind::Local(n) => self.locals.get(n).is_some_and(|(a, _)| self.slices.contains_key(a)),
+            MirExprKind::View { op: ViewOp::AsSlice | ViewOp::AsStrSlice, .. } => true,
+            MirExprKind::View { op: ViewOp::SubSlice | ViewOp::StrSubSlice, args } =>
+                args.first().is_some_and(|v| self.trusted_source(v)),
+            _ => false,
         }
     }
+
+    /// Snapshot only fresh slots whose definition dominates their uses. Never assume
+    /// an arbitrary aggregate load or foreign return is a well-formed descriptor.
+    // @sace-calls trusted_source
+    pub(super) fn cache_constructed(&mut self, e: &MirExpr, addr: &str, name: Option<&str>) {
+        if matches!(e.ty, MirType::Slice(_) | MirType::StrSlice) && self.trusted_source(e)
+            && !name.is_some_and(|n| self.reassigned.contains(n))
+        {
+            self.cache_view(addr.to_owned(), &e.ty);
+        }
+    }
+
+    fn cache_view(&mut self, addr: String, ty: &MirType) {
+        let base = self.assign(&format!("load ptr, ptr {addr}, align 8"));
+        let at = self.gep(&addr, 8);
+        let len = self.assign(&format!("load i64, ptr {at}, align 8, !range !{{i64 0, i64 -9223372036854775808}}"));
+        let list = if self.st.list_slices || *ty == MirType::StrSlice {
+            let at = self.gep(&addr, 16);
+            self.load(&I64, &at)
+        } else {
+            "0".to_owned()
+        };
+        self.slices.insert(addr, SliceWords { base, len, list });
+    }
+
     fn slice_word(&mut self, addr: &str, word: u32) -> String {
         if let Some(s) = self.slices.get(addr) {
             return match word {
@@ -425,5 +398,4 @@ pub(super) struct SliceWords {
     base: String,
     len: String,
     list: String,
-    validated: bool,
 }

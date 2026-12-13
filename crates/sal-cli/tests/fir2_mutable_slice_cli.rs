@@ -171,7 +171,7 @@ fn prove_build(dir: &Path, source: &str, entries: &[&str], obj: &str) -> (String
 }
 
 fn certified(dir: &Path) {
-    let counts = [("writeWord", 7), ("fill", 1), ("options", 1), ("pair", 4), ("stop", 1), ("putEntry", 1), ("mark", 1)];
+    let counts = [("writeWord", 7), ("fill", 1), ("options", 1), ("pair", 6), ("stop", 1), ("putEntry", 1), ("mark", 1)];
     let (report, built) = prove_build(dir, GOOD, &counts.map(|(f, _)| f), "good.o");
     assert_eq!(report.matches("PROVED  kernel").count(), 28, "{report}");
     assert_eq!(report.matches("SliceBounds in body").count(), 11, "{report}");
@@ -182,7 +182,7 @@ fn certified(dir: &Path) {
     }
     let (ir, _) = sal(dir, &["emit", "llvm", "--proofs", "proofs", "--entry", "fill", "stores.sal"]);
     assert!(!ir.contains("icmp uge i64"), "{ir}");
-    assert!(ir.contains("icmp slt i64") && ir.contains("icmp ne i64"), "{ir}");
+    assert!(ir.contains("icmp ugt i64") && ir.contains("icmp ne i64"), "{ir}");
 }
 
 fn rejected(dir: &Path) {
@@ -199,12 +199,12 @@ fn rejected(dir: &Path) {
 #[test]
 fn certified_stores_and_hostile_calls() {
     if !backend_parity::lean_available() { return; }
-    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("mutable-slice");
     certified(&dir);
     rejected(&dir);
     std::fs::write(dir.join("check.c"), HARNESS).expect("harness");
-    let link = Command::new(clang).current_dir(&dir)
+    let link = Command::new("cc").current_dir(&dir)
         .args(["check.c", "good.o", "bad.o", "-o", "check"]).status().expect("link");
     assert!(link.success());
     let run = |case: i32| Command::new(dir.join("check")).current_dir(&dir).arg(case.to_string()).output().expect("run");
