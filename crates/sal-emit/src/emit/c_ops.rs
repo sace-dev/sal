@@ -165,11 +165,17 @@ pub fn trap(uses: &mut CUses, code: u8, ret: &str) -> String {
     }
 }
 
-/// `Slice<T>` over a scalar element: a per-element `{ const T *base; int64_t len; }` view whose
+/// Native views are three words. Standalone C uses a per-element `{ const T *base; int64_t len; }` view whose
 /// typedef (also needed by `--header`) and bounds-checked `_sub` / `_get` helpers are registered.
 // @sace-calls c_type
 // @sace-calls trap
 fn c_slice_type(elem: &MirType, uses: &mut CUses) -> Result<String, EmitError> {
+    if uses.native_header {
+        let et = c_type(elem, uses)?;
+        let view = format!("sal_slice_{et}");
+        uses.slice_typedefs.insert(format!("typedef struct {{ {et} *ptr; int64_t len; int64_t list; }} {view};"));
+        return Ok(view);
+    }
     if !matches!(elem, MirType::Int(_) | MirType::Float32 | MirType::Float64 | MirType::Bool) {
         return Err(unsupported(TARGET, "Slice views over non-scalar elements"));
     }
@@ -194,6 +200,7 @@ pub fn c_type(ty: &MirType, uses: &mut CUses) -> Result<String, EmitError> {
         MirType::Float32 => "float".to_string(),
         MirType::Float64 => "double".to_string(),
         MirType::Bool => "bool".to_string(),
+        MirType::Unit | MirType::String | MirType::Decimal if uses.native_header => "int64_t".to_string(),
         MirType::Unit => "void".to_string(),
         MirType::String => "const char*".to_string(),
         MirType::Decimal => {

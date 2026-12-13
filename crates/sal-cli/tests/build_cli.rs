@@ -354,3 +354,76 @@ fn cli_release_entry_internalizes_non_entry_helpers() {
         assert_eq!(globals, ["liveMain", "otherRoot"]);
     }
 }
+
+#[test]
+fn aggregate_slice_header_links_to_release_object() {
+    let tmp = new_cli_temp_dir("aggregate_views");
+    let src = tmp.0.join("views.sal");
+    fs::write(&src, r"
+record Row
+  flag: Bool
+  code: UInt16
+  amount: UInt64
+  small: Option<UInt8>
+end
+function pick(xs: Slice<Option<UInt64>>, i: Int) returns UInt64
+  return unwrapOr(sliceGet(xs, i), 17)
+end
+function rowAt(xs: Slice<Row>, i: Int) returns Row
+  return sliceGet(xs, i)
+end
+function readRow(xs: Slice<Row>) returns UInt64
+  let row = sliceGet(xs, sliceLength(xs) - 1)
+  if row.flag and row.code == 513 and unwrapOr(row.small, 0) == 42
+    return row.amount
+  end
+  return 0
+end
+").expect("write views");
+    let header = run_sal(&["emit", "c", "--header"], &[&src]);
+    assert!(header.status.success(), "{}", String::from_utf8_lossy(&header.stderr));
+    fs::write(tmp.0.join("views.h"), &header.stdout).expect("header");
+    let Some(clang) = sal_codegen::llvm::find_clang() else { return };
+    let obj = tmp.0.join("views.o");
+    let build = run_sal(&["build", "--release"], &[&src, std::path::Path::new("-o"), &obj]);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    fs::write(tmp.0.join("caller.c"), r#"
+#include "views.h"
+#include <stddef.h>
+typedef __sal_opt_UInt64 Opt;
+typedef sal_slice___sal_opt_UInt64 Options;
+typedef sal_slice_Row Rows;
+_Static_assert(sizeof(Options) == 24 && offsetof(Options, ptr) == 0 &&
+               offsetof(Options, len) == 8 && offsetof(Options, list) == 16, "options");
+_Static_assert(sizeof(Rows) == 24 && offsetof(Rows, ptr) == 0 &&
+               offsetof(Rows, len) == 8 && offsetof(Rows, list) == 16, "rows");
+_Static_assert(sizeof(Opt) == 16 && offsetof(Opt, tag) == 0 && sizeof(((Opt*)0)->tag) == 1 &&
+               offsetof(Opt, data.__sal_opt_UInt64__Some.value) == 8, "wide option");
+_Static_assert(sizeof(__sal_opt_UInt8) == 2 &&
+               offsetof(__sal_opt_UInt8, data.__sal_opt_UInt8__Some.value) == 1, "small option");
+_Static_assert(sizeof(Row) == 24 && offsetof(Row, flag) == 0 && offsetof(Row, code) == 2 &&
+               offsetof(Row, amount) == 8 && offsetof(Row, small) == 16, "row");
+int main(void) {
+    Opt os[2] = {0};
+    os[1].tag = 1;
+    os[1].data.__sal_opt_UInt64__Some.value = UINT64_MAX;
+    Options opts = { os, 2, 0 };
+    if (pick(&opts, 0) != 17 || pick(&opts, 1) != UINT64_MAX) return 1;
+    Row rs[2] = {0}, out = {0};
+    rs[1].flag = true;
+    rs[1].code = 513;
+    rs[1].amount = UINT64_MAX - 1;
+    rs[1].small.tag = 1;
+    rs[1].small.data.__sal_opt_UInt8__Some.value = 42;
+    Rows rows = { rs, 2, 0 };
+    rowAt(&rows, 1, &out);
+    return readRow(&rows) != rs[1].amount || out.amount != rs[1].amount || out.code != 513;
+}
+"#).expect("write caller");
+    let exe = tmp.0.join("caller");
+    let link = Command::new(clang).current_dir(&tmp.0)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "caller.c", "views.o", "-o"])
+        .arg(&exe).output().expect("clang");
+    assert!(link.status.success(), "{}\n{}", String::from_utf8_lossy(&header.stdout), String::from_utf8_lossy(&link.stderr));
+    assert!(Command::new(exe).status().expect("run C caller").success());
+}

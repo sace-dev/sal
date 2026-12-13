@@ -170,3 +170,32 @@ fn emitted_facts_drive_certified_release_elision() {
     assert!(stale.status.success() && so.contains("elided: none") && se.contains("hash mismatch"), "stale facts elide nothing:\n{so}\n{se}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn law_entry_keeps_transitive_contracts() {
+    let dir = scratch("law-entry");
+    let src = dir.join("law.sal");
+    std::fs::write(&src, r"
+function positive(x: UInt8) returns Bool
+  requires x > 0
+  ensures result
+  return x > 0
+end
+function helperWithRequires(x: UInt8) returns UInt8
+  requires x > 0
+  ensures positive(result)
+  return x
+end
+law someLaw(x: UInt8)
+  requires x > 0
+  let y = helperWithRequires(x)
+  ensures y == x
+end
+").expect("write law");
+    let (out, lines, _) = prove(&dir, &src, &["--entry", "someLaw", "--solver", "rust"]);
+    assert!(out.status.success(), "{lines:?}\n{}", String::from_utf8_lossy(&out.stderr));
+    for name in ["someLaw", "helperWithRequires", "positive"] {
+        assert!(!row(&lines, name, "Ensures").is_empty(), "{lines:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

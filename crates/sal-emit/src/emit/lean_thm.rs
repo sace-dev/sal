@@ -174,14 +174,14 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<LeanObligatio
         return Ok(vec![base(lean_proof_name(&f.name, "«$total»"), stmt, "", deps, &clauses)]);
     }
     if lean_may_fault(fir, f) {
-        out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ e, {call} ≠ .error e"), "intro e; ", roots.clone(), &[]));
+        out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
         if c.params.len() != f.params.len() + 1 {
             return Err(lean_unsupported(format!("an `ensures` clause of `{}` over `edit` parameters", f.name)));
         }
         let clause = format!("{name}.ensures_{}", c.index);
-        let stmt = format!("SalRt.holds ({call}) (fun r => {clause} {args} r)");
+        let stmt = format!("SalRt.holds ({call}) (fun «$r» => {clause} {args} «$r»)");
         let mut clause_roots = roots.clone();
         lean_callees(&c.body, &mut clause_roots);
         out.push(base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), stmt, "", clause_roots, std::slice::from_ref(&clause)));
@@ -224,7 +224,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
 
 /// `o` as a theorem with its `sal_ok` proof.
 fn lean_theorem(o: &LeanObligation, out: &mut String) {
-    let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("hreq_{i}")).collect();
+    let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
     let mut sig = format!("theorem {}", o.name);
     if !o.binders.is_empty() {
         let _ = write!(sig, " {}", o.binders);
@@ -244,7 +244,10 @@ fn lean_theorem(o: &LeanObligation, out: &mut String) {
     } else {
         "sal_ok"
     };
-    let _ = write!(tactic, "simp only [{}]{at} <;> {close}", o.unfold.join(", "));
+    // Request the single unfolding equation, not a family of equations for
+    // nested matches (which can fail for repeated matches on one Option).
+    let defs: Vec<_> = o.unfold.iter().map(|name| format!("{name}.eq_def")).collect();
+    let _ = write!(tactic, "simp only [{}]{at} <;> {close}", defs.join(", "));
     let _ = writeln!(out, "{sig} :\n    {} := by\n  {tactic}\n", o.stmt);
 }
 

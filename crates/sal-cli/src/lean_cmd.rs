@@ -134,7 +134,7 @@ fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode) -> Result<(u128, BTree
 /// Writes `source` to `out`, or prints it.
 fn lean_write_or_print(out: Option<&str>, source: &str) -> ExitCode {
     let Some(path) = out else {
-        print!("{source}");
+        crate::output::write(format_args!("{source}"));
         return ExitCode::SUCCESS;
     };
     match std::fs::write(path, source) {
@@ -185,10 +185,10 @@ pub(crate) fn cmd_emit_lean(args: &[String]) -> ExitCode {
     match lean_prove(&emitted, req.prove) {
         Ok((ms, axioms)) => {
             let mode = if req.prove == LeanProveMode::Native { "native" } else { "kernel" };
-            println!("proved {} theorem(s) with lean ({mode} mode) in {ms} ms", emitted.theorems.len());
-            println!("axioms: {}", axioms.into_iter().collect::<Vec<_>>().join(", "));
+            crate::output::line!("proved {} theorem(s) with lean ({mode} mode) in {ms} ms", emitted.theorems.len());
+            crate::output::line!("axioms: {}", axioms.into_iter().collect::<Vec<_>>().join(", "));
             if !emitted.obligations.is_empty() {
-                println!("unproved obligations: {} ({})", emitted.obligations.len(), emitted.obligations.join(", "));
+                crate::output::line!("unproved obligations: {} ({})", emitted.obligations.len(), emitted.obligations.join(", "));
             }
             ExitCode::SUCCESS
         }

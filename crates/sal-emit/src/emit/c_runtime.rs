@@ -11,6 +11,9 @@ pub struct CUses {
     pub uses_dec_from_f64: bool,
     pub uses_abort: bool,
     pub uses_memcpy: bool,
+    /// Aggregate views have no standalone C implementation. Their headers
+    /// describe the native object ABI, including compact in-memory tags.
+    pub native_header: bool,
     pub fault_flag: bool,
     /// Phase 1.1.1 shift / rotate / index / assert helpers, emitted verbatim.
     pub p111_helpers: BTreeSet<String>,

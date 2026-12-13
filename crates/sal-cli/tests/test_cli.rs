@@ -171,3 +171,19 @@ fn sal_test_rejects_bad_arguments() {
     assert!(!out.status.success());
     assert!(stderr.contains("error reading"), "stderr:\n{stderr}");
 }
+
+#[test]
+fn closed_stdout_is_a_clean_exit() {
+    use std::process::Stdio;
+    for (tag, src) in [("pipe_pass", PASSING), ("pipe_fail", MIXED)] {
+        let (_dir, file) = write_sal(tag, src);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sal"))
+            .arg("test").arg(file).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("run sal test");
+        drop(child.stdout.take());
+        let result = child.wait_with_output().expect("wait for sal test");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(141), "{tag}: {stderr}");
+        assert!(!stderr.contains("panicked") && !stderr.contains("Broken pipe"), "{tag}: {stderr}");
+    }
+}

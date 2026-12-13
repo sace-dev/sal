@@ -152,7 +152,7 @@ fn write_object_with_runtime(out: &str, bytes: &[u8]) -> Result<Option<RuntimeLi
 
 fn print_runtime_info(rt_info: Option<RuntimeLinkInfo>) {
     if let Some(rt) = rt_info {
-        println!(
+        crate::output::line!(
             "  runtime archive: `{}` (link flags: {})",
             rt.archive_path.display(),
             rt.native_flags.join(" ")
@@ -173,7 +173,7 @@ fn emit_native_object(module: &sal_core::Module, out: &str, check_us: u128) -> E
         Err(code) => return code,
     };
     let exports = artifact.exports.join(", ");
-    println!(
+    crate::output::line!(
         "Built `{out}` ({} bytes)\n  [target: {} | check: {check_us} µs | AOT compile: {} µs]\n  exports (C-ABI): {exports}",
         artifact.object_bytes.len(),
         artifact.target_triple,
@@ -242,7 +242,7 @@ fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
         Ok(info) => info,
         Err(code) => return code,
     };
-    println!(
+    crate::output::line!(
         "Built `{}` ({} bytes)\n  [target: {} | check: {check_us} µs | SAL-MIR + LLVM {} compile: {} µs]\n  exports (C-ABI): {}",
         cfg.out,
         artifact.object_bytes.len(),
@@ -272,7 +272,7 @@ fn emit_wasm_bundle(module: &sal_core::Module, out: &str, check_us: u128) -> Exi
         eprintln!("error writing `{mjs_path}`: {e}");
         return ExitCode::FAILURE;
     }
-    println!(
+    crate::output::line!(
         "Built `{out}` ({} bytes) + `{mjs_path}` ({} bytes)\n  [target: wasm32 | check: {check_us} µs | WASM compile: {} µs]",
         artifact.bytes.len(),
         artifact.js_loader.len(),
@@ -358,7 +358,7 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
     let options = LlvmBuildOptions { opt, entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts, elide_smt: cfg.elide_smt };
     match sal_codegen::llvm::emit_module_llvm_ir_with(&module, &options) {
         Ok((ir, _)) => {
-            print!("{ir}");
+            crate::output::write(format_args!("{ir}"));
             ExitCode::SUCCESS
         }
         Err(e) => {

@@ -428,7 +428,7 @@ fn lean_quant(cx: &mut LeanExprCx<'_>, var: &FirBind, lo: &FirExpr, hi: &FirExpr
         (format!("{ty}.toInt"), format!("{ty}.ofInt"),
          format!("have := {ty}.le_toInt {l}; have := {ty}.toInt_lt {h}; apply {ty}.toInt_ofInt_of_le <;> omega"))
     } else {
-        (format!("(fun a : {ty} => (a.toNat : Int))"), format!("(fun i => {ty}.ofNat i.toNat)"),
+        (format!("(fun «$a» : {ty} => («$a».toNat : Int))"), format!("(fun «$i» => {ty}.ofNat «$i».toNat)"),
          format!("have := {ty}.toNat_lt {h}; change ((«$i».toNat % 2^{bits} : Nat) : Int) = «$i»; rw [Nat.mod_eq_of_lt (show «$i».toNat < 2^{bits} by omega)]; omega"))
     };
     Ok(format!("«$SalProof».«$vc».quant {val} {cast} {l} {h}\n  (fun {v} =>\n    {p}) {all} (by intro; simp) (by intro «$i» «$a» «$b»; {fit})"))

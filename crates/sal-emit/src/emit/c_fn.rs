@@ -129,6 +129,11 @@ pub fn param_list(params: &[MirParam], uses: &mut CUses) -> Result<String, EmitE
                 let flat = !matches!(**elem, MirType::Array(..));
                 if mode == ParamMode::Read && flat && !decl.starts_with("const ") { format!("const {decl}") } else { decl }
             }
+            (ty, mode) if uses.native_header && ty.is_aggregate() => {
+                let qual = if mode == ParamMode::Edit { "" } else { "const " };
+                format!("{qual}{} *restrict {name}", c_type(ty, uses)?)
+            }
+            (MirType::Bool, ParamMode::Read | ParamMode::Take) if uses.native_header => format!("int64_t {name}"),
             (ty, ParamMode::Edit) => format!("{} *restrict {name}", c_type(ty, uses)?),
             (ty @ MirType::Record(_), ParamMode::Read) => format!("const {} *restrict {name}", c_type(ty, uses)?),
             (ty, _) => format!("{} {name}", c_type(ty, uses)?),

@@ -187,7 +187,11 @@ pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Re
     let (module, laws) = spec_law_predicates(module, entries);
     let reachable: Option<BTreeSet<String>> = match entries {
         Some(list) => {
-            let fns: Vec<&str> = list.iter().copied().filter(|e| !laws.iter().any(|l| l.name == *e || l.name.rsplit("::").next() == Some(*e))).collect();
+            // Walk law predicates before stripping contracts, so their callees and
+            // helpers used only by callee contracts participate in reachability.
+            let law_roots = laws.iter().flat_map(|l| l.requires.iter().chain(&l.ensures));
+            let fns: Vec<&str> = list.iter().copied().filter(|e| !laws.iter().any(|l| l.name == *e || l.name.rsplit("::").next() == Some(*e)))
+                .chain(law_roots.map(String::as_str)).collect();
             Some(lower_module_to_mir(&module, Some(&fns))?.functions.into_iter().map(|f| f.name).collect())
         }
         None => None,
@@ -213,8 +217,7 @@ pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Re
     }
     let roots: Option<Vec<String>> = reachable.map(|keep| {
         let preds = contracts.values().filter(|c| keep.contains(&c.function)).flat_map(|c| c.requires.iter().chain(&c.ensures));
-        let law_preds = laws.iter().flat_map(|l| l.requires.iter().chain(&l.ensures));
-        keep.iter().cloned().chain(preds.cloned()).chain(law_preds.cloned()).collect()
+        keep.iter().cloned().chain(preds.cloned()).collect()
     });
     let root_refs: Option<Vec<&str>> = roots.as_ref().map(|r| r.iter().map(String::as_str).collect());
     let mir = lower_module_to_mir(&Module { items }, root_refs.as_deref())?;

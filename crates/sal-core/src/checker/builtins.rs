@@ -166,7 +166,10 @@ pub(super) fn check_builtin_variant_call(
             check_builtin_variant_var(checker, "None", span, expected)
         }
         "Ok" if args.is_empty() && matches!(expected, Some(TypeExpr::Generic { name, args })
-            if name == "Result" && args.len() == 2 && args[0] == TypeExpr::unit()) =>
+            if name == "Result" && args.len() == 2 && args[0] == TypeExpr::unit()
+                && !checker.table.records.contains_key("Unit")
+                && !checker.table.choices.contains_key("Unit")
+                && !checker.table.units.contains_key("Unit")) =>
         {
             Some(expected.cloned())
         }

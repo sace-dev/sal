@@ -13,10 +13,6 @@ next `if` / `match` of the goal, then closes every case by simplification, or by
 -/
 set_option autoImplicit false
 
--- Lean 4.36 can fail to generate fine-grained equations for repeated matches
--- on the same Option inside a let. Use the single unfolding equation instead.
-set_option backward.eqns.nonrecursive false
-
 -- The range checks stay folded while `sal_ok` normalizes: unifying a `SalRt.bind` lemma
 -- against an `if` on one would otherwise evaluate its 64-bit bounds and exhaust the
 -- recursion limit. The closers unfold them by name (the kernel ignores the attribute).

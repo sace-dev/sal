@@ -89,14 +89,9 @@ pub(super) struct LeanVars {
     next_temp: u32,
 }
 
-/// Binds a parameter under its SAL name (deduplicated; never of the `v<n>` / `w<n>` shape).
+/// Binds a parameter under its SAL name (deduplicated).
 pub(super) fn lean_bind_param(vars: &mut LeanVars, b: &FirBind) -> String {
-    let base = if b.hint.is_empty() { format!("p{}", b.var.0) } else { b.hint.clone() };
-    let reserved_shape = |s: &str| {
-        let mut cs = s.chars();
-        matches!(cs.next(), Some('v' | 'w')) && !s[1..].is_empty() && s[1..].chars().all(|c| c.is_ascii_digit())
-    };
-    let mut name = if reserved_shape(&base) { format!("{base}_") } else { base };
+    let mut name = if b.hint.is_empty() { format!("$p{}", b.var.0) } else { b.hint.clone() };
     while vars.used.contains(&name) {
         name.push('_');
     }
@@ -107,24 +102,24 @@ pub(super) fn lean_bind_param(vars: &mut LeanVars, b: &FirBind) -> String {
     ident
 }
 
-/// Binds a local as `v<n>`.
+/// Binds a local as `«$v<n>»`.
 pub(super) fn lean_bind_local(vars: &mut LeanVars, b: &FirBind) -> String {
-    let name = format!("v{}", b.var.0);
+    let name = format!("«$v{}»", b.var.0);
     vars.names.insert(b.var, name.clone());
     vars.types.insert(b.var, b.ty.clone());
     name
 }
 
-/// A fresh emitter temporary `w<n>`.
+/// A fresh emitter temporary `«$w<n>»`.
 pub(super) fn lean_temp(vars: &mut LeanVars) -> String {
     vars.next_temp += 1;
-    format!("w{}", vars.next_temp)
+    format!("«$w{}»", vars.next_temp)
 }
 
-/// The Lean name of a bound variable (`v<n>` if it was never bound).
+/// The Lean name of a bound variable (`«$v<n>»` if it was never bound).
 #[must_use]
 pub(super) fn lean_var_name(vars: &LeanVars, v: FirVar) -> String {
-    vars.names.get(&v).cloned().unwrap_or_else(|| format!("v{}", v.0))
+    vars.names.get(&v).cloned().unwrap_or_else(|| format!("«$v{}»", v.0))
 }
 
 /// The `FIR` type of a bound variable.

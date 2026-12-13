@@ -75,7 +75,7 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
         return match compiled.call_i64(fn_name, &call_args) {
             Ok(res) => {
                 let run_ns = t_run.elapsed().as_nanos();
-                println!(
+                crate::output::line!(
                     "{fn_name}({call_args:?}) = {res}\n  [target: {} | check: {check_us} µs | native JIT compile: {} µs | exec: {run_ns} ns]",
                     compiled.target_triple, compiled.compile_micros
                 );
@@ -100,7 +100,7 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
         }
     }
     let ns_per_call = (t_run.elapsed().as_nanos() as f64) / (iters as f64);
-    println!(
+    crate::output::line!(
         "SAL Native Benchmark ({})\n  fn: {fn_name}({call_args:?}) -> {last}\n  parse + verify:     {check_us} µs\n  ARM64/x86 codegen:  {} µs\n  1,000,000 calls:    {:.2} ns/call",
         compiled.target_triple, compiled.compile_micros, ns_per_call
     );
@@ -225,7 +225,7 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     };
     match emitted {
         Ok(code) => {
-            print!("{code}");
+            crate::output::write(format_args!("{code}"));
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -247,7 +247,7 @@ fn main() -> ExitCode {
     match args[1].as_str() {
         "check" => match load_and_check(&args[2..]) {
             Ok(source::Loaded { module, check_us: us, .. }) => {
-                println!(
+                crate::output::line!(
                     "OK `{}` — {} symbol(s) verified (types + units + MVS + effects + linear) in {us} µs",
                     args[2..].join(" ").replace(['\r', '\n'], " "),
                     module.items.len()
@@ -267,4 +267,27 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+mod output {
+    use std::io::{self, Write as _};
+
+    /// A downstream reader such as head may finish before we do.
+    pub(super) fn write(args: std::fmt::Arguments<'_>) {
+        let mut stdout = io::stdout().lock();
+        if let Err(error) = stdout.write_fmt(args).and_then(|()| stdout.flush()) {
+            if error.kind() == io::ErrorKind::BrokenPipe {
+                std::process::exit(141);
+            }
+            eprintln!("cannot write stdout: {error}");
+            std::process::exit(1);
+        }
+    }
+
+    macro_rules! line {
+        ($($arg:tt)*) => {
+            $crate::output::write(format_args!("{}\n", format_args!($($arg)*)))
+        };
+    }
+    pub(super) use line;
 }

@@ -49,6 +49,18 @@ law zeros()
   ensures forall i in 0..4 => arrayGet([0, 0, 0, 0], i) == 0
 end
 ", true);
+    check("binders", r"
+record Edge
+  cost: UInt64
+end
+function allowed(e: Edge, v: UInt64, r: UInt64, res: UInt64, err: UInt64, hreq_0: UInt64,
+                 v1: UInt64, w1: UInt64) returns UInt64
+  requires e.cost >= v
+  requires r == hreq_0 and res == err and v1 == w1
+  ensures result == e.cost - v and r == hreq_0
+  return e.cost - v
+end
+", true);
     check("records", r"
 record R
  a: Int

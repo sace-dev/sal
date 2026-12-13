@@ -131,10 +131,10 @@ fn run_tests(module: &Module) -> Result<(usize, usize), ExitCode> {
     let mut failed = 0usize;
     for (name, outcome) in &outcomes {
         match outcome {
-            Ok(()) => println!("PASS test  {name}"),
+            Ok(()) => crate::output::line!("PASS test  {name}"),
             Err(message) => {
                 failed += 1;
-                println!("FAIL test  {name}: {}", failure_reason(name, message));
+                crate::output::line!("FAIL test  {name}: {}", failure_reason(name, message));
             }
         }
     }
@@ -158,17 +158,17 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let total = sel.tests_total + sel.laws_total;
     let laws_note = |n: usize| if n == 0 { String::new() } else { format!(" and {n} law(s)") };
     if total == 0 {
-        println!("no tests found in `{label}`");
-        println!("0 passed, 0 failed");
+        crate::output::line!("no tests found in `{label}`");
+        crate::output::line!("0 passed, 0 failed");
         return ExitCode::SUCCESS;
     }
     if sel.tests + sel.laws == 0 {
         let needle = req.filter.map_or("", |f| f);
-        println!("no tests match filter `{needle}` ({} test(s){} in `{label}`)", sel.tests_total, laws_note(sel.laws_total));
-        println!("0 passed, 0 failed, {total} filtered out");
+        crate::output::line!("no tests match filter `{needle}` ({} test(s){} in `{label}`)", sel.tests_total, laws_note(sel.laws_total));
+        crate::output::line!("0 passed, 0 failed, {total} filtered out");
         return ExitCode::SUCCESS;
     }
-    println!("running {} test(s){} from `{label}`", sel.tests, laws_note(sel.laws));
+    crate::output::line!("running {} test(s){} from `{label}`", sel.tests, laws_note(sel.laws));
     let (mut passed, mut failed, mut skipped) = (0usize, 0usize, 0usize);
     if sel.tests > 0 {
         let Ok((p, f)) = run_tests(&module) else { return ExitCode::FAILURE };
@@ -188,6 +188,6 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     if filtered > 0 {
         let _ = write!(summary, ", {filtered} filtered out");
     }
-    println!("{summary}");
+    crate::output::line!("{summary}");
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

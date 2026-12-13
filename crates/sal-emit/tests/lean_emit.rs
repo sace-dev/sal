@@ -84,8 +84,8 @@ fn lean_emit_golden_shapes() {
         "def rightsUnion (a : _root_.T.Rights) (b : _root_.T.Rights) : Except SalRt.SalFault _root_.T.Rights :=",
         "def charge.requires_0 (budget : UInt64) (charged : UInt64) (cost : UInt64) : Except SalRt.SalFault Bool :=",
         "def fieldBits.ensures_1 ",
-        "theorem «$SalProof».holdsCustom.noFault (rights : _root_.T.Rights) (slot : UInt32) :\n    ∀ e, _root_.T.holdsCustom rights slot ≠ .error e := by",
-        "theorem «$SalProof».charge.noFault (budget : UInt64) (charged : UInt64) (cost : UInt64) (hreq_0 : _root_.T.charge.requires_0 budget charged cost = .ok true)",
+        "theorem «$SalProof».holdsCustom.noFault (rights : _root_.T.Rights) (slot : UInt32) :\n    ∀ «$e», _root_.T.holdsCustom rights slot ≠ .error «$e» := by",
+        "theorem «$SalProof».charge.noFault (budget : UInt64) (charged : UInt64) (cost : UInt64) («$hreq_0» : _root_.T.charge.requires_0 budget charged cost = .ok true)",
         "theorem «$SalProof».fieldBits.ensures_0_holds ",
         "theorem «$SalProof».unionCommutes (a : _root_.T.Rights) (b : _root_.T.Rights) :\n    _root_.T.unionCommutes.ensures_0 a b = .ok true := by",
         "-- law `slotBound` is `proof tested`: checked by `sal test`\ndef «$SalProof».slotBound_obligation : Prop :=",
@@ -192,7 +192,7 @@ function idxI(k: Int) returns Int\n  let xs = [5, 6, 7, 8]\n  let i: Int32 = 1\n
 fn lean_emit_prefix_ops_and_narrow_indices_type_check() {
     let out = emit(PREFIX_OPS, true);
     let g = generated(&out);
-    for needle in ["SalRt.cvtI8I64 (-x)", "SalRt.cvtU8I64 (~~~a)", "_root_.T.R.mk (!c) (-x)", "SalRt.arrayGetD v1 (SalRt.cvtU32I64 v2)", "SalRt.arrayGetD v1 (SalRt.cvtI32I64 v2)"] {
+    for needle in ["SalRt.cvtI8I64 (-x)", "SalRt.cvtU8I64 (~~~a)", "_root_.T.R.mk (!c) (-x)", "SalRt.arrayGetD «$v1» (SalRt.cvtU32I64 «$v2»)", "SalRt.arrayGetD «$v1» (SalRt.cvtI32I64 «$v2»)"] {
         assert!(g.contains(needle), "missing `{needle}` in:\n{g}");
     }
     if lean_check("prefix_ops", &out).is_none() {

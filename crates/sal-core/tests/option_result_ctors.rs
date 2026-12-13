@@ -213,6 +213,21 @@ fn rejects_wrong_payload_mismatched_err_and_missing_type_context() {
             "variant `None` expects 0 argument(s), got 1",
         ),
         (
+            "record_named_unit",
+            "record Unit\n  x: Int\nend\nfunction f() returns Result<Unit, Int>\n  return Ok()\nend",
+            "variant `Ok` expects 1 argument, got 0",
+        ),
+        (
+            "choice_named_unit",
+            "choice Unit\n  Single\nend\nfunction f() returns Result<Unit, Int>\n  return Ok()\nend",
+            "variant `Ok` expects 1 argument, got 0",
+        ),
+        (
+            "unit_named_unit",
+            "unit Unit: Int\nfunction f() returns Result<Unit, Int>\n  return Ok()\nend",
+            "variant `Ok` expects 1 argument, got 0",
+        ),
+        (
             "ok_with_two_args",
             "function f() returns Result<Int, Int> do\n  return Ok(1, 2)\nend",
             "variant `Ok` expects 1 argument, got 2",

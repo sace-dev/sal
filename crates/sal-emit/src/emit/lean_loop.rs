@@ -20,7 +20,7 @@ fn measure(cx: &mut LeanExprCx<'_>, rank: &FirExpr) -> Result<String, EmitError>
         }
     }
     let Some(FirType::Int(w)) = lean_type_of(cx, leaf) else { return Err(lean_unsupported("non-integer measure")) };
-    Ok(format!("SalRt.bind ({} : Except SalRt.SalFault {}) fun r => .ok (SalRt.val{} r)", lean_indent(&expr, 2), int_lean(w), int_tag(w)))
+    Ok(format!("SalRt.bind ({} : Except SalRt.SalFault {}) fun «$r» => .ok (SalRt.val{} «$r»)", lean_indent(&expr, 2), int_lean(w), int_tag(w)))
 }
 
 fn checks(cx: &mut LeanExprCx<'_>, invariants: &[FirExpr]) -> Result<String, EmitError> {
@@ -64,7 +64,7 @@ pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Str
             // as a ghost conjunct too, without adding a runtime trap.
             extra = format!("{lo} ≤ {i} ∧ ({i} ≤ {hi} ∨ {i} = {lo}) ∧ ({tests}) = Except.ok true");
             (format!(".ok (_root_.Decidable.decide ({i} < {hi}))"), format!(".ok ({val} {hi} - {val} {i})"),
-             format!("SalRt.bind ({step}) fun x => .ok ({i} + 1, x)"),
+             format!("SalRt.bind ({step}) fun «$x» => .ok ({i} + 1, «$x»)"),
              format!("if {i} < {hi} then\n  {tests}\nelse .ok true"))
         }
         _ => return Err(lean_unsupported("while requires both invariant and decreases")),
@@ -76,7 +76,7 @@ pub(super) fn annotated_loop(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Str
     }
     term.push_str(&format!("\n  {initial}"));
     if matches!(e, FirExpr::ForRange { .. }) {
-        term = format!("SalRt.bind ({}) fun x => .ok x.2", lean_indent(&term, 2));
+        term = format!("SalRt.bind ({}) fun «$x» => .ok «$x».2", lean_indent(&term, 2));
     }
     Ok(term)
 }

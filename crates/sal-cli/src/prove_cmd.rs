@@ -280,6 +280,6 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         }
     }
     report.micros = start.elapsed().as_micros();
-    print!("{}", if req.json { report.render_ndjson() } else { report.render_human() });
+    crate::output::write(format_args!("{}", if req.json { report.render_ndjson() } else { report.render_human() }));
     if report.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

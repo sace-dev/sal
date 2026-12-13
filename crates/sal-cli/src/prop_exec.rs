@@ -134,25 +134,25 @@ fn prop_print_report(report: &LawReport, harness: &LawHarness, input: &str, opts
         LawStatus::Exhausted { cases, discarded } => {
             tally.exhausted += 1;
             let note = if *discarded == 0 { String::new() } else { format!(", {discarded} discarded") };
-            println!("EXHAUSTED law {name} ({cases} cases{note}, complete domain)");
+            crate::output::line!("EXHAUSTED law {name} ({cases} cases{note}, complete domain)");
         }
         LawStatus::Passed { cases, discarded } => {
             tally.passed += 1;
-            println!("PASS law   {name} ({cases} cases, {discarded} discarded)");
+            crate::output::line!("PASS law   {name} ({cases} cases, {discarded} discarded)");
         }
         LawStatus::GaveUp { cases, discarded } => {
             tally.failed += 1;
-            println!("FAIL law   {name}: too many discarded inputs ({discarded} of {cases} rejected by `requires`, none passed)");
+            crate::output::line!("FAIL law   {name}: too many discarded inputs ({discarded} of {cases} rejected by `requires`, none passed)");
         }
         LawStatus::Failed(cx) => {
             tally.failed += 1;
             let origin = if cx.from_regression { "replayed from .sal-cache regression, " } else { "" };
-            println!("FAIL law   {name} ({origin}shrunk in {} steps, seed 0x{:016x})", cx.shrink_steps, report.seed);
+            crate::output::line!("FAIL law   {name} ({origin}shrunk in {} steps, seed 0x{:016x})", cx.shrink_steps, report.seed);
             for (param, value) in &cx.values {
-                println!("    {param} = {}", sal_prop::format_sal_literal(value));
+                crate::output::line!("    {param} = {}", sal_prop::format_sal_literal(value));
             }
-            println!("    failure: {}", prop_failure_text(cx, harness));
-            println!("    replay: {}", prop_replay_hint(report, cx, harness, input, opts));
+            crate::output::line!("    failure: {}", prop_failure_text(cx, harness));
+            crate::output::line!("    replay: {}", prop_replay_hint(report, cx, harness, input, opts));
         }
     }
 }
@@ -183,7 +183,7 @@ pub(crate) fn run_module_laws(module: &Module, input: &str, opts: &PropOptions) 
             LawHarnessEntry::Ready(h) => h,
             LawHarnessEntry::Unsupported { law, reason } => {
                 tally.skipped += 1;
-                println!("SKIP law   {law}: {reason}");
+                crate::output::line!("SKIP law   {law}: {reason}");
                 continue;
             }
         };
@@ -194,13 +194,13 @@ pub(crate) fn run_module_laws(module: &Module, input: &str, opts: &PropOptions) 
         }
         if exec.over_budget.take().is_some() && !matches!(report.status, LawStatus::Failed(_)) {
             tally.skipped += 1;
-            println!("SKIP law   {}: case iteration budget exceeded", harness.law);
+            crate::output::line!("SKIP law   {}: case iteration budget exceeded", harness.law);
             continue;
         }
         prop_print_report(&report, harness, input, opts, &mut tally);
     }
     let us = start.elapsed().as_micros();
-    println!(
+    crate::output::line!(
         "laws: {} exhausted, {} passed, {} failed, {} skipped in {}.{} ms (compile {} ms)",
         tally.exhausted,
         tally.passed,
