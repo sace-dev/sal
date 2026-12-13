@@ -6,6 +6,9 @@ use crate::llvm::{LlvmError, expr::zero_const, llvm_ty, range, ret_llvm, scalar_
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_mir::mir::{MirArm, MirChoice, MirDecFrame, MirExpr, MirExprKind, MirField, MirPattern, MirStmt, MirType};
 
+#[path = "select_tail.rs"]
+mod select_tail;
+
 fn register(ty: &MirType) -> bool {
     matches!(ty, MirType::Int(_) | MirType::Bool | MirType::Float32 | MirType::Float64)
 }
@@ -26,6 +29,11 @@ fn pure_scalar(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
     register(&e.ty) && match &e.kind {
         MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero => true,
         MirExprKind::Unary { op: UnaryOp::Not | UnaryOp::BitNot, operand } => pure(operand),
+        MirExprKind::BitCount(_, operand) => pure(operand),
+        MirExprKind::Rotate { value, count, .. } => pure(value)
+            && matches!((&count.kind, &value.ty), (MirExprKind::Int(n), MirType::Int(w)) if (0..i128::from(w.bit_width())).contains(n)),
+        MirExprKind::Cast(inner) => pure(inner)
+            && e.ty.int_width().is_some_and(|dw| cx.rcx.eval(inner, env).is_some_and(|r| r.fits(dw))),
         MirExprKind::Binary { op, lhs, rhs } if pure(lhs) && pure(rhs) => match op {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
@@ -185,16 +193,17 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls integer_extrema
+    // @sace-calls select_if_tail
     pub(super) fn select_if(&mut self, cond: &MirExpr, yes: &[MirStmt], no: &[MirStmt], rest: &[MirStmt]) -> Result<bool, LlvmError> {
         let (place, a, b) = match (yes, no) {
             ([MirStmt::Assign { place, value: a }], [MirStmt::Assign { place: other, value: b }])
                 if place == other && place.fields.is_empty() => (Some(place), a, b),
             ([MirStmt::Return(Some(a))], [MirStmt::Return(Some(b))]) => (None, a, b),
             ([MirStmt::Return(Some(a))], []) => {
-                let Some(MirStmt::Return(Some(b))) = rest.first() else { return Ok(false) };
+                let Some(MirStmt::Return(Some(b))) = rest.first() else { return self.select_if_tail(cond, yes, no, rest) };
                 (None, a, b)
             }
-            _ => return Ok(false),
+            _ => return self.select_if_tail(cond, yes, no, rest),
         };
         if a.ty != b.ty { return Ok(false); }
         let mut left = self.ranges.clone();

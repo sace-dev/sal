@@ -382,6 +382,8 @@ fn ptree_summary_branchless_wide_option() {
     let ir = body(&opt, "benchSummary");
     assert!(!ir.contains("call void @abort(") && !ir.contains("memcpy"), "{ir}");
     assert!(ir.contains("select i1") && ir.contains("i128"), "{ir}");
+    // Entry guard + loop backedge only: zero conditional branches inside the loop body.
+    assert!(ir.matches("br i1").count() <= 2, "{ir}");
     std::fs::write(dir.join("check.c"), "#include <stdint.h>\nextern uint64_t benchSummary(int64_t, uint64_t);\nint main(void) { return benchSummary(64, 1ULL) != 12926310093505441123ULL; }\n").expect("harness");
     for mode in ["--release", "--size"] {
         run(&dir, sal, &["build", mode, "--proofs", "facts", "--entry", "benchSummary", "ptree.sal", "-o", "ptree.o"]);
