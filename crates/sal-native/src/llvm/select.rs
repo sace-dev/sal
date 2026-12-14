@@ -312,34 +312,29 @@ impl FnEmitter<'_> {
         range::forget_root(&mut self.ranges, &place.local);
         Ok(true)
     }
-    /// Snapshot live lanes before writing, including for self-assignment.
+        /// Snapshot live lanes before writing, including for self-assignment.
+    // @sace-calls copy_flat_record
     pub(crate) fn copy_register_fields(&mut self, dst: &str, src: &str, ty: &MirType, normalized: bool) -> bool {
         let mir = self.mir;
         match ty {
             MirType::Choice(name) => {
                 let Some(choice) = mir.choices.get(name) else { return false };
-                let Some((full, field)) = option_layout(choice) else { return false };
-                let (tag, value) = self.load_option(src, ty, full, field, normalized);
-                self.store_option(dst, choice, field, tag, &value);
+                if let Some((full, field)) = option_layout(choice) {
+                    let (tag, value) = self.load_option(src, ty, full, field, normalized);
+                    self.store_option(dst, choice, field, tag, &value);
+                    return true;
+                }
+                if choice.variants.iter().all(|v| v.fields.is_empty()) {
+                    let t = scalar_llvm(choice.tag_repr());
+                    let v = self.assign(&format!("load {t}, ptr {src}, align {}", choice.tag_bytes));
+                    self.emit(&format!("store {t} {v}, ptr {dst}, align {}", choice.tag_bytes));
+                    return true;
+                }
+                false
             }
-            MirType::Record(name) => {
-                let Some(record) = mir.records.get(name) else { return false };
-                if record.fields.len() > 4 || !record.fields.iter().all(|f| register(&f.ty)) {
-                    return false;
-                }
-                let mut lanes = Vec::new();
-                for field in &record.fields {
-                    let at = self.gep(src, field.offset);
-                    lanes.push((field, self.load(&field.ty, &at)));
-                }
-                for (field, value) in lanes {
-                    let at = self.gep(dst, field.offset);
-                    self.store(&field.ty, &value, &at);
-                }
-            }
-            _ => return false,
+            MirType::Record(name) => self.copy_flat_record(dst, src, name, normalized),
+            _ => false,
         }
-        true
     }
     /// Recognize both arm orders, including the monomorphized min/max helpers.
     /// Only fold leaves: a checked condition must never disappear on an arm proof.

@@ -100,24 +100,27 @@ fn lean_prune_unsupported(fir: &FirModule, opts: &LeanEmitOptions) -> (FirModule
     (lean_prune_fir(&out), bad.into_iter().collect())
 }
 
+/// Proves what the Lean kernel can of `fir` (see the module docs).
 // @sace-calls lean_isolate_next
 // @sace-calls lean_prune_unsupported
 // @sace-calls lean_namespace
 // @sace-calls lean_check_run
 // @sace-calls emit_lean_goals
-/// Proves what the Lean kernel can of `fir` (see the module docs).
+// @sace-calls lean_partial_skip
 pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str, timeout: Option<std::time::Duration>) -> Result<LeanProveOutcome, String> {
     let ns = lean_namespace(input);
     let opts = LeanEmitOptions { namespace: ns.clone(), source: input.to_string(), ..LeanEmitOptions::default() };
     let (fir, unsupported) = lean_prune_unsupported(fir, &opts);
     let mut plan = LeanGoalPlan { standard: true, requires_wf: true, ..LeanGoalPlan::default() };
     let mut out = LeanProveOutcome { unsupported, ..LeanProveOutcome::default() };
+    let mut accepted_std = BTreeSet::new();
+    let mut skip_theorems = BTreeSet::new();
     for _ in 0..LEAN_MAX_ROUNDS {
         // A goal the extraction rejects costs only the goals: round 1 falls back to the
         // whole-function obligations, a later round ends the search.
         let (emitted, set) = match emit_lean_goals(&fir, &opts, &plan) {
             Ok(x) => x,
-            Err(_) if plan.standard => emit_lean_goals(&fir, &opts, &LeanGoalPlan { standard: true, ..LeanGoalPlan::default() }).map_err(|e| e.to_string())?,
+            Err(_) if plan.standard => emit_lean_goals(&fir, &opts, &LeanGoalPlan { standard: true, skip_theorems: skip_theorems.clone(), ..LeanGoalPlan::default() }).map_err(|e| e.to_string())?,
             Err(_) => break,
         };
         let run = lean_check_run(&emitted, "prove-lean", &LEAN_STD_AXIOMS, timeout)?;
@@ -143,18 +146,94 @@ pub(crate) fn lean_prove_isolated(fir: &FirModule, input: &str, timeout: Option<
                 out.sites.extend(g.sites.iter().map(|s| (g.owner.clone(), *s)));
             }
         }
-        let isolate: BTreeSet<String> = if plan.standard {
-            out.theorems = emitted.theorems.iter().filter(|t| proved.contains(*t) && !set.goals.iter().any(|g| g.theorems.contains(t))).cloned().collect();
-            lean_isolate_next(&fir, &emitted.theorems, &proved, &out.sites)
+        let (retry_callers, isolate) = if plan.standard {
+            let goal_thms: BTreeSet<&str> = set.goals.iter().chain(&set.byte_goals).flat_map(|g| g.theorems.iter().map(String::as_str)).collect();
+            let std_emitted: Vec<String> = emitted.theorems.iter().filter(|t| !goal_thms.contains(t.as_str())).cloned().collect();
+            accepted_std.extend(std_emitted.iter().filter(|t| proved.contains(*t)).cloned());
+            out.theorems = accepted_std.iter().cloned().collect();
+            let callers = lean_partial_skip(&fir, &std_emitted, &accepted_std, &mut skip_theorems);
+            let iso = lean_isolate_next(&fir, &emitted.theorems, &proved, &out.sites);
+            (callers, iso)
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), BTreeSet::new())
         };
-        if unstable.is_empty() && isolate.is_empty() {
+        let retry_std = !retry_callers.is_empty();
+        if !retry_std && unstable.is_empty() && isolate.is_empty() {
             break;
         }
-        plan = LeanGoalPlan { standard: false, requires_wf: false, isolate, loops: Some(unstable), dropped: plan.dropped };
+        let mut retry_loops = unstable;
+        for l in &set.loops {
+            if let Some((owner, _)) = l.key.split_once("#loop") && retry_callers.contains(owner) {
+                plan.dropped.remove(&l.key);
+                retry_loops.insert(l.key.clone());
+            }
+        }
+        plan = LeanGoalPlan { standard: retry_std, requires_wf: false, isolate, loops: Some(retry_loops), dropped: plan.dropped, skip_theorems: skip_theorems.clone() };
     }
     Ok(out)
+}
+
+/// Identifies bottom-most partial callees (functions that proved at least one standard theorem
+/// and failed at least one) so transitive callers can retry without inheriting `sorryAx`,
+/// while skipping unrelated failed theorems to avoid re-running them.
+// @sace-calls lean_proof_name
+fn lean_partial_skip(fir: &FirModule, std_emitted: &[String], accepted: &BTreeSet<String>, skip: &mut BTreeSet<String>) -> BTreeSet<String> {
+    let mut partial: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for f in &fir.functions {
+        let prefix = format!("{}.", lean_proof_name(&f.name, ""));
+        let (mut any_ok, mut failed) = (false, Vec::new());
+        for t in std_emitted {
+            if t.starts_with(&prefix) {
+                if accepted.contains(t) { any_ok = true; } else { failed.push(t.clone()); }
+            }
+        }
+        if any_ok && !failed.is_empty() {
+            partial.insert(f.name.as_str(), failed);
+        }
+    }
+    if partial.is_empty() { return BTreeSet::new(); }
+    let mut added = BTreeSet::new();
+    for (fname, failed) in &partial {
+        let Some(f) = fir.function(fname) else { continue };
+        let mut callees = Vec::new();
+        fir_callees(&f.body, &mut callees);
+        if callees.iter().all(|c| !partial.contains_key(c.as_str())) {
+            skip.extend(failed.iter().cloned());
+            added.insert((*fname).to_string());
+        }
+    }
+    if added.is_empty() { return BTreeSet::new(); }
+    let mut callers = BTreeSet::new();
+    let mut frontier = added;
+    while !frontier.is_empty() {
+        let mut next = BTreeSet::new();
+        for f in &fir.functions {
+            if callers.contains(&f.name) { continue; }
+            let mut callees = Vec::new();
+            fir_callees(&f.body, &mut callees);
+            if callees.iter().any(|c| frontier.contains(c)) {
+                callers.insert(f.name.clone());
+                next.insert(f.name.clone());
+            }
+        }
+        frontier = next;
+    }
+    let has_retry = fir.functions.iter().any(|f| {
+        if !callers.contains(&f.name) { return false; }
+        let prefix = format!("{}.", lean_proof_name(&f.name, ""));
+        std_emitted.iter().any(|t| t.starts_with(&prefix) && !accepted.contains(t) && !skip.contains(t))
+    });
+    if !has_retry { return BTreeSet::new(); }
+    for f in &fir.functions {
+        if callers.contains(&f.name) { continue; }
+        let prefix = format!("{}.", lean_proof_name(&f.name, ""));
+        for t in std_emitted {
+            if t.starts_with(&prefix) && !accepted.contains(t) {
+                skip.insert(t.clone());
+            }
+        }
+    }
+    callers
 }
 
 /// Functions whose `noFault` theorem failed and that still have unproved bounds or `requires`

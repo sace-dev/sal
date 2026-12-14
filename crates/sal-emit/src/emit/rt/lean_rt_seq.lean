@@ -115,5 +115,5 @@ theorem exitRule (s : S) (post : R → Prop)
   exact aux _ _ s base (by decide) (by decide) (.inl rfl)
 
 end
-
+attribute [irreducible] exitLoop
 end SalRt

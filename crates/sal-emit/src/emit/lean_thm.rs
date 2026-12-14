@@ -7,10 +7,7 @@
 //! Every theorem is declared under `«$SalProof»` (see [`lean_proof_name`]), a namespace no SAL
 //! name can reach, and refers to the module's declarations by absolute name.
 //!
-//! Each proof case-splits choice parameters (two levels deep), unfolds exactly the definitions
-//! the statement reaches, and closes with `sal_ok`. A `proof lean X` / `proof tested` law, and
-//! with `--allow-unproved` every obligation, is emitted as a `def .._obligation : Prop` instead:
-//! never `sorry`.
+//! Each proof case-splits choices, unfolds reached defs, and closes with `sal_ok` (never `sorry`).
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +40,7 @@ struct LeanObligation {
     range_index: Option<String>,
     loop_index: Option<String>,
     quantified: bool,
+    partial_loop: bool,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -196,6 +194,7 @@ fn range_precondition(f: &FirFn) -> Option<String> {
 // @sace-calls closure_quantified
 // @sace-calls loop_index_param
 // @sace-calls rules
+// @sace-calls slice_len_stmts
 // @sace-calls lean_post_args
 /// The `noFault` and `ensures` obligations of function `f`.
 // @sace-calls lean_binders
@@ -207,7 +206,7 @@ fn range_precondition(f: &FirFn) -> Option<String> {
 // @sace-calls lean_may_fault
 // @sace-calls lean_unfold_set
 // @sace-calls lean_unsupported
-fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec<LeanObligation>, EmitError> {
+fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_loops: bool) -> Result<Vec<LeanObligation>, EmitError> {
     let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
     let (binders, args, cases) = lean_binders(fir, &params)?;
     let name = lean_ref(fir, &f.name);
@@ -231,36 +230,42 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool) -> Result<Vec
             range_index: range_precondition(f),
             loop_index: loop_index_param(f),
             quantified,
+            partial_loop: false,
         }
     };
-    // One total-correctness theorem makes preservation, termination, body safety
-    // and every postcondition atomic even in the per-theorem isolation path.
     if super::lean_expr::lean_loop::annotated(&f.body) {
-        let mut deps = roots;
-        let mut clauses = Vec::new();
-        let mut post = String::from("True");
+        let is_exit = super::lean_expr::lean_loop::exiting(&f.body);
+        let (mut deps, mut clauses, mut post) = (roots.clone(), Vec::new(), String::from("True"));
         for c in &f.ensures {
             lean_callees(&c.body, &mut deps);
             let clause = format!("{name}.ensures_{}", c.index);
             post.push_str(&format!(" ∧ {clause} {post_args} = .ok true"));
             clauses.push(clause);
         }
-        let wp = if super::lean_expr::lean_loop::exiting(&f.body) { "SalRt.exitWP" } else { "«$SalProof».«$vc».wp" };
-        let stmt = format!("{wp} ({call}) (fun «$r» => {post})");
-        return Ok(vec![base(lean_proof_name(&f.name, "«$total»"), stmt, "", deps, &clauses)]);
+        let wp = if is_exit { "SalRt.exitWP" } else { "«$SalProof».«$vc».wp" };
+        out.push(base(lean_proof_name(&f.name, "«$total»"), format!("{wp} ({call}) (fun «$r» => {post})"), "", deps, &clauses));
+        if per_clause_loops && !is_exit && !f.name.starts_with(super::lean_names::LEAN_PROOF_NS) {
+            for c in &f.ensures {
+                let clause = format!("{name}.ensures_{}", c.index);
+                let mut cr = roots.clone();
+                lean_callees(&c.body, &mut cr);
+                let mut o = base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", cr, std::slice::from_ref(&clause));
+                o.partial_loop = true;
+                out.push(o);
+            }
+        }
+        return Ok(out);
     }
-    // A caller also needs a success witness for an otherwise pure callee:
-    // its holds theorem alone would be vacuous on error.
     if lean_may_fault(fir, f) || (called && !f.ensures.is_empty()) {
         out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
         let clause = format!("{name}.ensures_{}", c.index);
-        let stmt = format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})");
         let mut clause_roots = roots.clone();
         lean_callees(&c.body, &mut clause_roots);
-        out.push(base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), stmt, "", clause_roots, std::slice::from_ref(&clause)));
+        out.push(base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", clause_roots, std::slice::from_ref(&clause)));
     }
+    if called { for (n, s) in lean_call::slice_len_stmts(fir, f, &call) { out.push(base(n, s, "", roots.clone(), &[])); } }
     Ok(out)
 }
 
@@ -298,6 +303,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
             range_index: None,
             loop_index: None,
             quantified,
+            partial_loop: false,
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -357,19 +363,18 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     } else {
         arithmetic
     };
-    // Request the single unfolding equation, not a family of equations for
-    // nested matches (which can fail for repeated matches on one Option).
     let defs: Vec<_> = o.unfold.iter().map(|name| format!("{name}.eq_def")).collect();
     let direct = format!("simp only [{}]{at} <;> {close}", defs.join(", "));
     // @sace-calls modular
-    if let Some(proof) = lean_call::modular(o, prior) {
-        if quantified {
-            tactic.push_str(&proof);
-        } else {
-            let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
-        }
+    // @sace-calls holds_modular
+    // @sace-calls partial_loop_proof
+    if o.partial_loop {
+        tactic.push_str(&lean_call::partial_loop_proof(o, prior));
+    } else if let Some(proof) = lean_call::modular(o, prior) {
+        if quantified { tactic.push_str(&proof); } else { let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))"); }
+    } else if let Some(proof) = lean_call::holds_modular(o, prior) {
+        let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
     } else if quantified && o.binders.is_empty() && o.hyps.is_empty() {
-        // Closed finite laws can reduce directly in the kernel.
         let _ = write!(tactic, "(first | rfl | ({direct}))");
     } else {
         tactic.push_str(&direct);
@@ -383,6 +388,8 @@ fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmi
     // Keep the local budget outside the recorded theorem span.
     if o.name.contains("«$sal_loop") && o.quantified {
         out.push_str("set_option maxHeartbeats 30000 in\n");
+    } else if o.partial_loop || o.name.contains(".slice_len_") {
+        out.push_str("set_option maxHeartbeats 60000 in\n");
     }
     let (start, at) = (out.matches('\n').count() + 1, out.len());
     lean_theorem(o, &emitted.theorems, out);
@@ -406,19 +413,14 @@ fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
 /// Every obligation of `fns` and `fir.laws`, appended to `out` and recorded in `emitted`.
 // @sace-calls lean_push_theorem
 pub(super) fn lean_obligations(
-    fir: &LeanFir<'_>,
-    fns: &[&FirFn],
-    allow_unproved: bool,
-    out: &mut String,
-    emitted: &mut LeanEmitted,
+    fir: &LeanFir<'_>, fns: &[&FirFn], allow_unproved: bool, per_clause_loops: bool,
+    skip: &BTreeSet<String>, out: &mut String, emitted: &mut LeanEmitted,
 ) -> Result<(), EmitError> {
     let mut items: Vec<(LeanObligation, Option<String>)> = Vec::new();
     let mut called = BTreeSet::new();
+    for f in fns { lean_callees(&f.body, &mut called); }
     for f in fns {
-        lean_callees(&f.body, &mut called);
-    }
-    for f in fns {
-        items.extend(lean_fn_obligations(fir, f, called.contains(&f.name))?.into_iter().map(|o| (o, None)));
+        items.extend(lean_fn_obligations(fir, f, called.contains(&f.name), per_clause_loops)?.into_iter().map(|o| (o, None)));
     }
     for law in &fir.laws {
         let note = match &law.proof {
@@ -430,6 +432,7 @@ pub(super) fn lean_obligations(
     }
     out.push_str("-- ── proof obligations ──\n\n");
     for (o, note) in &items {
+        if skip.contains(&o.name) { continue; }
         match note {
             Some(n) => lean_obligation_def(o, n, out),
             None if allow_unproved => lean_obligation_def(o, "unproved (`--allow-unproved`)", out),

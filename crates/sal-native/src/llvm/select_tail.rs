@@ -3,8 +3,8 @@
 //! predecessor are speculated; no traps, branches or external writes can ever execute.
 
 use super::{FnEmitter, direct_load, option_layout, pure_scalar, register};
-use crate::llvm::{LlvmError, llvm_ty, range};
-use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
+use crate::llvm::{LlvmError, llvm_ty, range, scalar_llvm};
+use sal_mir::mir::{MirArm, MirChoice, MirExpr, MirExprKind, MirField, MirPattern, MirStmt, MirType};
 use std::collections::BTreeSet;
 
 /// Most prefix statements speculated ahead of a conditional assign or early return.
@@ -190,5 +190,65 @@ impl FnEmitter<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Padding-free field-by-field copy for flat records (up to 8 scalar, enum, or Option fields).
+    /// Validates every field before emitting IR and loads every live lane before any store.
+    // @sace-calls option_layout
+    // @sace-calls register
+    pub(super) fn copy_flat_record(&mut self, dst: &str, src: &str, name: &str, normalized: bool) -> bool {
+        enum FlatLane<'a> {
+            Scalar(&'a MirField, String),
+            Enum(&'a MirField, &'a MirChoice, String),
+            Opt(&'a MirField, &'a MirChoice, &'a MirField, String, String),
+        }
+        let mir = self.mir;
+        let Some(record) = mir.records.get(name) else { return false };
+        let flat_field = |ty: &MirType| {
+            register(ty)
+                || matches!(ty, MirType::Choice(c) if mir.choices.get(c).is_some_and(|ch| {
+                    option_layout(ch).is_some() || ch.variants.iter().all(|v| v.fields.is_empty())
+                }))
+        };
+        if record.fields.len() > 8 || !record.fields.iter().all(|f| flat_field(&f.ty)) {
+            return false;
+        }
+        let mut lanes = Vec::with_capacity(record.fields.len());
+        for field in &record.fields {
+            let at = self.gep(src, field.offset);
+            if register(&field.ty) {
+                let val = self.load(&field.ty, &at);
+                lanes.push(FlatLane::Scalar(field, val));
+            } else if let MirType::Choice(cname) = &field.ty
+                && let Some(choice) = mir.choices.get(cname)
+            {
+                if let Some((full, inner)) = option_layout(choice) {
+                    let (tag, val) = self.load_option(&at, &field.ty, full, inner, normalized);
+                    lanes.push(FlatLane::Opt(field, choice, inner, tag, val));
+                } else {
+                    let t = scalar_llvm(choice.tag_repr());
+                    let val = self.assign(&format!("load {t}, ptr {at}, align {}", choice.tag_bytes));
+                    lanes.push(FlatLane::Enum(field, choice, val));
+                }
+            }
+        }
+        for lane in lanes {
+            match lane {
+                FlatLane::Scalar(field, val) => {
+                    let at = self.gep(dst, field.offset);
+                    self.store(&field.ty, &val, &at);
+                }
+                FlatLane::Enum(field, choice, val) => {
+                    let at = self.gep(dst, field.offset);
+                    let t = scalar_llvm(choice.tag_repr());
+                    self.emit(&format!("store {t} {val}, ptr {at}, align {}", choice.tag_bytes));
+                }
+                FlatLane::Opt(field, choice, inner, tag, val) => {
+                    let at = self.gep(dst, field.offset);
+                    self.store_option(&at, choice, inner, tag, &val);
+                }
+            }
+        }
+        true
     }
 }

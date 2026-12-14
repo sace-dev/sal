@@ -188,7 +188,9 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     // A retry is a fresh Lean file. Re-emit topologically ordered contracts
     // before synthetic sites and induction steps that depend on them.
     if plan.is_none_or(|p| p.standard || fns.iter().any(|f| !f.ensures.is_empty())) {
-        lean_thm::lean_obligations(fir, &fns, opts.allow_unproved, &mut out, &mut emitted)?;
+        let empty = BTreeSet::new();
+        let skip = plan.map_or(&empty, |p| &p.skip_theorems);
+        lean_thm::lean_obligations(fir, &fns, opts.allow_unproved, plan.is_some(), skip, &mut out, &mut emitted)?;
     }
     let goals = match plan {
         Some(p) => lean_thm::lean_goal::lean_goal_items(fir, &fns, p, &mut out, &mut emitted)?,

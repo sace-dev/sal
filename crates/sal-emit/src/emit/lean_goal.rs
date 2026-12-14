@@ -50,6 +50,8 @@ pub struct LeanGoalPlan {
     pub loops: Option<BTreeSet<String>>,
     /// Candidate conjuncts dropped so far, per loop.
     pub dropped: BTreeMap<String, BTreeSet<usize>>,
+    /// Standard theorems known to have failed in an earlier round (omitted so callers avoid sorryAx).
+    pub skip_theorems: BTreeSet<String>,
 }
 
 /// One goal: every site in `sites` of `owner` is proved when every theorem is.
@@ -135,7 +137,7 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
         lean_fn_defs(&fir2, &s.f, out)?;
     }
     for s in &synth {
-        for o in lean_fn_obligations(&fir2, &s.f, true)? {
+        for o in lean_fn_obligations(&fir2, &s.f, true, false)? {
             if s.keep.iter().any(|k| o.name == lean_proof_name(&s.f.name, k)) {
                 lean_push_theorem(&o, out, emitted);
             }
@@ -183,6 +185,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             range_index: None,
             loop_index: None,
             quantified,
+            partial_loop: false,
             unfold: lean_unfold_set(fir, roots, &extra),
         };
         out.push((o, sites));

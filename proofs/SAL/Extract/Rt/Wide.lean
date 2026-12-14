@@ -9,9 +9,9 @@ abbrev I128 := BitVec 128
 abbrev U128 := BitVec 128
 def valI128 (a : I128) : Int := a.toInt
 def valU128 (a : U128) : Int := a.toNat
-def inRangeI128 (x : Int) : Bool := decide (-(2^127) ≤ x ∧ x < 2^127)
-def inRangeU128 (x : Int) : Bool := decide (0 ≤ x ∧ x < 2^128)
-def divOkI128 (a b : I128) : Bool := !(decide (valI128 a = -(2^127)) && decide (valI128 b = -1))
+def inRangeI128 (x : Int) : Bool := decide (-170141183460469231731687303715884105728 ≤ x ∧ x < 170141183460469231731687303715884105728)
+def inRangeU128 (x : Int) : Bool := decide (0 ≤ x ∧ x < 340282366920938463463374607431768211456)
+def divOkI128 (a b : I128) : Bool := !(decide (valI128 a = -170141183460469231731687303715884105728) && decide (valI128 b = -1))
 def divOkU128 (_a _b : U128) : Bool := true
 
 def nonZeroI128 (b : I128) : Bool := decide (b ≠ 0)
@@ -55,4 +55,6 @@ def shlU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then
 def shrU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (a >>> n.toNat) else .error .overflow
 def rotlCheckedU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (rotlU128 a n.toNat) else .error .overflow
 def rotrCheckedU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (rotrU128 a n.toNat) else .error .overflow
+theorem ltU128_iff (a b : U128) : (a < b) ↔ a.toNat < b.toNat := BitVec.lt_def
+attribute [irreducible] inRangeI128 inRangeU128 addOkI128 addOkU128 subOkI128 subOkU128 mulOkI128 mulOkU128 negOkI128 negOkU128 divOkI128 divOkU128
 end SalRt
