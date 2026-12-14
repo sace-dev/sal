@@ -33,7 +33,8 @@ fn pure_scalar(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
         MirExprKind::Rotate { value, count, .. } => pure(value)
             && matches!((&count.kind, &value.ty), (MirExprKind::Int(n), MirType::Int(w)) if (0..i128::from(w.bit_width())).contains(n)),
         MirExprKind::Cast(inner) => pure(inner)
-            && e.ty.int_width().is_some_and(|dw| cx.rcx.eval(inner, env).is_some_and(|r| r.fits(dw))),
+            && inner.ty.int_width().is_some()
+            && e.ty.int_width().is_some_and(|dw| cx.rcx.eval(inner, &cx.ranges).is_some_and(|r| r.fits(dw))),
         MirExprKind::Binary { op, lhs, rhs } if pure(lhs) && pure(rhs) => match op {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,

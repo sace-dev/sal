@@ -62,6 +62,20 @@ record PinRecord
   children: UInt64
 end
 
+function guardedCastOption(n: Int) returns UInt64
+  var acc: UInt64 = 0
+  for i in 1..n
+    var parent: Option<UInt64> = None
+    if i <= 8
+      parent = None
+    else
+      parent = Some((i - 8) as UInt64)
+    end
+    acc = acc + unwrapOr(parent, 0)
+  end
+  return acc
+end
+
 function shiftPins(edit table: Slice<PinRecord>, start: Int) returns Int
   requires 0 <= start and start < sliceLength(table)
   let n = sliceLength(table)
@@ -198,6 +212,7 @@ typedef struct { uint8_t tag; uint64_t val; } OptU64;
 typedef struct { uint64_t id; uint64_t gen; OptU64 parent; uint8_t state; uint64_t loans; uint64_t children; } PinRecord;
 typedef struct { PinRecord* ptr; int64_t len; int64_t cap; } ViewPin;
 extern int64_t shiftPins(ViewPin*, int64_t);
+extern uint64_t guardedCastOption(int64_t);
 int main(void) {
   PinRecord rows[3];
   memset(rows, 0, sizeof(rows));
@@ -205,6 +220,7 @@ int main(void) {
   rows[1] = (PinRecord){ 2, 20, {0, 0xDEADBEEFULL}, 1, 3, 4 };
   rows[2] = (PinRecord){ 3, 30, {1, 77}, 2, 5, 6 };
   ViewPin v = { rows, 3, 0 };
+  if (guardedCastOption(25) != 136ULL) return 4;
   if (shiftPins(&v, 0) != 2) return 1;
   if (rows[0].id != 2 || rows[0].parent.tag != 0 || rows[0].parent.val != 0 || rows[0].state != 1 || rows[0].children != 4) return 2;
   if (rows[1].id != 3 || rows[1].parent.tag != 1 || rows[1].parent.val != 77 || rows[1].state != 2 || rows[1].loans != 5) return 3;
@@ -213,7 +229,7 @@ int main(void) {
 ";
     std::fs::write(dir.join("check.c"), harness).expect("harness");
     for mode in ["--release", "--size"] {
-        run(&dir, sal, &["build", mode, "--entry", "shiftPins", "pin.sal", "-o", "pin.o"]);
+        run(&dir, sal, &["build", mode, "--entry", "shiftPins", "--entry", "guardedCastOption", "pin.sal", "-o", "pin.o"]);
         assert!(Command::new("cc").current_dir(&dir).args(["check.c", "pin.o", "-o", "check"]).status().expect("link").success());
         assert!(Command::new(dir.join("check")).current_dir(&dir).status().expect("run").success(), "{mode}");
     }
