@@ -28,18 +28,17 @@ attribute [local irreducible] SalRt.addOkI16 SalRt.addOkI32 SalRt.addOkI64 SalRt
 
 namespace SalRt
 
-theorem modLtU64_of_one_le (x d : UInt64) (h : 1 ≤ d) : x % d < d :=
-  UInt64.mod_lt x (UInt64.lt_of_lt_of_le (by decide) h)
-
+theorem modLtU64_of_one_le (x d : UInt64) (h : 1 ≤ d) : x % d < d := UInt64.mod_lt x (UInt64.lt_of_lt_of_le (by decide) h)
 theorem addOkU64_nat (a b : UInt64) : addOkU64 a b = decide (a.toNat + b.toNat < 2^64) := by
   apply Bool.eq_iff_iff.mpr; simp [addOkU64, inRangeU64, valU64]; omega
-
+theorem subOkU64_nat (a b : UInt64) : subOkU64 a b = decide (b.toNat ≤ a.toNat) := by
+  apply Bool.eq_iff_iff.mpr; simp [subOkU64, inRangeU64, valU64]; have := a.toNat_lt; omega
 theorem mulOkU64_nat (a b : UInt64) : mulOkU64 a b = decide (a.toNat * b.toNat < 2^64) := by
   apply Bool.eq_iff_iff.mpr; simp [mulOkU64, inRangeU64, valU64]; omega
-
+theorem modLt_nat (a b : Nat) (h : b ≠ 0) : a % b < b := Nat.mod_lt a (Nat.pos_of_ne_zero h)
+grind_pattern modLt_nat => a % b
 theorem mul_mod2 (a b : Nat) : a % 2 * (b % 2) = if a % 2 = 1 ∧ b % 2 = 1 then 1 else 0 := by
   rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;> rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;> simp [ha, hb]
-
 theorem ite_prop_both {c : Prop} [Decidable c] (p q : Prop) : (if c then p else q) ↔ ((c → p) ∧ (¬c → q)) := by split <;> simp [*]
 theorem ite_prop_false {c : Prop} [Decidable c] (p : Prop) : (if c then p else False) ↔ (c ∧ p) := by split <;> simp [*]
 theorem ite_prop_true_r {c : Prop} [Decidable c] (p : Prop) : (if c then p else True) ↔ (c → p) := by split <;> simp [*]
@@ -86,8 +85,8 @@ macro "sal_ok" : tactic =>
           UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow] <;> omega)
       -- A caller may already have split every bind; still use the arithmetic bridges.
       | ((try simp only [SalRt.bind_ite] at *)
-         simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt,
-           UInt64.toNat_add, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_inj.symm] <;> (open scoped SalRt in grind))
+         simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt,
+           UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_inj.symm] <;> (open scoped SalRt in grind [SalRt.modLt_nat, UInt64.toNat_lt]))
       | ((try simp_all [SalRt.modLtU8, SalRt.modLtU16, SalRt.modLtU32, SalRt.modLtU64, SalRt.modLtI8, SalRt.modLtI16,
           SalRt.modLtI32, SalRt.modLtI64, SalRt.modNonnegI8, SalRt.modNonnegI16, SalRt.modNonnegI32, SalRt.modNonnegI64,
           SalRt.andNotOrSelfU32, SalRt.andNotOrSelfU64, SalRt.bitSetReadU32, SalRt.bitSetReadU64, SalRt.countOk,

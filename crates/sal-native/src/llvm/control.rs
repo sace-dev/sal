@@ -145,8 +145,9 @@ impl FnEmitter<'_> {
         let c = self.cond_i1(cond)?;
         self.emit(&format!("br i1 {c}, label %{body_l}, label %{exit}"));
         self.rcx.refine_on_edge(cond, true, &mut self.ranges);
+        let body_entry = self.ranges.clone();
         self.loop_body(&body_l, body, &head, &exit, &head)?;
-        self.ranges = self.rcx.loop_exit_env(body, Some(cond), head_env, &entry);
+        self.ranges = self.rcx.loop_exit_env(body, Some(cond), head_env, &body_entry);
         self.start_block(&exit);
         Ok(())
     }
@@ -270,12 +271,13 @@ impl FnEmitter<'_> {
             self.emit_for_loop((w, head_range), &slot, &hi, &exit, body, unroll4)?;
             self.start_block(&checked_l);
         }
+        let body_entry = checked_env.clone();
         self.ranges = checked_env;
         self.emit_for_loop((w, head_range), &slot, &hi, &exit, body, false)?;
         if pushed {
             self.view_bounds.pop();
         }
-        self.ranges = self.rcx.loop_exit_env(body, None, head_env, &entry);
+        self.ranges = self.rcx.loop_exit_env(body, None, head_env, &body_entry);
         self.start_block(&exit);
         Ok(())
     }

@@ -6,10 +6,15 @@
 //! `i64`; one unsigned `icmp uge i64 idx, len` then traps (`TRAP_OVERFLOW`) on both negative
 //! and `>= len` indices before the `getelementptr inbounds`.
 
-use super::LlvmError;
 use super::func::FnEmitter;
-use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType, TRAP_OVERFLOW};
+use super::range_visit::{Touch, range_visit_stmts};
+use super::{LlvmError, ModState, escape_bytes};
 use sal_core::numeric::IntWidth;
+use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirPlace, MirStmt, MirType, TRAP_OVERFLOW, ViewOp};
+use std::fmt::Write as _;
+
+/// Largest constant array literal hoisted into a read-only module global.
+const MAX_CONST_ARRAY_BYTES: usize = 65_536;
 
 /// Array literals with at least this many identical literal / local slots (`[v; N]` lowers to
 /// one) fill through a single `memset` (all-zero bits) or IR loop, not a store per slot.
@@ -110,6 +115,13 @@ impl FnEmitter<'_> {
                 return Ok(());
             }
             return self.fill_array(slot, elem, elems.len(), dst);
+        }
+        if let Some((sym, size, align)) = self.const_array_global(elems, arr_ty) {
+            self.st.declare("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1");
+            self.emit(&format!(
+                "call void @\"llvm.memcpy.p0.p0.i64\"(ptr align {align} {dst}, ptr align {align} {sym}, i64 {size}, i1 false)"
+            ));
+            return Ok(());
         }
         let stride = self.mir.size_of(elem);
         let mut offset = 0u32;
@@ -250,5 +262,180 @@ impl FnEmitter<'_> {
             return Ok(Some(end));
         }
         Ok(None)
+    }
+}
+
+/// Encode a compile-time constant SAL-MIR value into little-endian bytes (`out` is zero-filled).
+fn encode_const_val(mir: &MirModule, ty: &MirType, expr: &MirExpr, out: &mut [u8]) -> Option<()> {
+    match (ty, &expr.kind) {
+        (_, MirExprKind::Zero) => {
+            out.fill(0);
+            Some(())
+        }
+        (MirType::Bool, MirExprKind::Bool(b)) if out.len() == 1 => {
+            out[0] = u8::from(*b);
+            Some(())
+        }
+        (MirType::Float64, MirExprKind::Float(f)) if out.len() == 8 => {
+            out.copy_from_slice(&f.to_bits().to_le_bytes());
+            Some(())
+        }
+        (MirType::Int(w), MirExprKind::Int(n)) => {
+            let sz = usize::try_from(w.bit_width() / 8).ok()?;
+            out.get_mut(..sz)?.copy_from_slice(n.to_le_bytes().get(..sz)?);
+            Some(())
+        }
+        (MirType::Record(rname), MirExprKind::Record { name, fields }) if name == rname => {
+            let rec = mir.records.get(rname)?;
+            for (fname, val) in fields {
+                let f = rec.fields.iter().find(|f| f.name == *fname)?;
+                let (off, sz) = (usize::try_from(f.offset).ok()?, usize::try_from(mir.size_of(&f.ty)).ok()?);
+                encode_const_val(mir, &f.ty, val, out.get_mut(off..off.checked_add(sz)?)?)?;
+            }
+            Some(())
+        }
+        (MirType::Choice(cname), MirExprKind::Variant { choice, tag, fields }) if choice == cname => {
+            let ch = mir.choices.get(cname)?;
+            let var = ch.variants.iter().find(|v| v.tag == *tag)?;
+            let tsz = usize::try_from(ch.tag_repr().bytes()).ok()?;
+            out.get_mut(..tsz)?.copy_from_slice(tag.to_le_bytes().get(..tsz)?);
+            for (fname, val) in fields {
+                let f = var.fields.iter().find(|f| f.name == *fname)?;
+                let (off, sz) = (usize::try_from(f.offset).ok()?, usize::try_from(mir.size_of(&f.ty)).ok()?);
+                encode_const_val(mir, &f.ty, val, out.get_mut(off..off.checked_add(sz)?)?)?;
+            }
+            Some(())
+        }
+        (MirType::Array(elem, len), MirExprKind::ArrayLit(elems)) if elems.len() == *len => {
+            let stride = usize::try_from(mir.size_of(elem)).ok()?;
+            for (i, e) in elems.iter().enumerate() {
+                let off = i.checked_mul(stride)?;
+                encode_const_val(mir, elem, e, out.get_mut(off..off.checked_add(stride)?)?)?;
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// Byte image of a constant `[c0, c1, ...]` array literal (`len >= 2`), if eligible to hoist.
+fn const_array_bytes(mir: &MirModule, arr_ty: &MirType, elems: &[MirExpr]) -> Option<Vec<u8>> {
+    let MirType::Array(elem, len) = arr_ty else { return None };
+    if elems.len() != *len || *len < 2 {
+        return None;
+    }
+    let size = usize::try_from(mir.size_of(arr_ty)).ok()?;
+    if size == 0 || size > MAX_CONST_ARRAY_BYTES || mir.contains_decimal(elem) || mir.needs_drop(elem) {
+        return None;
+    }
+    let mut bytes = vec![0u8; size];
+    let stride = usize::try_from(mir.size_of(elem)).ok()?;
+    for (i, e) in elems.iter().enumerate() {
+        let off = i.checked_mul(stride)?;
+        encode_const_val(mir, elem, e, bytes.get_mut(off..off.checked_add(stride)?)?)?;
+    }
+    Some(bytes)
+}
+
+/// `true` if `stmts` contains any mutable slice write (`sliceSet`) or `edit Slice` call argument.
+fn body_mutates_slice(stmts: &[MirStmt]) -> bool {
+    let mut mutates = false;
+    for stmt in stmts {
+        match stmt {
+            MirStmt::ArraySet { place, .. } if matches!(place.ty, MirType::Slice(_)) => return true,
+            MirStmt::If { then_body, else_body, .. } => mutates |= body_mutates_slice(then_body) || body_mutates_slice(else_body),
+            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => mutates |= body_mutates_slice(body),
+            MirStmt::Match { arms, .. } => mutates |= arms.iter().any(|a| body_mutates_slice(&a.body)),
+            _ => {}
+        }
+        if mutates {
+            return true;
+        }
+    }
+    range_visit_stmts(stmts, &mut |t| {
+        if let Touch::Escape(p) = t && matches!(p.ty, MirType::Slice(_)) {
+            mutates = true;
+        }
+    });
+    mutates
+}
+
+/// `true` if `name` appears inside any `asSlice` / `asEditSlice` view expression in `stmts`.
+fn local_is_sliced(name: &str, stmts: &[MirStmt]) -> bool {
+    let mut hit = false;
+    range_visit_stmts(stmts, &mut |t| {
+        if let Touch::Read(e) = t
+            && let MirExprKind::View { op: ViewOp::AsSlice, args } = &e.kind
+            && args.iter().any(|a| matches!(&a.kind, MirExprKind::Local(n) if n == name))
+        {
+            hit = true;
+        }
+    });
+    hit
+}
+
+impl ModState {
+    /// Intern a read-only constant byte blob and return its `@.sal.const.N` symbol.
+    pub(super) fn const_blob(&mut self, align: u32, bytes: Vec<u8>) -> String {
+        let next = self.const_blobs.len();
+        let idx = *self.const_blobs.entry((align, bytes)).or_insert(next);
+        format!("@.sal.const.{idx}")
+    }
+
+    /// Emit every hoisted constant blob global into `out`.
+    pub(super) fn emit_const_blobs(&self, out: &mut String) {
+        for ((align, bytes), idx) in &self.const_blobs {
+            let _ = writeln!(
+                out,
+                "@.sal.const.{idx} = private unnamed_addr constant [{} x i8] c\"{}\", align {align}",
+                bytes.len(),
+                escape_bytes(bytes)
+            );
+        }
+    }
+}
+
+impl FnEmitter<'_> {
+    // @sace-calls const_array_bytes
+    // @sace-calls const_blob
+    fn const_array_global(&mut self, elems: &[MirExpr], arr_ty: &MirType) -> Option<(String, u32, u32)> {
+        let bytes = const_array_bytes(self.mir, arr_ty, elems)?;
+        let size = u32::try_from(bytes.len()).ok()?;
+        let align = self.mir.align_of(arr_ty).max(8);
+        Some((self.st.const_blob(align, bytes), size, align))
+    }
+
+    // @sace-calls body_mutates_slice
+    // @sace-calls local_is_sliced
+    fn can_hoist_const_array(&self, name: &str) -> bool {
+        !self.reassigned.contains(name)
+            && !self.rcx.is_escaped(name)
+            && (!body_mutates_slice(&self.f.body) || !local_is_sliced(name, &self.f.body))
+    }
+
+    // @sace-calls can_hoist_const_array
+    // @sace-calls const_array_global
+    /// Storage address for `MirStmt::Let`: binds read-only constant arrays directly to a global.
+    pub(super) fn let_slot(&mut self, name: &str, ty: &MirType, value: &MirExpr) -> Result<String, LlvmError> {
+        if let MirExprKind::ArrayLit(elems) = &value.kind
+            && self.can_hoist_const_array(name)
+            && let Some((sym, _, _)) = self.const_array_global(elems, ty)
+        {
+            return Ok(sym);
+        }
+        let slot = self.alloca(ty);
+        self.store_value(ty, value, &slot)?;
+        Ok(slot)
+    }
+
+    // @sace-calls const_array_global
+    /// Read-only address of a temporary `ArrayLit` (hoisted to a constant global when pure).
+    pub(super) fn array_lit_ptr(&mut self, elems: &[MirExpr], arr_ty: &MirType) -> Result<String, LlvmError> {
+        if let Some((sym, _, _)) = self.const_array_global(elems, arr_ty) {
+            return Ok(sym);
+        }
+        let tmp = self.alloca(arr_ty);
+        self.array_lit_into(elems, arr_ty, &tmp)?;
+        Ok(tmp)
     }
 }

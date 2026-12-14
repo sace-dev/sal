@@ -95,13 +95,28 @@ impl RangeCx<'_> {
     // @sace-calls refine_interval
     /// Narrow local `x` (if tracked) to the values satisfying `x op other`.
     fn refine_local_cmp(&self, op: BinOp, x: &MirExpr, other: &MirExpr, env: &mut RangeEnv) {
-        let (MirExprKind::Local(name), MirType::Int(w)) = (&x.kind, &x.ty) else { return };
+        let (name, w, shift) = match (&x.kind, &x.ty) {
+            (MirExprKind::Local(n), MirType::Int(w)) => (n, *w, WideInt::ZERO),
+            (MirExprKind::Binary { op: BinOp::Add, lhs, rhs }, MirType::Int(w)) => match (&lhs.kind, &rhs.kind) {
+                (MirExprKind::Local(n), MirExprKind::Int(k)) | (MirExprKind::Int(k), MirExprKind::Local(n)) => (n, *w, WideInt::from(*k)),
+                _ => return,
+            },
+            (MirExprKind::Binary { op: BinOp::Sub, lhs, rhs }, MirType::Int(w)) => match (&lhs.kind, &rhs.kind) {
+                (MirExprKind::Local(n), MirExprKind::Int(k)) => match WideInt::from(*k).checked_neg() {
+                    Some(s) => (n, *w, s),
+                    None => return,
+                },
+                _ => return,
+            },
+            _ => return,
+        };
         if self.is_escaped(name) || other.ty != x.ty {
             return;
         }
         let Some(r) = self.eval(other, env) else { return };
-        let cur = env.get(name).copied().unwrap_or(IntRange::full(*w));
-        if let Some(next) = refine_interval(op, cur, r) {
+        let (Some(lo), Some(hi)) = (r.lo.checked_sub(shift), r.hi.checked_sub(shift)) else { return };
+        let cur = env.get(name).copied().map_or(IntRange::full(w), |c| c.clamp(w));
+        if let Some(next) = refine_interval(op, cur, IntRange { lo, hi }) {
             env.insert(name.clone(), next);
         }
     }

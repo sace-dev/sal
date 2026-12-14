@@ -253,6 +253,8 @@ impl FnEmitter<'_> {
             MirExprKind::Field { base, field } => self.field_addr(base, field),
             MirExprKind::ArrayGet { array, index } => self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds)),
             MirExprKind::View { op: ViewOp::SliceGet, .. } => self.slice_get_addr(e),
+            // @sace-calls array_lit_ptr
+            MirExprKind::ArrayLit(elems) => self.array_lit_ptr(elems, &e.ty),
             _ => {
                 let tmp = self.alloca(&e.ty);
                 self.agg_into(e, &tmp)?;

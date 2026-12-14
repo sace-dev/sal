@@ -169,6 +169,7 @@ pub(crate) struct ModState {
     /// Exported functions with private implementations called directly from SAL.
     slice_bodies: BTreeMap<String, String>,
     strings: BTreeMap<Vec<u8>, usize>,
+    pub(super) const_blobs: BTreeMap<(u32, Vec<u8>), usize>,
     decls: BTreeMap<String, String>,
     /// SSA return shape of each `internal` function returning a small plain aggregate.
     pub small_ret: BTreeMap<String, small_ret::LlSmallRet>,
@@ -221,7 +222,7 @@ pub(crate) fn callable_symbol(name: &str, is_extern: bool) -> String {
     if is_extern { extern_symbol(name).to_string() } else { mangle_symbol(name) }
 }
 
-fn escape_bytes(bytes: &[u8]) -> String {
+pub(super) fn escape_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         if (b.is_ascii_graphic() && b != b'"' && b != b'\\') || b == b' ' {
@@ -416,13 +417,10 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     }
     let mut out = String::from("; SAL-MIR -> LLVM IR (sal-codegen)\nsource_filename = \"sal\"\n\n");
     for (bytes, idx) in &st.strings {
-        let _ = writeln!(
-            out,
-            "@.sal.str.{idx} = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
-            bytes.len(),
-            escape_bytes(bytes)
-        );
+        let _ = writeln!(out, "@.sal.str.{idx} = private unnamed_addr constant [{} x i8] c\"{}\", align 1", bytes.len(), escape_bytes(bytes));
     }
+    // @sace-calls emit_const_blobs
+    st.emit_const_blobs(&mut out);
     out.push('\n');
     out.push_str(&bodies);
     for line in st.decls.values() {

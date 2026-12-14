@@ -20,7 +20,7 @@ mod select;
 pub(super) struct FnEmitter<'a> {
     pub mir: &'a MirModule,
     pub st: &'a mut ModState,
-    f: &'a MirFunction,
+    pub(super) f: &'a MirFunction,
     internal_only: bool,
     allocas: String,
     code: String,
@@ -300,8 +300,8 @@ impl FnEmitter<'_> {
     fn stmt(&mut self, stmt: &MirStmt, rest: &[MirStmt]) -> Result<(), LlvmError> {
         match stmt {
             MirStmt::Let { name, ty, value } => {
-                let slot = self.alloca(ty);
-                self.store_value(ty, value, &slot)?;
+                // @sace-calls let_slot
+                let slot = self.let_slot(name, ty, value)?;
                 self.cache_constructed(value, &slot, Some(name));
                 self.rcx.bind(&mut self.ranges, name, ty, Some(value));
                 self.locals.insert(name.clone(), (slot, ty.clone()));

@@ -226,6 +226,8 @@ impl<'a> RangeCx<'a> {
             MirExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs, env).zip(self.eval(rhs, env)).and_then(|(l, r)| binop_range(*op, l, r))
             }
+            // @sace-calls slice_len
+            MirExprKind::View { op: sal_mir::mir::ViewOp::SliceLength, args } => args.first().and_then(|s| self.slice_len(s, env)),
             _ => None,
         };
         Some(raw.map_or(IntRange::full(w), |r| r.clamp(w)))
@@ -349,8 +351,9 @@ impl<'a> RangeCx<'a> {
         let head = self.loop_head_env(body, env, &enter);
         let mut inner = head.clone();
         enter(&mut inner);
+        let body_entry = inner.clone();
         self.walk(body, &mut inner, ret);
-        *env = self.loop_exit_env(body, cond, head, env);
+        *env = self.loop_exit_env(body, cond, head, &body_entry);
     }
 
     // @sace-calls forget_bindings

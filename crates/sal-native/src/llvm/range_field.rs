@@ -15,12 +15,18 @@
 //!   the body from the candidate head): an inductive invariant. A body that can `continue`
 //!   (which skips the end of the body) keeps only the facts of locals it never binds.
 
-use super::range::{IntRange, RangeCx, RangeEnv, RetFacts, assigned_locals, forget_locals, join_env};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
+use super::range::{IntRange, RangeCx, RangeEnv, RetFacts, assigned_locals, binop_range, forget_bindings, forget_locals, join_env};
+use sal_core::ast::BinOp;
+use sal_core::numeric::IntWidth;
+use sal_core::numeric::wide::WideInt;
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPattern, MirStmt, MirType, ViewOp};
 use std::collections::BTreeSet;
 
 /// Deepest chain of context-sensitive callee walks below one function.
-const MAX_CALL_DEPTH: u32 = 2;
+const MAX_CALL_DEPTH: u32 = 3;
+
+/// Synthetic field key storing a tracked `Slice<T>` local's length range (never a SAL field).
+const SLICE_LEN_FIELD: &str = "$len";
 
 /// Largest callee body (statements, recursively) re-walked under its call site's facts.
 const MAX_CALLEE_STMTS: usize = 40;
@@ -118,13 +124,49 @@ impl RangeCx<'_> {
     // @sace-calls eval
     // @sace-calls clamp
     // @sace-calls record_facts
+    // @sace-calls slice_len
     /// Facts of the value of `e` (of type `ty`), keyed relative to it: `""` for an integer,
     /// field paths for the known integer fields of a record.
     pub(super) fn value_facts(&self, ty: &MirType, e: &MirExpr, env: &RangeEnv) -> RangeEnv {
         match ty {
             MirType::Int(w) => self.eval(e, env).map(|r| RangeEnv::from([(String::new(), r.clamp(*w))])).unwrap_or_default(),
             MirType::Record(_) => self.record_facts(e, env),
+            MirType::Slice(_) => self.slice_len(e, env).map(|r| RangeEnv::from([(SLICE_LEN_FIELD.to_string(), r)])).unwrap_or_default(),
             _ => RangeEnv::new(),
+        }
+    }
+
+
+    // @sace-calls local_path
+    // @sace-calls eval
+    // @sace-calls binop_range
+    // @sace-calls exact
+    // @sace-calls full
+    /// Sound non-negative length range of a `Slice<T>` expression under `env`.
+    pub(super) fn slice_len(&self, e: &MirExpr, env: &RangeEnv) -> Option<IntRange> {
+        let nonneg = IntRange { lo: WideInt::ZERO, hi: IntRange::full(IntWidth::Int64).hi };
+        match &e.kind {
+            MirExprKind::Local(n) => Some(env.get(&format!("{n}.{SLICE_LEN_FIELD}")).copied().unwrap_or(nonneg)),
+            MirExprKind::Field { .. } => Some(
+                local_path(e)
+                    .and_then(|p| env.get(&format!("{p}.{SLICE_LEN_FIELD}")).copied())
+                    .unwrap_or(nonneg),
+            ),
+            MirExprKind::View { op: ViewOp::AsSlice, args } => match args.first().map(|a| &a.ty) {
+                Some(MirType::Array(_, len)) => Some(IntRange::exact(i128::try_from(*len).ok()?)),
+                _ => Some(nonneg),
+            },
+            MirExprKind::View { op: ViewOp::SubSlice, args } => {
+                let [src, lo, hi] = args.as_slice() else { return Some(nonneg) };
+                let parent = self.slice_len(src, env).unwrap_or(nonneg);
+                let (Some(a), Some(b)) = (self.eval(lo, env), self.eval(hi, env)) else {
+                    return Some(IntRange { lo: WideInt::ZERO, hi: parent.hi });
+                };
+                let diff = binop_range(BinOp::Sub, b, a)?;
+                let (lo_b, hi_b) = (diff.lo.max(WideInt::ZERO), diff.hi.min(parent.hi));
+                Some(if lo_b <= hi_b { IntRange { lo: lo_b, hi: hi_b } } else { IntRange { lo: WideInt::ZERO, hi: parent.hi } })
+            }
+            _ => Some(nonneg),
         }
     }
 
@@ -225,36 +267,113 @@ impl RangeCx<'_> {
         if loop_jumps(body, false) {
             return base;
         }
+        let max_hi = IntRange::full(IntWidth::UInt128).hi;
+        let min_lo = IntRange::full(IntWidth::Int128).lo;
         let mut head = entry.clone();
+        let mut widened = false;
         for _ in 0..MAX_LOOP_ROUNDS {
             let mut inner = head.clone();
             enter(&mut inner);
             let next = if self.walk(body, &mut inner, &mut None) { join_env(entry, &inner) } else { entry.clone() };
-            let kept: RangeEnv = head.iter().filter(|&(k, r)| next.get(k) == Some(r)).map(|(k, r)| (k.clone(), *r)).collect();
-            if kept == head {
+            if next == head {
                 return head;
             }
-            head = kept;
+            let contained = head.iter().all(|(k, hr)| next.get(k).is_some_and(|nr| nr.lo >= hr.lo && nr.hi <= hr.hi));
+            if contained && !widened {
+                // One narrowing pass from the post-fixpoint to tighten widened bounds.
+                head = next;
+                widened = true;
+                continue;
+            }
+            let mut grown = RangeEnv::new();
+            for (k, hr) in &head {
+                let Some(nr) = next.get(k) else { continue };
+                let lo = if nr.lo < hr.lo { min_lo } else { hr.lo };
+                let hi = if nr.hi > hr.hi { max_hi } else { hr.hi };
+                if lo > min_lo || hi < max_hi {
+                    grown.insert(k.clone(), IntRange { lo, hi });
+                }
+            }
+            if grown == head {
+                return head;
+            }
+            head = grown;
         }
         base
     }
 
-    // @sace-calls bound_locals
+    // @sace-calls refine_on_edge
+    // @sace-calls join_env
+    // @sace-calls forget_bindings
+    // @sace-calls walk
+    /// Walk `stmts` collecting the abstract state at every `Break` targeting the enclosing loop.
+    fn collect_breaks(&self, stmts: &[MirStmt], env: &mut RangeEnv, breaks: &mut Option<RangeEnv>) -> bool {
+        for stmt in stmts {
+            match stmt {
+                MirStmt::Break => {
+                    *breaks = Some(breaks.take().map_or_else(|| env.clone(), |b| join_env(&b, env)));
+                    return false;
+                }
+                MirStmt::Continue | MirStmt::Return(_) => return false,
+                MirStmt::If { cond, then_body, else_body } => {
+                    let mut t = env.clone();
+                    self.refine_on_edge(cond, true, &mut t);
+                    self.refine_on_edge(cond, false, env);
+                    let ft = self.collect_breaks(then_body, &mut t, breaks);
+                    let fe = self.collect_breaks(else_body, env, breaks);
+                    match (ft, fe) {
+                        (true, true) => *env = join_env(&t, env),
+                        (true, false) => *env = t,
+                        (false, true) => {}
+                        (false, false) => return false,
+                    }
+                }
+                MirStmt::Match { arms, .. } => {
+                    let covered = arms.iter().any(|a| a.pattern == MirPattern::Wildcard);
+                    let mut out = (!covered).then(|| env.clone());
+                    for arm in arms {
+                        let mut a = env.clone();
+                        forget_bindings(&mut a, arm);
+                        if self.collect_breaks(&arm.body, &mut a, breaks) {
+                            out = Some(out.map_or_else(|| a.clone(), |o| join_env(&o, &a)));
+                        }
+                    }
+                    let Some(o) = out else { return false };
+                    *env = o;
+                }
+                _ => {
+                    if !self.walk(std::slice::from_ref(stmt), env, &mut None) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     // @sace-calls forget_locals
     // @sace-calls loop_jumps
     // @sace-calls refine_on_edge
+    // @sace-calls collect_breaks
+    // @sace-calls join_env
+    // @sace-calls refine_decls
     /// Facts after a loop with invariant `head` (from [`Self::loop_head_env`]): the head facts
-    /// where the `while` condition (`exit_cond`) failed, or, if the body can `break`, only the
-    /// facts of locals it never binds.
-    pub(super) fn loop_exit_env(&self, body: &[MirStmt], exit_cond: Option<&MirExpr>, head: RangeEnv, entry: &RangeEnv) -> RangeEnv {
-        if loop_jumps(body, true) {
-            let mut base = entry.clone();
-            forget_locals(&mut base, &bound_locals(body));
-            return base;
-        }
+    /// where the `while` condition (`exit_cond`) failed, joined with every reachable `break` state.
+    pub(super) fn loop_exit_env(&self, body: &[MirStmt], exit_cond: Option<&MirExpr>, head: RangeEnv, body_entry: &RangeEnv) -> RangeEnv {
         let mut out = head;
         if let Some(c) = exit_cond {
             self.refine_on_edge(c, false, &mut out);
+        }
+        if loop_jumps(body, true) {
+            let mut cur = body_entry.clone();
+            let mut breaks = None;
+            self.collect_breaks(body, &mut cur, &mut breaks);
+            if let Some(mut b) = breaks {
+                let mut decls = BTreeSet::new();
+                super::range_refine::refine_decls(body, &mut decls);
+                forget_locals(&mut b, &decls);
+                out = join_env(&out, &b);
+            }
         }
         out
     }

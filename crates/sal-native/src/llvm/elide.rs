@@ -23,7 +23,7 @@
 //! well-definedness is `Certified`, and the facts are current, a call site certifying every
 //! kept clause calls a `requires`-free internal clone instead (see [`super::elide_body`]).
 
-use sal_core::ast::{ContractClause, Item, Module, qualify};
+use sal_core::ast::{ContractClause, Expr, Item, Module, Stmt, qualify};
 use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
 use sal_mir::mir::EntryExports;
 use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart, lower_spec_to_fir_partial};
@@ -145,7 +145,7 @@ pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option
         }
         let name = qualify(&decl.sig.namespace, &decl.sig.name);
         let (mut req, mut ens) = (0u32, 0u32);
-        let (mut kept_requires, mut kept_ensures) = (Vec::new(), false);
+        let (mut kept_requires, mut kept_ensures) = (Vec::new(), Vec::new());
         decl.contracts.retain(|c| {
             let (is_req, i) = match c {
                 ContractClause::Requires(..) => (true, &mut req),
@@ -157,13 +157,17 @@ pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option
             } else if is_req {
                 kept_requires.push(*i);
             } else {
-                kept_ensures = true;
+                kept_ensures.push(*i);
             }
             *i += 1;
             !drop
         });
         let Some((f, ff)) = fir.functions.iter().find(|f| f.name == name).zip(valid.get(&name)) else { continue };
-        if let (false, Some(cert)) = (kept_ensures, body_cert(f, ff, &kept_requires)) {
+        // Kept `ensures` with `old(...)` inject entry snapshots before the body, so skip those.
+        // @sace-calls ensures_has_old
+        if (kept_ensures.is_empty() || !ensures_has_old(&decl.contracts))
+            && let Some(cert) = body_cert(f, ff, &kept_requires, &kept_ensures)
+        {
             certs.insert(name.clone(), cert);
         }
         // A clone may skip clause `i` only where its truth is certified, so its own
@@ -187,4 +191,45 @@ fn without_requires(module: &Module, clones: &BTreeMap<String, BTreeSet<u32>>) -
         }
     }
     out
+}
+
+// @sace-calls expr_has_old
+/// `true` if any remaining `ensures` clause contains `old(...)` (which injects entry snapshots).
+fn ensures_has_old(contracts: &[ContractClause]) -> bool {
+    contracts.iter().any(|c| matches!(c, ContractClause::Ensures(e, _) if expr_has_old(e)))
+}
+
+// @sace-calls expr_has_old
+fn stmts_have_old(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => expr_has_old(value),
+        Stmt::Assign { target, value, .. } => expr_has_old(target) || expr_has_old(value),
+        Stmt::If { cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
+        Stmt::While { cond, body, .. } => expr_has_old(cond) || stmts_have_old(body),
+        Stmt::ForRange { start, end, body, .. } => expr_has_old(start) || expr_has_old(end) || stmts_have_old(body),
+        Stmt::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_old),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
+    })
+}
+
+// @sace-calls stmts_have_old
+fn expr_has_old(expr: &Expr) -> bool {
+    match expr {
+        Expr::Old { .. } => true,
+        Expr::UnitWrap { expr: e, .. }
+        | Expr::Cast { expr: e, .. }
+        | Expr::Unary { expr: e, .. }
+        | Expr::FieldAccess { base: e, .. }
+        | Expr::Try { expr: e, .. } => expr_has_old(e),
+        Expr::Binary { lhs, rhs, .. } => expr_has_old(lhs) || expr_has_old(rhs),
+        Expr::Call { args, .. } => args.iter().any(|a| expr_has_old(&a.expr)),
+        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
+            expr_has_old(receiver) || args.iter().any(|a| expr_has_old(&a.expr))
+        }
+        Expr::If { cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
+        Expr::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
+        Expr::ArrayLit { elements, .. } => elements.iter().any(expr_has_old),
+        _ => false,
+    }
 }

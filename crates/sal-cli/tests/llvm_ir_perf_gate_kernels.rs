@@ -277,3 +277,152 @@ int main(void) {
     assert_eq!(st.signal(), Some(6), "false popYielding ensures must SIGABRT: {st:?}");
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
+
+const JITTER_CONST_JOURNAL_SRC: &str = r"
+choice JobState
+  Pending
+  Running
+  Committed
+  Aborted
+end
+
+function jitter(d: UInt64, hash: UInt64) returns UInt64
+  requires d > 0
+  ensures result >= d - d / 2 and result <= d
+  return d - d / 2 + hash % (d / 2 + 1)
+end
+
+function stateTag(s: JobState) returns Int
+  match s
+    case Pending return 1
+    case Running return 2
+    case Committed return 3
+    case Aborted return 4
+  end
+end
+
+function constLookup(k: Int) returns Int
+  let states = [Pending, Running, Committed, Aborted]
+  let view = asSlice(states)
+  return stateTag(sliceGet(view, k & 3))
+end
+
+function mutSliceOverConstInit() returns Int
+  var nums = [10, 20, 30, 40]
+  sliceSet(edit asEditSlice(edit nums), 1, 99)
+  return nums[0] + nums[1] + nums[2] + nums[3]
+end
+
+function sealedPrefix(firsts: Slice<UInt64>, limit: UInt128) returns Int
+  var count = 0
+  while count + 1 < sliceLength(firsts)
+    if (sliceGet(firsts, count + 1) as UInt128) > limit
+      break
+    end
+    count = count + 1
+  end
+  return count
+end
+
+function retirable(firsts: Slice<UInt64>, cutoff: UInt64) returns Int
+  return sealedPrefix(firsts, (cutoff as UInt128) + 1)
+end
+
+function journalStep(firsts: Slice<UInt64>, i: Int) returns Int
+  let chain = subSlice(firsts, 0, 1 + (i & 15))
+  let cutoff = ((i as UInt64) * 37) & 2047
+  return 1 + retirable(chain, cutoff)
+end
+
+function journalBench(iterations: Int) returns Int
+  let firsts: Array<UInt64, 16> = [10, 40, 80, 130, 190, 260, 340, 430, 530, 640, 760, 890, 1030, 1180, 1340, 1510]
+  var acc = 0
+  for i in 0..iterations
+    acc = acc + journalStep(asSlice(firsts), i)
+  end
+  return acc
+end
+";
+
+const KEPT_ENSURES_SRC: &str = r"
+function safeBodyKeptEnsures(a: Int, b: Int, bad: Int) returns Int
+  requires 0 <= a and a <= 100 and 0 <= b and b <= 100
+  ensures result != bad
+  let sum = a + b
+  return sum
+end
+";
+
+#[test]
+fn jitter_const_array_and_journal_loop_gates() {
+    let dir = backend_parity::temp_dir("sal_ir_gate_jitter_const_journal");
+    std::fs::write(dir.join("k.sal"), JITTER_CONST_JOURNAL_SRC).expect("write");
+    let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
+    // 1. Lean kernel proves jitter 100% (noFault + ensures_0_holds).
+    let (prove_out, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "45000", "--emit-facts", "facts", "--entry", "jitter", "k.sal"]);
+    assert!(prove_out.contains("0 unknown") && prove_out.contains("PROVED  kernel jitter#"), "{prove_out}");
+    let (ir, _) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "jitter", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal"]);
+    assert!(ir.contains("@.sal.const.") && ir.contains("private unnamed_addr constant"), "expected hoisted const array global:\n{ir}");
+    // Const array lookup uses global directly (no stack alloca for the array).
+    let cl_ir = ir.split("define i64 @\"constLookup\"").nth(1).and_then(|s| s.split("\ndefine ").next()).expect("constLookup IR");
+    assert!(!cl_ir.contains("alloca [4 x i8]"), "constLookup should not alloca constant array:\n{cl_ir}");
+    // Bounded journalBench loop gets fast versioned path without sadd.with.overflow in fast body.
+    let jb_ir = ir.split("define i64 @\"journalBench\"").nth(1).and_then(|s| s.split("\ndefine ").next()).expect("journalBench IR");
+    assert!(jb_ir.contains("forfast"), "journalBench should version bounded outer accumulator:\n{jb_ir}");
+    // Verify runtime parity + safe mutation of asEditSlice(edit var) at both --release and --size.
+    for (tag, extra_arg) in [("o3", None), ("oz", Some("--size"))] {
+        let mut args = vec!["build", "--release", "--proofs", "facts", "--entry", "jitter", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal", "-o", "k.o"];
+        if let Some(flag) = extra_arg { args.insert(2, flag); }
+        run(&dir, sal, &args);
+        let c = r"
+#include <stdint.h>
+extern uint64_t jitter(uint64_t, uint64_t);
+extern int64_t constLookup(int64_t);
+extern int64_t mutSliceOverConstInit(void);
+extern int64_t journalBench(int64_t);
+int main(void) {
+  if (jitter(100, 7) != 57) return 1;
+  if (constLookup(0) != 1 || constLookup(3) != 4) return 2;
+  if (mutSliceOverConstInit() != 179) return 3;
+  if (journalBench(64) <= 64) return 4;
+  return 0;
+}
+";
+        std::fs::write(dir.join("main.c"), c).expect("write c");
+        let bin = dir.join(format!("run_{tag}"));
+        assert!(Command::new("cc").current_dir(&dir).args(["main.c", "k.o", "-o"]).arg(&bin).status().expect("cc").success());
+        assert!(Command::new(&bin).current_dir(&dir).status().expect("exec").success(), "runtime gate failed for {tag}");
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn kept_ensures_single_exit_body_elision_gate() {
+    let dir = backend_parity::temp_dir("sal_ir_gate_kept_ensures");
+    std::fs::write(dir.join("e.sal"), KEPT_ENSURES_SRC).expect("write");
+    let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
+    let out = Command::new(sal).current_dir(&dir).env("SAL_CACHE_KEY_FILE", dir.join("key"))
+        .args(["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "45000", "--emit-facts", "facts", "e.sal"])
+        .output().expect("prove");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("PROVED  kernel safeBodyKeptEnsures#s0") && stdout.contains("UNKNOWN        safeBodyKeptEnsures#s1"), "{stdout}");
+    let (ir, emit_err) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "safeBodyKeptEnsures", "e.sal"]);
+    assert!(emit_err.contains("safeBodyKeptEnsures: 1 body check(s)"), "expected body check elided:\n{emit_err}");
+    assert!(!ir.contains("sadd.with.overflow"), "certified add check should be elided:\n{ir}");
+    // Unproved ensures must STILL abort at runtime when violated, and succeed otherwise.
+    run(&dir, sal, &["build", "--release", "--proofs", "facts", "--entry", "safeBodyKeptEnsures", "e.sal", "-o", "e.o"]);
+    let c = r"
+#include <stdint.h>
+extern int64_t safeBodyKeptEnsures(int64_t, int64_t, int64_t);
+int main(int argc, char** argv) {
+  int64_t r = safeBodyKeptEnsures(20, 22, argc > 1 ? 42 : 99);
+  return r == 42 ? 0 : 1;
+}
+";
+    std::fs::write(dir.join("main.c"), c).expect("write c");
+    assert!(Command::new("cc").current_dir(&dir).args(["main.c", "e.o", "-o", "run_e"]).status().expect("cc").success());
+    assert!(Command::new(dir.join("run_e")).current_dir(&dir).status().expect("ok").success());
+    let fail = Command::new(dir.join("run_e")).current_dir(&dir).arg("trap").status().expect("trap");
+    assert_eq!(fail.signal(), Some(6), "unproved ensures must still SIGABRT: {fail:?}");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}

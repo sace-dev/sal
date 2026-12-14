@@ -47,6 +47,8 @@ pub(crate) struct BodyCert {
     prefix: Vec<SiteSig>,
     /// Spec body sites in order.
     body: Vec<SiteSig>,
+    /// Expected executable sites after a single terminal `Return`: each kept `ensures` clause.
+    tail: Vec<SiteSig>,
     /// `requires` clauses of each callee, to number executable call sites like the spec does.
     requires_of: BTreeMap<String, u32>,
     /// Positions in `body` of the certified elidable sites.
@@ -86,12 +88,17 @@ fn sig(s: &ObligationSite) -> SiteSig {
 // @sace-calls sig
 /// The certificate of `f` (current `facts`) when `kept_requires` clauses are still checked at
 /// runtime and no `ensures` is; `None` when it certifies nothing.
-pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32]) -> Option<BodyCert> {
+pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32], kept_ensures: &[u32]) -> Option<BodyCert> {
     let part = |p: SitePart| f.sites.iter().filter(move |s| s.part == p);
     let mut prefix = Vec::new();
     for &i in kept_requires {
         prefix.extend(part(SitePart::Requires(i)).map(sig));
         prefix.push((SiteKind::Contract, None));
+    }
+    let mut tail = Vec::new();
+    for &i in kept_ensures {
+        tail.extend(part(SitePart::Ensures(i)).filter(|s| s.kind != SiteKind::Ensures).map(sig));
+        tail.push((SiteKind::Contract, None));
     }
     let body: Vec<&ObligationSite> = part(SitePart::Body).collect();
     let certified = |s: &ObligationSite| matches!(facts.elide_sites.get(&s.id), Some(FactTrust::Certified | FactTrust::CertifiedByte));
@@ -105,7 +112,18 @@ pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32]) -> Op
         let n = requires_of.entry(callee.clone()).or_insert(0u32);
         *n = (*n).max(i.saturating_add(1));
     }
-    (!proved.is_empty() || !calls.is_empty()).then(|| BodyCert { prefix, body: body.into_iter().map(sig).collect(), requires_of, proved, bytes, calls })
+    (!proved.is_empty() || !calls.is_empty()).then(|| BodyCert { prefix, body: body.into_iter().map(sig).collect(), tail, requires_of, proved, bytes, calls })
+}
+
+/// Number of `MirStmt::Return` nodes anywhere in `stmts`.
+fn count_returns(stmts: &[MirStmt]) -> usize {
+    stmts.iter().map(|s| match s {
+        MirStmt::Return(_) => 1,
+        MirStmt::If { then_body, else_body, .. } => count_returns(then_body) + count_returns(else_body),
+        MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => count_returns(body),
+        MirStmt::Match { arms, .. } => arms.iter().map(|a| count_returns(&a.body)).sum(),
+        _ => 0,
+    }).sum()
 }
 
 /// Name of the internal `requires`-free clone of `f` (`$` never occurs in a SAL name).
@@ -124,6 +142,7 @@ struct Matched {
 
 // @sace-calls obligation_site_nodes
 // @sace-calls clone_name
+// @sace-calls count_returns
 /// Matches every certificate against the executable function of the same name in `fns`
 /// (see the module docs), recording certified nodes and calls that may skip their callee's
 /// kept `requires` (`clones`: callee → kept clauses).
@@ -132,7 +151,11 @@ fn match_certs(fns: &[MirFunction], certs: &BTreeMap<String, BodyCert>, clones: 
         let Some(cert) = certs.get(&f.name) else { continue };
         let sites = obligation_site_nodes(f, &|c| cert.requires_of.get(c).copied().unwrap_or(0));
         let n = cert.prefix.len();
-        let aligned = sites.len() == n + cert.body.len() && sites.iter().map(|s| sig(&s.0)).eq(cert.prefix.iter().chain(&cert.body).cloned());
+        let single_exit = cert.tail.is_empty()
+            || (count_returns(&f.body) == 1 && matches!(f.body.last(), Some(MirStmt::Return(_))));
+        let aligned = single_exit
+            && sites.len() == n + cert.body.len() + cert.tail.len()
+            && sites.iter().map(|s| sig(&s.0)).eq(cert.prefix.iter().chain(&cert.body).chain(&cert.tail).cloned());
         if !aligned {
             out.lines.push(format!("{}: executable sites do not match the proved body, no body check elided", f.name));
             continue;
