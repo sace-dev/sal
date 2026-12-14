@@ -148,6 +148,9 @@ impl FnLower<'_, '_> {
 
     // @sace-calls role_type
     // @sace-calls spill_exprs
+        // @sace-calls role_type
+    // @sace-calls spill_exprs
+    // @sace-calls word_problem
     /// A core runtime builtin. Over a typed container every parameter and the result take the
     /// container's element / key types; legacy `Int` handles keep the plain `Int` signature.
     pub(super) fn lower_builtin(&mut self, callee: &str, args: &[CallArg], type_args: &[TypeExpr], hint: Option<&MirType>) -> Result<MirExpr, MirError> {
@@ -183,8 +186,14 @@ impl FnLower<'_, '_> {
                 container = Some(v.ty.clone());
             }
             let word = matches!(v.ty.scalar_repr(), Some(ScalarRepr::I8 | ScalarRepr::I16 | ScalarRepr::I32 | ScalarRepr::I64));
-            let ok = if container.is_some() { !v.ty.is_aggregate() && v.ty.same_layout(&want) } else { word };
-            if !ok {
+            if container.is_some() {
+                if !v.ty.same_layout(&want) {
+                    return self.err(format!("builtin `{callee}` argument #{idx} expects {want:?}, got {:?}", v.ty));
+                }
+                if let Some(why) = super::verify_own::word_problem(&v.ty) {
+                    return self.err(format!("builtin `{callee}` argument #{idx}: {why}"));
+                }
+            } else if !word {
                 return self.err(format!("builtin `{callee}` argument #{idx} expects {want:?}, got {:?}", v.ty));
             }
             vals.push(v);

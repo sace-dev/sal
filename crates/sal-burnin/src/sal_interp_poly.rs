@@ -42,7 +42,7 @@ impl Interpreter<'_> {
         )
     }
 
-    /// Apply a helper to its evaluated arguments, moving them (an `own(...)` of a long chain
+        /// Apply a helper to its evaluated arguments, moving them (an `own(...)` of a long chain
     /// must not copy it).
     // @sace-calls hash_value
     // @sace-calls list_items
@@ -61,6 +61,7 @@ impl Interpreter<'_> {
         };
         let mut args = args.into_iter();
         Ok(match (name, args.next(), args.next(), args.next()) {
+            ("secret", Some(value), None, None) => Value::Secret(Box::new(value)),
             ("own", Some(value), None, None) => Value::Own(OwnBox::new(value)),
             ("unbox", Some(Value::Own(own)), None, None) => own.into_inner(),
             ("unbox", Some(value), None, None) => value,

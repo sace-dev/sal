@@ -47,9 +47,11 @@ fn lowers_builtin(target: TargetId, name: &str) -> bool {
 ///
 /// The `Option` / `Result` helpers become `match`es over payload choices, structural `hash`
 /// folds 64-bit wrapping words, and `Slice<T>` views need array references: the WGSL and ST
-/// subsets lower none of them. `own` / `unbox` and the `StrSlice` builtins need the heap runtime.
+/// subsets lower none of them. `secret` follows `Secret<T>` (Native and WASM peel it; source
+/// emitters fail closed). `own` / `unbox` and the `StrSlice` builtins need the heap runtime.
 fn poly_builtin_rejects(callee: &str) -> &'static [TargetId] {
     match callee {
+        "secret" => super::EMITTED,
         "isSome" | "isNone" | "isOk" | "isErr" | "unwrapOr" | "unwrapOrResult" | "okOr"
         | "withContext" | "hash" | "asEditSlice" | "subSliceEdit" | "sliceSet" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => DEVICE,
         _ => NOT_NATIVE,

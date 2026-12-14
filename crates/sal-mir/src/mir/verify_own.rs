@@ -22,8 +22,11 @@ use super::verify_expr::verify_expr;
 use super::{MirError, MirExpr, MirExprKind, MirModule, MirType, ViewOp};
 
 /// Why `ty` cannot be one container value word (`None` if it can).
-fn word_problem(ty: &MirType) -> Option<String> {
+pub(super) fn word_problem(ty: &MirType) -> Option<String> {
     match ty {
+        MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => Some(format!(
+            "{ty:?} is 128 bits and does not fit in a single 64-bit container word (SAL-MIR fails closed instead of auto-boxing multi-word elements; store an `Int` index or a `Bytes`/container handle instead)"
+        )),
         MirType::Int(_) | MirType::Bool | MirType::Float32 | MirType::Float64 | MirType::String | MirType::Bytes
         | MirType::Handle | MirType::Unit | MirType::Container(..) => None,
         MirType::Decimal => Some("`Decimal` handles are frame-scoped and would dangle inside a container".to_string()),
@@ -37,9 +40,10 @@ fn word_problem(ty: &MirType) -> Option<String> {
 /// Why `ty` cannot be a map key / set element (`None` if it can).
 fn key_problem(ty: &MirType) -> Option<String> {
     match ty {
-        MirType::Int(_) | MirType::Bool => None,
+        MirType::Int(w) if !matches!(w, sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => None,
+        MirType::Bool => None,
         other => Some(format!(
-            "map keys and set elements must be integers or `Bool` (the runtime compares raw words, so {other:?} would compare by handle or bit pattern)"
+            "map keys and set elements must be 64-bit-or-narrower integers or `Bool` (the runtime compares raw 64-bit words, so {other:?} would truncate or compare by handle/bit pattern)"
         )),
     }
 }

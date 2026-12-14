@@ -74,7 +74,7 @@ pub(super) fn slice_len_stmts(_fir: &LeanFir<'_>, f: &FirFn, call: &str) -> Vec<
 pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, EmitError> {
     let mut names = BTreeSet::new();
     lean_callees(&caller.body, &mut names);
-    names.iter().filter_map(|n| fir.function(n)).filter(|f| !f.ensures.is_empty() || (!f.requires.is_empty() && super::lean_may_fault(fir, f)))
+    names.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || !f.ensures.is_empty() || (!f.requires.is_empty() && super::lean_may_fault(fir, f)))
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
@@ -293,11 +293,14 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
         let _ = write!(proof, "{}; ", rule_proof(c, prior));
         let _ = write!(apply, " | (with_reducible apply {})", c.name);
     }
-    let start = if o.stmt.starts_with("SalRt.exitWP ") {
-        "(try simp) <;> apply SalRt.exitRule"
+    let is_exit = o.stmt.starts_with("SalRt.exitWP ");
+    let start = if is_exit {
+        "(first | ((try simp) <;> apply SalRt.exitRule) | (try simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc]))"
     } else if o.name.ends_with(".«$total»") {
         "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
+    let loop_rule = if is_exit { " | (with_reducible apply SalRt.exitRule)" } else { "" };
+    let simp_step = if is_exit { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
     // Unpack checked conjunctions in hypotheses without exponential case splitting.
     if !o.quantified && !o.hyps.is_empty() {
@@ -311,8 +314,9 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     // Keep quantified Bool arguments intact until the continuation rule
     // matches. Normalize wide arithmetic only after splitting the checks.
     proof.push_str("(try simp [-Bool.forall_bool, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] at *) <;> intros <;> (repeat' (first");
+    proof.push_str(loop_rule);
     proof.push_str(&apply);
-    proof.push_str(" | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | simp [-Bool.forall_bool] | split)) <;> ");
+    let _ = write!(proof, " | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | {simp_step} | split)) <;> ");
     for c in &o.calls {
         let _ = write!(proof, "(try clear {}) <;> ", c.name);
     }

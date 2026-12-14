@@ -73,11 +73,13 @@ fn mentions_secret(ty: &TypeExpr) -> bool {
 }
 
 /// The first `Secret<T>` written in a declaration, signature, `let`, cast, call type argument,
-/// or closure signature (closure bodies included) of `module`.
+/// `secret(...)` call, or closure signature (closure bodies included) of `module`.
 // @sace-calls walk_fn
 // @sace-calls mentions_secret
 // @sace-calls node_types
 fn find_secret(module: &Module) -> Option<String> {
+    let user_secret = module.items.iter().any(|item| matches!(item, Item::Fn(f) if f.sig.name == "secret"));
+    let secret_call = TypeExpr::Generic { name: "Secret".to_string(), args: vec![TypeExpr::named("_")] };
     let mut found: Option<String> = None;
     let mut note = |ty: &TypeExpr| {
         if found.is_none() && mentions_secret(ty) {
@@ -92,7 +94,14 @@ fn find_secret(module: &Module) -> Option<String> {
             Item::ExternFn(sig) => sig.params.iter().map(|p| &p.ty).chain([&sig.ret]).for_each(&mut note),
             Item::Fn(f) => {
                 f.sig.params.iter().map(|p| &p.ty).chain([&f.sig.ret]).for_each(&mut note);
-                walk_fn(f, &mut |node| node_types(node).into_iter().for_each(&mut note));
+                walk_fn(f, &mut |node| {
+                    node_types(node).into_iter().for_each(&mut note);
+                    if !user_secret
+                        && matches!(node, super::p111_walk::Node::Expr(sal_core::ast::Expr::Call { callee, .. }) if callee == "secret")
+                    {
+                        note(&secret_call);
+                    }
+                });
             }
             Item::Interface(_) | Item::Test(_) | Item::Law(_) => {}
         }

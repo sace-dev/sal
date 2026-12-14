@@ -119,7 +119,7 @@ fn emit_types(mir: &MirModule, uses: &mut CUses, out: &mut String) -> Result<(),
             out.push_str("typedef enum {\n");
         }
         for v in &c.variants {
-            let variant = c_name(&v.name);
+            let variant = c_name(v.name.rsplit("::").next().unwrap_or(&v.name));
             if payload {
                 let _ = writeln!(out, "    {cname}_TAG_{variant} = {},", v.tag);
             } else {
@@ -141,7 +141,7 @@ fn emit_types(mir: &MirModule, uses: &mut CUses, out: &mut String) -> Result<(),
             for f in &v.fields {
                 let _ = writeln!(out, "            {};", c_decl(&f.ty, &c_ident(&f.name), uses)?);
             }
-            let _ = writeln!(out, "        }} {};", c_name(&v.name));
+            let _ = writeln!(out, "        }} {};", c_name(v.name.rsplit("::").next().unwrap_or(&v.name)));
         }
         let _ = writeln!(out, "    }} data;\n}} {cname};\n");
     }

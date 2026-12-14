@@ -17,13 +17,34 @@ fn is_container(name: &str) -> bool {
 }
 
 impl SymbolTable {
-    /// Why one container argument is not a valid element, key or value.
+        /// Why one container argument is not a valid element, key or value.
+    // @sace-calls is_container
     // @sace-calls structural_trait_violation
     fn container_arg_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
         if self.is_must_type(arg) {
             return Some(format!(
                 "`{name}` cannot hold linear `must` values of type `{arg}` (dropping or overwriting the container would lose them)"
             ));
+        }
+        if is_container(name) {
+            let mut cur = arg;
+            for _ in 0..16 {
+                match cur {
+                    TypeExpr::Named(n) => match self.units.get(n) {
+                        Some(u) => cur = &u.base,
+                        None => break,
+                    },
+                    TypeExpr::Generic { name: g, args } if g == "Secret" && args.len() == 1 => {
+                        cur = &args[0];
+                    }
+                    TypeExpr::Generic { name: g, .. } if g == "Own" => {
+                        return Some(format!(
+                            "`{name}` cannot hold `Own` box `{arg}` (`Own` boxes inside a container would escape scope-based drops)"
+                        ));
+                    }
+                    _ => break,
+                }
+            }
         }
         let hashed = (name == "Map" && index == 0) || name == "Set";
         if hashed && let Some(why) = self.structural_trait_violation(arg, StructuralTrait::Hash) {

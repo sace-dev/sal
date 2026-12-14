@@ -145,7 +145,7 @@ impl FnCx<'_> {
         Ok((match_expr(x, arms, span), payload))
     }
 
-    /// Polymorphic helpers; `None` when `callee` is not one.
+        /// Polymorphic helpers; `None` when `callee` is not one.
     // @sace-calls diverges
     // @sace-calls err
     // @sace-calls expr
@@ -159,6 +159,15 @@ impl FnCx<'_> {
     pub(crate) fn poly_call(&mut self, callee: &str, type_args: &[TypeExpr], args: &[CallArg], span: Span, exp: Option<&TypeExpr>) -> MonoResult<Option<Typed>> {
         let targ = |cx: &Self, i: usize| type_args.get(i).map(|t| cx.sub(t));
         let out = match (callee, args) {
+            ("secret", [a]) => {
+                let hint = targ(self, 0).or_else(|| match exp {
+                    Some(TypeExpr::Generic { name, args }) if name == "Secret" && args.len() == 1 => Some(args[0].clone()),
+                    _ => None,
+                });
+                let (x, ty) = self.expr(&a.expr, hint.as_ref())?;
+                let ty = hint.filter(|_| diverges(&ty)).unwrap_or(ty);
+                (x, generic("Secret", vec![ty]))
+            }
             ("own", [a]) => {
                 let hint = targ(self, 0).or_else(|| match exp {
                     Some(TypeExpr::Generic { name, args }) if name == "Own" && args.len() == 1 => Some(args[0].clone()),

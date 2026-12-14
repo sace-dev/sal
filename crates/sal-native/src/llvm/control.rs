@@ -267,8 +267,7 @@ impl FnEmitter<'_> {
             self.emit(&format!("br i1 {fits}, label %{fast_l}, label %{checked_l}"));
             self.start_block(&fast_l);
             self.ranges = plan.env;
-            // @sace-calls ll_should_unroll4
-            let unroll4 = self.st.unroll_fast_loops && super::inline::ll_should_unroll4(self.mir, body);
+            let unroll4 = self.st.unroll_fast_loops;
             self.emit_for_loop((w, head_range), &slot, &hi, &exit, body, unroll4)?;
             self.start_block(&checked_l);
         }

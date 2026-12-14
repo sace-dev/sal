@@ -335,9 +335,9 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let range_tactic;
     let quant_tactic;
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
-        "(try simp) <;> apply SalRt.exitRule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | omega | grind"
+        "(first | ((try simp) <;> apply SalRt.exitRule) | (repeat' (first | (with_reducible apply SalRt.exitRule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
     } else if o.name.ends_with(".«$total»") {
-        "simp <;> apply «$SalProof».«$vc».rule <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat\x27 (first | split | simp_all)) <;> first | omega | grind"
+        "(first | (simp <;> apply «$SalProof».«$vc».rule) | (repeat' (first | (with_reducible apply «$SalProof».«$vc».rule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [«$SalProof».«$vc».wp_ok, «$SalProof».«$vc».wp_error, «$SalProof».«$vc».wp_bind, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
     } else if quantified {
         // Split-free search for isolated loop obligations avoids multiplying
         // grind calls across branches of an unprovable quantified update.

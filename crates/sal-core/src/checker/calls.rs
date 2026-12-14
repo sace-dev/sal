@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 /// Polymorphic built-ins whose first argument moves into the result (`own(make())`), so
 /// a linear rvalue there is consumed rather than discarded.
-const RVALUE_SINKS: [&str; 4] = ["own", "unbox", "okOr", "withContext"];
+const RVALUE_SINKS: [&str; 5] = ["secret", "own", "unbox", "okOr", "withContext"];
 
 #[derive(Default)]
 pub(super) struct CallAliasTracker {

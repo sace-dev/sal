@@ -8,6 +8,7 @@ use crate::ast::{CallArg, Expr, FnSig, Item, Param, ParamMode, Span, TypeExpr};
 
 /// Signatures of the pure (or `alloc`) polymorphic helpers, in SAL syntax.
 const POLY_BUILTINS_SRC: &str = "
+extern function secret<a>(value: a) returns Secret<a>
 extern function own<a>(value: a) returns Own<a> effects [alloc]
 extern function unbox<a>(box: Own<a>) returns a
 extern function isSome<a>(opt: Option<a>) returns Bool
@@ -34,8 +35,8 @@ extern function strSliceEquals(a: StrSlice, b: StrSlice) returns Bool
 ";
 
 /// Every polymorphic helper and borrowed-view builtin name a program may call.
-pub const POLY_BUILTINS: [&str; 22] = [
-    "asEditSlice", "subSliceEdit", "sliceSet",
+pub const POLY_BUILTINS: [&str; 23] = [
+    "secret", "asEditSlice", "subSliceEdit", "sliceSet",
     "own", "unbox", "isSome", "isNone", "isOk", "isErr", "unwrapOr", "okOr", "withContext", "hash",
     "asSlice", "subSlice", "sliceGet", "sliceLength", "asStrSlice", "strSubSlice", "strSliceByteAt",
     "strSliceLength", "strSliceEquals",
@@ -216,7 +217,7 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    /// Polymorphic built-ins; `None` when `callee` is not one.
+        /// Polymorphic built-ins; `None` when `callee` is not one.
     // @sace-calls poly_builtin_sig
     // @sace-calls probe_type
     // @sace-calls check_generic_call
@@ -244,9 +245,9 @@ impl<'a> FnChecker<'a> {
         sig.name = callee.to_string();
         // @sace-calls adjust_slice_sig
         self.adjust_slice_sig(&mut sig, args);
-        // `own` / `unbox` / `okOr` / `withContext` move their first operand when written
-        // `take`; a linear operand must be.
-        if matches!(callee, "own" | "unbox" | "okOr" | "withContext")
+        // `secret` / `own` / `unbox` / `okOr` / `withContext` move their first operand when
+        // written `take`; a linear operand must be.
+        if matches!(callee, "secret" | "own" | "unbox" | "okOr" | "withContext")
             && let (Some(param), Some(arg)) = (sig.params.first_mut(), args.first())
             && arg.mode == ParamMode::Take
         {

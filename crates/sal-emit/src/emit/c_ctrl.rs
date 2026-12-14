@@ -139,7 +139,7 @@ impl FnCx<'_> {
                 let _ = writeln!(out, "{pad}case {}: {{", c_int_lit_typed(*n, ty.int_width())?);
             }
             (MirPattern::Variant { name, bindings, .. }, MirType::Choice(ch)) => {
-                let (cn, vn) = (c_name(ch), c_name(name));
+                let (cn, vn) = (c_name(ch), c_name(name.rsplit("::").next().unwrap_or(name)));
                 if self.has_payload(ch) {
                     let _ = writeln!(out, "{pad}case {cn}_TAG_{vn}: {{");
                     for b in bindings {
@@ -208,7 +208,8 @@ impl FnCx<'_> {
             None => None,
             Some(tag) => {
                 let v = self.m.choices.get(name).and_then(|c| c.variants.iter().find(|v| v.tag == tag));
-                let vname = c_name(&v.ok_or_else(|| unsupported(TARGET, format!("unknown variant #{tag} of `{name}`")))?.name);
+                let raw = &v.ok_or_else(|| unsupported(TARGET, format!("unknown variant #{tag} of `{name}`")))?.name;
+                let vname = c_name(raw.rsplit("::").next().unwrap_or(raw));
                 if !self.has_payload(name) {
                     return Ok((format!("{tname}_{vname}"), eff));
                 }
