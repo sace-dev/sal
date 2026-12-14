@@ -22,7 +22,6 @@ function sealedPrefix(ends: Slice<UInt128>, cutoff: UInt128) returns Int
   end
   return sliceLength(ends)
 end
-
 function retirableSegments(ends: Slice<UInt128>, cutoff: UInt128) returns Int
   ensures 0 <= result and result <= sliceLength(ends)
   return sealedPrefix(ends, cutoff)
@@ -286,12 +285,39 @@ choice JobState
   Aborted
 end
 
+function doubled(d: UInt64, cap: UInt64) returns UInt64
+  requires d > 0 and d <= cap
+  ensures d <= result and result <= cap
+  ensures d < cap - d or result == cap
+  if d >= cap - d
+    return cap
+  end
+  return d + d
+end
 function jitter(d: UInt64, hash: UInt64) returns UInt64
   requires d > 0
   ensures result >= d - d / 2 and result <= d
   return d - d / 2 + hash % (d / 2 + 1)
 end
-
+function retryDelay(base: UInt64, cap: UInt64, n: UInt32, hash: UInt64) returns UInt64
+  requires base > 0 and base <= cap
+  ensures result > 0 and result <= cap and result >= base - base / 2
+  ensures n > 1 or result == jitter(base, hash)
+  ensures n < 2 or base < cap - base or result == jitter(cap, hash)
+  var d = base
+  var i = 1
+  while i < (n as Int) and i <= 64 and d < cap
+    invariant base <= d and d <= cap
+    invariant 1 <= i and i <= 65
+    invariant i == 1 or i <= (n as Int)
+    invariant i > 1 or d == base
+    invariant i == 1 or base < cap - base or d == cap
+    decreases 65 - i
+    d = doubled(d, cap)
+    i = i + 1
+  end
+  return jitter(d, hash)
+end
 function stateTag(s: JobState) returns Int
   match s
     case Pending return 1
@@ -300,40 +326,34 @@ function stateTag(s: JobState) returns Int
     case Aborted return 4
   end
 end
-
 function constLookup(k: Int) returns Int
   let states = [Pending, Running, Committed, Aborted]
   let view = asSlice(states)
   return stateTag(sliceGet(view, k & 3))
 end
-
 function mutSliceOverConstInit() returns Int
   var nums = [10, 20, 30, 40]
   sliceSet(edit asEditSlice(edit nums), 1, 99)
   return nums[0] + nums[1] + nums[2] + nums[3]
 end
-
 function sealedPrefix(firsts: Slice<UInt64>, limit: UInt128) returns Int
   var count = 0
   while count + 1 < sliceLength(firsts)
-    if (sliceGet(firsts, count + 1) as UInt128) > limit
-      break
-    end
+    invariant count >= 0 and (count == 0 or count < sliceLength(firsts))
+    decreases sliceLength(firsts) - count
+    if (sliceGet(firsts, count + 1) as UInt128) > limit break end
     count = count + 1
   end
   return count
 end
-
 function retirable(firsts: Slice<UInt64>, cutoff: UInt64) returns Int
   return sealedPrefix(firsts, (cutoff as UInt128) + 1)
 end
-
 function journalStep(firsts: Slice<UInt64>, i: Int) returns Int
   let chain = subSlice(firsts, 0, 1 + (i & 15))
   let cutoff = ((i as UInt64) * 37) & 2047
   return 1 + retirable(chain, cutoff)
 end
-
 function journalBench(iterations: Int) returns Int
   let firsts: Array<UInt64, 16> = [10, 40, 80, 130, 190, 260, 340, 430, 530, 640, 760, 890, 1030, 1180, 1340, 1510]
   var acc = 0
@@ -359,9 +379,10 @@ fn jitter_const_array_and_journal_loop_gates() {
     std::fs::write(dir.join("k.sal"), JITTER_CONST_JOURNAL_SRC).expect("write");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
     // 1. Lean kernel proves jitter 100% (noFault + ensures_0_holds).
-    let (prove_out, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "45000", "--emit-facts", "facts", "--entry", "jitter", "k.sal"]);
-    assert!(prove_out.contains("0 unknown") && prove_out.contains("PROVED  kernel jitter#"), "{prove_out}");
-    let (ir, _) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "jitter", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal"]);
+    let (prove_out, _) = run(&dir, sal, &["prove", "--solver", "rust", "--lean", "--no-cache", "--timeout-ms", "45000", "--emit-facts", "facts", "--entry", "doubled", "--entry", "jitter", "--entry", "retryDelay", "k.sal"]);
+    assert!(prove_out.contains("0 unknown") && prove_out.contains("PROVED  kernel retryDelay#"), "{prove_out}");
+    let (ir, elide_err) = run(&dir, sal, &["emit", "llvm", "--proofs", "facts", "--entry", "retryDelay", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal"]);
+    assert!(elide_err.contains("retryDelay ensures 0") && elide_err.contains("retryDelay ensures 1") && elide_err.contains("retryDelay ensures 2"), "{elide_err}");
     assert!(ir.contains("@.sal.const.") && ir.contains("private unnamed_addr constant"), "expected hoisted const array global:\n{ir}");
     // Const array lookup uses global directly (no stack alloca for the array).
     let cl_ir = ir.split("define i64 @\"constLookup\"").nth(1).and_then(|s| s.split("\ndefine ").next()).expect("constLookup IR");
@@ -371,7 +392,7 @@ fn jitter_const_array_and_journal_loop_gates() {
     assert!(jb_ir.contains("forfast"), "journalBench should version bounded outer accumulator:\n{jb_ir}");
     // Verify runtime parity + safe mutation of asEditSlice(edit var) at both --release and --size.
     for (tag, extra_arg) in [("o3", None), ("oz", Some("--size"))] {
-        let mut args = vec!["build", "--release", "--proofs", "facts", "--entry", "jitter", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal", "-o", "k.o"];
+        let mut args = vec!["build", "--release", "--proofs", "facts", "--entry", "jitter", "--entry", "retryDelay", "--entry", "constLookup", "--entry", "mutSliceOverConstInit", "--entry", "journalBench", "k.sal", "-o", "k.o"];
         if let Some(flag) = extra_arg { args.insert(2, flag); }
         run(&dir, sal, &args);
         let c = r"

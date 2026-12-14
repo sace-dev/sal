@@ -263,7 +263,7 @@ impl<'a> RangeCx<'a> {
     // @sace-calls walk_stmt
     /// Abstractly executes `stmts`, joining return facts into `ret`; `false` if no path falls through.
     pub(super) fn walk(&self, stmts: &[MirStmt], env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
-        stmts.iter().all(|s| self.walk_stmt(s, env, ret))
+        stmts.iter().enumerate().all(|(i, s)| self.walk_stmt(s, i.checked_sub(1).and_then(|j| stmts.get(j)), env, ret))
     }
 
     // @sace-calls bind
@@ -274,13 +274,11 @@ impl<'a> RangeCx<'a> {
     // @sace-calls refine_on_edge
     // @sace-calls value_facts
     // @sace-calls exact
-    fn walk_stmt(&self, stmt: &MirStmt, env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
+    fn walk_stmt(&self, stmt: &MirStmt, prev: Option<&MirStmt>, env: &mut RangeEnv, ret: &mut RetFacts) -> bool {
         match stmt {
             MirStmt::Let { name, ty, value } => self.bind(env, name, ty, Some(value)),
             MirStmt::Assign { place, value } => self.assign(env, place, value),
             MirStmt::If { cond, then_body, else_body } => {
-                // In min/max helpers, edge refinement gives the tight hull for overlapping
-                // intervals. For disjoint arguments do not join an impossible return.
                 if let MirExprKind::Binary { op, lhs, rhs } = &cond.kind
                     && matches!(op, BinOp::Le | BinOp::Ge)
                     && matches!((&lhs.kind, &rhs.kind), (MirExprKind::Local(_), MirExprKind::Local(_)))
@@ -290,9 +288,11 @@ impl<'a> RangeCx<'a> {
                     let truth = (a.hi < b.lo) == (*op == BinOp::Le);
                     return self.walk(if truth { then_body } else { else_body }, env, ret);
                 }
+                // @sace-calls inline_bool_cond
+                let (c, flip) = super::range_refine::inline_bool_cond(prev, cond);
                 let mut t = env.clone();
-                self.refine_on_edge(cond, true, &mut t);
-                self.refine_on_edge(cond, false, env);
+                self.refine_on_edge(c, !flip, &mut t);
+                self.refine_on_edge(c, flip, env);
                 let falls_t = self.walk(then_body, &mut t, ret);
                 let falls_e = self.walk(else_body, env, ret);
                 match (falls_t, falls_e) {

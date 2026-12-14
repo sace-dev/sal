@@ -111,14 +111,14 @@ fn rule_proof(r: &Rule, prior: &[String]) -> String {
         let _ = write!(actual, " «$pre{j}»");
     }
     let active_lens: Vec<_> = r.slice_lens.iter().filter(|(t, _)| prior.contains(t)).collect();
-    let _ = write!(proof, " («$next» : ∀ «$r» : {}, ", r.ty);
+    let call = format!("{} {}", r.function, r.args);
+    let _ = write!(proof, " («$next» : ∀ «$r» : {}, {call} = .ok «$r» → ", r.ty);
     for clause in &r.clauses {
         let _ = write!(proof, "{clause} {} = .ok true → ", r.post);
     }
     for (_, prop) in &active_lens {
         let _ = write!(proof, "{prop} → ");
     }
-    let call = format!("{} {}", r.function, r.args);
     let _ = write!(proof, "«$k» «$r») : SalRt.exitWP ({call}) «$k» := (by (have «$safe» := {} {actual}; ", r.theorem);
     if !r.total {
         for (idx, t) in r.clause_thms.iter().enumerate() {
@@ -134,16 +134,16 @@ fn rule_proof(r: &Rule, prior: &[String]) -> String {
     }
     if r.total {
         if r.clauses.is_empty() {
-            proof.push_str("] at * <;> first | (exact False.elim «$safe») | (exact «$next» _)))");
+            proof.push_str("] at * <;> first | (exact False.elim «$safe») | (exact «$next» _ rfl)))");
         } else {
             let hs: Vec<String> = (0..r.clauses.len()).map(|k| format!("«$h{k}»")).collect();
-            let _ = write!(proof, "] at * <;> first | (exact False.elim «$safe») | (rcases «$safe» with ⟨_, {}⟩; exact «$next» _ {})))", hs.join(", "), hs.join(" "));
+            let _ = write!(proof, "] at * <;> first | (exact False.elim «$safe») | (rcases «$safe» with ⟨_, {}⟩; exact «$next» _ rfl {})))", hs.join(", "), hs.join(" "));
         }
     } else if active_lens.is_empty() {
-        proof.push_str("] at * <;> first | (apply «$next» <;> with_reducible assumption) | exact «$safe» _ rfl))");
+        proof.push_str("] at * <;> first | (apply «$next» <;> first | exact rfl | with_reducible assumption) | exact «$safe» _ rfl))");
     } else {
         let slens: Vec<String> = (0..active_lens.len()).map(|k| format!("«$slen{k}»")).collect();
-        let _ = write!(proof, "] at * <;> first | (apply «$next» <;> (try simp only [Except.ok.injEq, decide_eq_true_eq] at {}) <;> with_reducible assumption) | exact «$safe» _ rfl))", slens.join(" "));
+        let _ = write!(proof, "] at * <;> first | (apply «$next» <;> (try simp only [Except.ok.injEq, decide_eq_true_eq] at {}) <;> first | exact rfl | with_reducible assumption) | exact «$safe» _ rfl))", slens.join(" "));
     }
     proof
 }
@@ -319,13 +319,13 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     if !o.quantified {
         proof.push_str("(try simp only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.bind_ite, SalRt.ite_err_eq_ok, SalRt.ite_false_eq_ok, SalRt.ite_bool_false, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq] at *) <;> ");
     }
-    proof.push_str("(try simp [SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.inRangeU8, SalRt.addOkU64_nat, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.cvtU64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, SalRt.ltU128_iff, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
+    proof.push_str("(try simp [SalRt.subOkU64_nat, SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.nonZeroU64, SalRt.inRangeU8, SalRt.addOkU64_nat, SalRt.cvtU32I64_toInt, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_div, UInt64.toNat_sub, UInt32.lt_iff_toNat_lt, UInt32.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.cvtU64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, SalRt.ltU128_iff, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
     if !o.quantified && let Some(index) = &o.loop_index {
         let _ = write!(
             proof,
             "(try simp_all only [UInt64.toNat_inj.symm, Int64.toNatClampNeg, UInt64.toNat_sub, UInt64.toNat_add, UInt64.toNat_and, UInt64.toNat_mod, UInt64.toNat_ofNat, SalRt.cvtI64U64_toNat]) <;> (try have := Int64.toInt_lt {index}) <;> ",
         );
     }
-    proof.push_str("try (first | omega | grind (ematch := 3) [Nat.and_le_right])");
+    proof.push_str("try (first | omega | grind (ematch := 3) [Nat.and_le_right, SalRt.bind_ok, UInt64.toNat_inj.symm, Int64.toInt_inj.symm])");
     Some(proof)
 }

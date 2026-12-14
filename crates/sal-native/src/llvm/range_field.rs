@@ -308,7 +308,7 @@ impl RangeCx<'_> {
     // @sace-calls walk
     /// Walk `stmts` collecting the abstract state at every `Break` targeting the enclosing loop.
     fn collect_breaks(&self, stmts: &[MirStmt], env: &mut RangeEnv, breaks: &mut Option<RangeEnv>) -> bool {
-        for stmt in stmts {
+        for (i, stmt) in stmts.iter().enumerate() {
             match stmt {
                 MirStmt::Break => {
                     *breaks = Some(breaks.take().map_or_else(|| env.clone(), |b| join_env(&b, env)));
@@ -316,9 +316,11 @@ impl RangeCx<'_> {
                 }
                 MirStmt::Continue | MirStmt::Return(_) => return false,
                 MirStmt::If { cond, then_body, else_body } => {
+                    // @sace-calls inline_bool_cond
+                    let (c, flip) = super::range_refine::inline_bool_cond(i.checked_sub(1).and_then(|j| stmts.get(j)), cond);
                     let mut t = env.clone();
-                    self.refine_on_edge(cond, true, &mut t);
-                    self.refine_on_edge(cond, false, env);
+                    self.refine_on_edge(c, !flip, &mut t);
+                    self.refine_on_edge(c, flip, env);
                     let ft = self.collect_breaks(then_body, &mut t, breaks);
                     let fe = self.collect_breaks(else_body, env, breaks);
                     match (ft, fe) {

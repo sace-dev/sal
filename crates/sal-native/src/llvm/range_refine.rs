@@ -122,6 +122,17 @@ impl RangeCx<'_> {
     }
 }
 
+/// If `prev` is `let b = expr` (`Bool`) and `cond` is `b` or `!b`, return `(expr, flipped)`
+/// so `refine_on_edge` sees the underlying comparison (e.g. annotated `while` exit guards).
+pub(super) fn inline_bool_cond<'m>(prev: Option<&'m MirStmt>, cond: &'m MirExpr) -> (&'m MirExpr, bool) {
+    let Some(MirStmt::Let { name, ty: MirType::Bool, value }) = prev else { return (cond, false) };
+    match &cond.kind {
+        MirExprKind::Local(n) if n == name => (value, false),
+        MirExprKind::Unary { op: UnaryOp::Not, operand } if matches!(&operand.kind, MirExprKind::Local(n) if n == name) => (value, true),
+        _ => (cond, false),
+    }
+}
+
 /// Every local declared anywhere in `stmts`: `let` names, `for` variables, and `match` bindings.
 pub(super) fn refine_decls(stmts: &[MirStmt], out: &mut BTreeSet<String>) {
     for stmt in stmts {

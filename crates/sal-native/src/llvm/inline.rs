@@ -131,3 +131,31 @@ pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: Llv
         .map(str::to_string)
         .collect()
 }
+
+/// Largest transitive statement budget for a forced 4× unrolled fast loop: compact loops
+/// keep `!llvm.loop.unroll.count = 4`, while large multi-loop harnesses leave unrolling to
+/// LLVM's own cost model so 4× duplication does not bloat the I-cache / uop cache.
+const LL_UNROLL4_MAX_STMTS: usize = 96;
+
+// @sace-calls ll_count_stmts
+// @sace-calls range_visit_stmts
+pub(super) fn ll_should_unroll4(mir: &MirModule, body: &[MirStmt]) -> bool {
+    let mut total = ll_count_stmts(body);
+    let mut seen = BTreeSet::new();
+    let mut work: Vec<&[MirStmt]> = vec![body];
+    while let Some(stmts) = work.pop() {
+        if total > LL_UNROLL4_MAX_STMTS {
+            return false;
+        }
+        range_visit_stmts(stmts, &mut |t| {
+            if let Touch::Read(MirExpr { kind: MirExprKind::Call { callee, .. }, .. }) = t
+                && seen.insert(callee.as_str())
+                && let Some(f) = mir.function(callee)
+            {
+                total += ll_count_stmts(&f.body);
+                work.push(&f.body);
+            }
+        });
+    }
+    total <= LL_UNROLL4_MAX_STMTS
+}
