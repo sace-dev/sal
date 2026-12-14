@@ -103,19 +103,23 @@ pub(super) fn compile_mir_llvm_object_for_entries(
                 args.extend([OsStr::new("-ffunction-sections"), OsStr::new("-fdata-sections")]);
             }
             args.extend([ll_path.as_os_str(), OsStr::new("-o"), obj_path.as_os_str()]);
-            // On x86-64, late loop strength reduction can turn one shared
-            // index into several serial counters and split subtract/cmov
-            // pairs. Keep the middle-end's canonical induction variables.
+            // At -O3, allow full unrolling of small loops with known upper bounds up
+            // to 32 iterations (LLVM defaults to 8, blocking bounded 10-20 iter kernels
+            // from folding into lookup tables). On Linux x86-64, also disable late LSR
+            // and cmov-to-branch conversion to keep canonical IVs and branchless selects.
             let compile = |flags: &[&OsStr]| run_tool_capture(clang.as_os_str(), flags);
-            if cfg!(all(target_os = "linux", target_arch = "x86_64")) && opt == LlvmOptLevel::O3 {
+            if opt == LlvmOptLevel::O3 {
                 let mut tuned = args.clone();
-                // Keep branchless selects branchless even on unpredictable loop inputs.
-                for flag in ["-disable-lsr", "-x86-cmov-converter=false"] {
+                let mut mllvm: Vec<&str> = vec!["-unroll-max-upperbound=32"];
+                if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                    mllvm.extend(["-disable-lsr", "-x86-cmov-converter=false"]);
+                }
+                for flag in mllvm {
                     tuned.extend([OsStr::new("-mllvm"), OsStr::new(flag)]);
                 }
                 match compile(&tuned) {
-                    // Retry without tuning if clang rejects either private option.
-                    Err(e) if ["disable-lsr", "x86-cmov-converter"].iter().any(|key| e.to_string().contains(key)) => {}
+                    // Retry without tuning if clang rejects any private option.
+                    Err(e) if ["unroll-max-upperbound", "disable-lsr", "x86-cmov-converter"].iter().any(|key| e.to_string().contains(key)) => {}
                     result => return result.map_err(|e| LlvmError::Tool(e.to_string())),
                 }
             }
