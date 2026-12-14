@@ -132,19 +132,32 @@ pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: Llv
         .collect()
 }
 
-/// Largest transitive statement budget for a forced 4× unrolled fast loop: compact loops
-/// keep `!llvm.loop.unroll.count = 4`, while large multi-loop harnesses leave unrolling to
-/// LLVM's own cost model so 4× duplication does not bloat the I-cache / uop cache.
-const LL_UNROLL4_MAX_STMTS: usize = 96;
+/// Maximum transitive inner loops allowed inside a forced 4× unrolled fast loop.
+/// Straight-line decision trees (even with many MIR statements) and 1–2 loop kernels keep
+/// `!llvm.loop.unroll.count = 4`; larger multi-loop harnesses defer to LLVM's own cost model.
+const LL_UNROLL4_MAX_INNER_LOOPS: usize = 2;
 
-// @sace-calls ll_count_stmts
+/// Number of `for` / `while` loops in `stmts`, nested bodies included.
+fn ll_count_loops(stmts: &[MirStmt]) -> usize {
+    stmts
+        .iter()
+        .map(|s| match s {
+            MirStmt::ForRange { body, .. } | MirStmt::While { body, .. } => 1 + ll_count_loops(body),
+            MirStmt::If { then_body, else_body, .. } => ll_count_loops(then_body) + ll_count_loops(else_body),
+            MirStmt::Match { arms, .. } => arms.iter().map(|a| ll_count_loops(&a.body)).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+// @sace-calls ll_count_loops
 // @sace-calls range_visit_stmts
 pub(super) fn ll_should_unroll4(mir: &MirModule, body: &[MirStmt]) -> bool {
-    let mut total = ll_count_stmts(body);
+    let mut loops = ll_count_loops(body);
     let mut seen = BTreeSet::new();
     let mut work: Vec<&[MirStmt]> = vec![body];
     while let Some(stmts) = work.pop() {
-        if total > LL_UNROLL4_MAX_STMTS {
+        if loops > LL_UNROLL4_MAX_INNER_LOOPS {
             return false;
         }
         range_visit_stmts(stmts, &mut |t| {
@@ -152,10 +165,10 @@ pub(super) fn ll_should_unroll4(mir: &MirModule, body: &[MirStmt]) -> bool {
                 && seen.insert(callee.as_str())
                 && let Some(f) = mir.function(callee)
             {
-                total += ll_count_stmts(&f.body);
+                loops += ll_count_loops(&f.body);
                 work.push(&f.body);
             }
         });
     }
-    total <= LL_UNROLL4_MAX_STMTS
+    loops <= LL_UNROLL4_MAX_INNER_LOOPS
 }
