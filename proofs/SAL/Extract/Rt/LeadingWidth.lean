@@ -81,4 +81,36 @@ scoped grind_pattern leadingWidth64 => countZeros true 64 x.toBitVec.toNat
   rw [Int64.le_iff_toInt_le, Int64.toInt_ofNat', show (128 : Int64).toInt = 128 by rfl,
     Int.bmod_eq_of_le] <;> (try simp only [Int64.size]) <;> omega
 
+theorem andLeRightU64 (a b : UInt64) : (a &&& b).toNat ≤ b.toNat := by simpa [UInt64.toNat_and] using Nat.and_le_right
+theorem andLeLeftU64 (a b : UInt64) : (a &&& b).toNat ≤ a.toNat := by simpa [UInt64.toNat_and] using Nat.and_le_left
+theorem andLeRightU32 (a b : UInt32) : (a &&& b).toNat ≤ b.toNat := by simpa [UInt32.toNat_and] using Nat.and_le_right
+theorem andLeLeftU32 (a b : UInt32) : (a &&& b).toNat ≤ a.toNat := by simpa [UInt32.toNat_and] using Nat.and_le_left
+theorem shlOnePosU64 (k : UInt64) (hk : k.toNat < 64) : 1 ≤ ((1 : UInt64) <<< k).toNat := by
+  rw [UInt64.toNat_shiftLeft, UInt64.toNat_ofNat, Nat.mod_eq_of_lt hk]; simp only [Nat.reducePow, Nat.reduceMod, Nat.shiftLeft_eq, Nat.one_mul]; rw [Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide) hk)]; exact Nat.one_le_two_pow
+theorem shlOnePosU32 (k : UInt32) (hk : k.toNat < 32) : 1 ≤ ((1 : UInt32) <<< k).toNat := by
+  rw [UInt32.toNat_shiftLeft, UInt32.toNat_ofNat, Nat.mod_eq_of_lt hk]; simp only [Nat.reducePow, Nat.reduceMod, Nat.shiftLeft_eq, Nat.one_mul]; rw [Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide) hk)]; exact Nat.one_le_two_pow
+private theorem eq_div2_testBit (x : Nat) : x = 2 * (x / 2) + (x.testBit 0).toNat := by rw [Nat.testBit_zero]; rcases Nat.mod_two_eq_zero_or_one x with h | h <;> simp [h] <;> omega
+private theorem natBitId : ∀ (a b : Nat), (a &&& b) + (a ^^^ b) = a ||| b ∧ (a &&& b) + (a ||| b) = a + b
+  | 0, _ => by simp
+  | _ + 1, 0 => by simp
+  | a + 1, b + 1 => by
+    have ⟨ih1, ih2⟩ := natBitId ((a + 1) / 2) ((b + 1) / 2); have hha := eq_div2_testBit (a + 1); have hhb := eq_div2_testBit (b + 1)
+    rw [eq_div2_testBit ((a + 1) &&& (b + 1)), eq_div2_testBit ((a + 1) ^^^ (b + 1)), eq_div2_testBit ((a + 1) ||| (b + 1)), Nat.and_div_two_pow (n := 1), Nat.xor_div_two_pow (n := 1), Nat.or_div_two_pow (n := 1), Nat.pow_one, Nat.testBit_and, Nat.testBit_xor, Nat.testBit_or]
+    cases hta : (a + 1).testBit 0 <;> cases htb : (b + 1).testBit 0 <;> simp [hta, htb] at * <;> constructor <;> omega
+termination_by a b => a + b
+theorem andAddXorU64 (a b : UInt64) : (a &&& b).toNat + (a ^^^ b).toNat = (a ||| b).toNat := by simpa [UInt64.toNat_and, UInt64.toNat_xor, UInt64.toNat_or] using (natBitId a.toNat b.toNat).1
+theorem andAddOrU64 (a b : UInt64) : (a &&& b).toNat + (a ||| b).toNat = a.toNat + b.toNat := by simpa [UInt64.toNat_and, UInt64.toNat_or] using (natBitId a.toNat b.toNat).2
+theorem orLtU64 (a b : UInt64) : (a ||| b).toNat < 2 ^ 64 := (a ||| b).toNat_lt
+namespace Bits
+scoped grind_pattern andLeRightU64 => (a &&& b).toNat
+scoped grind_pattern andLeLeftU64 => (a &&& b).toNat
+scoped grind_pattern andLeRightU32 => (a &&& b).toNat
+scoped grind_pattern andLeLeftU32 => (a &&& b).toNat
+scoped grind_pattern shlOnePosU64 => ((1 : UInt64) <<< k).toNat
+scoped grind_pattern shlOnePosU32 => ((1 : UInt32) <<< k).toNat
+scoped grind_pattern andAddXorU64 => (a &&& b).toNat
+scoped grind_pattern andAddOrU64 => (a ||| b).toNat
+scoped grind_pattern orLtU64 => (a ||| b).toNat
+end Bits
+
 end SalRt

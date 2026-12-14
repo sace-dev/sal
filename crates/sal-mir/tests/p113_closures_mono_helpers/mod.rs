@@ -83,6 +83,7 @@ pub fn closure_free_body(body: &[Stmt]) {
             }
             Stmt::Return { value, .. } => value.iter().for_each(closure_free_expr),
             Stmt::Expr { expr, .. } => closure_free_expr(expr),
+            Stmt::Defer { body, .. } => closure_free_body(body),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

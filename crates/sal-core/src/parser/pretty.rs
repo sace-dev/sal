@@ -177,8 +177,7 @@ fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize) {
         if matches!(arm.pattern, Pattern::Wildcard) {
             let _ = writeln!(out, "{pad}  else");
         } else {
-            let pat = format_pattern(&arm.pattern);
-            let _ = writeln!(out, "{pad}  case {pat}");
+            let _ = writeln!(out, "{pad}  case {}", format_pattern(&arm.pattern));
         }
         format_block(out, &arm.body, indent + 4);
     }
@@ -198,15 +197,7 @@ fn format_pattern(pattern: &Pattern) -> String {
 pub fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], indent: usize) {
     let pad = " ".repeat(indent);
     format_block(out, then_body, indent + 2);
-    if let [
-        Stmt::If {
-            cond: elif_cond,
-            then_body: elif_then,
-            else_body: elif_else,
-            ..
-        },
-    ] = else_body
-    {
+    if let [Stmt::If { cond: elif_cond, then_body: elif_then, else_body: elif_else, .. }] = else_body {
         let _ = writeln!(out, "{pad}else if {}", render_expr(elif_cond));
         format_if_tail(out, elif_then, elif_else, indent);
     } else if !else_body.is_empty() {
@@ -215,25 +206,22 @@ pub fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], 
     }
 }
 
+// @sace-calls format_record_take_line
 // @sace-calls format_stmt
 fn format_block(out: &mut String, body: &[Stmt], indent: usize) {
-    let mut stmts = body.iter().peekable();
-    while let Some(stmt) = stmts.next() {
-        if let Stmt::Let { name, ty: Some(record), value, .. } = stmt && name.starts_with("$take") {
-            let mut fields = Vec::new();
-            while let Some(Stmt::Let { name: binding, value: Expr::FieldAccess { base, field, .. }, .. }) = stmts.peek() {
-                if !matches!(base.as_ref(), Expr::Var(n, _) if n == name) { break; }
-                let dest = if binding.starts_with("$ignore") { "_" } else { binding };
-                fields.push(if dest == field { field.clone() } else { format!("{field}: {dest}") });
-                stmts.next();
-            }
-            let _ = writeln!(out, "{}let {record}({}) = take {}", " ".repeat(indent), fields.join(", "), render_expr(value));
+    let pad = " ".repeat(indent);
+    let mut idx = 0;
+    while idx < body.len() {
+        if let Stmt::Let { name, ty: Some(record), value, .. } = &body[idx] && name.starts_with("$take") {
+            idx += 1 + format_record_take_line(out, &pad, "", name, record, value, &body[idx + 1..]);
         } else {
-            format_stmt(out, stmt, indent);
+            format_stmt(out, &body[idx], indent);
+            idx += 1;
         }
     }
 }
 
+// @sace-calls format_record_take_line
 fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
     // @sace-calls format_match_arms
     let pad = " ".repeat(indent);
@@ -263,28 +251,29 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
             format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
-        Stmt::Break(_) => {
-            let _ = writeln!(out, "{pad}break");
+        Stmt::Defer { body, .. } => {
+            if let Some((Stmt::Let { name, ty: Some(record), value, .. }, rest)) = body.split_first()
+                && name.starts_with("$take")
+            {
+                format_record_take_line(out, &pad, "defer ", name, record, value, rest);
+            } else if let [inner] = body.as_slice() {
+                let mut text = String::new();
+                format_stmt(&mut text, inner, 0);
+                let _ = writeln!(out, "{pad}defer {}", text.trim_end().replace('\n', &format!("\n{pad}")));
+            } else {
+                for inner in body { format_stmt(out, inner, indent); }
+            }
         }
-        Stmt::Continue(_) => {
-            let _ = writeln!(out, "{pad}continue");
-        }
+        Stmt::Break(_) => { let _ = writeln!(out, "{pad}break"); }
+        Stmt::Continue(_) => { let _ = writeln!(out, "{pad}continue"); }
         Stmt::Match { scrutinee, arms, .. } => {
             let _ = writeln!(out, "{pad}match {}", render_expr(scrutinee));
             format_match_arms(out, arms, indent);
             let _ = writeln!(out, "{pad}end");
         }
-        Stmt::Return { value, .. } => match value {
-            Some(e) => {
-                let _ = writeln!(out, "{pad}return {}", render_expr(e));
-            }
-            None => {
-                let _ = writeln!(out, "{pad}return");
-            }
-        },
-        Stmt::Expr { expr, .. } => {
-            let _ = writeln!(out, "{pad}{}", render_expr(expr));
-        }
+        Stmt::Return { value: Some(e), .. } => { let _ = writeln!(out, "{pad}return {}", render_expr(e)); }
+        Stmt::Return { value: None, .. } => { let _ = writeln!(out, "{pad}return"); }
+        Stmt::Expr { expr, .. } => { let _ = writeln!(out, "{pad}{}", render_expr(expr)); }
     }
 }
 
@@ -328,15 +317,10 @@ pub(super) fn render_type(ty: &TypeExpr, effects_follows: bool) -> String {
 
 /// `name: T` parameters joined by `, `, prefixing `edit`/`take` and omitting the default `read`.
 pub(super) fn format_params(params: &[crate::ast::Param]) -> String {
-    params
-        .iter()
-        .map(|p| match p.mode {
-            ParamMode::Read => format!("{}: {}", p.name, render_type(&p.ty, false)),
-            ParamMode::Edit => format!("edit {}: {}", p.name, render_type(&p.ty, false)),
-            ParamMode::Take => format!("take {}: {}", p.name, render_type(&p.ty, false)),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    params.iter().map(|p| match p.mode {
+        ParamMode::Read => format!("{}: {}", p.name, render_type(&p.ty, false)),
+        mode => format!("{mode} {}: {}", p.name, render_type(&p.ty, false)),
+    }).collect::<Vec<_>>().join(", ")
 }
 
 // @sace-calls type_list
@@ -447,4 +431,20 @@ pub fn render_module(module: &Module) -> String {
         out.push_str(&render_item(item));
     }
     out
+}
+
+fn format_record_take_line(
+    out: &mut String, pad: &str, prefix: &str, name: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt],
+) -> usize {
+    let mut fields = Vec::new();
+    let mut count = 0;
+    for stmt in rest {
+        let Stmt::Let { name: binding, value: Expr::FieldAccess { base, field, .. }, .. } = stmt else { break };
+        if !matches!(base.as_ref(), Expr::Var(n, _) if n == name) { break; }
+        let dest = if binding.starts_with("$ignore") { "_" } else { binding };
+        fields.push(if dest == field { field.clone() } else { format!("{field}: {dest}") });
+        count += 1;
+    }
+    let _ = writeln!(out, "{pad}{prefix}let {record}({}) = take {}", fields.join(", "), render_expr(value));
+    count
 }

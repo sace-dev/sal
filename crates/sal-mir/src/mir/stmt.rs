@@ -110,6 +110,7 @@ impl FnLower<'_, '_> {
                 let else_body = self.lower_block(else_body)?;
                 out.push(MirStmt::If { cond, then_body, else_body });
             }
+            Stmt::Defer { .. } => {}
             Stmt::While { .. } | Stmt::ForRange { .. } => self.lower_loop(stmt, out)?,
             Stmt::Break(_) | Stmt::Continue(_) => {
                 if let Some(&base) = self.loop_depths.last() {

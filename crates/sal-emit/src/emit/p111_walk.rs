@@ -99,6 +99,7 @@ pub(super) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(Node<'_>)) {
                 walk_expr(scrutinee, f);
                 walk_arms(arms, f);
             }
+            Stmt::Defer { body, .. } => walk_stmts(body, f),
             Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

@@ -89,6 +89,7 @@ pub(super) fn stmt_parts(stmt: &Stmt) -> (Vec<&Expr>, Vec<&[Stmt]>) {
         Stmt::While { cond, body, .. } => (vec![cond], vec![body]),
         Stmt::ForRange { start, end, body, .. } => (vec![start, end], vec![body]),
         Stmt::Match { scrutinee, arms, .. } => (vec![scrutinee], arms.iter().map(|a| a.body.as_slice()).collect()),
+        Stmt::Defer { body, .. } => (Vec::new(), vec![body]),
         Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => (Vec::new(), Vec::new()),
     }
 }

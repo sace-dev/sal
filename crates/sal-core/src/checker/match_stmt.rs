@@ -14,7 +14,7 @@ pub fn check_block_local_must_leaks(
         .iter()
         .filter(|(name, b)| {
             let is_local = before.locals.get(*name).is_none_or(|orig| orig.id != b.id);
-            is_local && b.is_must && !checker.moved_ids.contains(&b.id)
+            is_local && b.is_must && !checker.is_must_covered(b.id)
         })
         .map(|(n, b)| (n.clone(), b.ty.clone(), b.span))
         .collect();
@@ -298,8 +298,8 @@ pub fn check_match_stmt(
         Expr::Var(vname, vspan) => {
             let is_linear = checker.locals.get(vname).is_some_and(|b| b.is_must);
             let ty = checker.check_var(vname, *vspan, is_linear, None);
-            if is_linear && let Some(b) = checker.locals.get(vname) {
-                checker.moved_ids.insert(b.id);
+            if is_linear && let Some(id) = checker.locals.get(vname).map(|b| b.id) {
+                checker.mark_must_moved(vname, id, *vspan);
             }
             ty
         }
@@ -308,10 +308,7 @@ pub fn check_match_stmt(
     };
     // Only the (unconditional) scrutinee may mark the whole `match` as diverging.
     let scrutinee_diverged = std::mem::take(&mut checker.diverged_expr);
-    let before = ScopeState {
-        locals: checker.locals.clone(),
-        moved_ids: checker.moved_ids.clone(),
-    };
+    let before = checker.scope_state();
     let mut covered_variants = BTreeSet::new();
     let mut covered_true = false;
     let mut covered_false = false;
@@ -319,8 +316,7 @@ pub fn check_match_stmt(
     let mut non_returning_arms: Vec<BTreeSet<u64>> = Vec::new();
 
     for arm in arms {
-        checker.locals = before.locals.clone();
-        checker.moved_ids = before.moved_ids.clone();
+        checker.restore_scope_state(before.clone());
         let first_binding = checker.next_binding_id;
         match &arm.pattern {
             Pattern::Wildcard => has_wildcard = true,
@@ -372,14 +368,14 @@ pub fn check_match_stmt(
     );
     checker.diverged_expr = scrutinee_diverged;
     if exhaustive && !arms.is_empty() && non_returning_arms.is_empty() {
+        checker.deferred_must_ids = before.deferred_ids;
         return true;
     }
 
     if !exhaustive {
         non_returning_arms.push(before.moved_ids.clone());
     }
-    checker.locals = before.locals.clone();
-    checker.moved_ids = before.moved_ids.clone();
+    checker.restore_scope_state(before.clone());
     if !non_returning_arms.is_empty() {
         for (name, orig) in &before.locals {
             let any_moved = non_returning_arms.iter().any(|m| m.contains(&orig.id));

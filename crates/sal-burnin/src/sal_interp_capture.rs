@@ -62,6 +62,7 @@ impl<'m> CaptureWalk<'m> {
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.arms(scrutinee, arms),
                 Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.expr(expr),
+                Stmt::Defer { body, .. } => self.scoped([], body),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

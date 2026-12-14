@@ -35,7 +35,10 @@ pub(super) fn check_branch_body(
     values: Option<&mut BranchValues>,
 ) -> bool {
     let Some(values) = values else {
-        return checker.check_stmts(body);
+        checker.push_defer_frame();
+        let diverged = checker.check_stmts(body);
+        checker.pop_defer_frame(!diverged, span);
+        return diverged;
     };
     if checker.in_contract && !matches!(body, [Stmt::Expr { .. }]) {
         checker.push(span, "branches of `if`/`match` expressions inside contracts must be a single value expression", None);
@@ -49,9 +52,8 @@ pub(super) fn check_branch_body(
     };
     // Bindings from here on die with the branch.
     let watermark = checker.next_binding_id;
-    if checker.check_stmts(init) {
-        return true;
-    }
+    checker.push_defer_frame();
+    if checker.check_stmts(init) { checker.pop_defer_frame(false, span); return true; }
     if let Stmt::Expr { expr, span } = tail {
         // Delay plain integer tails until all live siblings (including pattern
         // bindings) have been checked. No variable lookups or effects are deferred.
@@ -59,27 +61,23 @@ pub(super) fn check_branch_body(
             || matches!(expr, Expr::Unary { op: crate::ast::UnaryOp::Neg, expr, .. } if matches!(expr.as_ref(), Expr::IntLit(..)))
         {
             values.literals.push((expr.clone(), *span));
+            checker.pop_defer_frame(true, *span);
             return false;
         }
         // A `must` result is judged once, at the whole expression's sink position.
         // @sace-calls check_expr_for_sink
         let ty = checker.check_expr_for_sink(expr, values.expected.as_ref());
-        if std::mem::take(&mut checker.diverged_expr) {
-            return true;
-        }
+        if std::mem::take(&mut checker.diverged_expr) { checker.pop_defer_frame(false, *span); return true; }
         match ty {
-            Some(ty) => {
-                // @sace-calls check_branch_view_result
-                checker.check_branch_view_result(expr, &ty, watermark, *span);
-                values.types.push((ty, *span));
-            }
+            Some(ty) => { checker.check_branch_view_result(expr, &ty, watermark, *span); values.types.push((ty, *span)); }
             None => values.failed = true,
         }
+        checker.pop_defer_frame(true, *span);
         return false;
     }
-    if checker.check_stmts(std::slice::from_ref(tail)) {
-        return true;
-    }
+    let diverged = checker.check_stmts(std::slice::from_ref(tail));
+    checker.pop_defer_frame(!diverged, span);
+    if diverged { return true; }
     checker.push(
         tail.span(),
         "a branch of an `if`/`match` expression must end with a value, `return`, `break`, or `continue`",
@@ -235,6 +233,7 @@ fn walk_stmts(stmts: &[Stmt], on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn 
                     walk_stmts(&arm.body, on_stmt, on_expr);
                 }
             }
+            Stmt::Defer { body, .. } => walk_stmts(body, on_stmt, on_expr),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

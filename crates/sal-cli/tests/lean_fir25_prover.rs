@@ -424,27 +424,22 @@ fn invalid_while_measures() {
 
 #[test]
 fn valid_while_keeps_unsafe_add() {
-    let driver = r"
-#include <stdint.h>
+    let driver = r"#include <stdint.h>
 typedef struct { int64_t *base, len, list; } View;
 extern int64_t entry(View*, int64_t);
-int main(void) {
-    int64_t one = 1;
-    return entry(&(View){ &one, 1, 0 }, INT64_MAX);
-}
-";
-    check("mixed_while", GUARDED, driver, true, |report, built| {
+int main(void) { int64_t one = 1; return entry(&(View){ &one, 1, 0 }, INT64_MAX); }";
+    let assert_body = |report: &str, built: &str| {
         site(report, "entry#", "SliceBounds in body", true);
         site(report, "entry#", "AddOverflow in body", true);
         site(report, "entry#", "AddOverflow in body", false);
         assert_eq!(report.lines().filter(|l| l.starts_with("PROVED  kernel") && l.contains("Contract in body")).count(), 2, "{report}");
         assert!(built.contains("entry: 4 body check(s)"), "{built}");
-    });
-    // A retained postcondition permits proof but blocks LLVM body elision.
+    };
+    check("mixed_while", GUARDED, driver, true, assert_body);
     let post = GUARDED.replace("  var i", "  ensures sliceLength(s) == old(sliceLength(s))\n  var i");
     check("mixed_post", &post, driver, true, |report, built| {
-        site(report, "entry#", "SliceBounds in body", true);
-        site(report, "entry#", "AddOverflow in body", false);
-        assert!(built.contains("proved body checks elided: none"), "{built}");
+        assert_body(report, built);
+        site(report, "entry#", "ensures clause 0", true);
+        assert!(built.contains("entry ensures 0"), "{built}");
     });
 }

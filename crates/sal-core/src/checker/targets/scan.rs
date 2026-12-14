@@ -239,9 +239,8 @@ impl Node {
                     self.in_scope(std::slice::from_ref(var), |node| node.use_stmts(body, table));
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
-                Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => {
-                    self.use_expr(expr, table);
-                }
+                Stmt::Defer { body, .. } => self.use_stmts(body, table),
+                Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.use_expr(expr, table),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

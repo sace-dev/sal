@@ -442,6 +442,7 @@ fn spec_walk_stmt(stmt: &mut Stmt, f: &mut dyn FnMut(&mut Expr) -> Result<(), St
             arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))
         }
         Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => f(e),
+        Stmt::Defer { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
     }
 }

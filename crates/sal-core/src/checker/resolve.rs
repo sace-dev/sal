@@ -286,6 +286,7 @@ impl Resolver<'_> {
                     self.arms(arms);
                 }
                 Stmt::Return { value: Some(value), .. } | Stmt::Expr { expr: value, .. } => self.expr(value),
+                Stmt::Defer { body, .. } => self.block(body),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

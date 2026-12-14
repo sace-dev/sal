@@ -84,6 +84,7 @@ impl CaptureScan {
                     self.arms(arms);
                 }
                 Stmt::Return { value: Some(value), .. } | Stmt::Expr { expr: value, .. } => self.expr(value),
+                Stmt::Defer { body, .. } => self.scoped([], body),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }
@@ -232,7 +233,7 @@ impl FnChecker<'_> {
                         );
                     }
                     self.check_not_borrowed(name, span, "move (`take`) into a closure");
-                    self.moved_ids.insert(binding.id);
+                    self.mark_must_moved(name, binding.id, span);
                 }
             }
         }
@@ -310,7 +311,7 @@ impl FnChecker<'_> {
             handle_aliases: BTreeMap::new(),
             temp_borrows: Vec::new(),
             closure_edits: BTreeMap::new(),
-            call_seed: Vec::new(),
+            call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![super::defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false,
         };
         child.link_handle_params();
         for name in borrowed {
@@ -327,7 +328,9 @@ impl FnChecker<'_> {
             let origins = origins.into_iter().map(rekey).collect();
             child.closure_edits.insert(id, SliceBorrow { name, origins });
         }
-        if !child.check_stmts(body) {
+        let returned = child.check_stmts(body);
+        child.pop_defer_frame(!returned, span);
+        if !returned {
             child.check_no_unconsumed_must(span);
             if !table.types_equal(ret, &TypeExpr::unit()) {
                 child.push(span, format!("closure returns `{ret}` but not all control-flow paths return a value"), None);
@@ -364,7 +367,7 @@ impl FnChecker<'_> {
         self.call_seed = edit_accesses(self.live_closure_edits(binding.id));
         let ret = self.check_call_against_sig(&sig, args, span, None);
         if once && !self.in_contract {
-            self.moved_ids.insert(binding.id);
+            self.mark_must_moved(name, binding.id, span);
         }
         ret
     }

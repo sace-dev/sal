@@ -49,8 +49,8 @@ impl<'a> FnChecker<'a> {
                 let ty = self.check_take_var(vname, *vspan, arg.span, expected.as_ref());
                 // @sace-calls check_not_borrowed
                 self.check_not_borrowed(vname, arg.span, "move (`take`)");
-                if !self.in_contract && let Some(b) = self.locals.get(vname) {
-                    self.moved_ids.insert(b.id);
+                if !self.in_contract && let Some(id) = self.locals.get(vname).map(|b| b.id) {
+                    self.mark_must_moved(vname, id, arg.span);
                 }
                 ty
             }

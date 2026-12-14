@@ -119,7 +119,8 @@ impl FnCx<'_> {
     // @sace-calls value
     // @sace-calls var
     // @sace-calls variant_target
-    pub(crate) fn try_expr(&mut self, inner: &Expr, span: Span, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
+    // @sace-calls unwind_all
+pub(crate) fn try_expr(&mut self, inner: &Expr, span: Span, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
         let ret = self.ret.clone();
         let hint = exp.and_then(|e| match (option_payload(Some(&ret)), result_payloads(Some(&ret))) {
             (Some(_), _) => Some(generic("Option", vec![e.clone()])),
@@ -132,7 +133,9 @@ impl FnCx<'_> {
             let some = self.pat(&ty, "Some", &[&v])?;
             let none = self.pat(&ty, "None", &[])?;
             let ret_none = var(&self.m.variant_target(&ret, "None")?);
-            let arms = vec![arm(some, vec![value(var(&v))]), arm(none, vec![Stmt::Return { value: Some(ret_none), span }])];
+            let mut none_body = self.unwind_all();
+            none_body.push(Stmt::Return { value: Some(ret_none), span });
+            let arms = vec![arm(some, vec![value(var(&v))]), arm(none, none_body)];
             return Ok((match_expr(x, arms, span), payload));
         }
         let (payload, _) = result_payloads(Some(&ty)).ok_or_else(|| self.err(format!("`try` on `{ty}`")))?;
@@ -141,7 +144,9 @@ impl FnCx<'_> {
         let err = self.pat(&ty, "Err", &[&e])?;
         let ret_err = self.m.variant_target(&ret, "Err")?;
         let back = ctor1(&ret_err, "error", ParamMode::Read, var(&e), span);
-        let arms = vec![arm(ok, vec![value(var(&v))]), arm(err, vec![Stmt::Return { value: Some(back), span }])];
+        let mut err_body = self.unwind_all();
+        err_body.push(Stmt::Return { value: Some(back), span });
+        let arms = vec![arm(ok, vec![value(var(&v))]), arm(err, err_body)];
         Ok((match_expr(x, arms, span), payload))
     }
 

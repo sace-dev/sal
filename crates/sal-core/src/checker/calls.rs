@@ -286,9 +286,9 @@ impl<'a> FnChecker<'a> {
             if !self.in_contract
                 && (param.mode == ParamMode::Take || arg.mode == ParamMode::Take)
                 && let Some(root) = arg.expr.root_var()
-                && let Some(b) = self.locals.get(root)
+                && let Some(id) = self.locals.get(root).map(|b| b.id)
             {
-                self.moved_ids.insert(b.id);
+                self.mark_must_moved(root, id, arg.span);
             }
         }
         self.temp_borrows.truncate(temp_mark);

@@ -207,6 +207,7 @@ pub(super) struct LocalBinding {
 pub(super) struct ScopeState {
     pub(super) locals: BTreeMap<String, LocalBinding>,
     pub(super) moved_ids: BTreeSet<u64>,
+    pub(super) deferred_ids: BTreeSet<u64>,
 }
 
 pub(super) struct FnChecker<'a> {
@@ -236,6 +237,10 @@ pub(super) struct FnChecker<'a> {
     /// Exclusive accesses the next checked call makes before its arguments (the callee's own
     /// `edit` captures when calling through a closure).
     pub(super) call_seed: Vec<alias::PlaceAccess>,
+    pub(super) deferred_must_ids: BTreeSet<u64>,
+    pub(super) defer_frames: Vec<defer::DeferFrame>,
+    pub(super) defer_pending_mutated: BTreeSet<u64>,
+    pub(super) in_defer: bool,
 }
 
 impl<'a> FnChecker<'a> {
@@ -290,7 +295,7 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
         handle_aliases: BTreeMap::new(),
         temp_borrows: Vec::new(),
         closure_edits: BTreeMap::new(),
-        call_seed: Vec::new(),
+        call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false,
     };
     // @sace-calls link_handle_params
     checker.link_handle_params();
@@ -304,14 +309,8 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
         match clause {
             ContractClause::Requires(expr, span) => {
                 checker.in_ensures = false;
-                if let Some(ty) = checker.check_expr(expr)
-                    && ty != TypeExpr::named("Bool")
-                {
-                    checker.push(
-                        *span,
-                        format!("`requires` clause must evaluate to `Bool`, got `{ty}`"),
-                        None,
-                    );
+                if let Some(ty) = checker.check_expr(expr) && ty != TypeExpr::named("Bool") {
+                    checker.push(*span, format!("`requires` clause must evaluate to `Bool`, got `{ty}`"), None);
                 }
             }
             ContractClause::Ensures(expr, span) => {
@@ -348,8 +347,8 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
 
     // Check body statements
     let returned = checker.check_stmts(&f.body);
-    if !returned {
-        checker.check_no_unconsumed_must(f.sig.span);
+    checker.pop_defer_frame(!returned, f.sig.span);
+    if !returned { checker.check_no_unconsumed_must(f.sig.span);
         if !table.types_equal(&f.sig.ret, &TypeExpr::unit()) {
             checker.push(
                 f.sig.span,
@@ -418,3 +417,5 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
         check_fn(true, f, table, diags);
     }
 }
+
+mod defer;

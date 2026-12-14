@@ -41,6 +41,7 @@ fn push_stmt_children<'e>(stmt: &'e Stmt, stack: &mut Vec<OldWalk<'e>>) {
         }
         Stmt::Return { value, .. } => children.extend(value.iter().map(OldWalk::Expr)),
         Stmt::Expr { expr, .. } => children.push(OldWalk::Expr(expr)),
+        Stmt::Defer { body, .. } => children.extend(body.iter().map(OldWalk::Stmt)),
         Stmt::Break(_) | Stmt::Continue(_) => {}
     }
     stack.extend(children.into_iter().rev());

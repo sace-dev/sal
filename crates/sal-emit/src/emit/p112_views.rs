@@ -172,6 +172,7 @@ pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[sal_core:
             }
             sal_core::ast::Stmt::While { body, .. } | sal_core::ast::Stmt::ForRange { body, .. } => check_escaping_temp_views(target, body)?,
             sal_core::ast::Stmt::Match { arms, .. } => arms.iter().try_for_each(|a| check_escaping_temp_views(target, &a.body))?,
+            sal_core::ast::Stmt::Defer { body, .. } => check_escaping_temp_views(target, body)?,
             _ => {}
         }
     }

@@ -220,6 +220,7 @@ impl ScopedWalker<'_> {
                 }
             }
             Stmt::Expr { expr, .. } => self.expr(expr),
+            Stmt::Defer { body, .. } => self.scoped(Vec::new(), body),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

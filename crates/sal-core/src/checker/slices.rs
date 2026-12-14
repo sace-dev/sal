@@ -37,7 +37,7 @@ impl<'a> FnChecker<'a> {
     /// Variables whose storage a view-valued expression borrows.
     // @sace-calls place_origins
     // @sace-calls collect_expr_root_vars
-    fn view_origins(&self, expr: &Expr) -> Vec<(String, u64)> {
+    pub(super) fn view_origins(&self, expr: &Expr) -> Vec<(String, u64)> {
         match expr {
             Expr::Var(name, _) => self.place_origins(name, false),
             Expr::Call { callee, args, .. } => match (callee.as_str(), args.first()) {
@@ -114,6 +114,7 @@ impl<'a> FnChecker<'a> {
     /// branch: bindings from `watermark` on, and `match` pattern bindings (one block deeper
     /// than the branch expression), die when the branch ends.
     // @sace-calls view_origins
+    // @sace-calls check_defer_view_invalidation
     pub(super) fn check_branch_view_result(&mut self, expr: &Expr, ty: &TypeExpr, watermark: u64, span: Span) {
         if self.table.type_may_escape(ty) {
             return;
@@ -129,6 +130,7 @@ impl<'a> FnChecker<'a> {
                 Some(format!("declare `{name}` before the `if` / `match` expression")),
             );
         }
+        self.check_defer_view_invalidation(expr, ty, true, span, "branch result");
     }
 
     /// Storage borrowed by slice temporaries in one call argument (`asSlice(xs)`, a
@@ -156,6 +158,7 @@ impl<'a> FnChecker<'a> {
     // @sace-calls handle_alias_closure
     pub(super) fn check_not_borrowed(&mut self, root: &str, span: Span, action: &str) {
         let Some(root_id) = self.locals.get(root).map(|b| b.id) else { return };
+        if self.in_defer { self.defer_pending_mutated.insert(root_id); }
         let aliases = self.handle_alias_closure(root_id);
         let hit = |origins: &[(String, u64)]| origins.iter().any(|(_, id)| aliases.contains(id));
         // A closure lands here when it captures `root` (by `edit` or as a borrow): name it as one.

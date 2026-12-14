@@ -210,7 +210,7 @@ impl FnCx<'_> {
                 continue;
             };
             for (cap, local) in bound.lifted.captures.iter().zip(&bound.args) {
-                let (x, _) = self.expr(&Expr::Var(local.clone(), span), Some(&cap.ty))?;
+                let x = Expr::Var(local.clone(), span);
                 out.push(CallArg { mode: cap.mode, name: None, expr: x, span });
                 labels.push(Some(cap.name.clone()));
             }

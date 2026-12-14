@@ -118,7 +118,12 @@ fn verify_ops(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirError> {
                 return Err(verr(scope, format!("binary `{op}` mismatch: {:?} vs {:?}", lhs.ty, rhs.ty)));
             }
             let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem);
-            if (arith && !expr.ty.same_layout(&lhs.ty)) || (!arith && expr.ty != MirType::Bool) {
+            if arith {
+                let num = matches!(lhs.ty, MirType::Int(_) | MirType::Float32 | MirType::Float64 | MirType::Decimal);
+                if !num || lhs.ty != rhs.ty || expr.ty != lhs.ty {
+                    return Err(verr(scope, format!("binary `{op}` invalid for {:?}, {:?} -> {:?}", lhs.ty, rhs.ty, expr.ty)));
+                }
+            } else if expr.ty != MirType::Bool {
                 return Err(verr(scope, format!("binary `{op}` result {:?} invalid for {:?}", expr.ty, lhs.ty)));
             }
         }

@@ -148,6 +148,7 @@ impl Taint<'_> {
                         self.leaks.push((*span, format!("closure exposes secret `{name}` through its `{ret}` result; it must stay wrapped in `Secret<T>`")));
                     }
                 }
+                Stmt::Defer { body, .. } => self.block(ret, &[], false, body),
                 Stmt::Expr { .. } | Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

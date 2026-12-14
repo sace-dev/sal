@@ -278,87 +278,72 @@ impl<'a> Interpreter<'a> {
         frame.leave(saved);
         result
     }
-    fn statements(
-        &mut self,
-        frame: &mut Frame,
-        body: &[Stmt],
-        ret: &TypeExpr,
-    ) -> Flow<Option<Value>> {
-        // @sace-calls bind
-        // @sace-calls place
-        // @sace-calls for_range
-        // @sace-calls loop_pass
-        // @sace-calls step
-        // @sace-calls block
-        // @sace-calls expr
-        for stmt in body {
-            self.step()?;
-            let returned = match stmt {
-                Stmt::Let { name, ty, value, .. } => {
-                    let ty = ty.as_ref().map(|ty| ty.substitute(&frame.subst));
-                    let value = self.expr(frame, value, ty.as_ref())?;
-                    match ty {
-                        Some(ty) => frame.types.insert(name.clone(), ty),
-                        None => frame.types.remove(name),
-                    };
-                    frame.bind(name.clone(), value);
-                    None
-                }
-                Stmt::Assign { target, value, .. } => {
-                    let ty = type_of(frame.place(target)?);
-                    let value = self.expr(frame, value, ty.as_ref())?;
-                    *frame.place(target)? = value;
-                    None
-                }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    let branch = if boolean(self.expr(frame, cond, None)?)? {
-                        then_body
-                    } else {
-                        else_body
-                    };
-                    self.block(frame, branch, ret, Bindings::new())?
-                }
-                Stmt::While { cond, body, .. } => {
-                    let mut previous = None;
-                    // @sace-calls check_loop_head
-                    while let Some(body) = self.check_loop_head(frame, cond, body, &mut previous)? {
-                        match loop_pass(self.block(frame, body, ret, Bindings::new()))? {
-                            Pass::Next => {}
-                            Pass::Stop => break,
-                            Pass::Return(value) => return Ok(Some(value)),
-                        }
-                    }
-                    None
-                }
-                Stmt::ForRange { var, start, end, body, .. } => {
-                    self.for_range(frame, var, (start, end), body, ret)?
-                }
-                Stmt::Break(_) => return Err(Exit::Break),
-                Stmt::Continue(_) => return Err(Exit::Continue),
-                Stmt::Match { scrutinee, arms, .. } => {
-                    let value = self.expr(frame, scrutinee, None)?;
-                    let (arm, bindings) = arms
-                        .iter()
-                        .find_map(|arm| {
-                            pattern(&arm.pattern, &value).map(|bindings| (arm, bindings))
-                        })
-                        .ok_or_else(|| runtime("nonexhaustive match"))?;
-                    self.block(frame, &arm.body, ret, bindings)?
-                }
-                Stmt::Return { value, .. } => Some(match value {
-                    Some(expr) => self.expr(frame, expr, Some(ret))?,
-                    None => Value::Unit,
-                }),
-                Stmt::Expr { expr, .. } => {
-                    self.expr(frame, expr, None)?;
-                    None
-                }
-            };
-            if returned.is_some() {
-                return Ok(returned);
+    fn exec_stmt(&mut self, frame: &mut Frame, stmt: &Stmt, ret: &TypeExpr) -> Flow<Option<Value>> {
+        // @sace-calls bind, place, for_range, loop_pass, block, expr, check_loop_head
+        match stmt {
+            Stmt::Let { name, ty, value, .. } => {
+                let ty = ty.as_ref().map(|ty| ty.substitute(&frame.subst));
+                let value = self.expr(frame, value, ty.as_ref())?;
+                match ty { Some(t) => frame.types.insert(name.clone(), t), None => frame.types.remove(name) };
+                frame.bind(name.clone(), value);
+                Ok(None)
             }
+            Stmt::Assign { target, value, .. } => {
+                let ty = type_of(frame.place(target)?);
+                let value = self.expr(frame, value, ty.as_ref())?;
+                *frame.place(target)? = value;
+                Ok(None)
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                let b = if boolean(self.expr(frame, cond, None)?)? { then_body } else { else_body };
+                self.block(frame, b, ret, Bindings::new())
+            }
+            Stmt::While { cond, body, .. } => {
+                let mut prev = None;
+                while let Some(body) = self.check_loop_head(frame, cond, body, &mut prev)? {
+                    match loop_pass(self.block(frame, body, ret, Bindings::new()))? {
+                        Pass::Next => {}
+                        Pass::Stop => break,
+                        Pass::Return(value) => return Ok(Some(value)),
+                    }
+                }
+                Ok(None)
+            }
+            Stmt::ForRange { var, start, end, body, .. } => self.for_range(frame, var, (start, end), body, ret),
+            Stmt::Break(_) => Err(Exit::Break),
+            Stmt::Continue(_) => Err(Exit::Continue),
+            Stmt::Match { scrutinee, arms, .. } => {
+                let value = self.expr(frame, scrutinee, None)?;
+                let (arm, bindings) = arms.iter().find_map(|a| pattern(&a.pattern, &value).map(|b| (a, b)))
+                    .ok_or_else(|| runtime("nonexhaustive match"))?;
+                self.block(frame, &arm.body, ret, bindings)
+            }
+            Stmt::Return { value, .. } => Ok(Some(match value { Some(e) => self.expr(frame, e, Some(ret))?, None => Value::Unit })),
+            Stmt::Expr { expr, .. } => { self.expr(frame, expr, None)?; Ok(None) }
+            Stmt::Defer { .. } => Ok(None),
         }
-        Ok(None)
+    }
+    fn unwind_defers(&mut self, frame: &mut Frame, defers: &[&[Stmt]], ret: &TypeExpr) -> Flow<()> {
+        // @sace-calls block
+        for d in defers.iter().rev() { self.block(frame, d, ret, Bindings::new())?; }
+        Ok(())
+    }
+    fn statements(&mut self, frame: &mut Frame, body: &[Stmt], ret: &TypeExpr) -> Flow<Option<Value>> {
+        // @sace-calls step, block, exec_stmt, unwind_defers
+        let mut defers: Vec<&[Stmt]> = Vec::new();
+        let res = (|| -> Flow<Option<Value>> {
+            for (i, stmt) in body.iter().enumerate() {
+                self.step()?;
+                if let Stmt::Defer { body, .. } = stmt { defers.push(body); continue; }
+                if let Stmt::Let { name, .. } = stmt && !defers.is_empty() && frame.scopes.iter().any(|s| s.contains_key(name)) {
+                    return self.block(frame, &body[i..], ret, Bindings::new());
+                }
+                if let Some(v) = self.exec_stmt(frame, stmt, ret)? { return Ok(Some(v)); }
+            }
+            Ok(None)
+        })();
+        if !matches!(res, Err(Exit::Fault(_))) { self.unwind_defers(frame, &defers, ret)?; }
+        res
     }
 
     // @sace-calls loop_pass

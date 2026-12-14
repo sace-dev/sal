@@ -320,6 +320,7 @@ fn collect_stmt_refs(stmt: &Stmt, refs: &mut Refs) {
             collect_expr_refs(end, refs);
             collect_scoped(refs, std::slice::from_ref(var), |refs| collect_block(body, refs));
         }
+        Stmt::Defer { body, .. } => collect_block(body, refs),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
         // @sace-calls collect_arm_refs
         Stmt::Match { scrutinee, arms, .. } => {

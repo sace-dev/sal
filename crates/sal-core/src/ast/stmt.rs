@@ -41,6 +41,11 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `defer <stmt>`: runs on any exit of the enclosing lexical block in LIFO order.
+    Defer {
+        body: Vec<Stmt>,
+        span: Span,
+    },
     Break(Span),
     Continue(Span),
     Match {
@@ -67,6 +72,7 @@ impl Stmt {
             | Self::If { span, .. }
             | Self::While { span, .. }
             | Self::ForRange { span, .. }
+            | Self::Defer { span, .. }
             | Self::Match { span, .. }
             | Self::Return { span, .. }
             | Self::Expr { span, .. }

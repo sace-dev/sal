@@ -1,15 +1,16 @@
 use super::branch_expr::{BranchValues, check_branch_body};
 use super::loops::{check_for_stmt, check_loop_body, check_loop_exit, push_loop_frame, reject_outer_must_moves};
 use super::match_stmt::{check_block_local_must_leaks, check_match_stmt};
-use super::{FnChecker, LocalBinding, MAX_CHECK_DEPTH, ScopeState};
+use super::{FnChecker, LocalBinding, MAX_CHECK_DEPTH};
 use crate::ast::{Expr, Span, Stmt, TypeExpr};
 
 impl<'a> FnChecker<'a> {
-    pub fn check_no_unconsumed_must(&mut self, span: Span) {
+    // @sace-calls is_must_covered
+pub fn check_no_unconsumed_must(&mut self, span: Span) {
         let leaked: Vec<(String, TypeExpr, Span)> = self
             .locals
             .iter()
-            .filter(|(_, b)| b.is_must && !self.moved_ids.contains(&b.id))
+            .filter(|(_, b)| b.is_must && !self.is_must_covered(b.id))
             .map(|(n, b)| (n.clone(), b.ty.clone(), b.span))
             .collect();
         for (name, ty, bspan) in leaked {
@@ -165,38 +166,23 @@ impl<'a> FnChecker<'a> {
         }
         // Only the (unconditional) condition may mark the whole `if` as diverging.
         let cond_diverged = std::mem::take(&mut self.diverged_expr);
-        let before = ScopeState {
-            locals: self.locals.clone(),
-            moved_ids: self.moved_ids.clone(),
-        };
+        let before = self.scope_state();
         let then_ret = check_branch_body(self, then_body, span, values.as_deref_mut());
-        if !then_ret {
-            check_block_local_must_leaks(self, &before, span);
-        }
+        if !then_ret { check_block_local_must_leaks(self, &before, span); }
         let after_then_moved = self.moved_ids.clone();
 
-        self.locals = before.locals.clone();
-        self.moved_ids = before.moved_ids.clone();
+        self.restore_scope_state(before.clone());
         let else_ret = check_branch_body(self, else_body, span, values);
-        if !else_ret {
-            check_block_local_must_leaks(self, &before, span);
-        }
+        if !else_ret { check_block_local_must_leaks(self, &before, span); }
         let after_else_moved = self.moved_ids.clone();
         self.diverged_expr = cond_diverged;
 
         match (then_ret, else_ret) {
-            (true, true) => return true,
-            (true, false) => {
-                self.locals = before.locals;
-                self.moved_ids = after_else_moved;
-            }
-            (false, true) => {
-                self.locals = before.locals;
-                self.moved_ids = after_then_moved;
-            }
+            (true, true) => { self.deferred_must_ids = before.deferred_ids; return true; }
+            (true, false) => { self.locals = before.locals; self.moved_ids = after_else_moved; self.deferred_must_ids = before.deferred_ids; }
+            (false, true) => { self.locals = before.locals; self.moved_ids = after_then_moved; self.deferred_must_ids = before.deferred_ids; }
             (false, false) => {
-                self.locals = before.locals.clone();
-                self.moved_ids = before.moved_ids.clone();
+                self.restore_scope_state(before.clone());
                 for (name, orig) in &before.locals {
                     let m_then = after_then_moved.contains(&orig.id);
                     let m_else = after_else_moved.contains(&orig.id);
@@ -221,10 +207,7 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_while_stmt(&mut self, cond: &Expr, body: &[Stmt], span: Span) {
-        let before = ScopeState {
-            locals: self.locals.clone(),
-            moved_ids: self.moved_ids.clone(),
-        };
+        let before = self.scope_state();
         if let Some(cty) = self.check_expr(cond)
             && cty != TypeExpr::named("Bool")
         {
@@ -236,8 +219,7 @@ impl<'a> FnChecker<'a> {
         check_loop_body(self, &before, Some(cond), body, span);
         self.loop_stack.pop();
         reject_outer_must_moves(self, &before, "while", span);
-        self.locals = before.locals;
-        self.moved_ids = before.moved_ids;
+        self.restore_scope_state(before);
         self.diverged_expr = cond_diverged;
     }
 
@@ -246,10 +228,8 @@ impl<'a> FnChecker<'a> {
         let actual = match value {
             Some(Expr::Var(vname, vspan)) => {
                 let checked = self.check_var(vname, *vspan, true, Some(&expected_ret));
-                if let Some(b) = self.locals.get(vname)
-                    && b.is_must
-                {
-                    self.moved_ids.insert(b.id);
+                if let Some(b) = self.locals.get(vname).filter(|b| b.is_must) {
+                    self.mark_must_moved(vname, b.id, *vspan);
                 }
                 checked
             }
@@ -257,6 +237,10 @@ impl<'a> FnChecker<'a> {
             Some(expr) => self.check_expr_for_sink(expr, Some(&expected_ret)),
             None => Some(TypeExpr::unit()),
         };
+        // @sace-calls check_defer_view_invalidation
+        if let Some(expr) = value && !self.table.type_may_escape(&expected_ret) {
+            self.check_defer_view_invalidation(expr, &expected_ret, false, span, "returned");
+        }
         // @sace-calls type_assignable
         if let Some(actual) = actual
             && !self.table.type_assignable(&actual, &expected_ret)
@@ -273,12 +257,13 @@ impl<'a> FnChecker<'a> {
         self.check_no_unconsumed_must(span);
     }
 
-    fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt], span: Span) {
+    // @sace-calls mark_must_moved
+fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt], span: Span) {
         let Expr::Var(source, at) = value else { return };
         let Some(ty) = self.check_take_var(source, *at, span, None) else { return };
         self.check_not_borrowed(source, span, "take");
-        if let Some(local) = self.locals.get(source) {
-            self.moved_ids.insert(local.id);
+        if let Some(local) = self.locals.get(source).map(|l| l.id) {
+            self.mark_must_moved(source, local, span);
         }
         let Some((owner, fields)) = self.table.record_instance(&ty) else {
             self.push(span, format!("cannot destructure non-record `{ty}`"), None);
@@ -360,6 +345,8 @@ impl<'a> FnChecker<'a> {
                     self.note_loop_rebindings(body);
                     check_for_stmt(self, var, start, end, body, *span);
                 }
+                // @sace-calls check_defer_stmt
+                Stmt::Defer { body, span } => self.check_defer_stmt(body, *span),
                 Stmt::Break(span) | Stmt::Continue(span) => {
                     let keyword = if matches!(stmt, Stmt::Break(_)) { "break" } else { "continue" };
                     check_loop_exit(self, keyword, *span);

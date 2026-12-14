@@ -134,6 +134,7 @@ impl Touched<'_> {
                     self.arms(arms);
                 }
                 Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => self.expr(e),
+                Stmt::Defer { body, .. } => self.block(&[], body),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }
@@ -205,9 +206,13 @@ impl FnCx<'_> {
         // `rest` and `after` are one block: a `let` in `rest` still shadows in `after`.
         touched.stmts(rest);
         touched.stmts(after);
+        // @sace-calls local_binding
+        let norm = |n: String| self.local_binding(&n).map_or(n, |(e, _)| e);
+        let mut mutated: BTreeSet<String> = touched.mutated.into_iter().map(norm).collect();
+        let shadowed: BTreeSet<String> = touched.shadowed.into_iter().map(norm).collect();
         for other in touched.named.iter().filter_map(|n| self.known_bound(n)) {
             let held = other.lifted.captures.iter().zip(other.args);
-            touched.mutated.extend(held.filter(|(c, _)| c.mode != ParamMode::Read).map(|(_, a)| a));
+            mutated.extend(held.filter(|(c, _)| c.mode != ParamMode::Read).map(|(_, a)| a));
         }
         let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
         let mut held: Vec<(String, ParamMode)> = Vec::new();
@@ -215,14 +220,15 @@ impl FnCx<'_> {
             match self.known_bound(&u.name) {
                 Some(bound) => held.extend(bound.lifted.captures.iter().zip(bound.args).map(|(c, a)| (a, c.mode))),
                 None => {
-                    let must = self.local(&u.name).is_some_and(|t| self.m.table.is_must_type(&t));
-                    held.push((u.name, if must { ParamMode::Take } else { u.mode }));
+                    let (emitted, ty) = self.local_binding(&u.name).ok_or_else(|| self.err(format!("unknown capture `{}`", u.name)))?;
+                    let must = self.m.table.is_must_type(&ty);
+                    held.push((emitted, if must { ParamMode::Take } else { u.mode }));
                 }
             }
         }
         let stable = held
             .iter()
-            .all(|(local, mode)| !touched.shadowed.contains(local) && (*mode == ParamMode::Edit || !touched.mutated.contains(local)));
+            .all(|(local, mode)| !shadowed.contains(local) && (*mode == ParamMode::Edit || !mutated.contains(local)));
         let moves = held.iter().any(|(_, mode)| *mode == ParamMode::Take);
         if !stable || (moves && touched.mentions > 1) {
             return Ok(false);

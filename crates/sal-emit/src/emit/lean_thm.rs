@@ -293,17 +293,8 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
         let quantified = closure_quantified(fir, &roots)
             || law.requires.iter().chain(std::iter::once(c)).any(|d| expr_quantified(&d.body));
         out.push(LeanObligation {
-            name: oname,
-            binders: binders.clone(),
-            hyps: hyps.clone(),
-            stmt,
-            intro: "",
-            cases: cases.clone(),
-            calls: Vec::new(),
-            range_index: None,
-            loop_index: None,
-            quantified,
-            partial_loop: false,
+            name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro: "", cases: cases.clone(),
+            calls: Vec::new(), range_index: None, loop_index: None, quantified, partial_loop: false,
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -346,7 +337,8 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         } else {
             "(repeat' (first | (intro) | split | simp_all)) <;> first | omega | grind (ematch := 2) | (refine ⟨0, ?_⟩; simp <;> grind (ematch := 2))"
         };
-        quant_tactic = format!("(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp [SalRt.indexOk, SalRt.valI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.inRangeI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt] at *) <;> {finish}");
+        let bind_ite = if o.name.contains("«$sal_loop") { "" } else { "SalRt.bind_ite, " };
+        quant_tactic = format!("(try simp only [SalRt.bind_ret, SalRt.bind_ok]) <;> (try apply «$SalProof».«$vc».quant_safe) <;> (try simp [{bind_ite}SalRt.indexOk, SalRt.valI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.inRangeI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt] at *) <;> {finish}");
         &quant_tactic
     } else if let Some(index) = &o.range_index {
         // simp rewrites Int.toNat to toNatClampNeg. Expose the integer

@@ -30,11 +30,13 @@ pub(crate) struct FnCx<'m> {
     /// `__sal_` identifiers the user wrote in this function (never reused by `fresh`).
     pub(super) taken: BTreeSet<String>,
     pub(super) depth: usize,
+    pub(super) defers: Vec<Vec<Vec<Stmt>>>,
+    pub(super) loop_defer_depths: Vec<usize>,
 }
 
 impl<'m> FnCx<'m> {
     pub(crate) fn new(m: &'m mut Mono, symbol: &str, ret: TypeExpr, subst: BTreeMap<String, TypeExpr>) -> Self {
-        Self { m, symbol: symbol.to_string(), ret, scopes: vec![BTreeMap::new()], subst, fresh: 0, taken: BTreeSet::new(), depth: 0 }
+        Self { m, symbol: symbol.to_string(), ret, scopes: vec![BTreeMap::new()], subst, fresh: 0, taken: BTreeSet::new(), depth: 0, defers: vec![Vec::new()], loop_defer_depths: Vec::new() }
     }
 
     // @sace-calls ty
@@ -158,8 +160,9 @@ impl<'m> FnCx<'m> {
     // @sace-calls closure_var
     // @sace-calls known_bound
     fn var(&mut self, name: &str, span: Span, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
-        if let Some(ty) = self.local(name) {
-            return Ok((Expr::Var(name.to_string(), span), ty));
+        // @sace-calls local_binding
+        if let Some((emitted, ty)) = self.local_binding(name) {
+            return Ok((Expr::Var(emitted, span), ty));
         }
         if self.known_bound(name).is_some() {
             return self.closure_var(name, span, exp);
@@ -326,18 +329,15 @@ impl<'m> FnCx<'m> {
     // @sace-calls new
     // @sace-calls stmt
     // @sace-calls stmts_then
-    fn value_tail(&mut self, body: &[Stmt], exp: Option<&TypeExpr>) -> MonoResult<(Vec<Stmt>, Option<TypeExpr>)> {
+    // @sace-calls finish_value_tail
+// @sace-calls stmts_then
+fn value_tail(&mut self, body: &[Stmt], exp: Option<&TypeExpr>) -> MonoResult<(Vec<Stmt>, Option<TypeExpr>)> {
         let Some((tail, init)) = body.split_last() else {
             return Ok((Vec::new(), None));
         };
         let mut stmts = self.stmts_then(init, std::slice::from_ref(tail))?;
-        if let Stmt::Expr { expr, span } = tail {
-            let (x, ty) = self.expr(expr, exp)?;
-            stmts.push(Stmt::Expr { expr: x, span: *span });
-            return Ok((stmts, (!diverges(&ty)).then_some(ty)));
-        }
-        stmts.push(self.stmt(tail)?);
-        Ok((stmts, None))
+        let ty = self.finish_value_tail(&mut stmts, tail, exp)?;
+        Ok((stmts, ty))
     }
 
     // @sace-calls arm
@@ -395,10 +395,16 @@ impl<'m> FnCx<'m> {
     // @sace-calls push_scope
     // @sace-calls value_block
     pub(crate) fn arm(&mut self, arm: &MatchArm, scr: &TypeExpr, value: Option<Option<&TypeExpr>>) -> MonoResult<(MatchArm, Option<TypeExpr>)> {
-        let (pattern, binds) = self.pattern(&arm.pattern, scr)?;
+        let (mut pattern, binds) = self.pattern(&arm.pattern, scr)?;
         self.push_scope();
+        let mut renamed = std::collections::BTreeMap::new();
         for (name, ty) in binds {
-            self.bind(&name, ty);
+            // @sace-calls bind_local
+            let emitted = self.bind_local(&name, ty);
+            renamed.insert(name, emitted);
+        }
+        if let sal_core::ast::Pattern::Variant { bindings, .. } = &mut pattern {
+            for b in bindings { if let Some(emitted) = renamed.get(b.as_str()) { *b = emitted.clone(); } }
         }
         let out = match value {
             Some(exp) => self.value_block(&arm.body, exp),

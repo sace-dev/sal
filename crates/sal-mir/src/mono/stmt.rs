@@ -90,6 +90,7 @@ fn stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 expr_names(end, out);
                 stmt_names(body, out);
             }
+            Stmt::Defer { body, .. } => stmt_names(body, out),
             Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
             Stmt::Match { scrutinee, arms, .. } => {
                 expr_names(scrutinee, out);
@@ -145,14 +146,19 @@ impl FnCx<'_> {
 
     /// Statements in the current scope, followed in the same block by `after` (rewritten by
     /// the caller): a `let`-bound closure may become statically known (`closures_let`).
+    // @sace-calls emit_stmt
+    // @sace-calls ends_with_exit
     // @sace-calls let_known
-    // @sace-calls stmt
+    // @sace-calls unwind_scope
     pub(crate) fn stmts_then(&mut self, body: &[Stmt], after: &[Stmt]) -> MonoResult<Vec<Stmt>> {
         let mut out = Vec::with_capacity(body.len());
         for (i, s) in body.iter().enumerate() {
             if !self.let_known(s, body.get(i + 1..).unwrap_or_default(), after)? {
-                out.push(self.stmt(s)?);
+                self.emit_stmt(s, &mut out)?;
             }
+        }
+        if after.is_empty() && !super::defer::ends_with_exit(&out) {
+            out.extend(self.unwind_scope());
         }
         Ok(out)
     }
@@ -160,11 +166,12 @@ impl FnCx<'_> {
     // @sace-calls enter
     // @sace-calls leave
     // @sace-calls stmt_inner
-    pub(crate) fn stmt(&mut self, s: &Stmt) -> MonoResult<Stmt> {
+    // @sace-calls emit_stmt_inner
+pub(crate) fn emit_stmt(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
         self.enter()?;
-        let out = self.stmt_inner(s);
+        let res = self.emit_stmt_inner(s, out);
         self.leave();
-        out
+        res
     }
 
     // @sace-calls arm
@@ -175,52 +182,87 @@ impl FnCx<'_> {
     // @sace-calls lower_ty
     // @sace-calls named
     // @sace-calls sub
-    fn stmt_inner(&mut self, s: &Stmt) -> MonoResult<Stmt> {
-        Ok(match s {
+    // @sace-calls arm
+// @sace-calls block
+// @sace-calls expr
+// @sace-calls for_range
+// @sace-calls has_any_defer
+// @sace-calls has_loop_defer
+// @sace-calls push_defer
+// @sace-calls unwind_all
+// @sace-calls unwind_loop
+fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
+        match s {
             Stmt::Let { mutable, name, ty, value, span } => {
                 let declared = ty.as_ref().map(|t| self.sub(t));
                 let (value, actual) = self.expr(value, declared.as_ref())?;
-                let lowered = match &declared {
-                    Some(t) => Some(self.m.lower_ty(t)?),
-                    None => None,
-                };
-                self.bind(name, declared.unwrap_or(actual));
-                Stmt::Let { mutable: *mutable, name: name.clone(), ty: lowered, value, span: *span }
+                let lowered = match &declared { Some(t) => Some(self.m.lower_ty(t)?), None => None };
+                // @sace-calls bind_local
+                let emitted = self.bind_local(name, declared.unwrap_or(actual));
+                out.push(Stmt::Let { mutable: *mutable, name: emitted, ty: lowered, value, span: *span });
             }
             Stmt::Assign { target, value, span } => {
                 let (target, ty) = self.expr(target, None)?;
                 let (value, _) = self.expr(value, Some(&ty))?;
-                Stmt::Assign { target, value, span: *span }
+                out.push(Stmt::Assign { target, value, span: *span });
             }
-            Stmt::If { cond, then_body, else_body, span } => Stmt::If {
+            Stmt::If { cond, then_body, else_body, span } => out.push(Stmt::If {
                 cond: self.expr(cond, Some(&named("Bool")))?.0,
                 then_body: self.block(then_body)?,
                 else_body: self.block(else_body)?,
                 span: *span,
-            },
+            }),
             Stmt::While { cond, body, span } => {
-                Stmt::While { cond: self.expr(cond, Some(&named("Bool")))?.0, body: self.block(body)?, span: *span }
+                let cond = self.expr(cond, Some(&named("Bool")))?.0;
+                self.loop_defer_depths.push(self.defers.len());
+                let body = self.block(body);
+                self.loop_defer_depths.pop();
+                out.push(Stmt::While { cond, body: body?, span: *span });
             }
-            Stmt::ForRange { var, start, end, body, span } => self.for_range(var, start, end, body, *span)?,
-            Stmt::Break(_) | Stmt::Continue(_) => s.clone(),
+            Stmt::ForRange { var, start, end, body, span } => out.push(self.for_range(var, start, end, body, *span)?),
+            Stmt::Defer { body, .. } => {
+                let lowered = self.block(body)?;
+                self.push_defer(lowered);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {
+                if self.has_loop_defer() { out.extend(self.unwind_loop()); }
+                out.push(s.clone());
+            }
             Stmt::Match { scrutinee, arms, span } => {
                 let (scrutinee, ty) = self.expr(scrutinee, None)?;
-                let mut out = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    out.push(self.arm(arm, &ty, None)?.0);
-                }
-                Stmt::Match { scrutinee, arms: out, span: *span }
+                let mut lowered = Vec::with_capacity(arms.len());
+                for arm in arms { lowered.push(self.arm(arm, &ty, None)?.0); }
+                out.push(Stmt::Match { scrutinee, arms: lowered, span: *span });
             }
             Stmt::Return { value, span } => {
                 let ret = self.ret.clone();
-                let value = match value {
-                    Some(v) => Some(self.expr(v, Some(&ret))?.0),
-                    None => None,
-                };
-                Stmt::Return { value, span: *span }
+                let val = match value { Some(v) => Some(self.expr(v, Some(&ret))?), None => None };
+                if self.has_any_defer() {
+                    match val {
+                        Some((expr, et)) if et != named("Unit") => {
+                            let tmp = self.fresh();
+                            let ty = self.m.lower_ty(&et)?;
+                            out.push(Stmt::Let { mutable: false, name: tmp.clone(), ty: Some(ty), value: expr, span: *span });
+                            out.extend(self.unwind_all());
+                            out.push(Stmt::Return { value: Some(Expr::Var(tmp, *span)), span: *span });
+                        }
+                        Some((expr, _)) => {
+                            out.push(Stmt::Expr { expr, span: *span });
+                            out.extend(self.unwind_all());
+                            out.push(Stmt::Return { value: None, span: *span });
+                        }
+                        None => {
+                            out.extend(self.unwind_all());
+                            out.push(Stmt::Return { value: None, span: *span });
+                        }
+                    }
+                } else {
+                    out.push(Stmt::Return { value: val.map(|(e, _)| e), span: *span });
+                }
             }
-            Stmt::Expr { expr, span } => Stmt::Expr { expr: self.expr(expr, None)?.0, span: *span },
-        })
+            Stmt::Expr { expr, span } => out.push(Stmt::Expr { expr: self.expr(expr, None)?.0, span: *span }),
+        }
+        Ok(())
     }
 
     /// `for var in start..end`: an untyped literal bound takes the other bound's type.
@@ -239,11 +281,14 @@ impl FnCx<'_> {
             let (e, _) = self.expr(end, Some(&st))?;
             (s, e, st)
         };
+        self.loop_defer_depths.push(self.defers.len());
         self.push_scope();
-        self.bind(var, ty);
+        // @sace-calls bind_local
+        let emitted = self.bind_local(var, ty);
         let body = self.stmts(body);
         self.pop_scope();
-        Ok(Stmt::ForRange { var: var.to_string(), start, end, body: body?, span })
+        self.loop_defer_depths.pop();
+        Ok(Stmt::ForRange { var: emitted, start, end, body: body?, span })
     }
 
     /// A pattern over scrutinee type `scr` renamed to concrete variants, with the payload

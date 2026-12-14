@@ -209,6 +209,7 @@ fn stmts_have_old(stmts: &[Stmt]) -> bool {
         Stmt::ForRange { start, end, body, .. } => expr_has_old(start) || expr_has_old(end) || stmts_have_old(body),
         Stmt::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_old),
+        Stmt::Defer { body, .. } => stmts_have_old(body),
         Stmt::Break(_) | Stmt::Continue(_) => false,
     })
 }

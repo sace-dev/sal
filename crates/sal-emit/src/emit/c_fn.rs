@@ -309,6 +309,14 @@ impl FnCx<'_> {
     // @sace-calls place_str
     // @sace-calls c_sizeof
     fn assign(&mut self, place: &sal_mir::mir::MirPlace, value: &MirExpr, pad: &str, out: &mut String) -> Result<(), EmitError> {
+        // @sace-calls unit_noop
+        if place.ty == MirType::Unit {
+            if !unit_noop(value) {
+                let rhs = self.value(value, out, pad)?;
+                let _ = writeln!(out, "{pad}{rhs};");
+            }
+            return Ok(());
+        }
         let rhs = self.value(value, out, pad)?;
         let lhs = self.place_str(place);
         if matches!(place.ty, MirType::Array(..)) {

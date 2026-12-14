@@ -143,9 +143,10 @@ impl FnCx<'_> {
                 known.insert(u.name, Bound { lifted: bound.lifted, args: inner });
                 continue;
             }
-            let ty = self.local(&u.name).ok_or_else(|| self.err(format!("unknown capture `{}`", u.name)))?;
+            // @sace-calls local_binding
+            let (emitted, ty) = self.local_binding(&u.name).ok_or_else(|| self.err(format!("unknown capture `{}`", u.name)))?;
             let mode = if self.m.table.is_must_type(&ty) { ParamMode::Take } else { u.mode };
-            args.push(u.name.clone());
+            args.push(emitted);
             caps.push(Capture { name: u.name, mode, ty });
         }
         let id = self.m.closures.next;
@@ -181,13 +182,14 @@ impl FnCx<'_> {
     // @sace-calls call_known
     // @sace-calls ho_call
     // @sace-calls known_bound
-    // @sace-calls local
+    // @sace-calls local_binding
     pub(crate) fn closure_call(&mut self, callee: &str, type_args: &[TypeExpr], args: &[CallArg], span: Span, exp: Option<&TypeExpr>) -> MonoResult<Option<Typed>> {
         if let Some(bound) = self.known_bound(callee) {
             return self.call_known(&bound, args, span).map(Some);
         }
-        match self.local(callee) {
-            Some(ty @ TypeExpr::Fn { .. }) => self.call_dynamic(Expr::Var(callee.to_string(), span), &ty, args, span).map(Some),
+        // Call the emitted local: a `let` shadowing after a `defer` is alpha-renamed (`__sal_vN`).
+        match self.local_binding(callee) {
+            Some((emitted, ty @ TypeExpr::Fn { .. })) => self.call_dynamic(Expr::Var(emitted, span), &ty, args, span).map(Some),
             Some(_) => Ok(None),
             None => self.ho_call(callee, type_args, args, span, exp),
         }

@@ -293,7 +293,7 @@ impl FnCx<'_> {
         }
         let mut out = Vec::with_capacity(args.len());
         for (cap, arg) in lifted.captures.iter().zip(args) {
-            let (x, _) = self.expr(&Expr::Var(arg.clone(), span), Some(&cap.ty))?;
+            let x = Expr::Var(arg.clone(), span);
             out.push(CallArg { mode: cap.mode, name: Some(cap.name.clone()), expr: x, span });
         }
         Ok((call_args(&variant, out, span), sig))

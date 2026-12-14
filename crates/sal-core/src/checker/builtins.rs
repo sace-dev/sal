@@ -65,9 +65,9 @@ fn check_builtin_variant_payload(
             // @sace-calls check_not_borrowed
             checker.check_not_borrowed(vname, arg.span, "move (`take`)");
             if !checker.in_contract
-                && let Some(b) = checker.locals.get(vname)
+                && let Some(id) = checker.locals.get(vname).map(|b| b.id)
             {
-                checker.moved_ids.insert(b.id);
+                checker.mark_must_moved(vname, id, arg.span);
             }
             ty
         }

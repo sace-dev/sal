@@ -13,8 +13,9 @@ const MAX_LOOP_PASSES: usize = 8;
 /// moved when it was entered.
 #[derive(Debug, Clone)]
 pub(crate) struct LoopFrame {
-    watermark: u64,
+    pub(super) watermark: u64,
     entry_moved: BTreeSet<u64>,
+    defer_depth: usize,
 }
 
 /// Enters a loop whose body bindings start at the next binding id.
@@ -22,6 +23,7 @@ pub(super) fn push_loop_frame(checker: &mut FnChecker<'_>) {
     checker.loop_stack.push(LoopFrame {
         watermark: checker.next_binding_id,
         entry_moved: checker.moved_ids.clone(),
+        defer_depth: checker.defer_frames.len(),
     });
 }
 
@@ -47,23 +49,20 @@ pub(super) fn check_loop_body(
     body: &[Stmt],
     span: Span,
 ) {
-    let (locals, moved, next_id, diags) =
-        (checker.locals.clone(), checker.moved_ids.clone(), checker.next_binding_id, checker.diags.len());
+    let (saved, next_id, diags) = (checker.scope_state(), checker.next_binding_id, checker.diags.len());
     for pass in 1..=MAX_LOOP_PASSES {
         let carried = outer_view_origins(checker, next_id);
-        if pass > 1
-            && let Some(cond) = cond
-        {
-            let _ = checker.check_expr(cond);
-        }
-        if !checker.check_stmts(body) {
-            check_block_local_must_leaks(checker, before, span);
-        }
+        if pass > 1 && let Some(cond) = cond { let _ = checker.check_expr(cond); }
+        checker.push_defer_frame();
+        let diverged = checker.check_stmts(body);
+        checker.pop_defer_frame(!diverged, span);
+        if !diverged { check_block_local_must_leaks(checker, before, span); }
         if outer_view_origins(checker, next_id) == carried || pass == MAX_LOOP_PASSES {
             return;
         }
         checker.diags.truncate(diags);
-        (checker.locals, checker.moved_ids, checker.next_binding_id) = (locals.clone(), moved.clone(), next_id);
+        checker.restore_scope_state(saved.clone());
+        checker.next_binding_id = next_id;
     }
 }
 
@@ -133,10 +132,7 @@ pub(super) fn check_for_stmt(
 ) {
     // @sace-calls check_range_bounds, reject_outer_must_moves
     let ty = check_range_bounds("for", checker, start, end, span).unwrap_or_else(|| TypeExpr::named("Int"));
-    let before = ScopeState {
-        locals: checker.locals.clone(),
-        moved_ids: checker.moved_ids.clone(),
-    };
+    let before = checker.scope_state();
     if let Some(prev) = checker.locals.get(var)
         && prev.is_must
         && !checker.moved_ids.contains(&prev.id)
@@ -159,8 +155,7 @@ pub(super) fn check_for_stmt(
     check_loop_body(checker, &before, None, body, span);
     checker.loop_stack.pop();
     reject_outer_must_moves(checker, &before, "for", span);
-    checker.locals = before.locals;
-    checker.moved_ids = before.moved_ids;
+    checker.restore_scope_state(before);
     checker.diverged_expr = bounds_diverged;
 }
 
@@ -173,15 +168,17 @@ pub(super) fn check_for_stmt(
 /// moved on this path would be consumed again (or twice) by the next iteration.
 // @sace-calls report_outer_must_moved_before_exit
 pub(super) fn check_loop_exit(checker: &mut FnChecker<'_>, keyword: &str, span: Span) {
-    let Some(watermark) = checker.loop_stack.last().map(|frame| frame.watermark) else {
+    let Some((watermark, defer_depth)) = checker.loop_stack.last().map(|frame| (frame.watermark, frame.defer_depth)) else {
         checker.push(span, format!("`{keyword}` is only valid inside a `while` or `for` loop"), None);
         return;
     };
+    // @sace-calls check_outer_slices_against_defers
+    checker.check_outer_slices_against_defers(defer_depth, watermark, span);
     report_outer_must_moved_before_exit(checker, keyword, span);
     let leaked: Vec<(String, TypeExpr)> = checker
         .locals
         .iter()
-        .filter(|(_, b)| b.is_must && b.id >= watermark && !checker.moved_ids.contains(&b.id))
+        .filter(|(_, b)| b.is_must && b.id >= watermark && !checker.is_must_covered(b.id))
         .map(|(name, b)| (name.clone(), b.ty.clone()))
         .collect();
     for (name, ty) in leaked {

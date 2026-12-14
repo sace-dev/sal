@@ -140,6 +140,7 @@ fn stmt_types<'a>(stmt: &'a Stmt, out: &mut Vec<&'a TypeExpr>) {
         }
         Stmt::Return { value, .. } => value.iter().collect(),
         Stmt::Expr { expr, .. } => vec![expr],
+        Stmt::Defer { body, .. } => { bodies.push(body); Vec::new() }
         Stmt::Break(_) | Stmt::Continue(_) => Vec::new(),
     };
     exprs.into_iter().for_each(|expr| expr_types(expr, out));

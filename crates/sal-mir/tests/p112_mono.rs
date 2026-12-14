@@ -107,6 +107,7 @@ fn check_stmts(stmts: &[Stmt], g: &[String]) {
             }
             Stmt::Return { value, .. } => value.iter().for_each(|v| check_expr(v, g)),
             Stmt::Expr { expr, .. } => check_expr(expr, g),
+            Stmt::Defer { body, .. } => check_stmts(body, g),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

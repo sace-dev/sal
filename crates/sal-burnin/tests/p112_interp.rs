@@ -207,3 +207,133 @@ fn p1_6_deep_own_chains_convert_to_host_values_iteratively() {
     }
     assert_eq!(depth, 20_000);
 }
+
+#[test]
+fn defer_redteam_shadow_branch_and_scope() {
+    let shadow_src = r#"
+record Cell
+  v: Int
+end
+function bugDiff(edit out: Cell) returns Int
+  var x: Int = 10
+  defer out.v = x + 1
+  let x: String = "boom"
+  return 0
+end
+function diffShadow() returns Int
+  var c = Cell(v: 0)
+  let r = bugDiff(edit c)
+  return r + c.v
+end
+function bugClosure(edit out: Cell) returns Int
+  var x: Int = 10
+  let f = function() returns Int do return x end
+  defer out.v = f()
+  let x: Cell = Cell(v: 77)
+  return x.v * 0
+end
+function closureShadow() returns Int
+  var c = Cell(v: 0)
+  let r = bugClosure(edit c)
+  return r + c.v
+end
+function sameShadowHelper(edit out: Cell) returns Int
+  var x: Int = 10
+  defer out.v = x
+  let x: Int = 99
+  return x
+end
+function sameShadow() returns Int
+  var c = Cell(v: 0)
+  let r = sameShadowHelper(edit c)
+  return r * 100 + c.v
+end
+function branchVal() returns Int
+  var out = Cell(v: 0)
+  let r = if true
+    defer out.v = out.v * 10 + 2
+    out.v = out.v * 10 + 1
+    out.v
+  else
+    0
+  end
+  return r * 100 + out.v
+end
+function branchRetHelper(edit out: Cell) returns Int
+  let _ = if true
+    defer out.v = 99
+    return out.v
+  else
+    0
+  end
+  return 0
+end
+function branchRet() returns Int
+  var c = Cell(v: 5)
+  let r = branchRetHelper(edit c)
+  return r * 1000 + c.v
+end
+function scopeIso() returns Int
+  var out = Cell(v: 0)
+  let x = 10
+  defer out.v = x
+  defer let x = 99
+  return 0
+end
+function scopeIsoRun() returns Int
+  var c = Cell(v: 0)
+  let x = 10
+  let r = if true
+    defer c.v = x
+    defer let x = 99
+    0
+  else
+    1
+  end
+  return r + c.v
+end
+function quantDefer(c: Bool) returns Int
+  defer if true
+    let k = -5
+    assert(forall k in 0..3 => k >= 0)
+  end
+  if c
+    return 1
+  end
+  return 2
+end
+function quantDeferRun() returns Int
+  return quantDefer(true) * 10 + quantDefer(false)
+end
+"#;
+    for (fn_name, want) in [
+        ("diffShadow", 11),
+        ("closureShadow", 10),
+        ("sameShadow", 9910),
+        ("branchVal", 112),
+        ("branchRet", 5099),
+        ("scopeIsoRun", 10),
+        ("quantDeferRun", 12),
+    ] {
+        let got = eval_sal_source(shadow_src, fn_name, 100_000).expect(fn_name);
+        assert_eq!(got, EvalOutcome::Value(EvalValue::Int(want)), "{fn_name}");
+    }
+}
+
+#[test]
+fn defer_redteam_outer_param_and_fn_shadow_in_inner_block() {
+    let src = concat!(
+        "record Cell\n  v: Int\nend\nfunction makeFn(k: Int) returns Fn() returns Int\n  return function() returns Int do\n    return k\n  end\nend\n",
+        "function paramShadowH(edit out: Cell, x: Int) returns Int\n  if true\n    defer out.v = x\n    let x: Int = 99\n    return x\n  end\n  return 0\nend\n",
+        "function paramShadow() returns Int\n  var c = Cell(v: 0)\n  let r = paramShadowH(edit c, 10)\n  return r * 100 + c.v\nend\n",
+        "function localShadow() returns Int\n  var c = Cell(v: 0)\n  let x = 10\n  let r = if true\n    defer c.v = x\n    let x: Int = 99\n    x\n  else\n    0\n  end\n  return r * 100 + c.v\nend\n",
+        "function fnOverFnH(edit out: Cell) returns Int\n  let f: Fn() returns Int = makeFn(10)\n  defer out.v = f()\n  let f: Fn() returns Int = makeFn(99)\n  return f()\nend\n",
+        "function fnOverFn() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverFnH(edit c)\n  return r * 100 + c.v\nend\n",
+        "function fnOverIntH(edit out: Cell) returns Int\n  let f: Int = 10\n  defer out.v = f\n  let f: Fn() returns Int = makeFn(99)\n  return f()\nend\n",
+        "function fnOverInt() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverIntH(edit c)\n  return r * 100 + c.v\nend\n",
+    );
+    for fn_name in ["paramShadow", "localShadow", "fnOverFn", "fnOverInt"] {
+        let got = eval_sal_source(src, fn_name, 100_000).expect(fn_name);
+        assert_eq!(got, EvalOutcome::Value(EvalValue::Int(9910)), "{fn_name}");
+    }
+}

@@ -277,8 +277,13 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
+        // @sace-calls at_defer_stmt
         // @sace-calls at_var_decl
+        // @sace-calls parse_defer
         // @sace-calls parse_for
+        if self.at_defer_stmt() {
+            return self.parse_defer();
+        }
         if self.at_var_decl() {
             return self.parse_let();
         }
@@ -297,11 +302,7 @@ impl Parser {
                 if matches!(self.peek_kind(), TokenKind::Eq) {
                     self.advance();
                     let value = self.parse_expr()?;
-                    Ok(Stmt::Assign {
-                        target: expr,
-                        value,
-                        span,
-                    })
+                    Ok(Stmt::Assign { target: expr, value, span })
                 } else {
                     Ok(Stmt::Expr { expr, span })
                 }
@@ -350,7 +351,9 @@ impl Parser {
         while !matches!(self.peek_kind(), TokenKind::Eof)
             && !terminators.contains(self.peek_kind())
         {
-            if matches!(self.peek_kind(), TokenKind::Let)
+            if self.at_defer_stmt() {
+                stmts.push(self.parse_defer()?);
+            } else if matches!(self.peek_kind(), TokenKind::Let)
                 && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::LParen))
             {
                 self.parse_record_take(&mut stmts)?;
@@ -361,6 +364,35 @@ impl Parser {
         }
         self.exit_depth();
         Ok(stmts)
+    }
+    /// `defer <stmt>` starts a scoped cleanup action when `defer` is followed on the same line by a statement.
+    fn at_defer_stmt(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "defer")
+            && self.tokens.get(self.pos + 1).is_some_and(|next| {
+                next.span.line == self.peek().span.line && match &next.kind {
+                    TokenKind::Let | TokenKind::If | TokenKind::Match | TokenKind::While
+                    | TokenKind::For | TokenKind::Return | TokenKind::Break | TokenKind::Continue => true,
+                    TokenKind::Ident(w) => w == "defer" || self.tokens.get(self.pos + 2).is_some_and(|t| {
+                        t.span.line == next.span.line
+                            && matches!(t.kind, TokenKind::LParen | TokenKind::Dot | TokenKind::Eq | TokenKind::Lt | TokenKind::ColonColon | TokenKind::LBracket)
+                    }),
+                    _ => false,
+                }
+            })
+    }
+    // @sace-calls parse_record_take
+    // @sace-calls parse_stmt
+    fn parse_defer(&mut self) -> Result<Stmt, ParseError> {
+        let span = self.advance().span;
+        let mut body = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::Let)
+            && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::LParen))
+        {
+            self.parse_record_take(&mut body)?;
+        } else {
+            body.push(self.parse_stmt()?);
+        }
+        Ok(Stmt::Defer { body, span })
     }
 }
 

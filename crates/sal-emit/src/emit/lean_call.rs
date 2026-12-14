@@ -71,10 +71,11 @@ pub(super) fn slice_len_stmts(_fir: &LeanFir<'_>, f: &FirFn, call: &str) -> Vec<
 }
 
 // @sace-calls call_rule
+// @sace-calls has_modular_no_fault
 pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, EmitError> {
     let mut names = BTreeSet::new();
     lean_callees(&caller.body, &mut names);
-    names.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || !f.ensures.is_empty() || (!f.requires.is_empty() && super::lean_may_fault(fir, f)))
+    names.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || !f.ensures.is_empty() || !f.requires.is_empty() || has_modular_no_fault(f))
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
@@ -110,10 +111,11 @@ fn rule_proof(r: &Rule, prior: &[String]) -> String {
         let _ = write!(proof, " («$pre{j}» : {}.requires_{j} {} = .ok true)", r.function, r.args);
         let _ = write!(actual, " «$pre{j}»");
     }
+    let active_clauses: Vec<_> = r.clauses.iter().zip(&r.clause_thms).filter(|(_, t)| r.total || prior.contains(t)).collect();
     let active_lens: Vec<_> = r.slice_lens.iter().filter(|(t, _)| prior.contains(t)).collect();
-    let call = format!("{} {}", r.function, r.args);
+    let call = if r.args.is_empty() { r.function.clone() } else { format!("{} {}", r.function, r.args) };
     let _ = write!(proof, " («$next» : ∀ «$r» : {}, {call} = .ok «$r» → ", r.ty);
-    for clause in &r.clauses {
+    for (clause, _) in &active_clauses {
         let _ = write!(proof, "{clause} {} = .ok true → ", r.post);
     }
     for (_, prop) in &active_lens {
@@ -121,7 +123,7 @@ fn rule_proof(r: &Rule, prior: &[String]) -> String {
     }
     let _ = write!(proof, "«$k» «$r») : SalRt.exitWP ({call}) «$k» := (by (have «$safe» := {} {actual}; ", r.theorem);
     if !r.total {
-        for (idx, t) in r.clause_thms.iter().enumerate() {
+        for (idx, (_, t)) in active_clauses.iter().enumerate() {
             let _ = write!(proof, "have «$post{idx}» := {t} {actual}; ");
         }
         for (idx, (t, _)) in active_lens.iter().enumerate() {
@@ -133,10 +135,10 @@ fn rule_proof(r: &Rule, prior: &[String]) -> String {
         proof.push_str(", «$SalProof».«$vc».wp_ok, «$SalProof».«$vc».wp_error");
     }
     if r.total {
-        if r.clauses.is_empty() {
+        if active_clauses.is_empty() {
             proof.push_str("] at * <;> first | (exact False.elim «$safe») | (exact «$next» _ rfl)))");
         } else {
-            let hs: Vec<String> = (0..r.clauses.len()).map(|k| format!("«$h{k}»")).collect();
+            let hs: Vec<String> = (0..active_clauses.len()).map(|k| format!("«$h{k}»")).collect();
             let _ = write!(proof, "] at * <;> first | (exact False.elim «$safe») | (rcases «$safe» with ⟨_, {}⟩; exact «$next» _ rfl {})))", hs.join(", "), hs.join(" "));
         }
     } else if active_lens.is_empty() {
@@ -176,7 +178,7 @@ fn holds_rule_proof(r: &Rule, i: usize, prior: &[String], ok_mode: bool) -> Opti
     for (_, prop) in &active_lens {
         let _ = write!(proof, "{prop} → ");
     }
-    let call = format!("{} {}", r.function, r.args);
+    let call = if r.args.is_empty() { r.function.clone() } else { format!("{} {}", r.function, r.args) };
     let ret = if ok_mode {
         format!("«$k» «$r») : «$SalProof».«$vc».okP ({call}) «$k» := (by (")
     } else {
@@ -281,15 +283,19 @@ pub(super) fn partial_loop_proof(o: &LeanObligation, prior: &[String]) -> String
 
 // @sace-calls rule_proof
 pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
-    if o.calls.is_empty() || o.calls.iter().any(|c| !prior.contains(&c.theorem)) {
+    let active: Vec<&Rule> = o.calls.iter().filter(|c| {
+        prior.contains(&c.theorem)
+            && (!o.quantified || c.total || !c.clauses.is_empty() || !c.requires.is_empty() || !c.slice_lens.is_empty())
+    }).collect();
+    if active.is_empty() {
         return None;
     }
-    let mut defs: Vec<_> = o.unfold.iter().filter(|n| !o.calls.iter().any(|c| c.function == **n))
+    let mut defs: Vec<_> = o.unfold.iter().filter(|n| !active.iter().any(|c| c.function == **n))
         .map(|n| format!("{n}.eq_def")).collect();
     let mut proof = String::new();
     let mut apply = String::new();
-    for c in &o.calls {
-        defs.extend(c.clauses.iter().map(|n| format!("{n}.eq_def")));
+    for c in &active {
+        defs.extend(c.clauses.iter().zip(&c.clause_thms).filter(|(_, t)| c.total || prior.contains(t)).map(|(n, _)| format!("{n}.eq_def")));
         let _ = write!(proof, "{}; ", rule_proof(c, prior));
         let _ = write!(apply, " | (with_reducible apply {})", c.name);
     }
@@ -300,7 +306,7 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
         "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
     let loop_rule = if is_exit { " | (with_reducible apply SalRt.exitRule)" } else { "" };
-    let simp_step = if is_exit { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
+    let simp_step = if is_exit || !o.stmt.starts_with("SalRt.holds ") { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
     // Unpack checked conjunctions in hypotheses without exponential case splitting.
     if !o.quantified && !o.hyps.is_empty() {
@@ -317,19 +323,27 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     proof.push_str(loop_rule);
     proof.push_str(&apply);
     let _ = write!(proof, " | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | {simp_step} | split)) <;> ");
-    for c in &o.calls {
+    for c in &active {
         let _ = write!(proof, "(try clear {}) <;> ", c.name);
     }
-    if !o.quantified {
-        proof.push_str("(try simp only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.bind_ite, SalRt.ite_err_eq_ok, SalRt.ite_false_eq_ok, SalRt.ite_bool_false, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq] at *) <;> ");
+    if o.quantified {
+        proof.push_str("(try simp [SalRt.subOkU64_nat, SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.nonZeroU64, SalRt.inRangeU8, SalRt.addOkU64_nat, SalRt.cvtU32I64_toInt, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_div, UInt64.toNat_sub, UInt32.lt_iff_toNat_lt, UInt32.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.cvtU64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, SalRt.ltU128_iff, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
+        proof.push_str("try (first | omega | grind (ematch := 3) [Nat.and_le_right, SalRt.bind_ok, UInt64.toNat_inj.symm, Int64.toInt_inj.symm])");
+        return Some(proof);
     }
-    proof.push_str("(try simp [SalRt.subOkU64_nat, SalRt.subOkU64, SalRt.inRangeU64, SalRt.valU64, SalRt.nonZeroU64, SalRt.inRangeU8, SalRt.addOkU64_nat, SalRt.cvtU32I64_toInt, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_div, UInt64.toNat_sub, UInt32.lt_iff_toNat_lt, UInt32.le_iff_toNat_le, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.cvtU64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, SalRt.ltU128_iff, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
-    if !o.quantified && let Some(index) = &o.loop_index {
+    proof.push_str("(try simp only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.bind_ite, SalRt.ite_err_eq_ok, SalRt.ite_false_eq_ok, SalRt.ite_bool_false, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq] at *) <;> ");
+    proof.push_str("(try simp [SalRt.subOkU64_nat, SalRt.inRangeU64, SalRt.valU64, SalRt.nonZeroU64, SalRt.countOk, SalRt.inRangeU8, SalRt.addOkU64_nat, SalRt.mulOkU64_nat, SalRt.subOkU32, SalRt.inRangeU32, SalRt.valU32, SalRt.cvtU32I64_toInt, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_div, UInt64.toNat_sub, UInt64.toNat_ofNat, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow, Int.toNat_natCast, Nat.reduceMod, Nat.reducePow, UInt32.lt_iff_toNat_lt, UInt32.le_iff_toNat_le, UInt32.toNat_ofNat, SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.cvtU64U128, SalRt.valI64, SalRt.nonZeroI64, SalRt.divOkI64, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, BitVec.le_def, SalRt.ltU128_iff, BitVec.toNat_add, BitVec.toNat_ofInt] at *) <;> ");
+    if let Some(index) = &o.loop_index {
         let _ = write!(
             proof,
             "(try simp_all only [UInt64.toNat_inj.symm, Int64.toNatClampNeg, UInt64.toNat_sub, UInt64.toNat_add, UInt64.toNat_and, UInt64.toNat_mod, UInt64.toNat_ofNat, SalRt.cvtI64U64_toNat]) <;> (try have := Int64.toInt_lt {index}) <;> ",
         );
     }
-    proof.push_str("try (first | omega | grind (ematch := 3) [Nat.and_le_right, SalRt.bind_ok, UInt64.toNat_inj.symm, Int64.toInt_inj.symm])");
+    proof.push_str("try (first | exact True.intro | omega | (open scoped SalRt SalRt.Bits in grind (ematch := 2) [Nat.and_le_right, SalRt.bind_ok, UInt64.toNat_lt, UInt32.toNat_lt, UInt64.toNat_inj.symm, Int64.toInt_inj.symm]))");
     Some(proof)
+}
+
+/// True when `f` can have a standalone modular `.noFault` rule (any normal `Int`-width helper).
+fn has_modular_no_fault(f: &FirFn) -> bool {
+    !f.name.starts_with(LEAN_PROOF_NS) && !super::lean_is_eq_helper(&f.name) && matches!(f.ret, FirType::Int(_))
 }

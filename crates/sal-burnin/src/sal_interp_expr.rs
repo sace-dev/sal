@@ -189,21 +189,38 @@ impl<'a> Interpreter<'a> {
         let (tail, init) = body.split_last().ok_or_else(|| runtime("empty branch"))?;
         // @sace-calls enter
         // @sace-calls leave
+        // @sace-calls step
+        // @sace-calls exec_stmt
+        // @sace-calls unwind_defers
+        // @sace-calls statements
         let saved = frame.enter(bindings);
-        let result = match self.statements(frame, init, &ret) {
-            Ok(Some(value)) => Err(Exit::Return(value)),
-            Ok(None) => match tail {
+        let mut defers: Vec<&[Stmt]> = Vec::new();
+        let mut res = (|| -> Flow {
+            for (i, stmt) in init.iter().enumerate() {
+                self.step()?;
+                if let Stmt::Defer { body, .. } = stmt { defers.push(body); continue; }
+                if let Stmt::Let { name, .. } = stmt && !defers.is_empty() && frame.scopes.iter().any(|s| s.contains_key(name)) {
+                    return self.branch_value(frame, &body[i..], Bindings::new(), hint);
+                }
+                if let Some(value) = self.exec_stmt(frame, stmt, &ret)? { return Err(Exit::Return(value)); }
+            }
+            match tail {
                 Stmt::Expr { expr, .. } => self.expr(frame, expr, hint),
+                Stmt::Return { value, .. } => {
+                    self.step()?;
+                    let v = match value { Some(e) => self.expr(frame, e, Some(&ret))?, None => super::Value::Unit };
+                    Err(Exit::Return(v))
+                }
                 _ => match self.statements(frame, std::slice::from_ref(tail), &ret) {
                     Ok(Some(value)) => Err(Exit::Return(value)),
                     Ok(None) => Err(runtime("branch produced no value").into()),
                     Err(exit) => Err(exit),
                 },
-            },
-            Err(exit) => Err(exit),
-        };
+            }
+        })();
+        if !matches!(res, Err(Exit::Fault(_))) && let Err(e) = self.unwind_defers(frame, &defers, &ret) { res = Err(e); }
         frame.leave(saved);
-        result
+        res
     }
     fn unit_base(&self, name: &str) -> Option<&'a TypeExpr> {
         self.module.items.iter().find_map(|item| match item {

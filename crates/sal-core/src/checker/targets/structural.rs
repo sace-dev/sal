@@ -216,6 +216,7 @@ impl Scan<'_> {
                     arms.iter().for_each(|arm| self.stmts(&arm.body));
                 }
                 Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.expr(expr),
+                Stmt::Defer { body, .. } => self.stmts(body),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

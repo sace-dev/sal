@@ -128,6 +128,7 @@ impl Walk<'_> {
                     self.arms(arms);
                 }
                 Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => self.expr(e),
+                Stmt::Defer { body, .. } => self.block(body, &[]),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

@@ -121,6 +121,7 @@ fn stmts_mention_decimal(stmts: &[Stmt]) -> bool {
         Stmt::ForRange { start, end, body, .. } => {
             expr_mentions_decimal(start) || expr_mentions_decimal(end) || stmts_mention_decimal(body)
         }
+        Stmt::Defer { body, .. } => stmts_mention_decimal(body),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::Match { scrutinee, arms, .. } => {
             expr_mentions_decimal(scrutinee)
