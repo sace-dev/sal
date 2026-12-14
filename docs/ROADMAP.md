@@ -49,6 +49,7 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 ### Remaining in Phase 1.1
 
 - **Direct ownership:** Replace the Phase 0 mutex-protected handle table with direct ownership and uniqueness inference so exclusive owners reuse storage in place.
+- **Multi-word container elements (`SAL-7`, planned for 1.1.4):** Store `record`, `choice` (incl. `Option`/`Result`), `Array<T, N>`, and 128-bit (`Int128`/`UInt128`) elements in `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, and `Pool<T>` via stride-aware / boxed container slots across the native runtimes, C11, LLVM, Cranelift, WASM, and `sal-burnin`. Until then `sal check` rejects them with a one-word-slot diagnostic (store a scalar `UInt64`/`Int` index, a `unit`, or a container handle).
 - **`Secret<T>` volatile zeroization:** Enforce mandatory volatile scrub-on-drop in native codegen (formalized today in `proofs/SAL/Phase1/CryptoSecret.lean` and `models/sal_crypto_*.qnt`).
 - **Tooling & debugging:** Canonical `sal fmt` CLI with byte-deterministic `.sal` projection, DWARF debug info (`-g`), clean stack traces, and typed `extern` C ABI polish behind `effects [ffi]`.
 - **Performance & size budgets:** Lock CI binary-size gates (`< 2 KB` WASM, `< 1.5 KB` MCU `.text`) and a `--release` 10k-symbol compiler speed gate against `main`.

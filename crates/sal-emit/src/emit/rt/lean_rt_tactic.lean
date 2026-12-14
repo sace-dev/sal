@@ -3,6 +3,7 @@ import SAL.Extract.Rt.Wide
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
 import SAL.Extract.Rt.LeadingWidth
+import SAL.Extract.Rt.CastWide
 /-!
 # `sal_ok`: the proof script of `sal emit lean` obligations
 
@@ -58,9 +59,11 @@ macro "sal_bits" : tactic => `(tactic| (
     SalRt.cvtU64U32_bits, SalRt.byteMask, SalRt.wordMask, -BitVec.getLsbD_eq_getElem] <;> grind))
 
 -- Linear exitWP proof for straight-line UInt64 noFault goals without exponential bind splitting.
+-- Always-passing widened-`UInt128` checks fold away first (literal side conditions by `Nat` simprocs).
 macro "sal_nofault" : tactic => `(tactic| (
   apply (show ∀ {α : Type} (x : Except SalRt.SalFault α) (e : SalRt.SalFault), SalRt.exitWP x (fun _ => True) → x ≠ .error e from by intro α x e; cases x <;> simp)
-  simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l]
+  simp only [Nat.reduceLeDiff, Nat.reduceLT, SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, Except.ok.injEq, reduceCtorEq, ite_true, ite_false,
+    SalRt.addOkU128_cvtU64_lit, SalRt.addOkU128_lit_cvtU64, SalRt.addOkU128_cvtU64_cvtU64, SalRt.mulOkU128_cvtU64_lit, SalRt.mulOkU128_lit_cvtU64, SalRt.mulOkU128_cvtU64_cvtU64, SalRt.inRangeU64_and_lit, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l]
   repeat' (first | (apply And.intro) | (intro) | (split at *))
   all_goals (first | trivial | omega | (simp only [SalRt.nonZeroU64, SalRt.divOkU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, SalRt.mulOkU64_nat, SalRt.countOk, SalRt.inRangeU64, SalRt.valU64, SalRt.subOkU32, SalRt.inRangeU32, SalRt.valU32, UInt32.le_iff_toNat_le, UInt32.lt_iff_toNat_lt, UInt32.toNat_ofNat, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow, Int.toNat_natCast, decide_eq_true_eq, decide_eq_false_iff_not, ne_eq, Nat.reduceMod, Nat.reducePow, reduceCtorEq, SalRt.mul_mod2] at * <;> first | omega | (open scoped SalRt.Bits in grind (ematch := 2) [UInt64.toNat_lt, UInt32.toNat_lt])))))
 

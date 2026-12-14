@@ -343,7 +343,26 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     Some(proof)
 }
 
-/// True when `f` can have a standalone modular `.noFault` rule (any normal `Int`-width helper).
+/// Finite-domain fallback for a `law` over one `UInt8` (no `requires`): the kernel evaluates
+/// the clause on all 256 values (`decide +kernel`, no native evaluation, no extra axioms) and
+/// the result is instantiated at the binder. A false clause still fails: `decide` finds `false`.
+pub(super) fn finite_u8_proof(o: &LeanObligation) -> Option<String> {
+    let var = o.binders.strip_prefix('(')?.strip_suffix(" : UInt8)")?;
+    if !o.hyps.is_empty() || o.quantified || !o.cases.is_empty() || var.contains([' ', '(', ')', ':']) {
+        return None;
+    }
+    let clause = o.stmt.strip_suffix(&format!(" {var} = .ok true"))?;
+    Some(format!(
+        "have «$fin» : ∀ «$n», «$n» < 256 → (match {clause} (UInt8.ofNat «$n») with | .ok true => true | _ => false) = true := (by decide +kernel); \
+         have «$h» := «$fin» {var}.toNat {var}.toNat_lt; simp only [UInt8.ofNat_toNat] at «$h»; \
+         split at «$h» <;> first | assumption | exact absurd «$h» (by decide)"
+    ))
+}
+
+/// True when `f` can have a standalone modular `.noFault` rule: any normal helper returning a
+/// scalar, record or choice (e.g. `Option<OrderKey>`), so callers cite its theorem instead of
+/// unfolding its body again.
 fn has_modular_no_fault(f: &FirFn) -> bool {
-    !f.name.starts_with(LEAN_PROOF_NS) && !super::lean_is_eq_helper(&f.name) && matches!(f.ret, FirType::Int(_))
+    !f.name.starts_with(LEAN_PROOF_NS) && !super::lean_is_eq_helper(&f.name)
+        && matches!(f.ret, FirType::Int(_) | FirType::Bool | FirType::Record(_) | FirType::Choice(_))
 }

@@ -250,6 +250,11 @@ fn bounded_lean(file: &Path, scratch: &LeanScratch, timeout: Duration) -> Result
     Ok(std::process::Output { status, stdout: read("stdout")?, stderr: read("stderr")? })
 }
 
+/// Default wall-clock backstop for one Lean run. Heartbeats bound every theorem; this only
+/// stops a stuck process, and kernel-evaluated finite-domain laws (`decide +kernel` over a
+/// `UInt8`, e.g. `sace-v3` `bloomSingleBit`) legitimately take tens of seconds.
+const LEAN_DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
 // @sace-calls bounded_lean
 // @sace-calls lean_checked_source
 // @sace-calls lean_judge
@@ -264,7 +269,7 @@ pub(crate) fn lean_check_run(emitted: &LeanEmitted, tag: &str, allowed: &[&str],
     let scratch = LeanScratch::new(tag)?;
     let file = scratch.write("SalCheck.lean", &source)?;
     let started = Instant::now();
-    let out = bounded_lean(&file, &scratch, timeout.unwrap_or(Duration::from_secs(30)))?;
+    let out = bounded_lean(&file, &scratch, timeout.unwrap_or(LEAN_DEFAULT_TIMEOUT))?;
     let mut run = lean_judge(emitted, &String::from_utf8_lossy(&out.stdout), &marker, check_line, allowed);
     run.ms = started.elapsed().as_millis();
     let stderr = String::from_utf8_lossy(&out.stderr);

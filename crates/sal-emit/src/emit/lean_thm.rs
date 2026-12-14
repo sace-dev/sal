@@ -303,6 +303,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
 }
 
 /// `o` as a theorem with its `sal_ok` proof.
+// @sace-calls finite_u8_proof
 fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
     let mut sig = format!("theorem {}", o.name);
@@ -371,6 +372,7 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     } else {
         tactic.push_str(&direct);
     }
+    if let Some(fin) = lean_call::finite_u8_proof(o) { tactic = format!("first | ({tactic}) | ({fin})"); }
     let _ = writeln!(out, "{sig} :\n    {} := by\n  {tactic}\n", o.stmt);
 }
 

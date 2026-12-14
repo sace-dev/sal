@@ -16,10 +16,21 @@ fn is_container(name: &str) -> bool {
     matches!(name, "List" | "Map" | "Set" | "Queue" | "Pool" | "Id")
 }
 
+/// Whether slot `index` of native container `name` is a raw-word key (`Map` key, `Set`
+/// element) rather than a stored value, or `None` when it is not a native word slot.
+fn native_slot_is_key(name: &str, index: usize) -> Option<bool> {
+    match (name, index) {
+        ("List" | "Queue" | "Pool" | "Id", 0) | ("Map", 1) => Some(false),
+        ("Map" | "Set", 0) => Some(true),
+        _ => None,
+    }
+}
+
 impl SymbolTable {
         /// Why one container argument is not a valid element, key or value.
     // @sace-calls is_container
     // @sace-calls structural_trait_violation
+    // @sace-calls native_word_violation
     fn container_arg_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
         if self.is_must_type(arg) {
             return Some(format!(
@@ -46,11 +57,57 @@ impl SymbolTable {
                 }
             }
         }
+        if self.native_words && let Some(why) = self.native_word_violation(name, index, arg) {
+            return Some(why);
+        }
         let hashed = (name == "Map" && index == 0) || name == "Set";
         if hashed && let Some(why) = self.structural_trait_violation(arg, StructuralTrait::Hash) {
             return Some(format!("`{name}` key type `{arg}` must be hashable: {why}"));
         }
         None
+    }
+
+    /// Why `arg` cannot fill native container slot `index` of `name` (SAL-7): every compiled
+    /// target stores one 64-bit word per element and compares `Map` keys / `Set` elements as
+    /// raw words. Opaque type parameters are left to `SAL-MIR` after monomorphization.
+    // @sace-calls native_slot_is_key
+    fn native_word_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
+        let key = native_slot_is_key(name, index)?;
+        let mut cur = arg;
+        for _ in 0..16 {
+            match cur {
+                TypeExpr::Named(n) => match self.units.get(n) {
+                    Some(u) => cur = &u.base,
+                    None => break,
+                },
+                TypeExpr::Generic { name: g, args } if g == "Secret" && args.len() == 1 => cur = &args[0],
+                _ => break,
+            }
+        }
+        let plan = "multi-word container elements are planned for SAL 1.1.4; until then store a scalar `UInt64` / `Int` index, a `unit` over one, or a container handle instead";
+        let decl = |n: &String| self.records.contains_key(n) || self.choices.contains_key(n);
+        let multi = match cur {
+            TypeExpr::Named(n) if matches!(n.as_str(), "Int128" | "UInt128") => {
+                return Some(format!("`{name}` cannot hold `{arg}`: it is 128 bits and does not fit in a single 64-bit container word ({plan})"));
+            }
+            TypeExpr::Named(n) if n == "Decimal" => {
+                return Some(format!("`{name}` cannot hold `{arg}`: `Decimal` handles are frame-scoped and would dangle inside a container"));
+            }
+            TypeExpr::Named(n) => decl(n),
+            TypeExpr::Generic { name: g, .. } => matches!(g.as_str(), "Option" | "Result") || decl(g),
+            TypeExpr::Array { .. } => true,
+            TypeExpr::Fn { .. } => false,
+        };
+        if multi {
+            return Some(format!(
+                "`{name}` cannot hold `{arg}`: it is not a single 64-bit word (native containers store one word per element and fail closed instead of auto-boxing multi-word records, choices and arrays; {plan})"
+            ));
+        }
+        let word_key = matches!(cur, TypeExpr::Named(n) if self.scope_params.contains(n) || matches!(n.as_str(),
+            "Bool" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"));
+        (key && !word_key).then(|| format!(
+            "`{name}` key `{arg}`: map keys and set elements must be 64-bit-or-narrower integers or `Bool` (the runtime compares raw 64-bit words, so `{arg}` would compare by handle or bit pattern)"
+        ))
     }
 
     /// Why `ty` is not a well-formed type, or `None`. `top` is true for the outermost type

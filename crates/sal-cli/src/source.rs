@@ -1,6 +1,6 @@
 //! File boundaries only affect diagnostics. All downstream passes see one module.
 
-use sal_core::{Module, check_module, parse_module};
+use sal_core::{Module, check_module_native, parse_module};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,13 +82,15 @@ fn parse_sources<'a>(files: &'a BTreeSet<PathBuf>, starts: &mut BTreeMap<u32, &'
     })
 }
 
+/// Parse and check `inputs` for compiled targets (see [`check_module_native`]).
+// @sace-calls check_module_native
 fn load(inputs: &[String]) -> Result<Loaded, String> {
     let files = collect_files(inputs)?;
     let mut starts = BTreeMap::new();
     let start = Instant::now();
     let module = parse_sources(&files, &mut starts)?;
     let anchor = starts.get(&1).ok_or("missing source path")?.to_string();
-    if let Err(err) = check_module(&module) {
+    if let Err(err) = check_module_native(&module) {
         let mut messages = Vec::new();
         for d in err.diagnostics {
             let (file, line) = origin(&starts, d.line);

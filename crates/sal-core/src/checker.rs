@@ -56,8 +56,23 @@ pub struct CheckError {
 }
 
 /// Check an entire SAL module (strictly local per symbol against the symbol table).
+// @sace-calls check_module_with
 pub fn check_module(module: &Module) -> Result<(), CheckError> {
-    let table = SymbolTable::from_items(module.items.iter())?;
+    check_module_with(module, false)
+}
+
+/// [`check_module`] plus the container slot rule every compiled target shares (SAL-7):
+/// `List` / `Queue` / `Pool` / `Id` elements and `Map` values must fit one 64-bit word, and
+/// `Map` keys / `Set` elements must be 64-bit-or-narrower integers or `Bool`. The reference
+/// interpreter keeps the permissive [`check_module`].
+// @sace-calls check_module_with
+pub fn check_module_native(module: &Module) -> Result<(), CheckError> {
+    check_module_with(module, true)
+}
+
+fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckError> {
+    let mut table = SymbolTable::from_items(module.items.iter())?;
+    table.native_words = native_words;
     let mut diags = Vec::new();
     for item in &module.items {
         if let Err(e) = check_symbol_against(item, &table) {

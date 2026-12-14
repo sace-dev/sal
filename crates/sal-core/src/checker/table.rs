@@ -61,6 +61,8 @@ pub struct SymbolTable {
     pub linear_params: BTreeSet<String>,
     /// Qualified names of every `law` (specifications: never callable).
     pub laws: BTreeSet<String>,
+    /// Enforce the native one-word container slot rule (SAL-7, see `check_module_native`).
+    pub native_words: bool,
 }
 
 impl SymbolTable {

@@ -19,7 +19,7 @@ pub use checker::targets::{
     CapabilityTier, ModuleTargetReport, SymbolTargetReport, TargetCompat, TargetId,
     TargetIncompatibilityReason, analyze_module_targets,
 };
-pub use checker::{CheckError, Diagnostic, check_module, check_symbol_against};
+pub use checker::{CheckError, Diagnostic, check_module, check_module_native, check_symbol_against};
 pub use contract::{
     ResourceFacts, SymbolContract, SymbolRef, SymbolRefKind, extract_contract,
     extract_module_contracts, extract_refs,
