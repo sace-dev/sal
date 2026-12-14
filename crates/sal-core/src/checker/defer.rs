@@ -29,7 +29,8 @@ fn check_defer_expr(checker: &mut FnChecker<'_>, expr: &Expr) {
             check_defer_expr(checker, scrutinee);
             arms.iter().for_each(|arm| check_defer_stmts(checker, &arm.body));
         }
-        Expr::Closure { body, .. } => check_defer_stmts(checker, body),
+        // Closure literals establish their own function boundary; control flow inside them does not exit `defer`.
+        Expr::Closure { .. } => {}
         Expr::UnitWrap { expr: e, .. } | Expr::Cast { expr: e, .. } | Expr::Unary { expr: e, .. }
         | Expr::FieldAccess { base: e, .. } | Expr::Old { expr: e, .. } => {
             check_defer_expr(checker, e);

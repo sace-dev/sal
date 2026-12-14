@@ -381,11 +381,14 @@ const FN_SHADOW_SRC: &str = concat!(
     "function fnOverInt() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverIntH(edit c)\n  return r * 100 + c.v\nend\n",
     "function fnOverFn() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverFnH(edit c)\n  return r * 100 + c.v\nend\n",
     "function paramShadow() returns Int\n  var c = Cell(v: 0)\n  let r = paramShadowH(edit c, 10)\n  return r * 100 + c.v\nend\n",
+    "function applyF(f: Fn(Int) returns Int, x: Int) returns Int\n  return f(x)\nend\n",
+    "function closureInDeferH(edit out: Cell) returns Int\n  let base = 6\n  defer out.v = applyF(function(k: Int) returns Int do\n    return k + base\n  end, 4)\n  return 99\nend\n",
+    "function closureInDefer() returns Int\n  var c = Cell(v: 0)\n  let r = closureInDeferH(edit c)\n  return r * 100 + c.v\nend\n",
 );
 
 #[test]
 fn sal5_fn_local_and_outer_param_shadow_after_defer_parity() {
-    let cases: Vec<backend_parity::Case> = ["fnOverInt", "fnOverFn", "paramShadow"].iter().map(|n| (*n, vec![], 9910)).collect();
+    let cases: Vec<backend_parity::Case> = ["fnOverInt", "fnOverFn", "paramShadow", "closureInDefer"].iter().map(|n| (*n, vec![], 9910)).collect();
     backend_parity::run_all_backends("rt-sal5-fn-shadow", FN_SHADOW_SRC, &cases);
     let dir = backend_parity::temp_dir("rt-sal5-fn-shadow-cli");
     std::fs::write(dir.join("fs.sal"), FN_SHADOW_SRC).expect("write fs.sal");
@@ -400,14 +403,14 @@ fn sal5_fn_local_and_outer_param_shadow_after_defer_parity() {
         let ran = Command::new(dir.join(exe)).output().expect(exe);
         assert!(ran.status.success(), "{label} run: {}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
     };
-    let c = emit("c") + "\nint main(void) { return !(fnOverInt() == 9910 && fnOverFn() == 9910 && paramShadow() == 9910); }\n";
+    let c = emit("c") + "\nint main(void) { return !(fnOverInt() == 9910 && fnOverFn() == 9910 && paramShadow() == 9910 && closureInDefer() == 9910); }\n";
     std::fs::write(dir.join("fs.c"), c).expect("write fs.c");
     run("cc", Command::new("cc").args(["-std=c11", "-o", "fs_c", "fs.c"]), "fs_c");
-    let rs = emit("rust") + "\nfn main() { assert_eq!((fnOverInt(), fnOverFn(), paramShadow()), (9910, 9910, 9910)); }\n";
+    let rs = emit("rust") + "\nfn main() { assert_eq!((fnOverInt(), fnOverFn(), paramShadow(), closureInDefer()), (9910, 9910, 9910, 9910)); }\n";
     std::fs::write(dir.join("fs.rs"), rs).expect("write fs.rs");
     run("rustc", Command::new("rustc").args(["--edition=2021", "-o", "fs_rs", "fs.rs"]), "fs_rs");
     if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
-        let js = emit("js") + "\nif (fnOverInt() !== 9910n || fnOverFn() !== 9910n || paramShadow() !== 9910n) process.exit(1);\n";
+        let js = emit("js") + "\nif (fnOverInt() !== 9910n || fnOverFn() !== 9910n || paramShadow() !== 9910n || closureInDefer() !== 9910n) process.exit(1);\n";
         std::fs::write(dir.join("fs.mjs"), js).expect("write fs.mjs");
         assert!(Command::new("node").current_dir(&dir).arg("fs.mjs").status().expect("node").success(), "JS mismatch");
     }

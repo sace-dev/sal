@@ -331,8 +331,11 @@ fn defer_redteam_outer_param_and_fn_shadow_in_inner_block() {
         "function fnOverFn() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverFnH(edit c)\n  return r * 100 + c.v\nend\n",
         "function fnOverIntH(edit out: Cell) returns Int\n  let f: Int = 10\n  defer out.v = f\n  let f: Fn() returns Int = makeFn(99)\n  return f()\nend\n",
         "function fnOverInt() returns Int\n  var c = Cell(v: 0)\n  let r = fnOverIntH(edit c)\n  return r * 100 + c.v\nend\n",
+        "function applyF(f: Fn(Int) returns Int, x: Int) returns Int\n  return f(x)\nend\n",
+        "function closureInDeferH(edit out: Cell) returns Int\n  let base = 6\n  defer out.v = applyF(function(k: Int) returns Int do\n    return k + base\n  end, 4)\n  return 99\nend\n",
+        "function closureInDefer() returns Int\n  var c = Cell(v: 0)\n  let r = closureInDeferH(edit c)\n  return r * 100 + c.v\nend\n",
     );
-    for fn_name in ["paramShadow", "localShadow", "fnOverFn", "fnOverInt"] {
+    for fn_name in ["paramShadow", "localShadow", "fnOverFn", "fnOverInt", "closureInDefer"] {
         let got = eval_sal_source(src, fn_name, 100_000).expect(fn_name);
         assert_eq!(got, EvalOutcome::Value(EvalValue::Int(9910)), "{fn_name}");
     }
