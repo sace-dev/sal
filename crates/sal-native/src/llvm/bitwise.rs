@@ -101,3 +101,16 @@ impl FnEmitter<'_> {
         Ok(if vt == "i128" { self.assign(&format!("trunc i128 {n} to i64")) } else if vt == "i64" { n } else { self.assign(&format!("zext {vt} {n} to i64")) })
     }
 }
+
+/// Fault-free two's-complement wrapping `+`/`-`/`*` (no nsw/nuw, no trap).
+pub(super) fn ll_wrapping(f: &mut FnEmitter<'_>, op: sal_mir::mir::WrapOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, LlvmError> {
+    use sal_mir::mir::WrapOp;
+    if !matches!(lhs.ty, MirType::Int(_)) {
+        return f.err(format!("wrapping op on non-integer {:?}", lhs.ty));
+    }
+    let l = f.scalar(lhs)?;
+    let r = f.scalar(rhs)?;
+    let vt = llvm_ty(&lhs.ty);
+    let mnem = match op { WrapOp::Add => "add", WrapOp::Sub => "sub", WrapOp::Mul => "mul" };
+    Ok(f.assign(&format!("{mnem} {vt} {l}, {r}")))
+}

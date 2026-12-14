@@ -257,7 +257,7 @@ pub(crate) fn site_expr_children(e: &MirExpr) -> Vec<&MirExpr> {
         | MirExprKind::Unbox { boxed: a, .. }
         | MirExprKind::DeepClone(a) => vec![a],
         MirExprKind::Binary { lhs, rhs, .. } => vec![lhs, rhs],
-        MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![a, b],
+        MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![a, b],
         MirExprKind::Call { args, .. } => {
             args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect()
         }

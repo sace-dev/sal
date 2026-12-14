@@ -291,6 +291,13 @@ pub(super) fn expr(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
             let w = e.ty.int_width().ok_or_else(|| unsupported(TARGET, format!("rotate on `{:?}`", e.ty)))?;
             format!("salRot({}, {}, {}, {}, {left})", expr(value, m)?, expr(count, m)?, w.bit_width(), w.is_signed())
         }
+        MirExprKind::Wrapping { op, lhs, rhs } => {
+            use sal_mir::mir::WrapOp;
+            let w = e.ty.int_width().ok_or_else(|| unsupported(TARGET, format!("wrapping on `{:?}`", e.ty)))?;
+            let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+            let wrap = if w.is_signed() { "asIntN" } else { "asUintN" };
+            format!("BigInt.{wrap}({}, ({}) {sym} ({}))", w.bit_width(), expr(lhs, m)?, expr(rhs, m)?)
+        }
         MirExprKind::BitCount(kind, value) => {
             use sal_mir::mir::BitCount;
             let w = value.ty.int_width().ok_or_else(|| unsupported(TARGET, format!("bit count on `{:?}`", value.ty)))?;

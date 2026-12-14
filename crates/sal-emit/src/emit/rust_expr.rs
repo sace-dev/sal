@@ -20,6 +20,10 @@ pub struct RsCx<'m> {
     pub refs: BTreeMap<String, bool>,
     /// Locals the current function assigns or lends as `edit` (declared `mut`).
     pub mutated: BTreeSet<String>,
+    /// Slice locals mutated in place (`sliceSet` or passed as `edit Slice<T>`).
+    pub slice_edited: BTreeSet<String>,
+    /// Active `&mut [T]` slice bindings (`edit buf: Slice<T>` params or `slice_edited` locals).
+    pub mut_slices: BTreeSet<String>,
     /// `__sal_h<n>` operand snapshots taken so far in the current function.
     pub temps: usize,
 }
@@ -80,6 +84,9 @@ pub fn place_path<S: AsRef<str>>(cx: &RsCx<'_>, local: &str, fields: &[S]) -> St
     let root = rs_local(local);
     if fields.is_empty() && cx.refs.contains_key(local) {
         return format!("(*{root})");
+    }
+    if fields.is_empty() && cx.mut_slices.contains(local) {
+        return format!("(&*{root})");
     }
     fields.iter().fold(root, |acc, f| format!("{acc}.{}", rs_ident(f.as_ref())))
 }
@@ -163,6 +170,11 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
             };
             let helper = rs_shift_helper(&mut cx.uses, if *left { "rotl" } else { "rotr" }, *w, *cw);
             Ok(format!("{helper}({}, {})", rs_expr(cx, value)?, rs_expr(cx, count)?))
+        }
+        MirExprKind::Wrapping { op, lhs, rhs } => {
+            use sal_mir::mir::WrapOp;
+            let method = match op { WrapOp::Add => "wrapping_add", WrapOp::Sub => "wrapping_sub", WrapOp::Mul => "wrapping_mul" };
+            Ok(format!("({}).{method}({})", rs_expr(cx, lhs)?, rs_expr(cx, rhs)?))
         }
         MirExprKind::BitCount(kind, value) => {
             use sal_mir::mir::BitCount;

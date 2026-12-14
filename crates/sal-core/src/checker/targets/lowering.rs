@@ -16,7 +16,7 @@ use crate::checker::generic_calls::poly_builtin_sig;
 
 /// Phase 1.1.1 bit, fixed-array and assertion intrinsics that every backend lowers.
 const INTRINSICS: &[&str] =
-    &["rotateLeft", "rotateRight", "arrayGet", "arraySet", "arrayLength", "assert", "assertEq"];
+    &["rotateLeft", "rotateRight", "wrappingAdd", "wrappingSub", "wrappingMul", "arrayGet", "arraySet", "arrayLength", "assert", "assertEq"];
 
 /// Every target but Native, the only one that links the SAL heap runtime.
 const NOT_NATIVE: &[TargetId] = &[

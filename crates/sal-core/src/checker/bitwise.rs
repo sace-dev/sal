@@ -116,7 +116,7 @@ pub(super) fn check_rotate_builtin_call(
     expected: Option<&TypeExpr>,
 ) -> Option<Option<TypeExpr>> {
     // @sace-calls integer_width, check_const_count, count_type_ok
-    if !matches!(callee, "rotateLeft" | "rotateRight" | "min" | "max") {
+    if !matches!(callee, "rotateLeft" | "rotateRight" | "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
         return None;
     }
     if args.len() != 2 {
@@ -129,7 +129,7 @@ pub(super) fn check_rotate_builtin_call(
         }
     }
     let hint = expected.filter(|t| integer_width(t).is_some());
-    if matches!(callee, "min" | "max") {
+    if matches!(callee, "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
         return Some(check_binary_operands(checker, &args[0].expr, &args[1].expr, hint).and_then(|(l, r)| {
             if integer_width(&l).is_some() && checker.table.types_equal(&l, &r) {
                 Some(l)

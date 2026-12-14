@@ -203,6 +203,7 @@ impl Encoder<'_> {
     pub(super) fn prim_ty(op: FirPrim) -> Option<FirType> {
         Some(match op {
             FirPrim::Add(w)
+            | FirPrim::Wrap(_, w)
             | FirPrim::Sub(w)
             | FirPrim::Mul(w)
             | FirPrim::Div(w)

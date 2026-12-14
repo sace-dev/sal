@@ -118,16 +118,16 @@ impl Interpreter<'_> {
         if let ("assertEq", [lhs, rhs]) = (name, args) {
             return self.assert_eq(frame, &lhs.expr, &rhs.expr);
         }
-        if let ("min" | "max", [a, b]) = (name, args) {
+        if let ("min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul", [a, b]) = (name, args) {
             let hint = hint.filter(|t| sal_core::IntWidth::from_type_name(type_name(t)).is_some());
             let (x, y) = if hint.is_none() && a.expr.is_untyped_numeric() && !b.expr.is_untyped_numeric() {
                 let y = self.expr(frame, &b.expr, None)?;
                 (self.expr(frame, &a.expr, type_of(&y).as_ref())?, y)
             } else {
                 let x = self.expr(frame, &a.expr, hint)?;
-                let y = self.expr(frame, &b.expr, type_of(&x).as_ref())?;
-                (x, y)
+                (x.clone(), self.expr(frame, &b.expr, type_of(&x).as_ref())?)
             };
+            if name.starts_with("wrapping") { return self.builtin(name, &[x, y]); }
             let (Some(left), Some(right)) = (x.ordered_integer(), y.ordered_integer()) else {
                 return Err(runtime("integer extrema require integer operands").into());
             };

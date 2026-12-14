@@ -140,6 +140,26 @@ impl FnLower<'_, '_> {
                 let ty = value.ty.clone();
                 MirExpr::new(ty, MirExprKind::Rotate { left: callee == "rotateLeft", value: Box::new(value), count: Box::new(count) })
             }
+            ("wrappingAdd" | "wrappingSub" | "wrappingMul", [a, b]) => {
+                let h = hint.filter(|t| matches!(t, MirType::Int(_)));
+                let swap = h.is_none() && a.expr.is_untyped_numeric() && !b.expr.is_untyped_numeric();
+                let (first, second) = if swap { (&b.expr, &a.expr) } else { (&a.expr, &b.expr) };
+                let x = self.lower_expr(first, h)?;
+                let mark = self.pre.len();
+                let y = self.lower_expr(second, Some(&x.ty))?;
+                let x = self.spill_at(mark, x);
+                let (lhs, rhs) = if swap { (y, x) } else { (x, y) };
+                if !matches!(lhs.ty, MirType::Int(_)) || lhs.ty != rhs.ty {
+                    return self.err(format!("`{callee}` expects matching integer operands, got {:?} and {:?}", lhs.ty, rhs.ty));
+                }
+                let ty = lhs.ty.clone();
+                let op = match callee {
+                    "wrappingAdd" => crate::mir::WrapOp::Add,
+                    "wrappingSub" => crate::mir::WrapOp::Sub,
+                    _ => crate::mir::WrapOp::Mul,
+                };
+                MirExpr::new(ty, MirExprKind::Wrapping { op, lhs: Box::new(lhs), rhs: Box::new(rhs) })
+            }
             ("popCount" | "leadingZeros" | "trailingZeros", [v]) => {
                 let value = self.lower_expr(&v.expr, None)?;
                 if !matches!(value.ty, MirType::Int(_)) {

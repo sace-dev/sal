@@ -34,6 +34,11 @@ pub(super) const RUST_VIEWS: &str = "fn sal_slice_sub<T>(s: &[T], lo: i64, hi: i
         (Ok(l), Ok(h)) if l <= h && h <= s.len() => &s[l..h],\n\
         _ => sal_trap(\"sal: subSlice bounds out of range\"),\n\
     }\n}\n\
+#[allow(dead_code)] fn sal_slice_sub_mut<T>(s: &mut [T], lo: i64, hi: i64) -> &mut [T] {\n\
+    match (<usize as std::convert::TryFrom<i64>>::try_from(lo), <usize as std::convert::TryFrom<i64>>::try_from(hi)) {\n\
+        (Ok(l), Ok(h)) if l <= h && h <= s.len() => &mut s[l..h],\n\
+        _ => sal_trap(\"sal: subSlice bounds out of range\"),\n\
+    }\n}\n\
 fn sal_slice_get<T: Clone>(s: &[T], i: i64) -> T {\n\
     match <usize as std::convert::TryFrom<i64>>::try_from(i).ok().and_then(|k| s.get(k)) {\n\
         Some(v) => v.clone(),\n\
@@ -121,4 +126,54 @@ pub(super) fn render_view(target: &str, callee: &str, ops: &[String], c_slice: &
         },
         _ => return None,
     })
+}
+
+/// Rejects `asSlice` over a temporary array when the slice escapes into a `let`, assignment,
+/// `return`, or branch result (while allowing non-escaping call arguments that `SAL-MIR`
+/// spills into a local backing array).
+// @sace-calls require_view_place
+pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[sal_core::ast::Stmt]) -> Result<(), EmitError> {
+    fn check_val(target: &'static str, e: &Expr) -> Result<(), EmitError> {
+        match e {
+            Expr::Call { callee, args, .. } if callee == "asSlice" => {
+                if let Some(a) = args.first() {
+                    require_view_place(target, &a.expr)?;
+                }
+                Ok(())
+            }
+            Expr::Call { callee, args, .. } if callee == "subSlice" => {
+                if let Some(s) = args.first() {
+                    check_val(target, &s.expr)?;
+                }
+                Ok(())
+            }
+            Expr::If { then_body, else_body, .. } => {
+                check_tail(target, then_body)?;
+                check_tail(target, else_body)
+            }
+            Expr::Match { arms, .. } => arms.iter().try_for_each(|a| check_tail(target, &a.body)),
+            _ => Ok(()),
+        }
+    }
+    fn check_tail(target: &'static str, body: &[sal_core::ast::Stmt]) -> Result<(), EmitError> {
+        check_escaping_temp_views(target, body)?;
+        if let Some(sal_core::ast::Stmt::Expr { expr, .. }) = body.last() {
+            check_val(target, expr)?;
+        }
+        Ok(())
+    }
+    for s in stmts {
+        match s {
+            sal_core::ast::Stmt::Let { value, .. } | sal_core::ast::Stmt::Assign { value, .. } => check_val(target, value)?,
+            sal_core::ast::Stmt::Return { value: Some(v), .. } => check_val(target, v)?,
+            sal_core::ast::Stmt::If { then_body, else_body, .. } => {
+                check_escaping_temp_views(target, then_body)?;
+                check_escaping_temp_views(target, else_body)?;
+            }
+            sal_core::ast::Stmt::While { body, .. } | sal_core::ast::Stmt::ForRange { body, .. } => check_escaping_temp_views(target, body)?,
+            sal_core::ast::Stmt::Match { arms, .. } => arms.iter().try_for_each(|a| check_escaping_temp_views(target, &a.body))?,
+            _ => {}
+        }
+    }
+    Ok(())
 }

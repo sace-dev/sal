@@ -28,7 +28,7 @@ pub(super) fn range_visit_expr<'m>(e: &'m MirExpr, f: &mut dyn FnMut(Touch<'m>))
         | MirExprKind::DeepClone(x) => range_visit_expr(x, f),
         MirExprKind::Binary { lhs: a, rhs: b, .. }
         | MirExprKind::ArrayGet { array: a, index: b }
-        | MirExprKind::Rotate { value: a, count: b, .. } => {
+        | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => {
             range_visit_expr(a, f);
             range_visit_expr(b, f);
         }

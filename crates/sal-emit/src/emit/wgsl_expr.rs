@@ -354,6 +354,12 @@ pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<Stri
         }
         MirExprKind::ArrayGet { array, index } => wgsl_array_get(f, array, index),
         MirExprKind::Rotate { left, value, count } => wgsl_rotate(f, *left, value, count),
+        MirExprKind::Wrapping { op, lhs, rhs } if matches!(e.ty, MirType::Int(IntWidth::Int32 | IntWidth::UInt32)) => {
+            use sal_mir::mir::WrapOp;
+            let [l, r] = <[String; 2]>::try_from(wgsl_emit_operands(f, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "wrapping operands"))?;
+            let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+            Ok(format!("({l} {sym} {r})"))
+        }
         MirExprKind::BitCount(kind, value) if e.ty != MirType::Int(IntWidth::Int64) => wgsl_pop_count(f, *kind, value),
         _ => Err(unsupported(TARGET, format!("expression of {} outside the WGSL subset", wgsl_described(&e.ty)))),
     }

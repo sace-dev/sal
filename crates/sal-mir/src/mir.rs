@@ -177,6 +177,8 @@ pub enum MirExprKind {
     Rotate { left: bool, value: Box<MirExpr>, count: Box<MirExpr> },
     /// Total bit count on the operand's own representation, returning Int64.
     BitCount(BitCount, Box<MirExpr>),
+    /// Fault-free two's-complement wrapping arithmetic (`wrappingAdd` / `Sub` / `Mul`).
+    Wrapping { op: WrapOp, lhs: Box<MirExpr>, rhs: Box<MirExpr> },
     /// `own(v)`: move an owned `v` into a fresh box of type `Own(v.ty)`.
     OwnNew(Box<MirExpr>),
     /// `unbox(b)`: `take = false` peeks a borrowed box (the result borrows its children);
@@ -426,4 +428,12 @@ pub enum BitCount {
     Ones,
     Leading,
     Trailing,
+}
+
+/// Fault-free wrapping integer arithmetic operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapOp {
+    Add,
+    Sub,
+    Mul,
 }

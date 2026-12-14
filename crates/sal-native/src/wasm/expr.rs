@@ -35,6 +35,9 @@ impl WasmEmitter<'_> {
     /// Pushes the value of scalar expression `e` and returns its scalar class (literals are
     /// range-checked by `SAL-MIR`, so narrowing them to their storage width is exact).
     #[allow(clippy::cast_possible_truncation)]
+    // @sace-calls emit_wrapping
+    // @sace-calls wasm_wide_to_narrow
+    // @sace-calls wasm_wide_popcount
     pub fn emit_scalar(&mut self, e: &MirExpr) -> Result<WasmScalar, WasmError> {
         match &e.kind {
             MirExprKind::Runtime { symbol, args, check_error } => return self.emit_runtime(symbol, args, *check_error, &e.ty),
@@ -68,12 +71,19 @@ impl WasmEmitter<'_> {
             }
             MirExprKind::Unary { op, operand } => return self.emit_unary(*op, operand),
             MirExprKind::Binary { op, lhs, rhs } => return self.emit_binary(*op, lhs, rhs),
+            MirExprKind::Cast(inner) if matches!(inner.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) => {
+                return super::wide::wasm_wide_to_narrow(self, inner, scalar);
+            }
             MirExprKind::Cast(inner) => {
                 let src = self.emit_scalar(inner)?;
                 emit_checked_wasm_cast(self, src, scalar);
             }
             MirExprKind::Rotate { left, value, count } => return self.emit_rotate(*left, value, count),
+            MirExprKind::BitCount(kind, value) if matches!(value.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) => {
+                return super::wide::wasm_wide_popcount(self, *kind, value);
+            }
             MirExprKind::BitCount(kind, value) => return self.emit_pop_count(*kind, value),
+            MirExprKind::Wrapping { op, lhs, rhs } => return super::bits::emit_wrapping(self, *op, lhs, rhs),
             MirExprKind::Call { callee, args } => {
                 if self.emit_call(callee, args, None)?.is_none() {
                     self.code.i64_const(0);
@@ -135,7 +145,11 @@ impl WasmEmitter<'_> {
 
     // @sace-calls emit_bitwise_op
     // @sace-calls emit_logical
+    // @sace-calls wasm_wide_cmp
     fn emit_binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
+        if matches!(lhs.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) {
+            return super::wide::wasm_wide_cmp(self, op, lhs, rhs);
+        }
         if op.is_bitwise() {
             return self.emit_bitwise_op(op, lhs, rhs);
         }

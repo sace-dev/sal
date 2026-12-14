@@ -323,6 +323,10 @@ impl FnCx<'_> {
                 let ((x, ty), (y, _)) = self.operands(&a.expr, &b.expr, exp.filter(|t| is_integer(t)))?;
                 (call(&self.m.helper(kind, &ty)?, vec![x, y]), ty)
             }
+            ("wrappingAdd" | "wrappingSub" | "wrappingMul", [a, b]) => {
+                let ((x, ty), (y, _)) = self.operands(&a.expr, &b.expr, exp.filter(|t| is_integer(t)))?;
+                (rebuild(vec![with_expr(a, x), with_expr(b, y)]), ty)
+            }
             ("popCount" | "leadingZeros" | "trailingZeros", [v]) => (rebuild(vec![with_expr(v, self.expr(&v.expr, None)?.0)]), TypeExpr::named("Int")),
             ("assert", [c]) => (rebuild(vec![with_expr(c, self.expr(&c.expr, Some(&TypeExpr::named("Bool")))?.0)]), unit),
             ("assertEq", [l, r]) => {

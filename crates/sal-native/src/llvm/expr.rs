@@ -41,7 +41,8 @@ impl FnEmitter<'_> {
     // @sace-calls ll_proved
     /// Emit a scalar expression and return its SSA operand (without the checks the proofs
     /// certify for this node, see [`super::elide_body`]).
-    pub fn scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
+    pub // @sace-calls ll_wrapping
+    fn scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
             MirExprKind::Int(n) => Ok(int_const(*n, &e.ty)),
             MirExprKind::Float(f) => Ok(float_const(*f)),
@@ -72,6 +73,7 @@ impl FnEmitter<'_> {
             MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.ll_proved(e, SiteKind::NegOverflow)),
             MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.ll_proved(e, SiteKind::RotateCount)),
             MirExprKind::BitCount(kind, value) => self.ll_pop_count(*kind, value),
+            MirExprKind::Wrapping { op, lhs, rhs } => super::bitwise::ll_wrapping(self, *op, lhs, rhs),
             MirExprKind::ArrayGet { array, index } => {
                 let addr = self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds))?;
                 Ok(self.load(&e.ty, &addr))

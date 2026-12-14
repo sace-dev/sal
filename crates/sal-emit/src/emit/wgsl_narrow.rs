@@ -57,6 +57,11 @@ fn wgsl_narrow_expr(e: &mut MirExpr, temps: &BTreeMap<String, MirType>) -> bool 
                 (wide && (l || r) && lhs.ty == rhs.ty && !wgsl_is_wide(&lhs.ty)).then(|| lhs.ty.clone())
             }
         }
+        MirExprKind::Wrapping { lhs, rhs, .. } => {
+            let (l, r) = (wgsl_narrow_expr(lhs, temps), wgsl_narrow_expr(rhs, temps));
+            wgsl_unify(lhs, rhs);
+            (wide && (l || r) && lhs.ty == rhs.ty && !wgsl_is_wide(&lhs.ty)).then(|| lhs.ty.clone())
+        }
         MirExprKind::Rotate { value, count, .. } => {
             let narrowed = wgsl_narrow_expr(value, temps);
             wgsl_narrow_expr(count, temps);

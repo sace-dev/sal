@@ -22,7 +22,6 @@ use super::common::{check_call_aliasing, unsupported};
 use super::mir_common::{MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, mir_uses_views};
 use super::p111_walk::Node;
 use super::p112::{attach_hash_helpers, walk_fn};
-use super::p112_views::{attach_view_helpers, require_view_place};
 use super::EmitError;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
 use rust_expr::{RsCx, rs_ty};
@@ -32,6 +31,7 @@ use rust_stmt::rs_block;
 use sal_core::ast::{Expr, Item, Module, ParamMode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use super::p112_views::attach_view_helpers;
 
 /// What Rust lowers: everything but `Bytes` builtins, `Own<T>` boxes, runtime containers, and
 /// user externs (an `extern` block needs `unsafe`, which the emitted crate forbids). `Bytes`
@@ -49,18 +49,17 @@ const RUST_FEATURES: MirTargetFeatures = MirTargetFeatures {
 // @sace-calls check_call_aliasing
 // @sace-calls require_view_place
 // @sace-calls require_view_place
+// @sace-calls check_escaping_temp_views
 fn check_source(module: &Module) -> Result<(), EmitError> {
     let mut found = Ok(());
     for item in &module.items {
         let Item::Fn(f) = item else { continue };
+        super::p112_views::check_escaping_temp_views(TARGET, &f.body)?;
         walk_fn(f, &mut |node| {
             if found.is_ok()
-                && let Node::Expr(Expr::Call { callee, args, .. }) = node
+                && let Node::Expr(Expr::Call { args, .. }) = node
             {
-                found = check_call_aliasing(args, TARGET).and_then(|()| match (callee.as_str(), args.first()) {
-                    ("asSlice", Some(a)) => require_view_place(TARGET, &a.expr),
-                    _ => Ok(()),
-                });
+                found = check_call_aliasing(args, TARGET);
             }
         });
     }
@@ -95,7 +94,7 @@ fn scan_block(body: &[MirStmt], mutated: &mut BTreeSet<String>) {
 fn scan_expr(e: &MirExpr, mutated: &mut BTreeSet<String>) {
     let kids: Vec<&MirExpr> = match &e.kind {
         MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
+        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args
             .iter()
             .filter_map(|arg| match arg {
@@ -164,6 +163,7 @@ fn with_lifetime(ty: &str, lt: &str) -> String {
 fn emit_fn(cx: &mut RsCx<'_>, out: &mut String, f: &MirFunction, mutated: BTreeSet<String>) -> Result<(), EmitError> {
     cx.refs = BTreeMap::new();
     cx.mutated = mutated;
+    cx.mut_slices = BTreeSet::new();
     cx.temps = 0;
     let borrows = |p: &sal_mir::mir::MirParam| p.mode == ParamMode::Edit || matches!(p.ty, MirType::Slice(_) | MirType::StrSlice) || (p.mode == ParamMode::Read && matches!(p.ty, MirType::Record(_)));
     let lt = if matches!(f.ret, MirType::Slice(_)) { "'a " } else { "" };
@@ -175,8 +175,14 @@ fn emit_fn(cx: &mut RsCx<'_>, out: &mut String, f: &MirFunction, mutated: BTreeS
         let (t, name) = (rs_ty(&p.ty, &mut cx.uses)?, rs_local(&p.name));
         params.push(match p.mode {
             ParamMode::Edit => {
-                cx.refs.insert(p.name.clone(), true);
-                format!("{name}: &{lt}mut {t}")
+                if let MirType::Slice(elem) = &p.ty {
+                    cx.mut_slices.insert(p.name.clone());
+                    let et = rs_ty(elem, &mut cx.uses)?;
+                    format!("{name}: &{lt}mut [{et}]")
+                } else {
+                    cx.refs.insert(p.name.clone(), true);
+                    format!("{name}: &{lt}mut {t}")
+                }
             }
             ParamMode::Read if matches!(p.ty, MirType::Record(_)) => {
                 cx.refs.insert(p.name.clone(), false);
@@ -216,6 +222,7 @@ pub fn emit_rust_from_module(module: &Module) -> Result<String, EmitError> {
 // @sace-calls lower_for_emit
 // @sace-calls gate_mir
 // @sace-calls scan_block
+// @sace-calls scan_slice_edits
 // @sace-calls mir_hash_use
 // @sace-calls mir_uses_views
 // @sace-calls emit_types
@@ -225,20 +232,41 @@ pub fn emit_rust_from_module(module: &Module) -> Result<String, EmitError> {
 // @sace-calls attach_hash_helpers
 fn emit_mir(module: &Module) -> Result<String, EmitError> {
     let mir = lower_for_emit(module, TARGET)?;
-    let mutated: Vec<BTreeSet<String>> = mir.functions.iter().map(|f| {
-        let mut set = BTreeSet::new();
+    let scanned: Vec<(BTreeSet<String>, BTreeSet<String>)> = mir.functions.iter().map(|f| {
+        let (mut set, mut sl) = (BTreeSet::new(), BTreeSet::new());
         scan_block(&f.body, &mut set);
-        set
+        scan_slice_edits(&f.body, &mut sl);
+        for _ in 0..4 {
+            let mut extra = Vec::new();
+            for s in &f.body {
+                if let MirStmt::Let { name, value, .. } = s
+                    && sl.contains(name)
+                    && let MirExprKind::View { op: sal_mir::mir::ViewOp::AsSlice | sal_mir::mir::ViewOp::SubSlice, args } = &value.kind
+                    && let Some(arg) = args.first()
+                    && let Some((root, _)) = rust_expr::local_path(arg)
+                {
+                    extra.push((root.to_string(), matches!(arg.ty, MirType::Slice(_))));
+                }
+            }
+            let before = (set.len(), sl.len());
+            for (root, is_slice) in extra {
+                set.insert(root.clone());
+                if is_slice { sl.insert(root); }
+            }
+            if (set.len(), sl.len()) == before { break; }
+        }
+        (set, sl)
     }).collect();
     gate_mir(&mir, TARGET, &RUST_FEATURES)?;
     let hash = mir_hash_use(&mir);
-    let mut cx = RsCx { mir: &mir, uses: RsUses::default(), refs: BTreeMap::new(), mutated: BTreeSet::new(), temps: 0 };
+    let mut cx = RsCx { mir: &mir, uses: RsUses::default(), refs: BTreeMap::new(), mutated: BTreeSet::new(), slice_edited: BTreeSet::new(), mut_slices: BTreeSet::new(), temps: 0 };
     let mut body = String::new();
     emit_types(&mir, &mut body, &mut cx.uses)?;
     // Name order, like the records and choices: the output never depends on source order.
-    let mut fns: Vec<(&MirFunction, BTreeSet<String>)> = mir.functions.iter().zip(mutated).collect();
+    let mut fns: Vec<_> = mir.functions.iter().zip(scanned).collect();
     fns.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-    for (f, set) in fns {
+    for (f, (set, sl)) in fns {
+        cx.slice_edited = sl;
         emit_fn(&mut cx, &mut body, f, set)?;
     }
     cx.uses.uses_decimal |= hash.dec;
@@ -247,4 +275,42 @@ fn emit_mir(module: &Module) -> Result<String, EmitError> {
     out.push_str(&body);
     let out = attach_view_helpers(TARGET, out, mir_uses_views(&mir));
     Ok(attach_hash_helpers(TARGET, out, hash))
+}
+
+/// Collects locals of type `Slice<T>` that are mutated in place (`sliceSet` or passed by `edit`).
+fn scan_slice_edits(stmts: &[MirStmt], out: &mut BTreeSet<String>) {
+    fn walk_e(e: &MirExpr, out: &mut BTreeSet<String>) {
+        if let MirExprKind::Call { args, .. } = &e.kind {
+            for arg in args {
+                match arg {
+                    MirArg::Place(p) if matches!(p.ty, MirType::Slice(_)) => { out.insert(p.local.clone()); }
+                    MirArg::Value(v) => walk_e(v, out),
+                    MirArg::Place(_) => {}
+                }
+            }
+            return;
+        }
+        let kids: Vec<&MirExpr> = match &e.kind {
+            MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) => vec![&**x],
+            MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
+            MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
+            MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
+            _ => Vec::new(),
+        };
+        kids.into_iter().for_each(|k| walk_e(k, out));
+    }
+    for s in stmts {
+        match s {
+            MirStmt::ArraySet { place, index, value } => {
+                if matches!(place.ty, MirType::Slice(_)) { out.insert(place.local.clone()); }
+                walk_e(index, out); walk_e(value, out);
+            }
+            MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => walk_e(e, out),
+            MirStmt::If { cond, then_body, else_body } => { walk_e(cond, out); scan_slice_edits(then_body, out); scan_slice_edits(else_body, out); }
+            MirStmt::While { cond, body } => { walk_e(cond, out); scan_slice_edits(body, out); }
+            MirStmt::ForRange { start, end, body, .. } => { walk_e(start, out); walk_e(end, out); scan_slice_edits(body, out); }
+            MirStmt::Match { scrutinee, arms } => { walk_e(scrutinee, out); arms.iter().for_each(|a| scan_slice_edits(&a.body, out)); }
+            MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) | MirStmt::Drop(_) => {}
+        }
+    }
 }

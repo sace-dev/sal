@@ -72,7 +72,7 @@ fn prefilter_fir_val(v: &PropValue) -> FirVal {
         PropValue::Int(x, w) => FirVal::Int(*x, *w),
         PropValue::Record(n, fs) => FirVal::Rec(n.clone(), fs.iter().map(|(_, v)| prefilter_fir_val(v)).collect()),
         PropValue::Choice(n, _, tag, fs) => FirVal::Choice(n.clone(), *tag, fs.iter().map(|(_, v)| prefilter_fir_val(v)).collect()),
-        PropValue::Array(vs) => FirVal::Array(vs.iter().map(prefilter_fir_val).collect()),
+        PropValue::Array(vs) | PropValue::Slice(vs) => FirVal::Array(vs.iter().map(prefilter_fir_val).collect()),
     }
 }
 

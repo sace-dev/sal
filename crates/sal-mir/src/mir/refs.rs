@@ -56,7 +56,7 @@ pub(super) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
         | MirExprKind::Unbox { boxed: inner, .. } => vec![inner],
         MirExprKind::Binary { lhs: a, rhs: b, .. }
         | MirExprKind::ArrayGet { array: a, index: b }
-        | MirExprKind::Rotate { value: a, count: b, .. } => vec![a, b],
+        | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![a, b],
         MirExprKind::Call { args, .. } => args.iter().filter_map(|a| match a {
             MirArg::Value(v) => Some(v),
             MirArg::Place(_) => None,
@@ -79,7 +79,7 @@ pub(super) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
         | MirExprKind::Unbox { boxed: inner, .. } => vec![inner],
         MirExprKind::Binary { lhs: a, rhs: b, .. }
         | MirExprKind::ArrayGet { array: a, index: b }
-        | MirExprKind::Rotate { value: a, count: b, .. } => vec![a, b],
+        | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![a, b],
         MirExprKind::Call { args, .. } => args.iter_mut().filter_map(|a| match a {
             MirArg::Value(v) => Some(v),
             MirArg::Place(_) => None,

@@ -56,6 +56,7 @@ fn lean_prim_type(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr]) -> Option<
     };
     match op {
         FirPrim::Add(w)
+        | FirPrim::Wrap(_, w)
         | FirPrim::Sub(w)
         | FirPrim::Mul(w)
         | FirPrim::Div(w)
@@ -149,6 +150,9 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::Add(_) => infix("+")?,
         FirPrim::Sub(_) => infix("-")?,
         FirPrim::Mul(_) => infix("*")?,
+        FirPrim::Wrap(sal_mir::mir::WrapOp::Add, _) => infix("+")?,
+        FirPrim::Wrap(sal_mir::mir::WrapOp::Sub, _) => infix("-")?,
+        FirPrim::Wrap(sal_mir::mir::WrapOp::Mul, _) => infix("*")?,
         FirPrim::Div(IntWidth::Int128) => two().map(|(a,b)| format!("BitVec.sdiv {a} {b}"))?,
         FirPrim::Rem(IntWidth::Int128) => two().map(|(a,b)| format!("BitVec.srem {a} {b}"))?,
         FirPrim::Div(_) => infix("/")?,

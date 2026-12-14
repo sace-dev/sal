@@ -97,6 +97,7 @@ fn prop_mir_type(shape: &PropShape) -> MirType {
         PropShape::Record { name, .. } => MirType::Record(name.clone()),
         PropShape::Choice { name, .. } => MirType::Choice(name.clone()),
         PropShape::Array(elem, n) => MirType::Array(Box::new(prop_mir_type(elem)), *n),
+        PropShape::Slice(elem, _) => MirType::Slice(Box::new(prop_mir_type(elem))),
     }
 }
 
@@ -182,6 +183,26 @@ impl HarnessBuilder {
             PropShape::Array(elem, n) => {
                 let items = (0..*n).map(|_| self.value(elem, cursor, out)).collect();
                 MirExpr::new(ty, MirExprKind::ArrayLit(items))
+            }
+            PropShape::Slice(elem, max_len) => {
+                let len = self.word(*cursor);
+                *cursor += 1;
+                let items = (0..*max_len).map(|_| self.value(elem, cursor, out)).collect();
+                let arr_ty = MirType::Array(Box::new(prop_mir_type(elem)), *max_len);
+                let arr_name = self.fresh();
+                out.push(MirStmt::Let {
+                    name: arr_name.clone(),
+                    ty: arr_ty.clone(),
+                    value: MirExpr::new(arr_ty.clone(), MirExprKind::ArrayLit(items)),
+                });
+                let full = MirExpr::new(ty.clone(), MirExprKind::View {
+                    op: super::ViewOp::AsSlice,
+                    args: vec![prop_local(&arr_name, arr_ty)],
+                });
+                MirExpr::new(ty, MirExprKind::View {
+                    op: super::ViewOp::SubSlice,
+                    args: vec![full, prop_int_lit(0, prop_i64()), len],
+                })
             }
         }
     }

@@ -10,11 +10,8 @@
 use super::super::EmitError;
 use super::super::common::unsupported;
 use super::js_runtime::TARGET;
-use super::super::p111_walk::Node as AstNode;
-use super::super::p112::walk_fn;
-use super::super::p112_views::require_view_place;
+use sal_core::ast::{Item, Module, ParamMode};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirStmt, MirType, ViewOp};
-use sal_core::ast::{Expr, Item, Module, ParamMode};
 
 /// `stringEquals` / `stringLength` / `stringByteAt`: lowered natively over UTF-8 bytes.
 pub(super) const TEXT_FNS: [&str; 3] = ["sal_rt_str_eq", "sal_rt_str_len", "sal_rt_str_byte_at"];
@@ -55,7 +52,7 @@ fn visit_expr<'a>(expr: &'a MirExpr, f: &mut dyn FnMut(Node<'a>)) {
     f(Node::Expr(expr));
     let kids: Vec<&MirExpr> = match &expr.kind {
         MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::BitCount(_, e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => vec![&**e],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
+        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args.iter().filter_map(|arg| if let MirArg::Value(v) = arg { Some(v) } else { None }).collect(),
         MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
@@ -149,21 +146,13 @@ pub(super) fn heap_gate(mir: &MirModule) -> Result<bool, EmitError> {
 // @sace-calls walk_fn
 // @sace-calls require_view_place
 // @sace-calls require_view_place
+// @sace-calls check_escaping_temp_views
 pub(super) fn check_view_places(module: &Module) -> Result<(), EmitError> {
-    let mut res = Ok(());
     for item in &module.items {
         let Item::Fn(f) = item else { continue };
-        walk_fn(f, &mut |node| {
-            if res.is_ok()
-                && let AstNode::Expr(Expr::Call { callee, args, .. }) = node
-                && callee == "asSlice"
-                && let Some(array) = args.first()
-            {
-                res = require_view_place(TARGET, &array.expr);
-            }
-        });
+        super::super::p112_views::check_escaping_temp_views(TARGET, &f.body)?;
     }
-    res
+    Ok(())
 }
 
 /// `true` for record / choice / fixed-size array values (JS objects and arrays, copied by
@@ -176,7 +165,7 @@ pub(super) fn is_composite(ty: &MirType) -> bool {
 // @sace-calls is_composite
 pub(super) fn check_edit_params(mir: &MirModule) -> Result<(), EmitError> {
     let mut params = mir.functions.iter().flat_map(|f| &f.params);
-    match params.find(|p| p.mode == ParamMode::Edit && !is_composite(&p.ty)) {
+    match params.find(|p| p.mode == ParamMode::Edit && !is_composite(&p.ty) && !matches!(p.ty, MirType::Slice(_))) {
         Some(p) => Err(unsupported(TARGET, format!("scalar `edit` parameter `{}`", p.name))),
         None => Ok(()),
     }

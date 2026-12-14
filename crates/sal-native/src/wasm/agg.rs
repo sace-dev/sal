@@ -100,6 +100,7 @@ impl WasmEmitter<'_> {
     // @sace-calls wasm_tag_bytes
     // @sace-calls wasm_store_mem
     /// Materializes aggregate expression `e` into the memory at `dst`.
+    // @sace-calls wasm_wide_into
     pub fn agg_into(&mut self, e: &MirExpr, dst: &MemLoc) -> Result<(), WasmError> {
         let mir = self.mir;
         match &e.kind {
@@ -146,6 +147,7 @@ impl WasmEmitter<'_> {
                 Ok(())
             }
             MirExprKind::View { op: op @ (ViewOp::AsSlice | ViewOp::SubSlice), args } => self.emit_view_into(*op, args, dst),
+            _ if matches!(e.ty, MirType::Int(IntWidth::Int128 | IntWidth::UInt128)) => super::wide::wasm_wide_into(self, e, dst),
             _ => {
                 self.reject_heap_value(e)?;
                 self.fail(format!("expression does not produce a WASM aggregate `{}`", type_name(&e.ty)))

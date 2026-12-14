@@ -258,6 +258,12 @@ pub fn expr(e: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
         MirExprKind::ArrayGet { array, index } => p111::array_get(array, index, cx)?,
         MirExprKind::Rotate { left, value, count } => p111::rotate(*left, value, count, cx)?,
         MirExprKind::BitCount(kind, value) => p111::kt_pop_count(*kind, value, cx)?,
+        MirExprKind::Wrapping { op, lhs, rhs } => {
+            use sal_mir::mir::WrapOp;
+            let MirType::Int(w) = e.ty else { return Err(unsupported(TARGET, format!("wrapping on `{:?}`", e.ty))); };
+            let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+            format!("((({}).toLong() {sym} ({}).toLong())).{}()", expr(lhs, cx)?, expr(rhs, cx)?, kt_to_method(w))
+        }
         MirExprKind::View { op, args } => p111::view(*op, args, cx)?,
         MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
             return Err(unsupported(TARGET, "Own<T> boxes need the SAL heap runtime"));

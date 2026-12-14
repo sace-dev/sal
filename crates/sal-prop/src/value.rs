@@ -17,6 +17,7 @@ pub enum PropValue {
     /// MIR choice name, MIR variant name, variant tag, and the variant's fields.
     Choice(String, String, i64, Vec<(String, PropValue)>),
     Array(Vec<PropValue>),
+    Slice(Vec<PropValue>),
 }
 
 /// The harness word of an integer (`UInt64` values `>= 2^63` as their bit pattern).
@@ -64,6 +65,13 @@ fn prop_encode_value(shape: &PropShape, value: Option<&PropValue>, out: &mut Vec
         (PropShape::Array(elem, n), Some(PropValue::Array(items))) => {
             for i in 0..*n {
                 prop_encode_value(elem, items.get(i), out);
+            }
+        }
+        (PropShape::Slice(elem, max_len), Some(PropValue::Slice(items))) => {
+            let len = items.len().min(*max_len);
+            out.push(i64::try_from(len).unwrap_or(0));
+            for item in items.iter().take(len) {
+                prop_encode_value(elem, Some(item), out);
             }
         }
         _ => {}
@@ -125,6 +133,17 @@ fn prop_decode_value(shape: &PropShape, words: &[i64], pos: &mut usize) -> Optio
             }
             *pos = end;
             Some(PropValue::Choice(name.clone(), variant.name.clone(), tag, values))
+        }
+        PropShape::Slice(elem, max_len) => {
+            let len = usize::try_from(next(pos)?).ok().filter(|n| *n <= *max_len)?;
+            let mut items = Vec::with_capacity(len);
+            for _ in 0..len {
+                items.push(prop_decode_value(elem, words, pos)?);
+            }
+            for _ in len..*max_len {
+                let _ = prop_decode_value(elem, words, pos)?;
+            }
+            Some(PropValue::Slice(items))
         }
         PropShape::Array(elem, n) => {
             (0..*n).map(|_| prop_decode_value(elem, words, pos)).collect::<Option<Vec<_>>>().map(PropValue::Array)
@@ -232,7 +251,7 @@ fn prop_write_literal(value: &PropValue, out: &mut String) {
             }
             out.push(')');
         }
-        PropValue::Array(items) => {
+        PropValue::Array(items) | PropValue::Slice(items) => {
             out.push('[');
             for (i, v) in items.iter().enumerate() {
                 out.push_str(if i == 0 { "" } else { ", " });

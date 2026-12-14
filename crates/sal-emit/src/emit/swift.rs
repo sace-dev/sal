@@ -230,7 +230,13 @@ fn name_temp_view(e: EmitError) -> EmitError {
 // @sace-calls mir_uses_views
 // @sace-calls attach_hash_helpers
 // @sace-calls mir_hash_use
+// @sace-calls check_escaping_temp_views
 pub fn emit_swift_from_module(module: &Module) -> Result<String, EmitError> {
+    for item in &module.items {
+        if let sal_core::ast::Item::Fn(f) = item {
+            p112_views::check_escaping_temp_views(TARGET, &f.body)?;
+        }
+    }
     let mir = lower_for_emit(module, TARGET).map_err(name_temp_view)?;
     heap_gate(&mir)?;
     swift_runtime_gate(&mir)?;

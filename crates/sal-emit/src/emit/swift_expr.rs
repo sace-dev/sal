@@ -119,6 +119,11 @@ impl FnCx<'_> {
             }
             MirExprKind::ArrayGet { array, index } => format!("({})[salIdx({}, {})]", self.expr(array)?, self.expr(index)?, array_len(&array.ty)?),
             MirExprKind::Rotate { left, value, count } => format!("salRot({}, {}, left: {left})", self.expr(value)?, self.expr(count)?),
+            MirExprKind::Wrapping { op, lhs, rhs } => {
+                use sal_mir::mir::WrapOp;
+                let sym = match op { WrapOp::Add => "&+", WrapOp::Sub => "&-", WrapOp::Mul => "&*" };
+                format!("(({}) {sym} ({}))", self.expr(lhs)?, self.expr(rhs)?)
+            }
             MirExprKind::BitCount(kind, value) => {
                 use sal_mir::mir::BitCount;
                 let method = match kind {

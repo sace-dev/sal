@@ -46,6 +46,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls runtime_call
     // @sace-calls wide_const
     /// Lower a scalar expression to one SSA value of its exact Cranelift type.
+    // @sace-calls jit_wrapping
     pub fn scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let ty = scalar_type(&e.ty);
         match &e.kind {
@@ -75,6 +76,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
             MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count),
             MirExprKind::BitCount(kind, value) => self.jit_pop_count(*kind, value),
+            MirExprKind::Wrapping { op, lhs, rhs } => super::bits::jit_wrapping(self, *op, lhs, rhs),
             MirExprKind::ArrayGet { array, index } => {
                 let addr = self.array_elem_ptr(array, index)?;
                 Ok(self.load(&e.ty, addr))

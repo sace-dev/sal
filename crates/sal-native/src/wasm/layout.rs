@@ -35,7 +35,7 @@ pub(super) fn type_name(ty: &MirType) -> String {
 
 /// `true` for values that live in linear memory and are passed by address.
 pub(super) const fn is_mem(ty: &MirType) -> bool {
-    matches!(ty, MirType::Record(_) | MirType::Choice(_) | MirType::Array(..) | MirType::Slice(_))
+    matches!(ty, MirType::Record(_) | MirType::Choice(_) | MirType::Array(..) | MirType::Slice(_) | MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128))
 }
 
 /// `true` if WebAssembly 1.0 can hold values of `ty` (scalars, aggregates of them, scalar slices).
@@ -46,6 +46,7 @@ pub(super) fn wasm_supports(mir: &MirModule, ty: &MirType) -> bool {
             c.variants.iter().all(|v| v.fields.iter().all(|f| wasm_supports(mir, &f.ty)))
         }),
         MirType::Array(elem, _) | MirType::Slice(elem) => wasm_supports(mir, elem),
+        MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => true,
         other => scalar_of(other).is_some(),
     }
 }

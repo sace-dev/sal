@@ -58,6 +58,9 @@ pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
         (FirPrim::Add(w), Some((a, b)), _) => int(a.wrapping_add(b), w),
         (FirPrim::Sub(w), Some((a, b)), _) => int(a.wrapping_sub(b), w),
         (FirPrim::Mul(w), Some((a, b)), _) => int(a.wrapping_mul(b), w),
+        (FirPrim::Wrap(sal_mir::mir::WrapOp::Add, w), Some((a, b)), _) => int(a.wrapping_add(b), w),
+        (FirPrim::Wrap(sal_mir::mir::WrapOp::Sub, w), Some((a, b)), _) => int(a.wrapping_sub(b), w),
+        (FirPrim::Wrap(sal_mir::mir::WrapOp::Mul, w), Some((a, b)), _) => int(a.wrapping_mul(b), w),
         (FirPrim::Div(IntWidth::UInt128), Some((a, b)), _) if b != 0 =>
             int((a.cast_unsigned() / b.cast_unsigned()).cast_signed(), IntWidth::UInt128),
         (FirPrim::Div(w), Some((a, b)), _) if b != 0 => int(a.wrapping_div(b), w),

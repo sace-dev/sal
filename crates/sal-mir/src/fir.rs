@@ -150,7 +150,7 @@ pub enum FirCmp {
 /// so a wrapped value is never observed. `Shr` is arithmetic on signed widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirPrim {
-    Add(IntWidth), Sub(IntWidth), Mul(IntWidth),
+    Add(IntWidth), Sub(IntWidth), Mul(IntWidth), Wrap(crate::mir::WrapOp, IntWidth),
     Div(IntWidth),
     Rem(IntWidth),
     Neg(IntWidth),

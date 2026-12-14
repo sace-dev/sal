@@ -202,6 +202,12 @@ impl FnCx<'_> {
                 self.fir_check(b, site_addr(e), SiteKind::RotateCount, 0, prim(FirPrim::CountOk(w), vec![c.clone()]))?;
                 prim(if *left { FirPrim::RotL(w) } else { FirPrim::RotR(w) }, vec![v, c])
             }
+            MirExprKind::Wrapping { op, lhs, rhs } => {
+                let w = int_width(self, &lhs.ty)?;
+                let a = self.fir_lower_expr(lhs, b, env)?;
+                let r = self.fir_lower_expr(rhs, b, env)?;
+                prim(FirPrim::Wrap(*op, w), vec![a, r])
+            }
             MirExprKind::BitCount(kind, value) => {
                 let w = int_width(self, &value.ty)?;
                 prim(FirPrim::BitCount(*kind, w), vec![self.fir_lower_expr(value, b, env)?])

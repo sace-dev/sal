@@ -350,6 +350,7 @@ impl<'a> Interpreter<'a> {
             }
             ("rotateRight", [value, count]) => rotate(false, value, count),
             ("popCount" | "leadingZeros" | "trailingZeros", [value]) => pop_count(name, value),
+            ("wrappingAdd" | "wrappingSub" | "wrappingMul", [lhs, rhs]) => crate::sal_interp::ops::wrapping_arith(name, lhs, rhs),
             ("arrayGet", [Value::List(values), index]) => array_slot(index)
                 .and_then(|i| values.get(i))
                 .cloned()

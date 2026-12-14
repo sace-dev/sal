@@ -20,7 +20,7 @@ fn rs_roots<'e>(e: &'e MirExpr, read: &mut BTreeSet<&'e str>, edit: &mut BTreeSe
             Vec::new()
         }
         MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => vec![&**a, &**b],
+        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
         MirExprKind::Call { args, .. } => args
             .iter()
             .filter_map(|arg| match arg {
@@ -70,6 +70,9 @@ fn rs_with_lets(lets: &[String], body: String) -> String {
 // @sace-calls rs_local
 // @sace-calls place_path
 fn rs_edit_arg(cx: &RsCx<'_>, p: &MirPlace) -> String {
+    if p.fields.is_empty() && cx.mut_slices.contains(&p.local) {
+        return format!("&mut *{}", rs_local(&p.local));
+    }
     if p.fields.is_empty() && cx.refs.get(&p.local) == Some(&true) {
         return rs_local(&p.local);
     }

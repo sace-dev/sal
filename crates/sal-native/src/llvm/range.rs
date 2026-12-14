@@ -222,6 +222,7 @@ impl<'a> RangeCx<'a> {
                 return Some(if range.fits(w) { range } else { IntRange::full(w) });
             }
             MirExprKind::BitCount(_, x) => x.ty.int_width().map(|xw| IntRange { lo: WideInt::ZERO, hi: WideInt::from(xw.bit_width()) }),
+        MirExprKind::Wrapping { .. } => Some(IntRange::full(w)),
             MirExprKind::Call { .. } | MirExprKind::Field { .. } => self.ret_or_field(e, env),
             MirExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs, env).zip(self.eval(rhs, env)).and_then(|(l, r)| binop_range(*op, l, r))

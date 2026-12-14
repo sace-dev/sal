@@ -84,6 +84,7 @@ function salIndex(i, n) {
   return Number(i);
 }
 function salSet(a, i, v, n) { a[salIndex(i, n)] = v; }
+function salSliceSet(s, i, v) { s.b[s.o + salIndex(i, s.n)] = v; }
 const SAL_TRAPS = ["", "SAL integer overflow", "SAL division by zero", "SAL cast out of range",
   "SAL contract violation", "SAL array index out of bounds", "SAL assertion failed"];
 function salTrap(code) {

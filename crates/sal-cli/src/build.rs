@@ -127,8 +127,8 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         eprintln!("error: missing output `-o <out_path>`\n{BUILD_USAGE}");
         return Err(ExitCode::FAILURE);
     };
-    if target == BuildTarget::Wasm && (release || !entries.is_empty()) {
-        eprintln!("error: `--release`, `--size`, and `--entry` are only supported for `--target native`");
+    if target == BuildTarget::Wasm && release {
+        eprintln!("error: `--release` and `--size` are only supported for `--target native`");
         return Err(ExitCode::FAILURE);
     }
     if (proofs.is_some() || elide_smt) && !(release && target == BuildTarget::Native) {
@@ -255,8 +255,25 @@ fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
     ExitCode::SUCCESS
 }
 
-fn emit_wasm_bundle(module: &sal_core::Module, out: &str, check_us: u128) -> ExitCode {
-    let artifact = match compile_module_wasm(module) {
+// @sace-calls compile_module_wasm_for_entries
+fn emit_wasm_bundle(module: &sal_core::Module, entries: &[String], out: &str, check_us: u128) -> ExitCode {
+    let roots: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let pruned;
+    let (target_mod, entry_slice) = if roots.is_empty() {
+        (module, None)
+    } else {
+        match retain_reachable_items(module, &roots) {
+            Ok(shaken) => {
+                pruned = shaken;
+                (&pruned, Some(roots.as_slice()))
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let artifact = match if entry_slice.is_none() { compile_module_wasm(target_mod) } else { sal_codegen::wasm::compile_module_wasm_for_entries(target_mod, entry_slice) } {
         Ok(a) => a,
         Err(e) => {
             eprintln!("WASM codegen error: {e}");
@@ -306,7 +323,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
             }
         }
         BuildTarget::Native => emit_native_object(&module, &cfg.out, check_us),
-        BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg.out, check_us),
+        BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg.entries, &cfg.out, check_us),
     }
 }
 

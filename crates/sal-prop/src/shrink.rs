@@ -47,7 +47,7 @@ type ValuePath = Vec<usize>;
 fn prop_children(value: &PropValue) -> Option<Vec<&PropValue>> {
     match value {
         PropValue::Record(_, fields) | PropValue::Choice(_, _, _, fields) => Some(fields.iter().map(|(_, v)| v).collect()),
-        PropValue::Array(items) => Some(items.iter().collect()),
+        PropValue::Array(items) | PropValue::Slice(items) => Some(items.iter().collect()),
         _ => None,
     }
 }
@@ -56,7 +56,7 @@ fn prop_children(value: &PropValue) -> Option<Vec<&PropValue>> {
 /// Every `Bool`, integer and choice node of `values`, in pre-order.
 fn prop_leaf_paths(values: &[PropValue]) -> Vec<ValuePath> {
     fn walk(value: &PropValue, path: &mut ValuePath, out: &mut Vec<ValuePath>) {
-        if matches!(value, PropValue::Bool(_) | PropValue::Int(..) | PropValue::Choice(..)) {
+        if matches!(value, PropValue::Bool(_) | PropValue::Int(..) | PropValue::Choice(..) | PropValue::Slice(_)) {
             out.push(path.clone());
         }
         for (i, child) in prop_children(value).unwrap_or_default().into_iter().enumerate() {
@@ -78,7 +78,7 @@ fn prop_node_mut<'v>(values: &'v mut [PropValue], path: &[usize]) -> Option<&'v 
     for i in rest {
         node = match node {
             PropValue::Record(_, fields) | PropValue::Choice(_, _, _, fields) => &mut fields.get_mut(*i)?.1,
-            PropValue::Array(items) => items.get_mut(*i)?,
+            PropValue::Array(items) | PropValue::Slice(items) => items.get_mut(*i)?,
             _ => return None,
         };
     }
@@ -96,7 +96,8 @@ fn prop_shape_at_path<'s>(shapes: &'s [PropShape], values: &[PropValue], path: &
                 let variant = variants.iter().find(|v| v.tag == *tag)?;
                 (&variant.fields.get(*i)?.1, &values.get(*i)?.1)
             }
-            (PropShape::Array(elem, _), PropValue::Array(items)) => (elem.as_ref(), items.get(*i)?),
+            (PropShape::Array(elem, _), PropValue::Array(items))
+            | (PropShape::Slice(elem, _), PropValue::Slice(items)) => (elem.as_ref(), items.get(*i)?),
             _ => return None,
         };
     }
@@ -180,6 +181,30 @@ impl Shrinker<'_, '_> {
                     let fields = v.fields.iter().map(|(n, s)| (n.clone(), nth_value(s, 0))).collect();
                     if self.try_candidate(path, PropValue::Choice(choice.clone(), v.name.clone(), v.tag, fields)) {
                         break;
+                    }
+                }
+            }
+            (PropValue::Slice(items), _) if !items.is_empty() => {
+                if self.try_candidate(path, PropValue::Slice(Vec::new())) {
+                    return;
+                }
+                let mut cur = items;
+                if cur.len() >= 2 {
+                    let mid = cur.len() / 2;
+                    if self.try_candidate(path, PropValue::Slice(cur[..mid].to_vec())) {
+                        cur = cur[..mid].to_vec();
+                    } else if self.try_candidate(path, PropValue::Slice(cur[mid..].to_vec())) {
+                        cur = cur[mid..].to_vec();
+                    }
+                }
+                let mut i = 0;
+                while i < cur.len() && self.probes < self.max_probes {
+                    let mut next = cur.clone();
+                    next.remove(i);
+                    if self.try_candidate(path, PropValue::Slice(next.clone())) {
+                        cur = next;
+                    } else {
+                        i += 1;
                     }
                 }
             }

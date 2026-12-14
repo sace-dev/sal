@@ -267,7 +267,8 @@ pub fn tier0_prim(op: FirPrim, args: &[Abs]) -> Abs {
             | FirPrim::Shl(w)
             | FirPrim::Shr(w)
             | FirPrim::RotL(w)
-            | FirPrim::RotR(w),
+            | FirPrim::RotR(w)
+            | FirPrim::Wrap(_, w),
             _,
         ) => Abs::int(Iv::of_width(w)),
         (FirPrim::Cast { to, .. }, _) => Abs::int(Iv::of_width(to)),

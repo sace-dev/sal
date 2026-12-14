@@ -46,7 +46,7 @@ pub(super) fn verify_expr(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirErro
             Ok(())
         }
         MirExprKind::Unary { .. } | MirExprKind::Binary { .. } | MirExprKind::Cast(_) => verify_ops(ctx, expr),
-        MirExprKind::ArrayLit(_) | MirExprKind::ArrayGet { .. } | MirExprKind::Rotate { .. } | MirExprKind::BitCount(_, _) => verify_array(ctx, expr),
+        MirExprKind::ArrayLit(_) | MirExprKind::ArrayGet { .. } | MirExprKind::Rotate { .. } | MirExprKind::BitCount(_, _) | MirExprKind::Wrapping { .. } => verify_array(ctx, expr),
         MirExprKind::Call { callee, args } => verify_call(ctx, callee, args, &expr.ty),
         MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) | MirExprKind::View { .. } => verify_own_expr(ctx, expr),
         MirExprKind::Runtime { symbol, args, .. } => {
@@ -208,6 +208,13 @@ fn verify_array(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirError> {
             verify_expr(ctx, count)?;
             if !count_ok(&value.ty, &count.ty) || expr.ty != value.ty {
                 return Err(verr(scope, format!("rotate invalid for {:?} by {:?} -> {:?}", value.ty, count.ty, expr.ty)));
+            }
+        }
+        MirExprKind::Wrapping { lhs, rhs, .. } => {
+            verify_expr(ctx, lhs)?;
+            verify_expr(ctx, rhs)?;
+            if !matches!(lhs.ty, MirType::Int(_)) || lhs.ty != rhs.ty || expr.ty != lhs.ty {
+                return Err(verr(scope, format!("wrapping op invalid for {:?}, {:?} -> {:?}", lhs.ty, rhs.ty, expr.ty)));
             }
         }
         MirExprKind::BitCount(_, value) => {

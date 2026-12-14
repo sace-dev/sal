@@ -170,3 +170,23 @@ impl WasmEmitter<'_> {
         Ok(WasmScalar::Int(IntWidth::Int64))
     }
 }
+
+/// Fault-free two's-complement wrapping `+`/`-`/`*` at the operand width.
+pub(super) fn emit_wrapping(e: &mut WasmEmitter<'_>, op: sal_mir::mir::WrapOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
+    use sal_mir::mir::WrapOp;
+    let lw = e.emit_int_operand(lhs, "wrapping arithmetic")?;
+    let rw = e.emit_int_operand(rhs, "wrapping arithmetic")?;
+    if lw != rw { return e.fail(format!("wrapping operand widths differ: {lw:?} vs {rw:?}")); }
+    let wide = int_val_type(lw) == ValType::I64;
+    let opcode = match (op, wide) {
+        (WrapOp::Add, false) => 0x6A,
+        (WrapOp::Sub, false) => 0x6B,
+        (WrapOp::Mul, false) => 0x6C,
+        (WrapOp::Add, true) => 0x7C,
+        (WrapOp::Sub, true) => 0x7D,
+        (WrapOp::Mul, true) => 0x7E,
+    };
+    e.code.op(opcode);
+    if !wide { emit_narrow_mask(&mut e.code, lw); }
+    Ok(WasmScalar::Int(lw))
+}

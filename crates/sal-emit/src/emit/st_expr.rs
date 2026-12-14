@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 fn st_divides(e: &MirExpr) -> bool {
     match &e.kind {
         MirExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => true,
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } => st_divides(a) || st_divides(b),
+        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => st_divides(a) || st_divides(b),
         MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) => st_divides(x),
         MirExprKind::Call { args, .. } => args.iter().any(|a| matches!(a, MirArg::Value(v) if st_divides(v))),
         MirExprKind::ArrayLit(items) | MirExprKind::Runtime { args: items, .. } => items.iter().any(st_divides),
@@ -323,6 +323,25 @@ impl StFn<'_> {
             MirExprKind::ArrayGet { array, index } => self.array_get(out, ind, array, index),
             MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, *left, value, count),
             MirExprKind::BitCount(kind, value) => self.st_pop_count(out, ind, *kind, value),
+            MirExprKind::Wrapping { op, lhs, rhs } => {
+                use sal_mir::mir::WrapOp;
+                let MirType::Int(w) = e.ty else { return Err(unsupported(TARGET, "wrapping on non-integer")); };
+                let values = self.operands(out, ind, &[lhs, rhs])?;
+                let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+                let (l, r) = (&values[0], &values[1]);
+                if !w.is_signed() {
+                    Ok(format!("(({l}) {sym} ({r}))"))
+                } else {
+                    let (t, u, b) = match w {
+                        IntWidth::Int8 => ("SINT", "USINT", "BYTE"),
+                        IntWidth::Int16 => ("INT", "UINT", "WORD"),
+                        IntWidth::Int32 => ("DINT", "UDINT", "DWORD"),
+                        IntWidth::Int64 => ("LINT", "ULINT", "LWORD"),
+                        _ => return Err(unsupported(TARGET, "128-bit wrapping arithmetic")),
+                    };
+                    Ok(format!("{b}_TO_{t}({u}_TO_{b}({b}_TO_{u}({t}_TO_{b}({l})) {sym} {b}_TO_{u}({t}_TO_{b}({r}))))"))
+                }
+            }
             MirExprKind::Runtime { symbol, .. } => Err(unsupported(TARGET, format!("runtime builtin `{symbol}`"))),
             _ => Err(unsupported(TARGET, format!("expression of type `{:?}`", e.ty))),
         }

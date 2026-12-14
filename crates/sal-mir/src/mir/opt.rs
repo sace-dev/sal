@@ -139,6 +139,18 @@ fn fold_expr(e: &mut MirExpr) {
         MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => fold_bitwise(*op, lhs, rhs),
         MirExprKind::Rotate { left, value, count } => fold_rotate(*left, value, count),
         MirExprKind::BitCount(kind, value) => fold_popcount(*kind, value),
+        MirExprKind::Wrapping { op, lhs, rhs } => match (&lhs.kind, &rhs.kind, &lhs.ty) {
+            (MirExprKind::Int(a), MirExprKind::Int(b), MirType::Int(w)) => {
+                let (ua, ub) = (to_bits(*a, *w), to_bits(*b, *w));
+                let raw = match op {
+                    crate::mir::WrapOp::Add => ua.wrapping_add(ub),
+                    crate::mir::WrapOp::Sub => ua.wrapping_sub(ub),
+                    crate::mir::WrapOp::Mul => ua.wrapping_mul(ub),
+                };
+                Some(MirExprKind::Int(from_bits(raw, *w)))
+            }
+            _ => None,
+        },
         MirExprKind::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
         MirExprKind::Cast(inner) => fold_cast(inner, &e.ty),
         _ => None,

@@ -75,6 +75,8 @@ fn stmt(st: &mut JsBody<'_>, s: &MirStmt, indent: usize) -> Result<(), EmitError
             let v = owned(value, m)?;
             if p.fields.is_empty() && is_composite(&p.ty) && st.edit_params.contains(&p.local) {
                 line(st, indent, &format!("salAssignObj({}, {v});", js_local(&p.local)));
+            } else if p.fields.is_empty() && matches!(p.ty, MirType::Slice(_)) && st.edit_params.contains(&p.local) {
+                line(st, indent, &format!("Object.assign({}, {v});", js_local(&p.local)));
             } else {
                 line(st, indent, &format!("{} = {v};", place(p)));
             }
@@ -100,7 +102,10 @@ fn stmt(st: &mut JsBody<'_>, s: &MirStmt, indent: usize) -> Result<(), EmitError
             line(st, indent, &format!("{kw} sal_loop{depth};"));
         }
         MirStmt::ArraySet { place: p, index, value } => {
-            let set = format!("salSet({}, {}, {}, {});", place(p), expr(index, m)?, owned(value, m)?, array_len(&p.ty)?);
+            let set = match &p.ty {
+                MirType::Slice(_) => format!("salSliceSet({}, {}, {});", place(p), expr(index, m)?, owned(value, m)?),
+                _ => format!("salSet({}, {}, {}, {});", place(p), expr(index, m)?, owned(value, m)?, array_len(&p.ty)?),
+            };
             line(st, indent, &set);
         }
         MirStmt::Match { scrutinee, arms } => emit_match(st, scrutinee, arms, indent)?,

@@ -163,6 +163,17 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
     Ok(sigs)
 }
 
+// @sace-calls compile_module_wasm_for_entries
+/// Compile a type-checked SAL [`Module`] to a WebAssembly 1.0 binary through `SAL-MIR`.
+///
+/// # Errors
+/// Returns [`WasmError::Lower`] or [`WasmError::Module`] on lowering or link failure.
+pub fn compile_module_wasm(module: &Module) -> Result<WasmArtifact, WasmError> {
+    compile_module_wasm_for_entries(module, None)
+}
+
+mod wide;
+
 // @sace-calls lower_module_to_mir
 // @sace-calls mir_error
 // @sace-calls validate_layouts
@@ -172,17 +183,13 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
 // @sace-calls export_sigs
 // @sace-calls render_es_bridge
 // @sace-calls sp_helpers
-/// Compile a type-checked SAL [`Module`] to a WebAssembly 1.0 binary through `SAL-MIR`.
-/// Namespaces are resolved and generics monomorphized first (exports keep their qualified
-/// `a::b::name`) and `test` items are skipped.
+/// Compile a type-checked SAL [`Module`] to WebAssembly 1.0, optionally pruning to `entries`.
 ///
 /// # Errors
-/// Returns [`WasmError::Lower`] when `SAL-MIR` lowering fails or a construct needs the SAL heap
-/// runtime (which WebAssembly 1.0 builds do not link), and [`WasmError::Module`] for import or
-/// export resolution failures.
-pub fn compile_module_wasm(module: &Module) -> Result<WasmArtifact, WasmError> {
+/// Returns [`WasmError::Lower`] or [`WasmError::Module`] on lowering or link failure.
+pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>) -> Result<WasmArtifact, WasmError> {
     let start = Instant::now();
-    let mir = sal_mir::mir::lower_module_to_mir(module, None).map_err(mir_error)?;
+    let mir = sal_mir::mir::lower_module_to_mir(module, entries).map_err(mir_error)?;
     layout::validate_layouts(&mir)?;
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
@@ -224,3 +231,5 @@ pub fn compile_module_wasm(module: &Module) -> Result<WasmArtifact, WasmError> {
     let exports = ordered.iter().map(|f| f.name.clone()).collect();
     Ok(WasmArtifact { bytes, js_loader, compile_micros: start.elapsed().as_micros(), exports })
 }
+
+mod wide_arith;

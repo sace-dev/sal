@@ -24,6 +24,9 @@ fn head(text: String) -> String {
 // @sace-calls rs_local
 // @sace-calls place_path
 fn lhs(cx: &RsCx<'_>, place: &MirPlace) -> String {
+    if place.fields.is_empty() && cx.mut_slices.contains(&place.local) {
+        return rs_local(&place.local);
+    }
     if place.fields.is_empty() && cx.refs.contains_key(&place.local) {
         return format!("*{}", rs_local(&place.local));
     }
@@ -47,9 +50,31 @@ fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -
     let pad = " ".repeat(indent);
     match stmt {
         MirStmt::Let { name, ty, value } => {
-            let m = if cx.mutated.contains(name) { "mut " } else { "" };
-            let (t, v) = (rs_ty(ty, &mut cx.uses)?, rs_expr(cx, value)?);
-            let _ = writeln!(out, "{pad}let {m}{}: {t} = {v};", rs_local(name));
+            if let MirType::Slice(elem) = ty
+                && cx.slice_edited.contains(name)
+            {
+                let et = rs_ty(elem, &mut cx.uses)?;
+                let v = match &value.kind {
+                    MirExprKind::View { op: sal_mir::mir::ViewOp::AsSlice, args } if args.len() == 1 => {
+                        format!("&mut ({})[..]", super::rust_expr::rs_operand(cx, &args[0])?)
+                    }
+                    MirExprKind::View { op: sal_mir::mir::ViewOp::SubSlice, args } if args.len() == 3 => {
+                        let base = match &args[0].kind {
+                            MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
+                            _ => rs_expr(cx, &args[0])?,
+                        };
+                        format!("sal_slice_sub_mut({base}, {}, {})", rs_expr(cx, &args[1])?, rs_expr(cx, &args[2])?)
+                    }
+                    MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
+                    _ => rs_expr(cx, value)?,
+                };
+                cx.mut_slices.insert(name.clone());
+                let _ = writeln!(out, "{pad}let mut {}: &mut [{et}] = {v};", rs_local(name));
+            } else {
+                let m = if cx.mutated.contains(name) { "mut " } else { "" };
+                let (t, v) = (rs_ty(ty, &mut cx.uses)?, rs_expr(cx, value)?);
+                let _ = writeln!(out, "{pad}let {m}{}: {t} = {v};", rs_local(name));
+            }
         }
         MirStmt::Assign { place, value } => {
             let v = rs_expr(cx, value)?;
@@ -116,8 +141,13 @@ fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -
 // @sace-calls rs_expr
 // @sace-calls lhs
 fn rs_array_set(cx: &mut RsCx<'_>, out: &mut String, (place, index, value): (&MirPlace, &MirExpr, &MirExpr), pad: &str) -> Result<(), EmitError> {
-    let (MirType::Array(elem, n), MirType::Int(iw)) = (&place.ty, &index.ty) else {
-        return Err(unsupported(TARGET, "`arraySet` on a non-Array"));
+    let MirType::Int(iw) = &index.ty else {
+        return Err(unsupported(TARGET, "`arraySet` with a non-integer index"));
+    };
+    let (elem, fixed_len) = match &place.ty {
+        MirType::Array(elem, n) => (elem, Some(*n)),
+        MirType::Slice(elem) => (elem, None),
+        _ => return Err(unsupported(TARGET, "`arraySet` on a non-Array")),
     };
     let (it, et) = (rs_ty(&index.ty, &mut cx.uses)?, rs_ty(elem, &mut cx.uses)?);
     let (i, v) = (rs_expr(cx, index)?, rs_expr(cx, value)?);
@@ -125,7 +155,11 @@ fn rs_array_set(cx: &mut RsCx<'_>, out: &mut String, (place, index, value): (&Mi
     let target = lhs(cx, place);
     let target = if target.starts_with('*') { format!("({target})") } else { target };
     let _ = writeln!(out, "{pad}{{\n{pad}    let __sal_ai: {it} = {i};\n{pad}    let __sal_av: {et} = {v};");
-    let _ = writeln!(out, "{pad}    {target}[{check}(__sal_ai, {n})] = __sal_av;\n{pad}}}");
+    if let Some(n) = fixed_len {
+        let _ = writeln!(out, "{pad}    {target}[{check}(__sal_ai, {n})] = __sal_av;\n{pad}}}");
+    } else {
+        let _ = writeln!(out, "{pad}    let __sal_len: usize = {target}.len();\n{pad}    {target}[{check}(__sal_ai, __sal_len)] = __sal_av;\n{pad}}}");
+    }
     Ok(())
 }
 

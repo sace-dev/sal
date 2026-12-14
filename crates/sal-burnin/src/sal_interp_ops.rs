@@ -255,6 +255,17 @@ macro_rules! bitwise_types {
                 _ => Err(runtime("rotate requires an integer value")),
             }
         }
+        /// Fault-free two's-complement wrapping `+`/`-`/`*` (never traps).
+        pub(super) fn wrapping_arith(name: &str, lhs: &Value, rhs: &Value) -> Eval {
+            match (lhs, rhs) {
+                $((Value::$kind(a), Value::$kind(b)) => Ok(Value::$kind(match name {
+                    "wrappingAdd" => a.wrapping_add(*b),
+                    "wrappingSub" => a.wrapping_sub(*b),
+                    _ => a.wrapping_mul(*b),
+                })),)+
+                _ => Err(runtime("wrapping arithmetic requires matching integer operands")),
+            }
+        }
         /// Count directly on the typed value, as `Int` (never traps).
         pub(super) fn pop_count(name: &str, value: &Value) -> Eval {
             match value {

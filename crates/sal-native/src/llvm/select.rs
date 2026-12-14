@@ -30,6 +30,7 @@ fn pure_scalar(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
         MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero => true,
         MirExprKind::Unary { op: UnaryOp::Not | UnaryOp::BitNot, operand } => pure(operand),
         MirExprKind::BitCount(_, operand) => pure(operand),
+        MirExprKind::Wrapping { lhs, rhs, .. } => pure(lhs) && pure(rhs),
         MirExprKind::Rotate { value, count, .. } => pure(value)
             && matches!((&count.kind, &value.ty), (MirExprKind::Int(n), MirType::Int(w)) if (0..i128::from(w.bit_width())).contains(n)),
         MirExprKind::Cast(inner) => pure(inner)

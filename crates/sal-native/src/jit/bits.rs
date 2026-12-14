@@ -117,3 +117,27 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         Ok(if w.bit_width() == 64 { n } else { self.b.ins().uextend(scalar_type(&MirType::Int(IntWidth::Int64)), n) })
     }
 }
+
+/// Fault-free two's-complement wrapping `+`/`-`/`*` at the operand width.
+pub(super) fn jit_wrapping<M: ClifModule>(f: &mut FnLowerer<'_, '_, '_, M>, op: sal_mir::mir::WrapOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<Value, JitError> {
+    use sal_mir::mir::WrapOp;
+    let MirType::Int(w) = lhs.ty else { return f.err(format!("wrapping op on non-integer {:?}", lhs.ty)); };
+    let l = f.scalar(lhs)?;
+    let r = f.scalar(rhs)?;
+    Ok(match op {
+        WrapOp::Add => f.b.ins().iadd(l, r),
+        WrapOp::Sub => f.b.ins().isub(l, r),
+        WrapOp::Mul if w.bit_width() == 128 => {
+            let (al, ah) = f.b.ins().isplit(l);
+            let (bl, bh) = f.b.ins().isplit(r);
+            let lo = f.b.ins().imul(al, bl);
+            let hi0 = f.b.ins().umulhi(al, bl);
+            let c1 = f.b.ins().imul(ah, bl);
+            let c2 = f.b.ins().imul(al, bh);
+            let hi1 = f.b.ins().iadd(hi0, c1);
+            let hi = f.b.ins().iadd(hi1, c2);
+            f.b.ins().iconcat(lo, hi)
+        }
+        WrapOp::Mul => f.b.ins().imul(l, r),
+    })
+}

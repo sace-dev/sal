@@ -229,7 +229,11 @@ impl WasmEmitter<'_> {
     /// tested in order and the first `_` arm ends the chain (patterns outside the scrutinee
     /// width never match; the rest narrow exactly).
     #[allow(clippy::cast_possible_truncation)]
+    // @sace-calls wasm_wide_match
     fn emit_match(&mut self, scrutinee: &MirExpr, arms: &[MirArm]) -> Result<(), WasmError> {
+        if matches!(scrutinee.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) {
+            return super::wide::wasm_wide_match(self, scrutinee, arms);
+        }
         let (disc, scalar, base) = if let MirType::Choice(_) = &scrutinee.ty {
             let loc = self.agg_loc(scrutinee)?;
             let off = self.push_loc_base(&loc, 0);

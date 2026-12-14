@@ -214,6 +214,23 @@ impl FnCx<'_> {
                 let (Some(w), Some(cw)) = (value.ty.int_width(), count.ty.int_width()) else { return Err(unsupported(TARGET, "rotate operands")) };
                 (format!("{}({v}, {c})", shift_helper(self.uses, if *left { "rotl" } else { "rotr" }, w, cw)), true)
             }
+            MirExprKind::Wrapping { op, lhs, rhs } => {
+                use sal_core::numeric::IntWidth;
+                use sal_mir::mir::WrapOp;
+                let (l, r, eff) = self.seq2(lhs, rhs, pre)?;
+                let Some(w) = lhs.ty.int_width() else { return Err(unsupported(TARGET, "wrapping operands")) };
+                let uw = match w {
+                    IntWidth::Int8 | IntWidth::UInt8 => IntWidth::UInt8,
+                    IntWidth::Int16 | IntWidth::UInt16 => IntWidth::UInt16,
+                    IntWidth::Int32 | IntWidth::UInt32 => IntWidth::UInt32,
+                    IntWidth::Int64 | IntWidth::UInt64 => IntWidth::UInt64,
+                    IntWidth::Int128 | IntWidth::UInt128 => IntWidth::UInt128,
+                };
+                let (t, ut) = (c_width_type(w), c_width_type(uw));
+                let carrier = if w.bit_width() == 128 { ut } else { "uint64_t" };
+                let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+                (format!("({t})({ut})(({carrier})({ut})({l}) {sym} ({carrier})({ut})({r}))"), eff)
+            }
             MirExprKind::BitCount(kind, value) => {
                 let (v, eff) = self.rv(value, pre)?;
                 let Some(w) = value.ty.int_width() else { return Err(unsupported(TARGET, "bit count operand")) };

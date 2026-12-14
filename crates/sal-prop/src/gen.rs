@@ -69,6 +69,7 @@ pub fn shape_cardinality(shape: &PropShape) -> Option<u64> {
         PropShape::Int(w) => 1u64.checked_shl(w.bit_width()),
         PropShape::Record { fields, .. } => product(fields),
         PropShape::Choice { variants, .. } => variants.iter().try_fold(0u64, |acc, v| acc.checked_add(product(&v.fields)?)),
+        PropShape::Slice(..) => None,
         PropShape::Array(elem, n) => match (shape_cardinality(elem)?, *n) {
             (_, 0) => Some(1),
             (card @ (0 | 1), _) => Some(card),
@@ -122,6 +123,15 @@ pub fn nth_value(shape: &PropShape, index: u64) -> PropValue {
                 rest -= card;
             }
             PropValue::Unit
+        }
+        PropShape::Slice(elem, max_len) => {
+            if index == 0 || *max_len == 0 {
+                PropValue::Slice(Vec::new())
+            } else {
+                let span = u64::try_from(*max_len).unwrap_or(1).saturating_add(1);
+                let len = usize::try_from(index % span).unwrap_or(0);
+                PropValue::Slice((0..len).map(|i| nth_value(elem, index.wrapping_add(u64::try_from(i).unwrap_or(0)))).collect())
+            }
         }
         PropShape::Array(elem, n) => {
             let cards = vec![shape_cardinality(elem).unwrap_or(u64::MAX); *n];
@@ -211,6 +221,15 @@ fn prop_key_fill(shape: &PropShape, pick: usize, only: Option<usize>, leaf: &mut
             PropValue::Choice(name.clone(), v.name.clone(), v.tag, fields)
         }
         PropShape::Array(elem, n) => PropValue::Array((0..*n).map(|_| prop_key_fill(elem, pick, only, leaf)).collect()),
+        PropShape::Slice(elem, max_len) => {
+            let n = match pick {
+                0 => 0,
+                1 => (*max_len).min(1),
+                2 => (*max_len).min(2),
+                _ => (*max_len).min(3),
+            };
+            PropValue::Slice((0..n).map(|_| prop_key_fill(elem, pick, only, leaf)).collect())
+        }
     }
 }
 
@@ -315,6 +334,11 @@ fn prop_draw_value(shape: &PropShape, src: &mut DrawSource<'_, '_>) -> PropValue
             PropValue::Choice(name.clone(), v.name.clone(), v.tag, fields_of(&v.fields, src))
         }
         PropShape::Array(elem, n) => PropValue::Array((0..*n).map(|_| prop_draw_value(elem, src)).collect()),
+        PropShape::Slice(elem, max_len) => {
+            let cap = u64::try_from(*max_len).unwrap_or(0).saturating_add(1);
+            let len = usize::try_from(src.draw_index(cap)).unwrap_or(0);
+            PropValue::Slice((0..len).map(|_| prop_draw_value(elem, src)).collect())
+        }
     }
 }
 
@@ -357,6 +381,10 @@ pub fn values_to_tape(shapes: &[PropShape], values: &[PropValue]) -> ChoiceTape 
                 fields.iter().zip(values).for_each(|((_, s), (_, v))| walk(s, v, tape));
             }
             (PropShape::Array(elem, _), PropValue::Array(items)) => items.iter().for_each(|v| walk(elem, v, tape)),
+            (PropShape::Slice(elem, _), PropValue::Slice(items)) => {
+                tape.push(u64::try_from(items.len()).unwrap_or(u64::MAX));
+                items.iter().for_each(|v| walk(elem, v, tape));
+            }
             _ => {}
         }
     }

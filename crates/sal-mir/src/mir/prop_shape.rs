@@ -40,6 +40,8 @@ pub enum PropShape {
     /// MIR choice name and its variants in declaration order.
     Choice { name: String, variants: Vec<PropVariant> },
     Array(Box<PropShape>, usize),
+    /// Generated slice backed by a bounded array of at most `max_len` elements.
+    Slice(Box<PropShape>, usize),
 }
 
 /// One variant of a [`PropShape::Choice`].
@@ -71,6 +73,7 @@ impl PropShape {
             Self::Record { fields, .. } => prop_fields_words(fields),
             Self::Choice { .. } => self.prop_payload_words().saturating_add(1),
             Self::Array(elem, n) => elem.prop_word_count().saturating_mul(*n),
+            Self::Slice(elem, max_len) => 1usize.saturating_add(elem.prop_word_count().saturating_mul(*max_len)),
         }
     }
 
@@ -127,6 +130,11 @@ impl PropShape {
                 elem.prop_write_signature(out);
                 let _ = write!(out, ";{n}]");
             }
+            Self::Slice(elem, max_len) => {
+                out.push_str("Slice<");
+                elem.prop_write_signature(out);
+                let _ = write!(out, ";{max_len}>");
+            }
         }
     }
 
@@ -170,6 +178,15 @@ fn prop_shape_at(ty: &MirType, mir: &MirModule, depth: usize) -> Result<PropShap
             Ok(PropShape::Choice { name: name.clone(), variants })
         }
         MirType::Array(elem, n) => Ok(PropShape::Array(Box::new(prop_shape_at(elem, mir, depth + 1)?), *n)),
+        MirType::Slice(elem) => {
+            if matches!(**elem, MirType::Slice(_)) {
+                return Err(format!("`{}` nested slices cannot be generated", prop_type_label(ty)));
+            }
+            let inner = prop_shape_at(elem, mir, depth + 1)?;
+            let ew = inner.prop_word_count();
+            let max_len = 64usize.checked_div(ew).map_or(16, |n| n.clamp(4, 16));
+            Ok(PropShape::Slice(Box::new(inner), max_len))
+        }
         other => Err(format!("`{}` values cannot be generated", prop_type_label(other))),
     }
 }
