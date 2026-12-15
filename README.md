@@ -7,7 +7,7 @@
 
 <div align="center">
 
-### Rust's safety. C's speed. Swift's readability. Compiles in milliseconds.
+### Rust's safety. C's speed. Swift's readability. ~100,000 lines/sec compile checks.
 
 SAL is a compiled systems language with **no garbage collector**, **no lifetime annotations**, **automatic secret wiping**, **built-in post-quantum TLS 1.3** (no OpenSSL), and a **built-in formal prover** — compiling one codebase to native binaries, 1.2 KB WebAssembly, GPU shaders, and bare-metal firmware.
 
@@ -27,7 +27,7 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 
 Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time:
 
-- **Slow compiles and endless borrow-checker fights:** Waiting minutes for builds or fighting lifetime annotations just to refactor a helper slows teams down. SAL type-checks in **~2 ms**, compiles to WebAssembly in **~3 ms** or optimized native code in **~25 ms**, and delivers memory safety with **zero lifetime annotations**.
+- **Slow compiles and endless borrow-checker fights:** Waiting minutes for builds or fighting lifetime annotations just to refactor a helper slows teams down. SAL type-checks at **~100,000 lines/sec** (9,000 lines with contracts in **90 ms**; the entire 12,000-line, 78-file standard library from scratch in **0.37 s**) and gives memory safety with **zero lifetime annotations**.
 - **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
 - **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs at **C-level speed** with **no garbage collector** and **deterministic cleanup**.
 - **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
@@ -39,16 +39,18 @@ Every engineering team hits the same expensive production failures over and over
 
 Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96.0`, `Node v24`, `Python 3.12`) using [`benchmarks/bench.sal`](benchmarks/bench.sal) against identical C and Rust code producing identical checksums. Run it yourself with `bash benchmarks/run.sh`.
 
-### Compile speed & output size (median of 7 runs)
+### Compile speed & throughput (median of 5–7 runs)
 
-| Command | Time | Output size |
-|---|---:|---:|
-| `sal check` (types + safety + secrets + effects) | **2.1 ms** | — |
-| `sal build --target wasm` | **2.8 ms** | **1.9 KB** `.wasm` |
-| `sal build` (Cranelift native AOT) | **13.1 ms** | **2.4 KB** `.o` |
-| `sal build --release` (LLVM `-O3`) | **25.6 ms** | **2.3 KB** `.o` |
-| `clang -O3 -c` (C) | 23.6 ms | 2.2 KB `.o` |
-| `rustc -O --crate-type=staticlib` (Rust) | 41.2 ms | — |
+| Workload | Command | Time | Throughput / Size |
+|---|---|---:|---:|
+| **59 lines** (`benchmarks/bench.sal`, 3 kernels) | `sal check` | **2.1 ms** | — |
+| **59 lines** (`benchmarks/bench.sal`) | `sal build --target wasm` | **2.8 ms** | **1.9 KB** `.wasm` |
+| **59 lines** (`benchmarks/bench.sal`) | `sal build` (Cranelift AOT) | **13.1 ms** | **2.4 KB** `.o` |
+| **59 lines** (`benchmarks/bench.sal`) | `sal build --release` (LLVM `-O3`) | **25.6 ms** | **2.3 KB** `.o` |
+| **59 lines** (identical C / Rust) | `clang -O3 -c` / `rustc -O` | 23.6 ms / 41.2 ms | 2.2 KB `.o` / staticlib |
+| **9,006 lines** (500 functions + contracts) | `sal check` | **90.2 ms** | **~100,000 lines/sec** |
+| **9,006 lines** (500 functions + contracts) | `sal build --target wasm` | **149.2 ms** | **~60,000 lines/sec** |
+| **12,056 lines** (full 78-file Stdlib v1, 1,156 symbols) | `sal check --stdlib=stdlib` | **368.0 ms** | cold from scratch |
 
 ### Runtime speed (best of 5 runs, identical checksums)
 
