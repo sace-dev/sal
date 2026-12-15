@@ -82,7 +82,7 @@ end
 
 function bad() returns Int
 do
-  let mut account = Account(balance: 100)
+  var account = Account(balance: 100)
   return swap(edit account, edit account)
 end
 "#;

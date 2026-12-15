@@ -43,12 +43,19 @@ fn lexes_new_operators_and_keywords() {
 
 #[test]
 fn var_is_mutable_let_shorthand_and_contextual() {
-    let src = "function f() returns Int\n  var total = 1\n  var step: Int = 2\n  total = total + step\n  let mut other = 3\n  other = other + total\n  return other\nend\n";
+    let src = "function f() returns Int\n  var total = 1\n  var step: Int = 2\n  total = total + step\n  var other = 3\n  other = other + total\n  return other\nend\n";
     let module = parse_module(src).expect("parse var");
     check_module(&module).expect("check var");
     let Item::Fn(f) = &module.items[0] else { panic!("expected fn") };
     assert!(matches!(&f.body[0], Stmt::Let { mutable: true, ty: None, .. }));
     assert!(matches!(&f.body[1], Stmt::Let { mutable: true, ty: Some(_), .. }));
+    // `let mut` is permanently rejected in favor of `var`.
+    let err = parse_module("function legacy() returns Int\n  let mut x = 1\n  return x\nend\n")
+        .expect_err("`let mut` must be rejected");
+    assert!(
+        err.message.contains("use `var` instead of `let mut` for mutable bindings"),
+        "unexpected error: {err:?}"
+    );
     // `var` remains usable as an ordinary identifier.
     common::check_ok("function g() returns Int do\n  let var: Int = 4\n  return var + 1\nend\n");
     common::check_err(
@@ -124,4 +131,30 @@ fn break_and_continue_cannot_abandon_loop_local_must_values() {
         &format!("{TICKET}function f(take ticket: Ticket) returns Int effects [ffi]\n  for index in 0..3\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
         "cannot consume outer linear `must` value `ticket` inside a `for` loop",
     );
+}
+
+#[test]
+fn rejects_let_mut_and_omits_redundant_returns_unit_in_pretty_output() {
+    let err = parse_module("function bad() returns Int\n  let mut x = 1\n  return x\nend\n")
+        .expect_err("`let mut` must fail to parse");
+    assert!(
+        err.message.contains("use `var` instead of `let mut` for mutable bindings"),
+        "unexpected parse error: {err:?}"
+    );
+
+    let input = "\
+extern function notifyRaw(code: Int) returns Unit effects [ffi]\n\n\
+interface Sink\n  function emit(code: Int) returns Unit effects [io]\nend\n\n\
+function ping(code: Int) returns Unit effects [ffi]\ndo\n  notifyRaw(code)\nend\n";
+    let expected = "\
+extern function notifyRaw(code: Int) effects [ffi]\n\n\
+interface Sink\n  function emit(code: Int) effects [io]\nend\n\n\
+function ping(code: Int) effects [ffi]\ndo\n  notifyRaw(code)\nend\n";
+
+    let parsed = parse_module(input).expect("parse input with explicit returns Unit");
+    let formatted = pretty_print_module(&parsed);
+    assert_eq!(formatted, expected);
+    let reparsed = parse_module(&formatted).expect("reparse formatted output");
+    assert_eq!(pretty_print_module(&reparsed), formatted);
+    assert_eq!(reparsed.items.len(), parsed.items.len());
 }

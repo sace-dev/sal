@@ -78,7 +78,7 @@ namespace stdlib.bytes
     return result
   end
 
-  function bytesPushString(edit output: Bytes, s: String) returns Unit effects [alloc]
+  function bytesPushString(edit output: Bytes, s: String) effects [alloc]
   do
     for k in 0..stringLength(s)
       bytesPush(output, stringByteAt(s, k) as UInt8)

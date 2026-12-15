@@ -248,7 +248,7 @@ fn render_stmts(stmts: &[Stmt], indent: usize, out: &mut String) {
     for stmt in stmts {
         match stmt {
             Stmt::Let { name, mutable, expr } => {
-                let kw = if *mutable { "let mut" } else { "let" };
+                let kw = if *mutable { "var" } else { "let" };
                 let _ = write!(out, "{pad}{kw} {name} = ");
                 render_expr(expr, out);
                 out.push('\n');
@@ -268,7 +268,7 @@ fn render_stmts(stmts: &[Stmt], indent: usize, out: &mut String) {
                 let _ = writeln!(out, "{pad}end");
             }
             Stmt::While { counter, limit, body } => {
-                let _ = writeln!(out, "{pad}let mut {counter} = 0");
+                let _ = writeln!(out, "{pad}var {counter} = 0");
                 let _ = writeln!(out, "{pad}while {counter} < {limit}");
                 render_stmts(body, indent + 2, out);
                 let _ = writeln!(out, "{pad}  {counter} = {counter} + 1");

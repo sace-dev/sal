@@ -371,17 +371,19 @@ fn utf8_bom_is_stripped_like_sal_check() {
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 0);
 }
 
-/// SAL 1.1.5 P1: canonical `var`, indented `effects` (contracts or >90 cols), wrapped params (>100 cols).
+/// SAL 1.1.5/1.1.6: canonical `var`, omitted `returns Unit`, indented `effects`, wrapped params.
 #[test]
 fn canonical_var_and_wrapped_signatures_are_idempotent() {
     let dir = common::TempDir::new("s115_p1");
     let file = dir.0.join("modern.sal");
     let input = "\
-function clamp(value: Int, lower: Int, upper: Int) returns Int effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  let mut current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function clamp(value: Int, lower: Int, upper: Int) returns Int effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  var current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function touch(edit value: Int) returns Unit effects none\ndo\n  value = value + 1\nend\n\n\
 function longEffects(firstValue: String, secondValue: String) returns Result<String, Int> effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
 function veryLongSignature(firstParameter: String, secondParameter: String, thirdParameter: String) returns Result<String, Int> effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
     let expected = "\
 function clamp(value: Int, lower: Int, upper: Int) returns Int\n  effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  var current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function touch(edit value: Int) effects none\ndo\n  value = value + 1\nend\n\n\
 function longEffects(firstValue: String, secondValue: String) returns Result<String, Int>\n  effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
 function veryLongSignature(\n  firstParameter: String,\n  secondParameter: String,\n  thirdParameter: String\n) returns Result<String, Int>\n  effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
     write(&file, input);
@@ -390,6 +392,17 @@ function veryLongSignature(\n  firstParameter: String,\n  secondParameter: Strin
     assert_eq!(fs::read_to_string(&file).expect("read"), expected);
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 0);
     assert!(sal(&["check"], &[&file]).status.success());
+
+    // `let mut` is permanently rejected by `sal fmt` / parser.
+    let legacy = dir.0.join("legacy.sal");
+    write(&legacy, "function bad() returns Int\n  let mut x = 1\n  return x\nend\n");
+    let out = sal(&["fmt"], &[&legacy]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("use `var` instead of `let mut` for mutable bindings"),
+        "expected let-mut rejection diagnostic, got: {stderr}"
+    );
 }
 
 mod common;

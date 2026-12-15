@@ -65,6 +65,12 @@ namespace stdlib.crypto.compat
   extern function sal_std_crypto_compat_sha256(policy: Int, data: Bytes) returns Result<Bytes, Int32>
     effects [alloc]
 
+  record VerifyInput
+    publicKey: Bytes
+    message: Bytes
+    signature: Bytes
+  end
+
   private function compatPolicy(policy: stdlib::crypto::CryptoPolicy) returns Int effects none
   do
     return stdlib::crypto::policyCode(policy)
@@ -115,13 +121,11 @@ namespace stdlib.crypto.compat
 
   function ed25519Verify(
     policy: stdlib::crypto::CryptoPolicy,
-    publicKey: Bytes,
-    message: Bytes,
-    signature: Bytes
+    input: VerifyInput
   ) returns Result<Bool, stdlib::crypto::CryptoError>
     effects [alloc]
   do
-    return stdlib::crypto::verdict(sal_std_crypto_compat_ed25519_verify(compatPolicy(policy), publicKey, message, signature))
+    return stdlib::crypto::verdict(sal_std_crypto_compat_ed25519_verify(compatPolicy(policy), input.publicKey, input.message, input.signature))
   end
 
   function p256Keygen(
@@ -144,13 +148,11 @@ namespace stdlib.crypto.compat
 
   function p256Verify(
     policy: stdlib::crypto::CryptoPolicy,
-    publicKey: Bytes,
-    message: Bytes,
-    signature: Bytes
+    input: VerifyInput
   ) returns Result<Bool, stdlib::crypto::CryptoError>
     effects [alloc]
   do
-    return stdlib::crypto::verdict(sal_std_crypto_compat_p256_verify(compatPolicy(policy), publicKey, message, signature))
+    return stdlib::crypto::verdict(sal_std_crypto_compat_p256_verify(compatPolicy(policy), input.publicKey, input.message, input.signature))
   end
 
   function p256Ecdh(
@@ -165,13 +167,11 @@ namespace stdlib.crypto.compat
 
   function rsaPssVerify(
     policy: stdlib::crypto::CryptoPolicy,
-    publicKeyDer: Bytes,
-    message: Bytes,
-    signature: Bytes
+    input: VerifyInput
   ) returns Result<Bool, stdlib::crypto::CryptoError>
     effects [alloc]
   do
-    return stdlib::crypto::verdict(sal_std_crypto_compat_rsa_pss_verify(compatPolicy(policy), publicKeyDer, message, signature))
+    return stdlib::crypto::verdict(sal_std_crypto_compat_rsa_pss_verify(compatPolicy(policy), input.publicKey, input.message, input.signature))
   end
 
   function sha256(

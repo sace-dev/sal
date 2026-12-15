@@ -63,18 +63,18 @@ const APPLY: &str = "function apply(f: Fn() returns Unit effects [alloc]) return
 #[test]
 fn p0_14a_closures_never_mutate_storage_a_live_slice_borrows() {
     let list = |tail: &str| {
-        format!("{APPLY}function f() returns Int effects [alloc]\n  let mut xs: List<Int> = listNew()\n  listPush(xs, 1)\n  let g = function() returns Unit effects [alloc] do\n    listPush(xs, 2)\n  end\n{tail}end\n")
+        format!("{APPLY}function f() returns Int effects [alloc]\n  var xs: List<Int> = listNew()\n  listPush(xs, 1)\n  let g = function() returns Unit effects [alloc] do\n    listPush(xs, 2)\n  end\n{tail}end\n")
     };
     let needle = "while slice `s` borrows it";
     mvs_err(&list("  let s = asSlice(xs)\n  g()\n  return sliceGet(s, 0)\n"), needle);
     mvs_err(&list("  let s = asSlice(xs)\n  let _ = apply(g)\n  return sliceGet(s, 0)\n"), needle);
     mvs_err(
-        "function f() returns Int\n  let mut a = [1, 2, 3]\n  let g = function() returns Unit do\n    arraySet(edit a, 0, 9)\n  end\n  let s = asSlice(a)\n  g()\n  return sliceGet(s, 0)\nend\n",
+        "function f() returns Int\n  var a = [1, 2, 3]\n  let g = function() returns Unit do\n    arraySet(edit a, 0, 9)\n  end\n  let s = asSlice(a)\n  g()\n  return sliceGet(s, 0)\nend\n",
         "cannot call a closure that edits `a` while slice `s` borrows it",
     );
     // A closure created under the slice may not capture the storage to mutate it either.
     mvs_err(
-        "function f() returns Int effects [alloc]\n  let mut xs: List<Int> = listNew()\n  let s = asSlice(xs)\n  let g = function() returns Unit effects [alloc] do\n    listPush(xs, 2)\n  end\n  g()\n  return sliceLength(s)\nend\n",
+        "function f() returns Int effects [alloc]\n  var xs: List<Int> = listNew()\n  let s = asSlice(xs)\n  let g = function() returns Unit effects [alloc] do\n    listPush(xs, 2)\n  end\n  g()\n  return sliceLength(s)\nend\n",
         needle,
     );
     // Mutating a captured container needs a mutable binding, like any other `edit` capture.
@@ -83,7 +83,7 @@ fn p0_14a_closures_never_mutate_storage_a_live_slice_borrows() {
         "cannot capture immutable binding `xs` by `edit`",
     );
     // Once the slice's block ends, the closure runs freely.
-    let fine = list("  let mut n = 0\n  if n == 0\n    let s = asSlice(xs)\n    n = sliceGet(s, 0)\n  end\n  g()\n  let _ = apply(g)\n  return n * 10 + listLength(xs)\n");
+    let fine = list("  var n = 0\n  if n == 0\n    let s = asSlice(xs)\n    n = sliceGet(s, 0)\n  end\n  g()\n  let _ = apply(g)\n  return n * 10 + listLength(xs)\n");
     assert_eq!(mvs_run(&fine, "f", &[]), "13");
 }
 
@@ -102,22 +102,22 @@ fn p0_14b_read_containers_and_their_copies_are_never_mutated() {
     let read = |body: &str| format!("record Holder\n  items: List<Int>\nend\nfunction same(xs: List<Int>) returns List<Int>\n  return xs\nend\nfunction f(xs: List<Int>, h: Holder, o: Option<List<Int>>) returns Int effects [alloc]\n{body}  return 0\nend\n");
     let ro = "read-only";
     mvs_err(&read("  let ys = xs\n  listPush(ys, 1)\n"), "cannot mutate read-only `ys");
-    mvs_err(&read("  let mut ys: List<Int> = listNew()\n  ys = xs\n  listPush(ys, 1)\n"), ro);
+    mvs_err(&read("  var ys: List<Int> = listNew()\n  ys = xs\n  listPush(ys, 1)\n"), ro);
     mvs_err(&read("  listPush(h.items, 1)\n"), "cannot mutate read-only `h");
     mvs_err(&read("  let r = Holder(items: xs)\n  listPush(r.items, 1)\n"), ro);
     mvs_err(&read("  let ys = same(xs)\n  listPush(ys, 1)\n"), ro);
     mvs_err(&read("  match o\n    case Some(l)\n      listPush(l, 1)\n    case None\n      listPush(xs, 2)\n  end\n"), ro);
     // Handing the caller's storage on by `edit` or `take` mutates it just the same.
     let pass = "function grow(edit ys: List<Int>) returns Int effects [alloc]\n  return listPush(ys, 1)\nend\nfunction sink(take ys: List<Int>) returns Int effects [alloc]\n  return listPush(ys, 1)\nend\n";
-    mvs_err(&format!("{pass}function f(xs: List<Int>) returns Int effects [alloc]\n  let mut ys = xs\n  return grow(edit ys)\nend\n"), "cannot pass by `edit` read-only `ys");
+    mvs_err(&format!("{pass}function f(xs: List<Int>) returns Int effects [alloc]\n  var ys = xs\n  return grow(edit ys)\nend\n"), "cannot pass by `edit` read-only `ys");
     mvs_err(&format!("{pass}function f(xs: List<Int>) returns Int effects [alloc]\n  return sink(take xs)\nend\n"), "cannot move (`take`) read-only `xs");
     // A closure body only reads its `read` captures: no mutation through a copy of one.
     mvs_err("function f(xs: List<Int>) returns Int effects [alloc]\n  let g = function() returns Int effects [alloc] do\n    return listPush(xs, 1)\n  end\n  return g()\nend\n", "cannot capture immutable binding `xs` by `edit`");
-    mvs_err("function f() returns Int effects [alloc]\n  let mut xs: List<Int> = listNew()\n  let g = function() returns Int effects [alloc] do\n    let ys = xs\n    return listPush(ys, 1)\n  end\n  return g()\nend\n", ro);
+    mvs_err("function f() returns Int effects [alloc]\n  var xs: List<Int> = listNew()\n  let g = function() returns Int effects [alloc] do\n    let ys = xs\n    return listPush(ys, 1)\n  end\n  return g()\nend\n", ro);
     // Owned containers stay mutable: locals (`let` handles included), `edit` / `take`
     // parameters, copies made with `listClone`, and elements read out of a `read` container.
-    mvs_ok(&format!("{pass}record Holder\n  xs: List<Int>\nend\nfunction f(xs: List<Int>, hs: List<Holder>) returns Int effects [alloc]\n  let ys = listClone(xs)\n  listPush(ys, 1)\n  let zs: List<Int> = listNew()\n  let alias = zs\n  listPush(alias, 2)\n  let h = listGet(hs, 0)\n  listPush(h.xs, 5)\n  let legacy = listNew()\n  let _ = listPush(legacy, 3)\n  let mut ws: List<Int> = listNew()\n  let _ = grow(edit ws)\n  return sink(take ys) + listLength(zs)\nend\n"));
-    let cow = "function bump(edit xs: List<Int>) returns Int effects [alloc]\n  return listPush(xs, 7)\nend\nfunction peek(xs: List<Int>) returns Int effects [alloc]\n  let mine = listClone(xs)\n  listPush(mine, 9)\n  return listLength(mine)\nend\nfunction f(n: Int) returns Int effects [alloc]\n  let mut xs: List<Int> = listNew()\n  listPush(xs, n)\n  let grown = peek(xs)\n  let _ = bump(edit xs)\n  return grown * 100 + listLength(xs) * 10 + listGet(xs, 1)\nend\n";
+    mvs_ok(&format!("{pass}record Holder\n  xs: List<Int>\nend\nfunction f(xs: List<Int>, hs: List<Holder>) returns Int effects [alloc]\n  let ys = listClone(xs)\n  listPush(ys, 1)\n  let zs: List<Int> = listNew()\n  let alias = zs\n  listPush(alias, 2)\n  let h = listGet(hs, 0)\n  listPush(h.xs, 5)\n  let legacy = listNew()\n  let _ = listPush(legacy, 3)\n  var ws: List<Int> = listNew()\n  let _ = grow(edit ws)\n  return sink(take ys) + listLength(zs)\nend\n"));
+    let cow = "function bump(edit xs: List<Int>) returns Int effects [alloc]\n  return listPush(xs, 7)\nend\nfunction peek(xs: List<Int>) returns Int effects [alloc]\n  let mine = listClone(xs)\n  listPush(mine, 9)\n  return listLength(mine)\nend\nfunction f(n: Int) returns Int effects [alloc]\n  var xs: List<Int> = listNew()\n  listPush(xs, n)\n  let grown = peek(xs)\n  let _ = bump(edit xs)\n  return grown * 100 + listLength(xs) * 10 + listGet(xs, 1)\nend\n";
     assert_eq!(mvs_run(cow, "f", &["4"]), "227", "`peek` grows its own clone; `bump` edits the caller's list");
 }
 
@@ -125,7 +125,7 @@ const CONSUME: &str = "function consume(take xs: List<Int>) returns Int effects 
 
 #[test]
 fn p0_14c_outer_bindings_moved_in_a_loop_stay_moved() {
-    let lp = |body: &str| format!("{CONSUME}function f(n: Int) returns Int effects [alloc]\n  let xs: List<Int> = listNew()\n  listPush(xs, 1)\n  let mut t = 0\n  let mut i = 0\n{body}  return t\nend\n");
+    let lp = |body: &str| format!("{CONSUME}function f(n: Int) returns Int effects [alloc]\n  let xs: List<Int> = listNew()\n  listPush(xs, 1)\n  var t = 0\n  var i = 0\n{body}  return t\nend\n");
     let back = "is moved (`take`) inside a";
     mvs_err(&lp("  while i < n\n    t = t + consume(take xs)\n    i = i + 1\n  end\n"), back);
     mvs_err(&lp("  for k in 0..n\n    t = t + consume(take xs)\n  end\n"), back);
@@ -147,19 +147,19 @@ fn p0_14c_outer_bindings_moved_in_a_loop_stay_moved() {
 fn p1_18_edit_capturing_closures_are_never_first_class_values() {
     let edit = |n: i32| format!("function(x: Int) returns Int do\n    counter = counter + {n} * x\n    return counter\n  end");
     let read = "function(x: Int) returns Int do\n    return x\n  end";
-    let fx = |body: String| format!("function f(c: Bool) returns Int\n  let mut counter = 0\n{body}\n  return g(5)\nend\n");
+    let fx = |body: String| format!("function f(c: Bool) returns Int\n  var counter = 0\n{body}\n  return g(5)\nend\n");
     let first_class = "by `edit` cannot be an `if` / `match` result";
     mvs_err(&fx(format!("  let g = if c\n    {}\n  else\n    {read}\n  end", edit(1))), first_class);
     mvs_err(&fx(format!("  let o: Option<Int> = Some(1)\n  let g = match o\n    case Some(v)\n      {}\n    case None\n      {read}\n  end", edit(1))), first_class);
-    mvs_err(&fx(format!("  let mut g = {}\n  g = {read}", edit(1))), "cannot re-assign `g`");
-    mvs_err(&fx(format!("  let mut g = {read}\n  g = {}", edit(1))), "cannot be assigned to a variable");
+    mvs_err(&fx(format!("  var g = {}\n  g = {read}", edit(1))), "cannot re-assign `g`");
+    mvs_err(&fx(format!("  var g = {read}\n  g = {}", edit(1))), "cannot be assigned to a variable");
     mvs_err(&fx(format!("  let g = {}\n  let h = Some(g)", edit(1))), "is stored in a record, choice or container");
-    mvs_err("function mk() returns Fn(Int) returns Int\n  let mut counter = 0\n  return function(x: Int) returns Int do\n    counter = counter + x\n    return counter\n  end\nend\n", "is returned");
+    mvs_err("function mk() returns Fn(Int) returns Int\n  var counter = 0\n  return function(x: Int) returns Int do\n    counter = counter + x\n    return counter\n  end\nend\n", "is returned");
     // Static closures (`let`, a never re-assigned `var`, a direct argument) keep working.
     let bump = |var: &str, n: i32| format!("function(x: Int) returns Int do\n    {var} = {var} + {n} * x\n    return {var}\n  end");
     let ok = format!(
         "function twice(f: Fn(Int) returns Int) returns Int\n  return f(1) + f(2)\nend\n\
-function f(c: Int) returns Int\n  let mut a = 0\n  let mut b = 0\n  let mut d = 0\n  let g = {}\n  let mut h = {}\n  let picked = if c > 0\n    g(5)\n  else\n    h(5)\n  end\n  let t = twice({})\n  return picked * 1000 + t * 100 + a * 10 + b + d\nend\n",
+function f(c: Int) returns Int\n  var a = 0\n  var b = 0\n  var d = 0\n  let g = {}\n  var h = {}\n  let picked = if c > 0\n    g(5)\n  else\n    h(5)\n  end\n  let t = twice({})\n  return picked * 1000 + t * 100 + a * 10 + b + d\nend\n",
         bump("a", 1), bump("b", 2), bump("d", 3)
     );
     assert_eq!(mvs_run(&ok, "f", &["1"]), "6259", "g(5) = 5; twice adds 3 then 6 to `d` (3 + 9 = 12)");
@@ -172,7 +172,7 @@ fn p1_19_self_referential_closure_captures_are_never_first_class() {
     let twice = "function twice(take f: Fn(Int) returns Int) returns Fn(Int) returns Int\n  return function(x: Int) returns Int do\n    return f(f(x))\n  end\nend\n";
     mvs_err(&format!("{twice}function main(n: Int) returns Int\n  let inc = function(x: Int) returns Int do\n    return x + 1\n  end\n  let t = twice(take inc)\n  let u = twice(take t)\n  return u(n)\nend\n"), own);
     mvs_err("record Box\n  f: Fn(Int) returns Int\nend\nfunction main(n: Int) returns Int\n  let b = Box(f: function(x: Int) returns Int do\n    return x + 1\n  end)\n  let g = function(x: Int) returns Int do\n    return b.f(x) * 2\n  end\n  let h = Box(f: g)\n  return h.f(n)\nend\n", "is stored in a record");
-    mvs_err("function main(n: Int) returns Int\n  let base = function(x: Int) returns Int do\n    return x + 1\n  end\n  let mut f: Fn(Int) returns Int = base\n  let g = function(x: Int) returns Int do\n    return f(x) * 2\n  end\n  f = g\n  return f(n)\nend\n", "cannot assign to `f` while closure `g` captures it");
+    mvs_err("function main(n: Int) returns Int\n  let base = function(x: Int) returns Int do\n    return x + 1\n  end\n  var f: Fn(Int) returns Int = base\n  let g = function(x: Int) returns Int do\n    return f(x) * 2\n  end\n  f = g\n  return f(n)\nend\n", "cannot assign to `f` while closure `g` captures it");
     // Locally called (static) compositions, and captures of other `Fn` types, are fine.
     let ok = "function main(n: Int) returns Int\n  let f = function(x: Int) returns Int do\n    return x + 1\n  end\n  let g = function(x: Int) returns Int do\n    return f(x) * 2\n  end\n  let o: Option<Fn(Int) returns Int> = Some(f)\n  let h = function(x: Int) returns Int do\n    return match o\n      case Some(k)\n        k(x) + 1\n      case None\n        0\n    end\n  end\n  let thunk = function() returns Int do\n    return g(n)\n  end\n  return h(n) * 100 + thunk()\nend\n";
     assert_eq!(mvs_run(ok, "main", &["3"]), "508", "h(3) = f(3) + 1; thunk() = g(3)");
@@ -212,7 +212,7 @@ fn final_p0_a1_drops_never_free_read_handles() {
         mvs_err(&format!("function f({params}) returns Int effects [alloc]\n  let d = c\n  let _ = {}\n  return 0\nend\n", call.replace("(c)", "(d)")), "cannot mutate read-only `d");
     }
     mvs_err("function f() returns Int effects [alloc]\n  let b = bytesNew()\n  let g = function() returns Bool effects [alloc] do\n    return bytesDrop(b)\n  end\n  let _ = g()\n  return 0\nend\n", "cannot capture immutable binding `b` by `edit`");
-    let closure = |body: &str| format!("function f(c: Bool) returns Bool effects [alloc]\n  let mut p: Pool<Int> = poolNew()\n  let g = if c\n    function() returns Bool effects [alloc] do\n      {body}\n    end\n  else\n    function() returns Bool effects [alloc] do\n      return false\n    end\n  end\n  return g()\nend\n");
+    let closure = |body: &str| format!("function f(c: Bool) returns Bool effects [alloc]\n  var p: Pool<Int> = poolNew()\n  let g = if c\n    function() returns Bool effects [alloc] do\n      {body}\n    end\n  else\n    function() returns Bool effects [alloc] do\n      return false\n    end\n  end\n  return g()\nend\n");
     mvs_err(&closure("return poolDrop(p)"), "by `edit` cannot be an `if` / `match` result");
     mvs_ok(&closure("return poolLength(p) > 0"));
     mvs_ok("function f(edit b: Bytes, edit p: Pool<Int>) returns Int effects [alloc]\n  let x = bytesDrop(b)\n  let y = poolDrop(p)\n  let mine = bytesNew()\n  let z = bytesDrop(mine)\n  return 0\nend\n");

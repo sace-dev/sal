@@ -66,8 +66,8 @@ end\n\
 function entry() returns Int32\n\
 \x20 effects none\n\
 do\n\
-\x20 let mut a: Box = Box(leaf: Leaf(v: (1 as Int32), w: (2 as Int32)), n: (3 as Int32))\n\
-\x20 let mut c: Box = Box(leaf: Leaf(v: (4 as Int32), w: (5 as Int32)), n: (6 as Int32))\n\
+\x20 var a: Box = Box(leaf: Leaf(v: (1 as Int32), w: (2 as Int32)), n: (3 as Int32))\n\
+\x20 var c: Box = Box(leaf: Leaf(v: (4 as Int32), w: (5 as Int32)), n: (6 as Int32))\n\
 \x20 let first: Int32 = drive(edit a)\n\
 \x20 swapAdd(edit a.leaf.v, edit c.n)\n\
 \x20 while bump(edit c.leaf.v, (1 as Int32)) < (8 as Int32)\n\

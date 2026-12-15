@@ -327,7 +327,7 @@ unit Millis: Int\n\
 record Sensor\n  reading: Int\n  ok: Bool\nend\n\
 choice State\n  Ready\n  Fault\nend\n\
 function avgAndCheck(s: Sensor, count: Int) returns Int\n  effects none\ndo\n\
-  let isPositive = count > 0\n  let mut acc: Int = 0\n\
+  let isPositive = count > 0\n  var acc: Int = 0\n\
   if isPositive and s.ok\n    acc = s.reading / count\n  end\n  return acc\nend\n";
     let module = check_sal(src);
 

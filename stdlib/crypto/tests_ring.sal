@@ -19,7 +19,7 @@ namespace stdlib.crypto
   do
     match nonceNew()
       case Ok(nonce)
-        return keyringSeal(edit ring, take nonce, bytesFromString(text), bytesFromString(context))
+        return keyringSeal(edit ring, take nonce, SealInput(plaintext: bytesFromString(text), context: bytesFromString(context)))
       case Err(e)
         return Err(e)
     end
@@ -37,7 +37,7 @@ namespace stdlib.crypto
     end
   end
 
-  private function checkRing(alg: AeadAlg) returns Unit effects [alloc]
+  private function checkRing(alg: AeadAlg) effects [alloc]
   do
     var ring = testRing(alg)
     let tenant = bytesFromString("tenant-a")
@@ -101,9 +101,10 @@ namespace stdlib.crypto
     let m = bytesFromString("m")
     assert(isErr(stdlib::crypto::compat::ed25519Keygen(strict)))
     assert(isErr(stdlib::crypto::compat::p256Keygen(strict)))
-    assertEq(stdlib::crypto::compat::ed25519Verify(strict, m, m, m), Err(CryptoError::PolicyRejected))
-    assertEq(stdlib::crypto::compat::p256Verify(strict, m, m, m), Err(CryptoError::PolicyRejected))
-    assertEq(stdlib::crypto::compat::rsaPssVerify(strict, m, m, m), Err(CryptoError::PolicyRejected))
+    let sample = stdlib::crypto::compat::VerifyInput(publicKey: m, message: m, signature: m)
+    assertEq(stdlib::crypto::compat::ed25519Verify(strict, sample), Err(CryptoError::PolicyRejected))
+    assertEq(stdlib::crypto::compat::p256Verify(strict, sample), Err(CryptoError::PolicyRejected))
+    assertEq(stdlib::crypto::compat::rsaPssVerify(strict, sample), Err(CryptoError::PolicyRejected))
     assertEq(errOf(stdlib::crypto::compat::sha256(strict, m)), Some(CryptoError::PolicyRejected))
   end
 
@@ -114,17 +115,17 @@ namespace stdlib.crypto
     let digest = okBytes(stdlib::crypto::compat::sha256(hybrid, bytesFromString("abc")))
     assert(constantTimeEq(digest, testHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")))
     match stdlib::crypto::compat::ed25519Keygen(hybrid)
-      case Ok(kp)
-        let sig = okBytes(stdlib::crypto::compat::ed25519Sign(hybrid, kp.secretKey, msg))
-        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, kp.publicKey, msg, sig), Ok(true))
-        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, kp.publicKey, bytesFromString("hellO"), sig), Ok(false))
+      case Ok(keyPair)
+        let signature = okBytes(stdlib::crypto::compat::ed25519Sign(hybrid, keyPair.secretKey, msg))
+        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, stdlib::crypto::compat::VerifyInput(publicKey: keyPair.publicKey, message: msg, signature: signature)), Ok(true))
+        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, stdlib::crypto::compat::VerifyInput(publicKey: keyPair.publicKey, message: bytesFromString("hellO"), signature: signature)), Ok(false))
       case Err(_)
         assert(false)
     end
     match stdlib::crypto::compat::p256Keygen(hybrid)
       case Ok(alice)
-        let sig = okBytes(stdlib::crypto::compat::p256Sign(hybrid, alice.secretKey, msg))
-        assertEq(stdlib::crypto::compat::p256Verify(hybrid, alice.publicKey, msg, sig), Ok(true))
+        let signature = okBytes(stdlib::crypto::compat::p256Sign(hybrid, alice.secretKey, msg))
+        assertEq(stdlib::crypto::compat::p256Verify(hybrid, stdlib::crypto::compat::VerifyInput(publicKey: alice.publicKey, message: msg, signature: signature)), Ok(true))
         match stdlib::crypto::compat::p256Keygen(hybrid)
           case Ok(bob)
             match stdlib::crypto::compat::p256Ecdh(hybrid, alice.secretKey, bob.publicKey)

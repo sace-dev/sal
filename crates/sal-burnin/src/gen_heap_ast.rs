@@ -66,7 +66,7 @@ fn gen_string_bytes_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     ];
     let mut buf: Vec<u8> = Vec::new();
     let mut acc = rng.range_i64(-50, 50);
-    let _ = writeln!(s, "  let s0 = \"{}\"\n  let s1 = \"{}\"\n  let b0: Bytes = bytesNew()\n  let mut acc = {acc}", strs[0], strs[1]);
+    let _ = writeln!(s, "  let s0 = \"{}\"\n  let s1 = \"{}\"\n  let b0: Bytes = bytesNew()\n  var acc = {acc}", strs[0], strs[1]);
 
     for step in 0..(5 + rng.range(4)) {
         match rng.range(5) {
@@ -132,7 +132,7 @@ fn gen_string_bytes_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     }
 
     let (loop_n, base, mul) = (rng.range_i64(2, 5), rng.range_i64(0, 80), rng.range_i64(1, 19));
-    let _ = writeln!(s, "  let mut i = 0\n  while i < {loop_n}\n    let bv: UInt8 = ({base} + i * {mul}) as UInt8\n    let _lp = bytesPush(b0, bv)\n    if i < stringLength(s{last})\n      acc = acc + stringByteAt(s{last}, i)\n    end\n    acc = acc + (bytesGet(b0, bytesLength(b0) - 1) as Int)\n    i = i + 1\n  end");
+    let _ = writeln!(s, "  var i = 0\n  while i < {loop_n}\n    let bv: UInt8 = ({base} + i * {mul}) as UInt8\n    let _lp = bytesPush(b0, bv)\n    if i < stringLength(s{last})\n      acc = acc + stringByteAt(s{last}, i)\n    end\n    acc = acc + (bytesGet(b0, bytesLength(b0) - 1) as Int)\n    i = i + 1\n  end");
     for i in 0..loop_n {
         let bv = u8::try_from(base + i * mul).unwrap_or(0);
         buf.push(bv);
@@ -145,7 +145,7 @@ fn gen_string_bytes_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
 
 fn gen_cow_list_map_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     let mut acc = rng.range_i64(-40, 40);
-    let mut s = format!("function entry() returns Int\n  effects [alloc]\ndo\n  let l0 = listNew()\n  let m0 = mapNew()\n  let mut acc = {acc}\n");
+    let mut s = format!("function entry() returns Int\n  effects [alloc]\ndo\n  let l0 = listNew()\n  let m0 = mapNew()\n  var acc = {acc}\n");
     let mut lists: Vec<Vec<i64>> = vec![Vec::new()];
     let mut maps: Vec<BTreeMap<i64, i64>> = vec![BTreeMap::new()];
 
@@ -304,7 +304,7 @@ fn gen_pool_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     let mut acc = rng.range_i64(-30, 30);
     let mut s = format!(
         "extern function sal_rt_pool_drop(handle: Int) returns Int effects [alloc]\n\
-         function entry() returns Int\n  effects [alloc]\ndo\n  let p = poolNewBounded({cap})\n  let mut acc = {acc}\n"
+         function entry() returns Int\n  effects [alloc]\ndo\n  let p = poolNewBounded({cap})\n  var acc = {acc}\n"
     );
 
     for _ in 0..cap {
@@ -393,7 +393,7 @@ fn gen_valid_secret_must_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
          function relaySecret(s: Secret<Int>) returns Secret<Int>\n  effects none\ndo\n  return s\nend\n\
          function wrapVault(s: Secret<Int>, tag: Int) returns Vault\n  effects none\ndo\n  return Vault(key: relaySecret(s), tag: tag)\nend\n\
          function scoreSecret(s: Secret<Int>, x: Int, y: Int, f: Bool) returns Int\n  effects none\ndo\n  let v = wrapVault(s, x + y)\n  if f\n    return v.tag * 2 + x\n  end\n  return v.tag + y * 3\nend\n\
-         function entry(s: Secret<Int>) returns Int\n  effects none\ndo\n  let mut acc = scoreSecret(relaySecret(s), {a}, {b}, {flag})\n  let mut i = 0\n  while i < {steps}\n    acc = acc + i + {b}\n    i = i + 1\n  end\n  return acc\nend\n"
+         function entry(s: Secret<Int>) returns Int\n  effects none\ndo\n  var acc = scoreSecret(relaySecret(s), {a}, {b}, {flag})\n  var i = 0\n  while i < {steps}\n    acc = acc + i + {b}\n    i = i + 1\n  end\n  return acc\nend\n"
     );
     HeapAstCase { seed, family: HeapAstFamily::ValidSecretMust, source, entry_args: vec![secret_arg], expected, expected_stale: false, wasm_supported: true }
 }

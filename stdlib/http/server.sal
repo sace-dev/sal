@@ -15,15 +15,10 @@ namespace stdlib.http
     return wrapServer(sal_std_http_server_bind(addr))
   end
 
-  function serverBindTls(
-    addr: String,
-    certPem: String,
-    keyPem: String,
-    policy: TlsPolicy
-  ) returns Result<HttpServer, HttpError>
+  function serverBindTls(config: TlsServerConfig) returns Result<HttpServer, HttpError>
     effects [io, net]
   do
-    return wrapServer(sal_std_http_server_bind_tls(addr, certPem, keyPem, policyCode(policy)))
+    return wrapServer(sal_std_http_server_bind_tls(config.address, config.certPem, config.keyPem, policyCode(config.policy)))
   end
 
   function serverPort(edit server: HttpServer) returns Result<Int64, HttpError>
@@ -64,18 +59,13 @@ namespace stdlib.http
     end
   end
 
-  function respond(
-    take ex: HttpExchange,
-    status: Int32,
-    headers: List<Header>,
-    body: Bytes
-  ) returns Result<Unit, HttpError>
+  function respond(take exchange: HttpExchange, reply: HttpReply) returns Result<Unit, HttpError>
     effects [alloc, io, net]
   do
-    let HttpExchange(handle: h, method: m, path: p, headers: hs, body: b, tls: t) = take ex
-    match headerList(headers)
+    let HttpExchange(handle: h, method: m, path: p, headers: hs, body: b, tls: t) = take exchange
+    match headerList(reply.headers)
       case Ok(list)
-        let code = sal_std_http_respond(h, status as Int64, list, body)
+        let code = sal_std_http_respond(h, reply.status as Int64, list, reply.body)
         sal_std_http_headers_free(list)
         return httpUnit(code)
       case Err(e)

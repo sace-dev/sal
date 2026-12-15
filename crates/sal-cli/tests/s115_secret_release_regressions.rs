@@ -35,14 +35,14 @@ record KeyPair
   secretKey: Secret<Bytes>
 end
 function mkVault(x: Int) returns Result<Vault, Int> effects [alloc]
-  let mut t = bytesNew()
+  var t = bytesNew()
   bytesPush(t, 1)
   return Ok(Vault(tag: t, seed: secret([x as UInt8; 32])))
 end
 function mkPair(x: Int) returns Result<KeyPair, Int> effects [alloc]
-  let mut a = bytesNew()
+  var a = bytesNew()
   bytesPush(a, 1)
-  let mut b = bytesNew()
+  var b = bytesNew()
   bytesPush(b, 167)
   return Ok(KeyPair(publicKey: a, secretKey: secret(b)))
 end
@@ -61,13 +61,13 @@ const SHAPES: &str = "function useSFX(x: Int, n: Int) returns Int effects [alloc
   end
 end
 function reassignSFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   r = MK(x + 1)
   return 1
 end
 function loopSFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < n
     r = MK(x + 1)
     i = i + 1
@@ -75,8 +75,8 @@ function loopSFX(x: Int, n: Int) returns Int effects [alloc]
   return i
 end
 function breakSFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < 2
     r = MK(x + 1)
     break
@@ -84,8 +84,8 @@ function breakSFX(x: Int, n: Int) returns Int effects [alloc]
   return 2
 end
 function continueSFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < 3
     i = i + 1
     r = MK(x + 1)
@@ -94,7 +94,7 @@ function continueSFX(x: Int, n: Int) returns Int effects [alloc]
   return i
 end
 function earlySFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   if n > 0
     r = MK(x + 1)
     return 4
@@ -102,7 +102,7 @@ function earlySFX(x: Int, n: Int) returns Int effects [alloc]
   return 5
 end
 function aliasSFX(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   r = MK(x + 1)
   return match r
     case Ok(v)

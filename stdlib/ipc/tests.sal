@@ -10,7 +10,7 @@ namespace stdlib.ipc
   private function ipcTestDir() returns String effects [alloc, io]
   do
     let args = ipcTestArgs("-d", "/tmp/sal_ipc_XXXXXX")
-    match stdlib::proc::runCapture("mktemp", args, bytesNew(), 5000)
+    match stdlib::proc::runCapture(stdlib::proc::ProcessRunSpec(program: "mktemp", args: args, stdinData: bytesNew(), timeoutMs: 5000))
       case Ok(out)
         assertEq(out.exitCode, 0)
         let n = bytesLength(out.stdout)
@@ -22,11 +22,11 @@ namespace stdlib.ipc
     end
   end
 
-  private function ipcTestRmdir(dir: String) returns Unit effects [alloc, io]
+  private function ipcTestRmdir(dir: String) effects [alloc, io]
   do
     let args: List<String> = listNew()
     listPush(args, dir)
-    match stdlib::proc::runCapture("rmdir", args, bytesNew(), 5000)
+    match stdlib::proc::runCapture(stdlib::proc::ProcessRunSpec(program: "rmdir", args: args, stdinData: bytesNew(), timeoutMs: 5000))
       case Ok(out)
         assertEq(out.exitCode, 0)
       case Err(e)

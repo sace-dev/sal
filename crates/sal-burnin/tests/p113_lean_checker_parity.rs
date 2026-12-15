@@ -17,6 +17,7 @@ use sal_burnin::lean_oracle::p113::{CaptureCase, CaptureMode, well_signed_query}
 use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use std::fmt::Write as _;
 use std::time::Duration;
+
 mod common;
 
 /// A Lean query and the SAL program it models.
@@ -123,7 +124,7 @@ fn capturing_closure(mode: CaptureMode, must: bool) -> String {
 /// does not move is consumed afterwards, so an unconsumed `must` never causes a rejection.
 fn capture_case(case: CaptureCase) -> Case {
     let ty = if case.must { "Token" } else { "Cell" };
-    let binding = if case.mutable { "let mut" } else { "let" };
+    let binding = if case.mutable { "var" } else { "let" };
     let mut body = format!(" {binding} x = {ty}(v: 1)\n");
     if case.aliased_edit {
         writeln!(body, " let f = {}", capturing_closure(CaptureMode::Edit, case.must)).expect("write to String");

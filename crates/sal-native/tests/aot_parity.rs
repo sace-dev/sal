@@ -25,7 +25,7 @@ function decCastRoundtrips() returns Int\ndo\n\
   return (sum as Int) + (i8v as Int) + (u8v as Int)\nend\n\
 function makeDecHelper() returns Decimal\ndo\n  let x: Decimal = 0.1\n  let y: Decimal = 0.2\n  return x + y\nend\n\
 function decLoopNoLeak() returns Int\ndo\n\
-  let mut i = 0\n  let mut total = 0\n  while i < 15\n    let d = makeDecHelper()\n    total = total + decimalMantissa(d)\n    i = i + 1\n  end\n  return total\nend\n\
+  var i = 0\n  var total = 0\n  while i < 15\n    let d = makeDecHelper()\n    total = total + decimalMantissa(d)\n    i = i + 1\n  end\n  return total\nend\n\
 function trapDecMulOverflow() returns Int\ndo\n  let a: Decimal = 1000000000000000\n  let b: Decimal = a * a\n  return b as Int\nend\n\
 function trapDecToI8Hi() returns Int do let d: Decimal = 300.0\n  return (d as Int8) as Int end\n\
 function trapDecToI8Lo() returns Int do let d: Decimal = -129.0\n  return (d as Int8) as Int end\n\
@@ -94,12 +94,12 @@ function bumpA(edit a: A, delta: Int) returns Unit do a.v = a.v + delta end\n\
 function swapA(x: A) returns A do return A(v: x.v + 5) end\n\
 function setBox(edit bx: Box, v: Int) returns Unit\ndo\n  bx = WrapB(inner: B(a: A(v: v), w: v + 1), bonus: 3)\nend\n\
 function testNestedRecords() returns Int\ndo\n\
-  let mut c = makeC(1, 2, 3)\n  let r0 = c.b.a.v\n  let r1 = makeC(4, 5, 6).b.a.v\n  c.b.a.v = 99\n\
+  var c = makeC(1, 2, 3)\n  let r0 = c.b.a.v\n  let r1 = makeC(4, 5, 6).b.a.v\n  c.b.a.v = 99\n\
   bumpA(edit c.b.a, 1)\n  c.b = B(a: c.b.a, w: c.b.a.v + 7)\n  c.b.a = swapA(c.b.a)\n\
-  let mut b2 = B(a: A(v: 10), w: 20)\n  b2 = B(a: A(v: b2.w), w: b2.a.v)\n\
+  var b2 = B(a: A(v: 10), w: 20)\n  b2 = B(a: A(v: b2.w), w: b2.a.v)\n\
   return r0 * 100000 + r1 * 10000 + c.b.a.v * 100 + c.b.w + b2.a.v + b2.w + c.z\nend\n\
 function testNestedChoices() returns Int\ndo\n\
-  let mut h = Holder(boxed: WrapB(inner: B(a: A(v: 7), w: 8), bonus: 9), tag: 2)\n  let mut acc = 0\n\
+  var h = Holder(boxed: WrapB(inner: B(a: A(v: 7), w: 8), bonus: 9), tag: 2)\n  var acc = 0\n\
   match h.boxed\n    case WrapB(b, bonus)\n      h.boxed = EmptyBox\n      acc = b.a.v * 100 + b.w * 10 + bonus\n    case EmptyBox\n      acc = -1\n  end\n\
   setBox(edit h.boxed, 30)\n  let outer = NestedBox(child: h.boxed)\n\
   match outer\n    case NestedBox(ch)\n      match ch\n        case WrapB(b2, bonus2)\n          acc = acc + b2.a.v + b2.w + bonus2\n        case EmptyBox\n          acc = -2\n      end\n    case NoOuter\n      acc = -3\n  end\n  return acc + h.tag\nend\n";
@@ -111,9 +111,9 @@ choice OrderSlot\n  ItemSlot(item: LineItem)\n  NoItem\nend\n\
 function makeOrderSlot() returns OrderSlot\ndo\n  let base: Decimal = 1.25\n  let tax: Decimal = 0.25\n  return ItemSlot(item: LineItem(price: Price(amt: base + tax), qty: 4))\nend\n\
 function bumpPrice(edit p: Price) returns Unit\ndo\n  let delta = (0.25 as Decimal) + (0.25 as Decimal)\n  p.amt = p.amt + delta\nend\n\
 function testNestedDecimalAggregates() returns Int\ndo\n\
-  let mut i = 0\n  let mut total = 0\n  let mut peak = 0\n  while i < 10\n\
+  var i = 0\n  var total = 0\n  var peak = 0\n  while i < 10\n\
     let slot = makeOrderSlot()\n\
-    match slot\n      case ItemSlot(li)\n        let mut copy = li\n        bumpPrice(edit copy.price)\n        let lineTotal = copy.price.amt * (copy.qty as Decimal)\n        total = total + (lineTotal as Int)\n      case NoItem\n        total = -999\n    end\n\
+    match slot\n      case ItemSlot(li)\n        var copy = li\n        bumpPrice(edit copy.price)\n        let lineTotal = copy.price.amt * (copy.qty as Decimal)\n        total = total + (lineTotal as Int)\n      case NoItem\n        total = -999\n    end\n\
     let live = sal_rt_live_allocations()\n    if live > peak\n      peak = live\n    end\n    i = i + 1\n  end\n\
   if peak > 40\n    return -peak\n  end\n  return total\nend\n";
 

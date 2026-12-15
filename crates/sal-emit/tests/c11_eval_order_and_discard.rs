@@ -37,7 +37,7 @@ end
 function prog15Expr() returns Int32
   effects none
 do
-  let mut ctr: Int32 = 0
+  var ctr: Int32 = 0
   let p1: Int32 = evalBump(edit ctr, 10) + (evalBump(edit ctr, 20) * evalBump(edit ctr, 3))
   let p2: Int32 = evalBump(edit ctr, 1) * 35 + evalBump(edit ctr, 2)
   return p1 + p2 - 18
@@ -46,16 +46,16 @@ end
 function readAndEditOrder() returns Int32
   effects none
 do
-  let mut ctr: Int32 = 5
+  var ctr: Int32 = 5
   let r1: Int32 = ctr + evalBump(edit ctr, 10)
   let r2: Int32 = evalBump(edit ctr, 4) + ctr
-  let mut boxIn: Pair = Pair(a: 2, b: 9)
+  var boxIn: Pair = Pair(a: 2, b: 9)
   let r3: Int32 = boxIn.a * 100 + bumpBox(edit boxIn, 5)
   let pa: Int32 = evalBump(edit ctr, 1)
   let p: Pair = Pair(a: pa, b: evalBump(edit ctr, 2))
   let ca: Int32 = evalBump(edit ctr, 3)
   let c: TwoOrNone = Two(a: ca, b: evalBump(edit ctr, 4))
-  let mut csum: Int32 = 0
+  var csum: Int32 = 0
   match c
     case Two(x, y)
       csum = x * 10 + y
@@ -68,7 +68,7 @@ end
 function shortCircuitSafe(z: Int32, edit ctr: Int32) returns Int32
   effects none
 do
-  let mut score: Int32 = 0
+  var score: Int32 = 0
   if (z != 0) and ((100 / z) > 0)
     score = score + 1
   end
@@ -84,8 +84,8 @@ end
 function whileCondMultiCall() returns Int32
   effects none
 do
-  let mut ctr: Int32 = 0
-  let mut iters: Int32 = 0
+  var ctr: Int32 = 0
+  var iters: Int32 = 0
   while (evalBump(edit ctr, 1) + evalBump(edit ctr, 2)) < 20
     iters = iters + 1
   end
@@ -114,7 +114,7 @@ end
 function discardMany(start: Int32) returns Int32
   effects none
 do
-  let mut ctr: Int32 = start
+  var ctr: Int32 = start
   let _ = bumpVal(edit ctr, 1)
   let _: Int32 = bumpVal(edit ctr, 2)
   let _ = bumpVal(edit ctr, 3) + bumpVal(edit ctr, 4)
@@ -262,7 +262,7 @@ end
 function prog15() returns Int32
   effects none
 do
-  let mut ctr: Int32 = 0
+  var ctr: Int32 = 0
   let p1: Int32 = evalBump(edit ctr, 10) + (evalBump(edit ctr, 20) * evalBump(edit ctr, 3))
   let p2: Int32 = evalBump(edit ctr, 1) * 10 + evalBump(edit ctr, 2)
   return p1 + p2

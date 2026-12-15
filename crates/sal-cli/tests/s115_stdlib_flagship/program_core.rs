@@ -5,14 +5,14 @@
 /// Flagship SAL source, chunk 0.
 pub const PART_0: &str = r#"function flagBytes() returns Int effects [alloc]
 do
-  let mut w = stdlib::bytes::writerNew()
+  var w = stdlib::bytes::writerNew()
   stdlib::bytes::writeU32Be(edit w, 3735928559)
   stdlib::bytes::writeVarintU64(edit w, 300)
   let data = stdlib::bytes::writerFinish(take w)
   if bytesLength(data) != 6
     return 101
   end
-  let mut r = stdlib::bytes::readerNew(data)
+  var r = stdlib::bytes::readerNew(data)
   match stdlib::bytes::readU32Be(edit r)
     case Ok(v)
       if v != 3735928559
@@ -52,7 +52,7 @@ do
     case Err(_)
       return 204
   end
-  let mut bad = bytesNew()
+  var bad = bytesNew()
   bytesPush(bad, 255)
   if isOk(stdlib::utf8::fromBytes(bad))
     return 205
@@ -122,14 +122,14 @@ end
 
 function flagJson() returns Int effects [alloc]
 do
-  let mut doc = stdlib::json::docNew()
+  var doc = stdlib::json::docNew()
   let obj = stdlib::json::addObject(edit doc)
   let ver = stdlib::json::addInt(edit doc, 115)
   let name = stdlib::json::addString(edit doc, "sal")
-  if not stdlib::json::objectSet(edit doc, obj, "version", ver)
+  if not stdlib::json::objectSet(edit doc, obj, stdlib::json::ObjectEntry(key: "version", valueId: ver))
     return 601
   end
-  if not stdlib::json::objectSet(edit doc, obj, "name", name)
+  if not stdlib::json::objectSet(edit doc, obj, stdlib::json::ObjectEntry(key: "name", valueId: name))
     return 602
   end
   if not stdlib::json::setRoot(edit doc, obj)
@@ -176,7 +176,7 @@ end
 function flagLog() returns Int effects [alloc, log]
 do
   let logger = stdlib::log::loggerNew(stdlib::log::Info, false)
-  let mut fields: List<stdlib::log::LogField> = listNew()
+  var fields: List<stdlib::log::LogField> = listNew()
   listPush(fields, stdlib::log::LogField(key: "app", value: "flagship"))
   stdlib::log::captureStart()
   stdlib::log::info(logger, "stdlib v1 online", fields)
@@ -276,10 +276,10 @@ function flagIpc(dir: String) returns Int effects [alloc, io, net]
 do
   let before = stdlib::ipc::ipcOpenCount()
   let path = stringConcat(dir, "/flagship.sock")
-  let mut listener = flagListener(path)
-  let mut client = flagConnect(path)
-  let mut server = flagAccept(edit listener)
-  let mut code = 0
+  var listener = flagListener(path)
+  var client = flagConnect(path)
+  var server = flagAccept(edit listener)
+  var code = 0
   if not isOk(stdlib::ipc::unixWriteAll(edit client, bytesFromString("ping")))
     code = 1101
   end

@@ -9,56 +9,50 @@ namespace stdlib.log
 
   extern function sal_std_log_clear_captured() returns Int effects [log]
 
-  function log(logger: Logger, level: Level, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function log(logger: Logger, entry: LogEntry) effects [alloc, log]
   do
-    if not enabled(logger, level)
+    if not enabled(logger, entry.level)
       return
     end
     let line = if logger.jsonMode
-      formatJsonLine(level, msg, fields)
+      formatJsonLine(entry.level, entry.message, entry.fields)
     else
-      formatTextLine(level, msg, fields)
+      formatTextLine(entry.level, entry.message, entry.fields)
     end
-    let status = sal_std_log_write(levelOrder(level), asStrSlice(line))
+    let status = sal_std_log_write(levelOrder(entry.level), asStrSlice(line))
   end
 
-  function trace(logger: Logger, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function trace(logger: Logger, msg: String, fields: List<LogField>) effects [alloc, log]
   do
-    log(logger, Trace, msg, fields)
+    log(logger, LogEntry(level: Trace, message: msg, fields: fields))
   end
 
-  function debug(logger: Logger, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function debug(logger: Logger, msg: String, fields: List<LogField>) effects [alloc, log]
   do
-    log(logger, Debug, msg, fields)
+    log(logger, LogEntry(level: Debug, message: msg, fields: fields))
   end
 
-  function info(logger: Logger, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function info(logger: Logger, msg: String, fields: List<LogField>) effects [alloc, log]
   do
-    log(logger, Info, msg, fields)
+    log(logger, LogEntry(level: Info, message: msg, fields: fields))
   end
 
-  function warn(logger: Logger, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function warn(logger: Logger, msg: String, fields: List<LogField>) effects [alloc, log]
   do
-    log(logger, Warn, msg, fields)
+    log(logger, LogEntry(level: Warn, message: msg, fields: fields))
   end
 
-  function error(logger: Logger, msg: String, fields: List<LogField>) returns Unit
-    effects [alloc, log]
+  function error(logger: Logger, msg: String, fields: List<LogField>) effects [alloc, log]
   do
-    log(logger, Error, msg, fields)
+    log(logger, LogEntry(level: Error, message: msg, fields: fields))
   end
 
-  function captureStart() returns Unit effects [log]
+  function captureStart() effects [log]
   do
     let was = sal_std_log_set_capture(1)
   end
 
-  function captureStop() returns Unit effects [log]
+  function captureStop() effects [log]
   do
     let was = sal_std_log_set_capture(0)
   end

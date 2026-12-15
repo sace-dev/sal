@@ -32,7 +32,7 @@ namespace stdlib.json
     return stdlib::text::formatInt64(v)
   end
 
-  private function writeEscape(edit output: Bytes, b: UInt8) returns Unit effects [alloc]
+  private function writeEscape(edit output: Bytes, b: UInt8) effects [alloc]
   do
     bytesPush(output, 92)
     let short: UInt8 = match b
@@ -64,7 +64,7 @@ namespace stdlib.json
     bytesPush(output, hexDigit((b & 15) as Int))
   end
 
-  private function writeQuoted(edit output: Bytes, source: Bytes, range: TextRange) returns Unit
+  private function writeQuoted(edit output: Bytes, source: Bytes, range: TextRange)
     effects [alloc]
     requires range.start >= 0 and range.length >= 0
   do
@@ -80,7 +80,7 @@ namespace stdlib.json
     bytesPush(output, 34)
   end
 
-  function pushQuotedString(edit output: Bytes, s: String) returns Unit effects [alloc]
+  function pushQuotedString(edit output: Bytes, s: String) effects [alloc]
   do
     bytesPush(output, 34)
     for k in 0..stringLength(s)
@@ -94,7 +94,7 @@ namespace stdlib.json
     bytesPush(output, 34)
   end
 
-  private function copyRange(edit output: Bytes, source: Bytes, range: TextRange) returns Unit
+  private function copyRange(edit output: Bytes, source: Bytes, range: TextRange)
     effects [alloc]
     requires range.start >= 0 and range.length >= 0
   do
@@ -103,7 +103,7 @@ namespace stdlib.json
     end
   end
 
-  private function writeBreak(edit w: Writer, level: Int) returns Unit effects [alloc]
+  private function writeBreak(edit w: Writer, level: Int) effects [alloc]
   do
     if w.indent < 0
       return
@@ -114,8 +114,7 @@ namespace stdlib.json
     end
   end
 
-  private function openFrame(doc: JsonDoc, edit w: Writer, target: FrameTarget) returns Unit
-    effects [alloc]
+  private function openFrame(doc: JsonDoc, edit w: Writer, target: FrameTarget) effects [alloc]
   do
     let isObj = target.node.kind == JsonKind::Object
     bytesPush(w.output, if isObj
@@ -149,7 +148,7 @@ namespace stdlib.json
     w.orderTop = w.orderTop + target.node.count
   end
 
-  private function writeValue(doc: JsonDoc, edit w: Writer, id: Int) returns Unit effects [alloc]
+  private function writeValue(doc: JsonDoc, edit w: Writer, id: Int) effects [alloc]
   do
     if not isNode(doc, id)
       stdlib::bytes::bytesPushString(edit w.output, "null")

@@ -5,34 +5,12 @@
   "brackets": [
     ["{", "}"],
     ["[", "]"],
-    ["(", ")"],
-    ["function", "end"],
-    ["record", "end"],
-    ["choice", "end"],
-    ["interface", "end"],
-    ["namespace", "end"],
-    ["test", "end"],
-    ["law", "end"],
-    ["if", "end"],
-    ["match", "end"],
-    ["while", "end"],
-    ["for", "end"]
+    ["(", ")"]
   ],
   "colorizedBracketPairs": [
     ["{", "}"],
     ["[", "]"],
-    ["(", ")"],
-    ["function", "end"],
-    ["record", "end"],
-    ["choice", "end"],
-    ["interface", "end"],
-    ["namespace", "end"],
-    ["test", "end"],
-    ["law", "end"],
-    ["if", "end"],
-    ["match", "end"],
-    ["while", "end"],
-    ["for", "end"]
+    ["(", ")"]
   ],
   "autoClosingPairs": [
     { "open": "{", "close": "}" },

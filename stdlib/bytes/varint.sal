@@ -55,7 +55,7 @@ namespace stdlib.bytes
     return result
   end
 
-  function writeVarintU64(edit w: ByteWriter, v: UInt64) returns Unit effects [alloc]
+  function writeVarintU64(edit w: ByteWriter, v: UInt64) effects [alloc]
   do
     var x = v
     while x >= 128
@@ -65,7 +65,7 @@ namespace stdlib.bytes
     writeU8(edit w, varintGroup(x, false))
   end
 
-  function writeLengthPrefixed(edit w: ByteWriter, data: Bytes) returns Unit effects [alloc]
+  function writeLengthPrefixed(edit w: ByteWriter, data: Bytes) effects [alloc]
   do
     writeVarintU64(edit w, bytesLength(data) as UInt64)
     writeBytes(edit w, data)

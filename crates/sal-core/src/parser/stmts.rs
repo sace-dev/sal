@@ -69,22 +69,18 @@ impl Parser {
             )
     }
 
-    fn parse_let(&mut self) -> Result<Stmt, ParseError> {
+        fn parse_let(&mut self) -> Result<Stmt, ParseError> {
         // @sace-calls at_var_decl
         let (span, mutable) = if self.at_var_decl() {
             (self.advance().span, true)
         } else {
             let span = self.consume(&TokenKind::Let, "`let`")?;
-            // Flip to `false` right after the repo-wide `sal fmt` migration from `let mut` to `var`.
-            const ACCEPT_LEGACY_LET_MUT: bool = true;
-            let mutable = matches!(self.peek_kind(), TokenKind::Mut);
-            if mutable {
-                if !ACCEPT_LEGACY_LET_MUT {
-                    return self.err("SAL uses `var name = ...` instead of `let mut`");
-                }
-                self.advance();
+            if matches!(self.peek_kind(), TokenKind::Mut)
+                || matches!(self.peek_kind(), TokenKind::Ident(word) if word == "mut")
+            {
+                return self.err("use `var` instead of `let mut` for mutable bindings");
             }
-            (span, mutable)
+            (span, false)
         };
         let (name, _) = self.expect_ident("variable name")?;
         let ty = if matches!(self.peek_kind(), TokenKind::Colon) {

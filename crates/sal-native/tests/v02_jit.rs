@@ -109,7 +109,7 @@ end
 
 function inlineAndReassignArea() returns Int
 do
-  let mut shape = Point
+  var shape = Point
   let a0 = area(shape)
   shape = Rect(4, 9)
   let a1 = area(shape)
@@ -136,7 +136,7 @@ end
 
 function measure(metric: Metric) returns Float
 do
-  let mut out = 0.0
+  var out = 0.0
   match metric
     case Single(value)
       out = value

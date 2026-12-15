@@ -216,10 +216,15 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
         Some(format!("effects {}", sig.effects))
     };
 
-    let ret_inline = render_type(&sig.ret, effects_clause.is_some());
+    let omit_ret = matches!(&sig.ret, TypeExpr::Named(name) if name == "Unit");
+    let ret_inline = if omit_ret {
+        String::new()
+    } else {
+        format!(" returns {}", render_type(&sig.ret, effects_clause.is_some()))
+    };
     let single_line = match &effects_clause {
-        Some(clause) => format!("{head}({inline_params}) returns {ret_inline} {clause}"),
-        None => format!("{head}({inline_params}) returns {ret_inline}"),
+        Some(clause) => format!("{head}({inline_params}){ret_inline} {clause}"),
+        None => format!("{head}({inline_params}){ret_inline}"),
     };
     if !has_contracts && single_line.chars().count() <= SIG_EFFECTS_WRAP_COL {
         return single_line;
@@ -227,10 +232,14 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
 
     // Move `effects` onto its own indented line when contracts follow or the header exceeds 90
     // columns; across a newline `parse_fn_type` stops before `effects`, so `effects_follows` is false.
-    let ret_standalone = render_type(&sig.ret, false);
-    let header_no_effects = format!("{head}({inline_params}) returns {ret_standalone}");
+    let ret_standalone = if omit_ret {
+        String::new()
+    } else {
+        format!(" returns {}", render_type(&sig.ret, false))
+    };
+    let header_no_effects = format!("{head}({inline_params}){ret_standalone}");
     let mut out = if !param_items.is_empty() && header_no_effects.chars().count() > SIG_PARAMS_WRAP_COL {
-        format!("{head}(\n  {}\n) returns {ret_standalone}", param_items.join(",\n  "))
+        format!("{head}(\n  {}\n){ret_standalone}", param_items.join(",\n  "))
     } else {
         header_no_effects
     };

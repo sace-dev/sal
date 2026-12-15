@@ -50,7 +50,7 @@ namespace stdlib.time
     return elapsedNs(start.ns, now) >= timeout.ns
   end
 
-  function sleepMs(ms: Int64) returns Unit effects [io]
+  function sleepMs(ms: Int64) effects [io]
   do
     let done = sal_std_time_sleep_ms(ms)
   end
@@ -60,7 +60,7 @@ namespace stdlib.time
     return sal_std_time_unix_ms()
   end
 
-  private function timePushPadded(edit output: Bytes, v: Int64, width: Int64) returns Unit
+  private function timePushPadded(edit output: Bytes, v: Int64, width: Int64)
     effects [alloc]
     requires v >= 0 and width >= 1 and width <= 4
   do

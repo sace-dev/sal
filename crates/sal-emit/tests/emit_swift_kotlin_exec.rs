@@ -57,13 +57,13 @@ record Canvas\n  origin: Point\n  active: Shape\nend\n\
 function areaOf(s: Shape) returns Int\n  effects none\ndo\n\
   match s\n    case Dot\n      return 1\n    case Rect(w, h)\n      return w * h\n    case Shifted(pt, pad)\n      return pt.x + pt.y + pad\n  end\n  return 0\nend\n\
 function classify(n: Int, flag: Bool) returns Int\n  effects none\ndo\n\
-  let mut bonus: Int = 0\n  match flag\n    case true\n      bonus = 10\n    case false\n      bonus = 20\n  end\n\
+  var bonus: Int = 0\n  match flag\n    case true\n      bonus = 10\n    case false\n      bonus = 20\n  end\n\
   match n\n    case 0\n      return bonus\n    case 1\n      return bonus + 1\n    else\n      return bonus + n * 2\n  end\nend\n\
 function bumpScalar(edit v: Int, delta: Int) returns Unit\n  effects none\ndo\n  v = v + delta\nend\n\
 function mutateNested(edit c: Canvas, dx: Int) returns Int\n  effects none\ndo\n  c.origin.x = c.origin.x + dx\n  return areaOf(c.active) + c.origin.x\nend\n\
 function valueSemanticsCheck() returns Int\n  effects none\ndo\n\
-  let mut a = Canvas(origin: Point(x: 3, y: 4), active: Rect(w: 5, h: 6))\n  let mut b = a\n  b.origin.x = 99\n\
-  let r1 = mutateNested(edit a, 7)\n  let mut counter: Int = 5\n  bumpScalar(edit counter, 8)\n  return r1 + a.origin.x + b.origin.x + counter\nend\n";
+  var a = Canvas(origin: Point(x: 3, y: 4), active: Rect(w: 5, h: 6))\n  var b = a\n  b.origin.x = 99\n\
+  let r1 = mutateNested(edit a, 7)\n  var counter: Int = 5\n  bumpScalar(edit counter, 8)\n  return r1 + a.origin.x + b.origin.x + counter\nend\n";
     let driver = r#"
 let v1 = valueSemanticsCheck()
 let v2 = classify(0, true) + classify(1, false) + classify(4, true)
@@ -142,7 +142,7 @@ record Inner\n  count: UInt8\nend\n\
 record Envelope\n  inner: Inner\n  amount: Money\nend\n\
 choice Action\n  Noop\n  Deposit(target: Inner, delta: Int)\nend\n\
 function runCase(edit env: Envelope, act: Action, x: Int) returns Int\n  effects none\ndo\n\
-  let mut total: Int = x + 1\n  let copyEnv = env\n  let narrowed: Int8 = x as Int8\n  let mut i: Int = 0\n\
+  var total: Int = x + 1\n  let copyEnv = env\n  let narrowed: Int8 = x as Int8\n  var i: Int = 0\n\
   while i < 3\n    total = total + (narrowed as Int)\n    i = i + 1\n  end\n\
   if env.amount == 0.3 Money\n    env.inner.count = env.inner.count + 1\n  else if env.amount > 0.3 Money\n    total = total - 1\n  else\n    total = total + 2\n  end\n\
   match act\n    case Noop\n      return total + (copyEnv.inner.count as Int)\n    case Deposit(t, d)\n      return total + (t.count as Int) + d\n  end\nend\n\
@@ -279,9 +279,9 @@ record Rec0\n  f0: Int\nend\n\
 choice Ch0\n  C0V0\n  C0V1(p0: Int)\nend\n\
 function reset(edit r: Rec0) returns Unit\n  effects none\ndo\n  r = r\n  r = Rec0(f0: 42)\nend\n\
 function runGuarded() returns Int\n  effects none\ndo\n\
-  let mut __sal_sa: Int = 1\n  let mut __sal_sa_0: Int = 2\n  __sal_sa = __sal_sa\n  __sal_sa_0 = __sal_sa_0\n\
-  let mut r = Rec0(f0: 5)\n  reset(edit r)\n  r.f0 = r.f0\n\
-  let mut x: Int = r.f0 + __sal_sa + __sal_sa_0\n  x = x\n  let d: Int = 0\n\
+  var __sal_sa: Int = 1\n  var __sal_sa_0: Int = 2\n  __sal_sa = __sal_sa\n  __sal_sa_0 = __sal_sa_0\n\
+  var r = Rec0(f0: 5)\n  reset(edit r)\n  r.f0 = r.f0\n\
+  var x: Int = r.f0 + __sal_sa + __sal_sa_0\n  x = x\n  let d: Int = 0\n\
   if (d != 0 and d != -1) and ((-32 / d) >= 0)\n    x = x + 100\n  end\n\
   if (d != 0 and d != -1) and ((-32 % d) >= 0)\n    x = x + 200\n  end\n\
   match C0V1(p0: 7)\n    case C0V0\n      x = x + 300\n    case C0V1(v)\n      x = x + v\n  end\n\
@@ -303,12 +303,12 @@ record Account\n  id: Int\n  balance: Int\nend\n\
 function requirePos(v: Int) returns Int\n  effects none\n  requires v > 0\ndo\n  return v * 2\nend\n\
 function checkedReturn(tag: Int, v: Int) returns Int\n  effects none\n  ensures result >= 0\ndo\n  if tag == 0\n    return v\n  end\n  return v - 10\nend\n\
 function transfer(edit from: Account, edit to: Account, amt: Int, corrupt: Bool) returns Int\n  effects none\n  requires from.id != to.id\n  requires amt > 0\n  ensures from.balance + to.balance == old(from.balance) + old(to.balance)\n  ensures old(from).id == from.id\n  ensures result == to.balance\ndo\n  from.balance = from.balance - amt\n  if corrupt\n    to.balance = to.balance + amt + 1\n  else\n    to.balance = to.balance + amt\n  end\n  return to.balance\nend\n\
-function runTransfer(fromId: Int, toId: Int, initFrom: Int, initTo: Int, amt: Int, corrupt: Bool) returns Int\n  effects none\ndo\n  let mut a = Account(id: fromId, balance: initFrom)\n  let mut b = Account(id: toId, balance: initTo)\n  return transfer(edit a, edit b, amt, corrupt)\nend\n\
+function runTransfer(fromId: Int, toId: Int, initFrom: Int, initTo: Int, amt: Int, corrupt: Bool) returns Int\n  effects none\ndo\n  var a = Account(id: fromId, balance: initFrom)\n  var b = Account(id: toId, balance: initTo)\n  return transfer(edit a, edit b, amt, corrupt)\nend\n\
 function bumpUnit(edit acc: Account, delta: Int, early: Bool, corrupt: Bool) returns Unit\n  effects none\n  requires delta >= 0\n  ensures acc.balance == old(acc.balance) + delta\ndo\n  if early\n    if corrupt\n      acc.balance = acc.balance + delta + 1\n    else\n      acc.balance = acc.balance + delta\n    end\n    return\n  end\n  if corrupt\n    acc.balance = acc.balance + delta - 1\n  else\n    acc.balance = acc.balance + delta\n  end\nend\n\
-function runUnit(initBal: Int, delta: Int, early: Bool, corrupt: Bool) returns Int\n  effects none\ndo\n  let mut a = Account(id: 7, balance: initBal)\n  bumpUnit(edit a, delta, early, corrupt)\n  return a.balance\nend\n";
+function runUnit(initBal: Int, delta: Int, early: Bool, corrupt: Bool) returns Int\n  effects none\ndo\n  var a = Account(id: 7, balance: initBal)\n  bumpUnit(edit a, delta, early, corrupt)\n  return a.balance\nend\n";
     let swift_sal = format!(
         "{common_sal}function bumpScalar(edit x: Int, delta: Int, corrupt: Bool) returns Unit\n  effects none\n  requires delta >= 0\n  ensures x == old(x) + delta\ndo\n  if corrupt\n    x = x + delta + 1\n  else\n    x = x + delta\n  end\nend\n\
-function runBumpScalar(init: Int, delta: Int, corrupt: Bool) returns Int\n  effects none\ndo\n  let mut x: Int = init\n  bumpScalar(edit x, delta, corrupt)\n  return x\nend\n"
+function runBumpScalar(init: Int, delta: Int, corrupt: Bool) returns Int\n  effects none\ndo\n  var x: Int = init\n  bumpScalar(edit x, delta, corrupt)\n  return x\nend\n"
     );
     let swift_driver = r#"
 switch CommandLine.arguments[1] {
@@ -376,7 +376,7 @@ fn swift_keyword_escaping_typechecks_and_executes_reserved_identifiers() {
         let src = format!(
             "record Box_{kw}\n  {kw}: Int32\nend\n\
              function {kw}({kw}: Int32) returns Int32\n  effects none\ndo\n\
-               let mut b = Box_{kw}({kw}: {kw})\n  return b.{kw} + 1\nend\n"
+               var b = Box_{kw}({kw}: {kw})\n  return b.{kw} + 1\nend\n"
         );
         let Ok(parsed) = parse_module(&src) else { continue; };
         if check_module(&parsed).is_err() { continue; }
@@ -395,7 +395,7 @@ choice KwMode\n  guard(switch: Int)\n  defer\nend\n\
 function static(edit self: KwBox, protocol: KwMode, class: Int) returns Int\n  effects none\ndo\n\
   let in: Int = self.self + self.Self + self.default + self.inout + class\n  self.self = in\n\
   match protocol\n    case guard(is)\n      return self.self + is\n    case defer\n      return self.self\n  end\nend\n\
-function runKw() returns Int\n  effects none\ndo\n  let mut b = KwBox(self: 1, Self: 2, default: 3, inout: 4)\n  return static(edit b, guard(switch: 5), 6)\nend\n";
+function runKw() returns Int\n  effects none\ndo\n  var b = KwBox(self: 1, Self: 2, default: 3, inout: 4)\n  return static(edit b, guard(switch: 5), 6)\nend\n";
     assert_swift_ok("kw_combined", combined, "print(runKw())", "21");
 }
 
@@ -405,7 +405,7 @@ fn swift_and_kotlin_contracts_hygiene_defeat_shadowing() {
 record HBox\n  v: Int\nend\n\
 function bypassRes(sal_res: Int, bad: Bool) returns Int\n  effects none\n  ensures result == sal_res\ndo\n  if bad\n    return sal_res + 1\n  end\n  return sal_res\nend\n\
 function bypassOld(edit b: HBox, bad: Bool) returns Int\n  effects none\n  ensures b.v == old(b.v) + 1\ndo\n  let sal_old_0: Int = 999\n  if bad\n    b.v = sal_old_0 + 1\n    return b.v\n  end\n  b.v = b.v + 1\n  return b.v + sal_old_0 - sal_old_0\nend\n\
-function runOld(bad: Bool) returns Int\n  effects none\ndo\n  let mut b = HBox(v: 10)\n  return bypassOld(edit b, bad)\nend\n\
+function runOld(bad: Bool) returns Int\n  effects none\ndo\n  var b = HBox(v: 10)\n  return bypassOld(edit b, bad)\nend\n\
 function bypassParam(x: Int) returns Int\n  effects none\n  ensures result > x\ndo\n  if true\n    let x: Int = -1000\n    return x + 1000\n  end\n  return x + 1\nend\n";
     let drv = "switch CommandLine.arguments[1] {\ncase \"ok\": print(\"\\(bypassRes(7, false)),\\(runOld(false)),\\(bypassParam(-5))\")\ncase \"res\": print(bypassRes(7, true))\ncase \"old\": print(runOld(true))\ncase \"param\": print(bypassParam(5))\ndefault: fatalError()\n}\n";
     run_swift_bin("hygiene", sal, drv, ("ok", "7,11,0"), &["res", "old", "param"]);

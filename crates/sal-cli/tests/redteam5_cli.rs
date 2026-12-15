@@ -77,8 +77,8 @@ fn assert_traps(dir: &Path, name: &str, build: Option<&(String, PathBuf)>, args:
     }
 }
 
-const P0A_NOFAULT: &str = "namespace work\n  function noFault(i: Int) returns Int\n    return 0\n  end\nend\n\nfunction work(n: Int) returns Int\n  let mut acc = n\n  for i in 0..3\n    acc = acc * acc\n  end\n  return acc\nend\n\nfunction probe(n: Int) returns Int\n  return work(n) + work::noFault(0)\nend\n";
-const P0A_LOOP_SITE: &str = "namespace work\n  function sal_loop0_site0(i: Int) returns Int\n    return i / 2\n  end\nend\n\nfunction work(n: Int) returns Int\n  let mut acc = 0\n  for i in 0..n\n    acc = acc + 4611686018427387904\n  end\n  return acc\nend\n\nfunction probe(n: Int) returns Int\n  return work(n) + work::sal_loop0_site0(0)\nend\n";
+const P0A_NOFAULT: &str = "namespace work\n  function noFault(i: Int) returns Int\n    return 0\n  end\nend\n\nfunction work(n: Int) returns Int\n  var acc = n\n  for i in 0..3\n    acc = acc * acc\n  end\n  return acc\nend\n\nfunction probe(n: Int) returns Int\n  return work(n) + work::noFault(0)\nend\n";
+const P0A_LOOP_SITE: &str = "namespace work\n  function sal_loop0_site0(i: Int) returns Int\n    return i / 2\n  end\nend\n\nfunction work(n: Int) returns Int\n  var acc = 0\n  for i in 0..n\n    acc = acc + 4611686018427387904\n  end\n  return acc\nend\n\nfunction probe(n: Int) returns Int\n  return work(n) + work::sal_loop0_site0(0)\nend\n";
 const P0A_ENSURES: &str = "namespace fee\n  function ensures_0_holds(x: Int) returns Int\n    return 0\n  end\nend\n\nfunction fee(x: Int) returns Int\n  ensures result > 100\n  return x\nend\n\nfunction probe(n: Int) returns Int\n  return fee(n) + fee::ensures_0_holds(0)\nend\n";
 
 #[test]
@@ -99,8 +99,8 @@ fn p0a_generated_theorem_names_cannot_be_forged_by_user_functions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const P0B_OOB: &str = "function g(x: Int, y: Int) returns Int\n  requires x >= 1 and x <= 7\n  requires y >= -2 and y != 0\n  return (x as Int8) as Int + (y as Int16) as Int\nend\n\nfunction probe(n: Int) returns Int\n  let mut acc = 0\n  let mut kk = 0\n  for i in 0..5\nacc = acc + ((1) as Int8) as Int\nacc = acc + ((n % 3) as Int8) as Int\n  end\nacc = acc + g((acc * 2), 2)\nacc = acc * 1\nacc = acc + arrayGet([3, 1, 4, 1, 5, 9, 2, 6], (n * 2))\n  return acc\nend\n";
-const P0B_REQUIRES: &str = "function g(x: Int, y: Int) returns Int\n  requires x >= -10 and x <= 3\n  requires y > 0\n  return (x as Int8) as Int + (y as Int16) as Int\nend\n\nfunction probe(n: Int) returns Int\n  requires n >= -2 and n <= 5\n  let mut acc = 0\n  let mut kk = 1\n  for i in (-2)..3\nacc = acc + g(n + 1, kk + 1)\n  end\nacc = acc + g(-1, acc + 1)\nacc = acc + 50 / (kk + 1)\nkk = kk + 2\n  return acc\nend\n";
+const P0B_OOB: &str = "function g(x: Int, y: Int) returns Int\n  requires x >= 1 and x <= 7\n  requires y >= -2 and y != 0\n  return (x as Int8) as Int + (y as Int16) as Int\nend\n\nfunction probe(n: Int) returns Int\n  var acc = 0\n  var kk = 0\n  for i in 0..5\nacc = acc + ((1) as Int8) as Int\nacc = acc + ((n % 3) as Int8) as Int\n  end\nacc = acc + g((acc * 2), 2)\nacc = acc * 1\nacc = acc + arrayGet([3, 1, 4, 1, 5, 9, 2, 6], (n * 2))\n  return acc\nend\n";
+const P0B_REQUIRES: &str = "function g(x: Int, y: Int) returns Int\n  requires x >= -10 and x <= 3\n  requires y > 0\n  return (x as Int8) as Int + (y as Int16) as Int\nend\n\nfunction probe(n: Int) returns Int\n  requires n >= -2 and n <= 5\n  var acc = 0\n  var kk = 1\n  for i in (-2)..3\nacc = acc + g(n + 1, kk + 1)\n  end\nacc = acc + g(-1, acc + 1)\nacc = acc + 50 / (kk + 1)\nkk = kk + 2\n  return acc\nend\n";
 
 #[test]
 fn p0b_heartbeat_timed_out_theorems_stay_unknown() {

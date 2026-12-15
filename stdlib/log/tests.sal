@@ -76,7 +76,7 @@ namespace stdlib.log
     assertEq(captureTake(), "")
     let json = loggerNew(Trace, true)
     trace(json, "t", noFields)
-    log(json, Debug, "d", logTestFields2(TestFieldPair(firstKey: "k", firstValue: "v", secondKey: "x", secondValue: "\"y\"")))
+    log(json, LogEntry(level: Debug, message: "d", fields: logTestFields2(TestFieldPair(firstKey: "k", firstValue: "v", secondKey: "x", secondValue: "\"y\""))))
     assertEq(captureTake(), "{\"level\":\"trace\",\"msg\":\"t\"}\n{\"level\":\"debug\",\"msg\":\"d\",\"k\":\"v\",\"x\":\"\\\"y\\\"\"}\n")
     captureStop()
     assertEq(captureTake(), "")

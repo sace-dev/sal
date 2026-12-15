@@ -20,7 +20,7 @@ end
 
 function useRing() returns Int effects [alloc]
 do
-  let mut ring = newRing()
+  var ring = newRing()
   let id = match stdlib::crypto::keyringActiveId(edit ring)
     case Ok(k)
       k as Int
@@ -63,8 +63,9 @@ end
 
 const NONCE_TWICE: &str = "function sealTwice(key: Secret<Bytes>, nonce: stdlib::crypto::EphemeralNonce) returns Int effects [alloc]
 do
-  let a = stdlib::crypto::aeadSeal(stdlib::crypto::ChaCha20Poly1305, key, take nonce, bytesNew(), bytesNew())
-  let b = stdlib::crypto::aeadSeal(stdlib::crypto::ChaCha20Poly1305, key, take nonce, bytesNew(), bytesNew())
+  let input = stdlib::crypto::AeadSealInput(algorithm: stdlib::crypto::ChaCha20Poly1305, plaintext: bytesNew(), associatedData: bytesNew())
+  let first = stdlib::crypto::aeadSeal(key, take nonce, input)
+  let second = stdlib::crypto::aeadSeal(key, take nonce, input)
   return 1
 end
 ";

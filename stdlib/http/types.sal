@@ -50,6 +50,32 @@ namespace stdlib.http
     customCaPem: String
   end
 
+  record HttpRequestSpec
+    method: String
+    url: String
+    headers: List<Header>
+    body: Bytes
+  end
+
+  record PostRequest
+    url: String
+    contentType: String
+    body: Bytes
+  end
+
+  record TlsServerConfig
+    address: String
+    certPem: String
+    keyPem: String
+    policy: TlsPolicy
+  end
+
+  record HttpReply
+    status: Int32
+    headers: List<Header>
+    body: Bytes
+  end
+
   must record HttpServer
     handle: Int64
   end

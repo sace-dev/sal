@@ -21,18 +21,18 @@ namespace stdlib.bytes
     return data
   end
 
-  function writeU8(edit w: ByteWriter, b: UInt8) returns Unit effects [alloc]
+  function writeU8(edit w: ByteWriter, b: UInt8) effects [alloc]
   do
     bytesPush(w.data, b)
   end
 
-  private function writerPut2(edit w: ByteWriter, p: Octets2) returns Unit effects [alloc]
+  private function writerPut2(edit w: ByteWriter, p: Octets2) effects [alloc]
   do
     writeU8(edit w, p.b0)
     writeU8(edit w, p.b1)
   end
 
-  private function writerPut4(edit w: ByteWriter, p: Octets4) returns Unit effects [alloc]
+  private function writerPut4(edit w: ByteWriter, p: Octets4) effects [alloc]
   do
     writeU8(edit w, p.b0)
     writeU8(edit w, p.b1)
@@ -40,63 +40,63 @@ namespace stdlib.bytes
     writeU8(edit w, p.b3)
   end
 
-  private function writerPut8(edit w: ByteWriter, p: Octets8) returns Unit effects [alloc]
+  private function writerPut8(edit w: ByteWriter, p: Octets8) effects [alloc]
   do
     writerPut4(edit w, Octets4(b0: p.b0, b1: p.b1, b2: p.b2, b3: p.b3))
     writerPut4(edit w, Octets4(b0: p.b4, b1: p.b5, b2: p.b6, b3: p.b7))
   end
 
-  function writeU16Be(edit w: ByteWriter, v: UInt16) returns Unit effects [alloc]
+  function writeU16Be(edit w: ByteWriter, v: UInt16) effects [alloc]
   do
     writerPut2(edit w, packU16Be(v))
   end
 
-  function writeU16Le(edit w: ByteWriter, v: UInt16) returns Unit effects [alloc]
+  function writeU16Le(edit w: ByteWriter, v: UInt16) effects [alloc]
   do
     writerPut2(edit w, packU16Le(v))
   end
 
-  function writeU32Be(edit w: ByteWriter, v: UInt32) returns Unit effects [alloc]
+  function writeU32Be(edit w: ByteWriter, v: UInt32) effects [alloc]
   do
     writerPut4(edit w, packU32Be(v))
   end
 
-  function writeU32Le(edit w: ByteWriter, v: UInt32) returns Unit effects [alloc]
+  function writeU32Le(edit w: ByteWriter, v: UInt32) effects [alloc]
   do
     writerPut4(edit w, packU32Le(v))
   end
 
-  function writeU64Be(edit w: ByteWriter, v: UInt64) returns Unit effects [alloc]
+  function writeU64Be(edit w: ByteWriter, v: UInt64) effects [alloc]
   do
     writerPut8(edit w, packU64Be(v))
   end
 
-  function writeU64Le(edit w: ByteWriter, v: UInt64) returns Unit effects [alloc]
+  function writeU64Le(edit w: ByteWriter, v: UInt64) effects [alloc]
   do
     writerPut8(edit w, packU64Le(v))
   end
 
-  function writeI32Be(edit w: ByteWriter, v: Int32) returns Unit effects [alloc]
+  function writeI32Be(edit w: ByteWriter, v: Int32) effects [alloc]
   do
     writerPut4(edit w, packU32Be(i32ToU32(v)))
   end
 
-  function writeI32Le(edit w: ByteWriter, v: Int32) returns Unit effects [alloc]
+  function writeI32Le(edit w: ByteWriter, v: Int32) effects [alloc]
   do
     writerPut4(edit w, packU32Le(i32ToU32(v)))
   end
 
-  function writeI64Be(edit w: ByteWriter, v: Int64) returns Unit effects [alloc]
+  function writeI64Be(edit w: ByteWriter, v: Int64) effects [alloc]
   do
     writerPut8(edit w, packU64Be(i64ToU64(v)))
   end
 
-  function writeI64Le(edit w: ByteWriter, v: Int64) returns Unit effects [alloc]
+  function writeI64Le(edit w: ByteWriter, v: Int64) effects [alloc]
   do
     writerPut8(edit w, packU64Le(i64ToU64(v)))
   end
 
-  function writeBytes(edit w: ByteWriter, data: Bytes) returns Unit effects [alloc]
+  function writeBytes(edit w: ByteWriter, data: Bytes) effects [alloc]
   do
     bytesAppend(w.data, data)
   end

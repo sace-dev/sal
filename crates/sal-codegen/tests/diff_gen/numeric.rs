@@ -123,7 +123,7 @@ fn emit_width_loop_and_return(
     let step_op = if can_inc { "+" } else { "-" };
     let _ = writeln!(
         out,
-        "  let mut i: {ty} = 0\n  while i < {iters}\n    acc = acc {step_op} 1\n    i = i + 1\n  end"
+        "  var i: {ty} = 0\n  while i < {iters}\n    acc = acc {step_op} 1\n    i = i + 1\n  end"
     );
     for _ in 0..iters {
         acc = if can_inc {
@@ -169,7 +169,7 @@ pub fn generate_width_program(seed: u64) -> WidthProgram {
         val
     };
     let b = pick_width_val(&mut rng, w, !high_bit);
-    let _ = writeln!(out, "  let b: {ty} = {b}\n  let mut acc: {ty} = step(a, b)");
+    let _ = writeln!(out, "  let b: {ty} = {b}\n  var acc: {ty} = step(a, b)");
     let mut acc = w.checked_div(if a > b { a } else { b }, helper_div).expect("step div");
 
     for idx in 0..3 {
@@ -300,7 +300,7 @@ pub fn generate_decimal_program(seed: u64) -> DecimalProgram {
     }
     let mut rng = SplitMix::new(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0x5A5A_7777);
     let (m0, s0, mut acc) = pick_small_decimal(&mut rng);
-    let mut body = format!("  let mut acc: Decimal = decimalFromScaled({m0}, {s0})\n");
+    let mut body = format!("  var acc: Decimal = decimalFromScaled({m0}, {s0})\n");
 
     for step in 0..4 {
         let (m, s, rhs) = pick_small_decimal(&mut rng);

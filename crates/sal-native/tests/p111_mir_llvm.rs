@@ -208,7 +208,10 @@ fn namespaces_mangle_bijectively_and_entry_accepts_both_spellings() {
     assert_eq!(names, ["bank::fee", "bank::open"], "tests are never lowered; private helpers are reachable");
     let by_mangled = lower_module_to_mir(&module, Some(&["sal_ns_5other4open"])).expect("mangled entry");
     assert_eq!(by_mangled.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["other::open"]);
-    assert!(matches!(lower_module_to_mir(&module, Some(&["open"])), Err(MirError::EntryNotFound(_))));
+    assert!(matches!(lower_module_to_mir(&module, Some(&["open"])), Err(MirError::EntryAmbiguous { ref entry, ref candidates }) if entry == "open" && candidates == &["bank::open", "other::open"]));
+    assert!(matches!(lower_module_to_mir(&module, Some(&["missing"])), Err(MirError::EntryNotFound(_))));
+    let by_unqual = lower_module_to_mir(&module, Some(&["fee"])).expect("unambiguous unqualified entry");
+    assert_eq!(by_unqual.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["bank::fee"]);
     let shaken = sal_mir::mir::retain_reachable_items(&module, &["sal_ns_4bank4open"]).expect("retain mangled");
     assert_eq!(shaken.items.iter().map(sal_core::Item::name).collect::<Vec<_>>(), ["bank::Acct", "bank::fee", "bank::open"]);
     let ir = emit_mir_llvm_ir(&lower_module_to_mir(&module, None).expect("full"), LlvmOptLevel::O3).expect("emit");

@@ -67,7 +67,7 @@ fn run_js(tag: &str, module: &Module, harness: &str, cases: &[&str]) -> Vec<Resu
 /// `String` order by unsigned UTF-8 bytes on every target: `cmpCode` packs `<` `<=` `>` `>=`
 /// as bits 1 / 2 / 4 / 8. `U+FF61` sorts *before* `U+1F600` in UTF-8 but after it in UTF-16.
 const CMP_SAL: &str = "\
-function cmpCode(a: String, b: String) returns Int\n  effects none\ndo\n  let mut r: Int = 0\n\
+function cmpCode(a: String, b: String) returns Int\n  effects none\ndo\n  var r: Int = 0\n\
   if a < b\n    r = r + 1\n  end\n  if a <= b\n    r = r + 2\n  end\n  if a > b\n    r = r + 4\n  end\n  if a >= b\n    r = r + 8\n  end\n  return r\nend\n\
 function strSuite() returns Int\n  effects none\ndo\n\
   return cmpCode(\"ab\", \"abc\") * 1000000 + cmpCode(\"b\", \"b\") * 10000 + cmpCode(\"\u{e9}\", \"z\") * 100 + cmpCode(\"\u{ff61}\", \"\u{1f600}\")\nend\n";
@@ -80,12 +80,12 @@ const BYTES_SAL: &str = "record Frame\n  tag: UInt8\n  raw: Bytes\nend\n\
 function frameTag(f: Frame) returns Int\n  effects none\ndo\n  return f.tag as Int\nend\n";
 
 const SWIFT_SAL: &str = "\
-function wideU() returns Int\n  effects none\ndo\n  let mut n: Int = 0\n  let lo: UInt64 = 0\n  let hi: UInt64 = 9223372036854775808\n\
+function wideU() returns Int\n  effects none\ndo\n  var n: Int = 0\n  let lo: UInt64 = 0\n  let hi: UInt64 = 9223372036854775808\n\
   for i in lo..hi\n    n = n + 1\n    if n == 3\n      break\n    end\n  end\n  return n\nend\n\
-function wideI() returns Int\n  effects none\ndo\n  let mut n: Int = 0\n  for i in -1..9223372036854775807\n    n = n + 1\n    if n == 4\n      break\n    end\n  end\n\
+function wideI() returns Int\n  effects none\ndo\n  var n: Int = 0\n  for i in -1..9223372036854775807\n    n = n + 1\n    if n == 4\n      break\n    end\n  end\n\
   for j in 9223372036854775800..9223372036854775807\n    if j == 9223372036854775801\n      continue\n    end\n    n = n + 10\n  end\n  return n\nend\n\
 function tag(edit log: Int, k: Int, s: String) returns String\n  effects none\ndo\n  log = log * 10 + k\n  return s\nend\n\
-function strOrder() returns Int\n  effects none\ndo\n  let mut log: Int = 0\n  let mut r: Int = 0\n\
+function strOrder() returns Int\n  effects none\ndo\n  var log: Int = 0\n  var r: Int = 0\n\
   if tag(edit log, 1, \"b\") > tag(edit log, 2, \"a\")\n    r = r + 1\n  end\n\
   if tag(edit log, 3, \"a\") <= tag(edit log, 4, \"b\")\n    r = r + 10\n  end\n\
   if tag(edit log, 5, \"é\") > tag(edit log, 6, \"z\")\n    r = r + 100\n  end\n\
@@ -97,7 +97,7 @@ case \"cmp\": print(strSuite())\n\
 case \"bytes\": print(\"\\(frameTag(Frame(tag: 7, raw: [1, 2]))),\\(Frame(tag: 1, raw: [1]).salEq(Frame(tag: 1, raw: [1])))\")\ncase \"match\": print(pick(1))\ncase \"miss\": print(pick(5))\ndefault: fatalError()\n}\n";
 
 /// A non-exhaustive `Int` match (only reachable without the checker) must trap, not fall through.
-const NON_EXHAUSTIVE: &str = "function pick(n: Int) returns Int\n  effects none\ndo\n  let mut r: Int = 7\n  match n\n    case 0\n      r = 1\n    case 1\n      r = 2\n  end\n  return r\nend\n";
+const NON_EXHAUSTIVE: &str = "function pick(n: Int) returns Int\n  effects none\ndo\n  var r: Int = 7\n  match n\n    case 0\n      r = 1\n    case 1\n      r = 2\n  end\n  return r\nend\n";
 
 #[test]
 fn swift_take_aliasing_and_unsigned_negation_fail_closed() {
@@ -135,7 +135,7 @@ fn swift_wide_ranges_string_order_and_non_exhaustive_match_trap() {
 
 /// A `match` arm whose only statement is a self-assignment prints no Swift line (Swift rejects
 /// `r = r`), so the `case` must still get a `break`.
-const SELF_ASSIGN_ARM: &str = "function pickSelf(n: Int) returns Int\n  effects none\ndo\n  let mut r: Int = 7\n  match n\n    case 0\n      r = r\n    case _\n      r = 2\n  end\n  return r\nend\n";
+const SELF_ASSIGN_ARM: &str = "function pickSelf(n: Int) returns Int\n  effects none\ndo\n  var r: Int = 7\n  match n\n    case 0\n      r = r\n    case _\n      r = 2\n  end\n  return r\nend\n";
 
 #[test]
 fn swift_match_arm_printing_no_statement_gets_break() {
@@ -188,7 +188,7 @@ function decSuite(k: Int) returns Int\n  effects none\ndo\n\
   if k == 1\n    let b = decimalAdd(decimalFromScaled(150, 2), decimalFromScaled(5, 1))\n    return decimalMantissa(b) * 100 + decimalScale(b)\n  end\n\
   if k == 2\n    let c = decimalMul(decimalFromScaled(25, 1), decimalFromInt(4))\n    return decimalMantissa(c) * 100 + decimalScale(c)\n  end\n\
   if k == 3\n    let lit: Decimal = 60.00\n    return decimalMantissa(lit) * 100 + decimalScale(lit)\n  end\n\
-  if k == 4\n    let mut r: Int = 0\n    if decimalEquals(decimalFromScaled(10, 1), decimalFromScaled(100, 2))\n      r = r + 1\n    end\n\
+  if k == 4\n    var r: Int = 0\n    if decimalEquals(decimalFromScaled(10, 1), decimalFromScaled(100, 2))\n      r = r + 1\n    end\n\
     if decimalLessThan(decimalFromScaled(5, 1), decimalFromInt(1))\n      r = r + 10\n    end\n\
     return r + 100 * decimalMantissa(decimalSub(decimalFromInt(3), decimalFromScaled(5, 1)))\n  end\n\
   let bad = decimalFromScaled(1, 29)\n  return decimalScale(bad)\nend\n";

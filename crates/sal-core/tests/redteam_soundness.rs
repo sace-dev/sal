@@ -171,9 +171,9 @@ end
         ("ctor_nested_ctor_read_then_take", "function bad() returns InnerPair do\n  let r = Rec(id: 1)\n  return InnerPair(a: Inner(x: r), b: take r)\nend"),
         ("call_compound_read_then_take", "function bad() returns Int do\n  let r = Rec(id: 1)\n  return takeWithInt(r.id + 1, take r)\nend"),
         ("call_take_then_compound_read", "function bad() returns Int do\n  let r = Rec(id: 1)\n  return takeFirst(take r, r.id + 1)\nend"),
-        ("call_compound_read_then_edit", "function bad() returns Int do\n  let mut r = Rec(id: 1)\n  return editWithInt(r.id + 1, edit r)\nend"),
-        ("call_edit_then_compound_read", "function bad() returns Int do\n  let mut r = Rec(id: 1)\n  return editFirst(edit r, r.id + 1)\nend"),
-        ("call_fn_read_then_edit", "function bad() returns Int do\n  let mut r = Rec(id: 1)\n  return editWithInt(inspect(r), edit r)\nend"),
+        ("call_compound_read_then_edit", "function bad() returns Int do\n  var r = Rec(id: 1)\n  return editWithInt(r.id + 1, edit r)\nend"),
+        ("call_edit_then_compound_read", "function bad() returns Int do\n  var r = Rec(id: 1)\n  return editFirst(edit r, r.id + 1)\nend"),
+        ("call_fn_read_then_edit", "function bad() returns Int do\n  var r = Rec(id: 1)\n  return editWithInt(inspect(r), edit r)\nend"),
     ] {
         common::assert_rejects(label, &format!("{base}\n{fn_src}\n"), "MVS aliasing violation");
     }
@@ -273,7 +273,7 @@ function bump(edit tx: LocalTx) returns Int do\n\
   return tx.id\n\
 end\n\
 function goodSinks() returns Result<Int, Int> effects [ffi] do\n\
-  let mut tx = LocalTx(id: 10)\n\
+  var tx = LocalTx(id: 10)\n\
   let a = tx.id + bump(edit tx)\n\
   let b = consume(take Ticket(id: 1))\n\
   let t: Ticket = try makeTicket()\n\

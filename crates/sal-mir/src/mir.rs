@@ -59,7 +59,7 @@ mod verify_own;
 pub use opt::{fold_constants, optimize_mir};
 pub use refs::{body_slices_arrays, module_slices_lists, redirect_calls};
 pub use sites::{ObligationSite, SiteId, SiteKind, SiteNode, SitePart, obligation_site_nodes, obligation_sites};
-pub use reach::{EntryExports, NS_PREFIX, demangle_symbol, extern_symbol, mangle_symbol, retain_reachable_items};
+pub use reach::{EntryExports, NS_PREFIX, demangle_symbol, extern_symbol, mangle_symbol, resolve_entry, retain_reachable_items};
 pub use ty::ViewOp;
 pub use origin::{MirChoiceOrigin, MirFnOrigin, MirLinkage};
 pub(crate) use lower::lower_module_to_mir_spanned;
@@ -102,6 +102,8 @@ pub enum MirError {
     Lower { function: String, message: String },
     #[error("entry function `{0}` not found")]
     EntryNotFound(String),
+    #[error("ambiguous entry `{entry}`; specify one of: {}", candidates.join(", "))]
+    EntryAmbiguous { entry: String, candidates: Vec<String> },
     #[error("aggregate layout error: {0}")]
     Layout(String),
     #[error("MIR verification error in `{scope}`: {message}")]
@@ -377,10 +379,7 @@ pub struct MirModule {
 ///
 /// # Errors
 /// Returns [`MirError`] if lowering, tree-shaking, or structural verification fails.
-pub fn lower_module_to_mir(
-    module: &Module,
-    entry_filter: Option<&[&str]>,
-) -> Result<MirModule, MirError> {
+pub fn lower_module_to_mir(module: &Module, entry_filter: Option<&[&str]>) -> Result<MirModule, MirError> {
     lower::lower_module_to_mir_spanned(module, entry_filter, None)
 }
 

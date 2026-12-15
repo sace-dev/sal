@@ -26,11 +26,7 @@
       "patterns": [
         {
           "name": "constant.character.escape.sal",
-          "match": "\\{\\{|\\}\\}"
-        },
-        {
-          "name": "constant.character.escape.sal",
-          "match": "\\\\[\"\\\\ntr]"
+          "match": "\\{\\{|\\}\\}|\\\\[\"\\\\ntr]"
         },
         {
           "name": "meta.embedded.expression.sal",
@@ -66,7 +62,32 @@
       ]
     },
     {
+      "include": "#imports"
+    },
+    {
       "include": "#declarations"
+    },
+    {
+      "match": "\\b(let)(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+      "captures": {
+        "1": {
+          "name": "storage.type.binding.immutable.sal"
+        },
+        "2": {
+          "name": "variable.other.constant.sal"
+        }
+      }
+    },
+    {
+      "match": "\\b(var)(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+      "captures": {
+        "1": {
+          "name": "storage.type.binding.mutable.sal"
+        },
+        "2": {
+          "name": "variable.other.readwrite.sal"
+        }
+      }
     },
     {
       "include": "#contracts"
@@ -84,10 +105,15 @@
       "include": "#types"
     },
     {
-      "include": "#numbers"
+      "name": "constant.numeric.sal",
+      "match": "\\b(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)?)\\b"
     },
     {
-      "include": "#operators"
+      "name": "keyword.operator.sal",
+      "match": "=>|==|!=|<=|>=|\\.\\.|::|<<|>>|[=<>+\\-*/%&|^~]"
+    },
+    {
+      "include": "#properties"
     },
     {
       "include": "#calls"
@@ -98,13 +124,32 @@
       "name": "comment.line.double-dash.sal",
       "match": "--.*$"
     },
+    "imports": {
+      "patterns": [
+        {
+          "match": "\\b(use|namespace)(?:\\s+([A-Za-z_][A-Za-z0-9_.:]*))?",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.sal"
+            },
+            "2": {
+              "name": "entity.name.namespace.sal"
+            }
+          }
+        },
+        {
+          "name": "entity.name.namespace.sal",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=::)"
+        }
+      ]
+    },
     "declarations": {
       "patterns": [
         {
           "match": "\\b(function|law)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.declaration.sal"
+              "name": "storage.type.declaration.sal"
             },
             "2": {
               "name": "entity.name.function.sal"
@@ -115,7 +160,7 @@
           "match": "\\b(record|choice|interface|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.declaration.sal"
+              "name": "storage.type.declaration.sal"
             },
             "2": {
               "name": "entity.name.type.sal"
@@ -123,19 +168,8 @@
           }
         },
         {
-          "match": "\\b(namespace|use)\\s+([A-Za-z_][A-Za-z0-9_.:]*)",
-          "captures": {
-            "1": {
-              "name": "keyword.declaration.sal"
-            },
-            "2": {
-              "name": "entity.name.namespace.sal"
-            }
-          }
-        },
-        {
-          "name": "keyword.declaration.sal",
-          "match": "\\b(namespace|use|import|function|extern|record|choice|interface|unit|test|law|case|const|private|public)\\b"
+          "name": "storage.type.declaration.sal",
+          "match": "\\b(function|extern|record|choice|interface|unit|test|law|private|public|const)\\b"
         }
       ]
     },
@@ -151,7 +185,7 @@
           "end": "\\]",
           "patterns": [
             {
-              "name": "storage.modifier.effect.sal",
+              "name": "support.constant.effect.sal",
               "match": "\\b(alloc|io|log|net|hw|ffi)\\b"
             }
           ]
@@ -164,11 +198,11 @@
     },
     "ownership": {
       "name": "storage.modifier.ownership.sal",
-      "match": "\\b(must|edit|read|take|var|let|mut|Secret|Own)\\b"
+      "match": "\\b(must|edit|read|take|Secret|Own)\\b"
     },
     "keywords": {
       "name": "keyword.control.sal",
-      "match": "\\b(do|end|if|else|match|while|for|in|return|break|continue|defer|try|returns|as|and|or|not)\\b"
+      "match": "\\b(do|end|if|else|match|case|while|for|in|return|break|continue|defer|try|returns|as|and|or|not)\\b"
     },
     "constants": {
       "name": "constant.language.sal",
@@ -186,17 +220,13 @@
         }
       ]
     },
-    "numbers": {
-      "name": "constant.numeric.sal",
-      "match": "\\b(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)?)\\b"
-    },
-    "operators": {
-      "name": "keyword.operator.sal",
-      "match": "=>|==|!=|<=|>=|\\.\\.|::|<<|>>|[=<>+\\-*/%&|^~]"
+    "properties": {
+      "name": "variable.other.property.sal",
+      "match": "(?<=\\.)[a-z_][A-Za-z0-9_]*\\b(?!\\s*\\(|<[A-Z])|\\b[a-z_][A-Za-z0-9_]*(?=\\s*:(?!:))"
     },
     "calls": {
       "name": "entity.name.function.call.sal",
-      "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*[<(])"
+      "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\(|<[A-Z])"
     }
   }
 }

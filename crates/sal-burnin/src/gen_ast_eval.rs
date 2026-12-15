@@ -340,7 +340,7 @@ fn write_stmts(prog: &AstProgram, stmts: &[AstStmt], indent: usize, out: &mut St
     for st in stmts {
         match st {
             AstStmt::Let { name, mutable, ty, rhs } => {
-                let kw = if *mutable { "let mut" } else { "let" };
+                let kw = if *mutable { "var" } else { "let" };
                 let _ = write!(out, "{pad}{kw} {name}: {} = ", fmt_ty(prog, *ty));
                 write_expr(prog, rhs, out); out.push('\n');
             }
@@ -353,7 +353,7 @@ fn write_stmts(prog: &AstProgram, stmts: &[AstStmt], indent: usize, out: &mut St
                 let _ = writeln!(out, "{pad}end");
             }
             AstStmt::While { idx, bound, body } => {
-                let _ = writeln!(out, "{pad}let mut {idx}: Int = 0\n{pad}while {idx} < {bound}");
+                let _ = writeln!(out, "{pad}var {idx}: Int = 0\n{pad}while {idx} < {bound}");
                 write_stmts(prog, body, indent + 2, out);
                 let _ = writeln!(out, "{pad}  {idx} = {idx} + 1\n{pad}end");
             }

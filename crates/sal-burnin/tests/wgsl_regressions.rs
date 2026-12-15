@@ -32,13 +32,13 @@ function bump(edit value: Int32) returns Int32 do
   return value
 end
 function entry() returns Int32 do
-  let mut cell: Cell = Cell(v: (1 as Int32))
+  var cell: Cell = Cell(v: (1 as Int32))
   let bumped: Int32 = bump(edit cell.v)
   let pair: Pair = Pair(second: bumped * (10 as Int32), first: cell.v)
   return pair.first
 end
 function nestedEntry() returns Int32 do
-  let mut cell: Cell = Cell(v: (1 as Int32))
+  var cell: Cell = Cell(v: (1 as Int32))
   return cell.v * (100 as Int32) + Pair(second: (0 as Int32), first: bump(edit cell.v)).first
 end
 ";
@@ -63,7 +63,7 @@ function sal_edit_bump_0_4Cell_1v() returns Int32 do
   return (7 as Int32)
 end
 function entry() returns Int32 do
-  let mut cell: Cell = Cell(v: (1 as Int32))
+  var cell: Cell = Cell(v: (1 as Int32))
   let sal_edit_bump_0_4Cell_1v_2: Int32 = (11 as Int32)
   return bump(edit cell.v) + sal_edit_bump_0_4Cell_1v() + sal_edit_bump_0_4Cell_1v_2
 end
@@ -88,7 +88,7 @@ function bump(edit value: Int32) returns Bool do
   return true
 end
 function entry() returns Int32 do
-  let mut cell: Cell = Cell(v: (1 as Int32))
+  var cell: Cell = Cell(v: (1 as Int32))
   let lhs: Bool = {lhs}
   let result: Bool = lhs {op} bump(edit cell.v)
   if result
@@ -136,7 +136,7 @@ function readFirst(before: Int32, ran: Bool) returns Int32 do
   return 0
 end
 function entry() returns Int32 do
-  let mut cell: Cell = Cell(v: (1 as Int32))
+  var cell: Cell = Cell(v: (1 as Int32))
   let packed: Int32 = cell.v * (10 as Int32) + (if true and bump(edit cell.v)
     (1 as Int32)
   else

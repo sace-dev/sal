@@ -12,6 +12,7 @@ use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use sal_burnin::rng::Rng;
 use std::fmt::Write as _;
 use std::time::Duration;
+
 mod common;
 
 /// A Lean query, its SAL program, and (for targeted cases) the exact expected Lean verdict.
@@ -102,7 +103,7 @@ fn mvs_case(args: &[(&str, &str)], expect: Option<&'static str>) -> Case {
         write!(query, " {mode}:{path}").expect("write to String");
     }
     let source = format!(
-        "{MVS_PRELUDE}extern function probe({}) returns Unit effects [ffi]\nfunction subject() returns Unit effects [ffi] do\n let mut bank = Bank(low: 1, high: 2)\n let mut outer = Outer(left: Leaf(a: 1, b: 2), right: Leaf(a: 3, b: 4))\n probe({})\n return\nend\n",
+        "{MVS_PRELUDE}extern function probe({}) returns Unit effects [ffi]\nfunction subject() returns Unit effects [ffi] do\n var bank = Bank(low: 1, high: 2)\n var outer = Outer(left: Leaf(a: 1, b: 2), right: Leaf(a: 3, b: 4))\n probe({})\n return\nend\n",
         params.join(", "),
         call.join(", ")
     );

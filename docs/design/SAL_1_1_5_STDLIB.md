@@ -74,8 +74,12 @@ the host (syscalls, entropy, time), an audited primitive (ML-KEM, AES-GCM), or a
 
 ## 2. Module inventory
 
-Final inventory: 15 namespaces, 77 `.sal` files (13.2k lines), 398 public functions, 179 `test`s
-and 70 `law`s (`sal test --stdlib`), over 165 `sal_std_*` externs.
+Final inventory: 15 namespaces, 78 `.sal` files (13.2k lines), 398 public functions, 179 `test`s
+and 70 `law`s (`sal test --stdlib`), over 165 `sal_std_*` externs. As of SAL 1.1.6, every public
+non-`extern` stdlib function takes at most 3 parameters by grouping multi-argument inputs into typed
+records (`AeadSealInput`, `AeadOpenInput`, `SignRequest`, `VerifyEnvelopeRequest`, `SealInput`,
+`VerifyInput`, `HttpRequestSpec`, `PostRequest`, `TlsServerConfig`, `HttpReply`, `ObjectEntry`,
+`LogEntry`, `ProcessRunSpec`).
 
 | Wave | Module | Kind | Public fns | `sal_std_*` | Tests + laws | Highlights |
 | :--- | :--- | :--- | ---: | ---: | ---: | :--- |

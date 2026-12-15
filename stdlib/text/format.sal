@@ -1,5 +1,5 @@
 namespace stdlib.text
-  private function appendUInt64Digits(edit output: Bytes, v: UInt64) returns Unit effects [alloc]
+  private function appendUInt64Digits(edit output: Bytes, v: UInt64) effects [alloc]
   do
     var digits: Array<UInt8, 20> = [0; 20]
     var count = 0
@@ -17,7 +17,7 @@ namespace stdlib.text
     end
   end
 
-  private function appendUInt128Digits(edit output: Bytes, v: UInt128) returns Unit effects [alloc]
+  private function appendUInt128Digits(edit output: Bytes, v: UInt128) effects [alloc]
   do
     var digits: Array<UInt8, 39> = [0; 39]
     var count = 0
@@ -35,8 +35,7 @@ namespace stdlib.text
     end
   end
 
-  private function appendHexDigits(edit output: Bytes, v: UInt64, upper: Bool) returns Unit
-    effects [alloc]
+  private function appendHexDigits(edit output: Bytes, v: UInt64, upper: Bool) effects [alloc]
   do
     var shift: UInt64 = 60
     while shift > 0 and v >> shift == 0

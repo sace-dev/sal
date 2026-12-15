@@ -77,7 +77,7 @@ function nestedBuildAndRead(x: Int, y: Int) returns Int\n  effects none\ndo\n\
   let a: A = A(v: x)\n  let b1: B = B(a: a, w: y)\n  let b2: B = B(a: a, w: y + 1)\n\
   return b1.a.v + b2.a.v + b1.w + b2.w\nend\n\
 function matchIntAndBool(n: Int, flag: Bool) returns Int\n  effects none\ndo\n\
-  let mut base: Int = 0\n  match flag\n    case true\n      base = 100\n    case false\n      base = 10\n  end\n\
+  var base: Int = 0\n  match flag\n    case true\n      base = 100\n    case false\n      base = 10\n  end\n\
   match n\n    case -1\n      return base - 1\n    case 0\n      return base\n\
     case 7\n      return base + 7\n    else\n      return base + n\n  end\nend\n\
 function matchMode(m: Mode) returns Int\n  effects none\ndo\n\
@@ -112,7 +112,7 @@ function entry(x: Int) returns Int\n  effects none\ndo\n\
   let wrap: Outer = Outer(shape: Boxed(b: b), tag: Weight(m: (x * 3) as Meter))\n\
   return scoreOuter(wrap)\nend\n\
 function scoreOuter(o: Outer) returns Int\n  effects none\ndo\n\
-  let mut acc: Int = 0\n  match o.shape\n    case Empty\n      acc = 0\n\
+  var acc: Int = 0\n  match o.shape\n    case Empty\n      acc = 0\n\
     case Boxed(inner)\n      acc = inner.a.v * 10 + (inner.dist as Int)\n\
     case Weight(m)\n      acc = m as Int\n  end\n\
   match o.tag\n    case Weight(m)\n      return acc + (m as Int)\n    else\n      return acc\n  end\nend\n\
@@ -253,7 +253,7 @@ fn ast_fuzzer_regressions_match_variant_edit_record_and_self_cmp_in_c11_and_rust
 record Rec0\n  f0: Int\nend\nchoice Ch0\n  C0V0\n  C0V1(p0: Int)\nend\n\
 function reset(edit r: Rec0) returns Unit\n  effects none\ndo\n  r = Rec0(f0: 42)\nend\n\
 function runAll(x: Int) returns Int\n  effects none\ndo\n\
-  let mut r = Rec0(f0: x)\n  reset(edit r)\n  let mut acc: Int = r.f0\n  acc = acc\n\
+  var r = Rec0(f0: x)\n  reset(edit r)\n  var acc: Int = r.f0\n  acc = acc\n\
   if x > x\n    acc = acc + 100\n  end\n  if x == x\n    acc = acc + 1\n  end\n\
   match C0V1(p0: 7)\n    case C0V0\n      acc = acc + 200\n    case C0V1(v)\n      acc = acc + v\n  end\n\
   return acc\nend\n";
@@ -268,9 +268,9 @@ fn c11_choice_match_dead_branch_compiles_cleanly_under_gcc_werror() {
     let sal = "\
 record Rec0\n  a: Int\n  b: Int\nend\nchoice C1\n  C1V0\n  C1V1(p0: Rec0)\n  C1V2(p0: Int, p1: Int)\nend\n\
 function matchFreshChoice(x: Int, y: Int, sel: Int) returns Int\n  effects none\ndo\n\
-  let mut acc: Int = 0\n\
+  var acc: Int = 0\n\
   match C1V1(p0: Rec0(a: x, b: y))\n    case C1V0\n      acc = acc + 1\n    case C1V1(r)\n      acc = acc + r.a + r.b\n    case C1V2(p0, p1)\n      acc = acc + p0 + p1\n  end\n\
-  let mut v: C1 = C1V0\n  if sel == 1\n    v = C1V1(p0: Rec0(a: x, b: y))\n  else if sel != 0\n    v = C1V2(p0: x, p1: y)\n  end\n\
+  var v: C1 = C1V0\n  if sel == 1\n    v = C1V1(p0: Rec0(a: x, b: y))\n  else if sel != 0\n    v = C1V2(p0: x, p1: y)\n  end\n\
   match v\n    case C1V0\n      return acc + 10\n    case C1V1(r)\n      return acc + r.a * 2 + r.b\n    case C1V2(p0, p1)\n      return acc + p0 - p1\n  end\nend\n";
     let c_main = "int main(void) { if (matchFreshChoice(3, 5, 0) != 18) return 1; if (matchFreshChoice(3, 5, 1) != 19) return 2; if (matchFreshChoice(3, 5, 2) != 6) return 3; return 0; }";
     run_c_cases("gcc_maybe_uninit_choice", sal, c_main, &["ok"], &[]);
@@ -285,7 +285,7 @@ function matchFreshChoice(x: Int, y: Int, sel: Int) returns Int\n  effects none\
 fn c11_parens_builtin_overflow_header_and_fault_flag() {
     let sal = "\
 record Pair\n  a: Int\n  b: Int\nend\n\
-function eqLoop(p: Pair) returns Int\n  effects none\ndo\n  let mut x: Int = p.a\n  if x == p.b\n    return x + 1\n  end\n  while x == p.a\n    x = x + 2\n  end\n  return x\nend\n\
+function eqLoop(p: Pair) returns Int\n  effects none\ndo\n  var x: Int = p.a\n  if x == p.b\n    return x + 1\n  end\n  while x == p.a\n    x = x + 2\n  end\n  return x\nend\n\
 function mathOps(a: Int, b: Int) returns Int\n  effects none\ndo\n  let s: Int = a + b\n  let d: Int = s - b\n  let m: Int = d * 2\n  return m / b\nend\n\
 function narrow(x: Int) returns Int8\n  effects none\ndo\n  return x as Int8\nend\n";
     let module = check_sal(sal);

@@ -7,9 +7,9 @@ end
 
 function fir(samples: Array<Int, 16>, taps: Array<Int, 8>) returns Int effects none
 do
-  let mut acc = 0
+  var acc = 0
   for i in 0..9
-    let mut dot = 0
+    var dot = 0
     for k in 0..8
       dot = dot + arrayGet(samples, i + k) * arrayGet(taps, k)
     end
@@ -21,8 +21,8 @@ end
 function kernel(seed: Int) returns Int effects none
   requires seed >= 0 and seed < 1000000
 do
-  let mut samples = [0; 16]
-  let mut s = seed % 65536
+  var samples = [0; 16]
+  var s = seed % 65536
   for i in 0..16
     s = mix(s, i * 7 - 50)
     arraySet(edit samples, i, s - 32768)

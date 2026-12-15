@@ -46,7 +46,7 @@ fn checked_casts_and_loop_conditions_are_guarded_in_place() {
            return value as Int
          end
          function entry() returns Int do
-           let mut value: Float = 2.5
+           var value: Float = 2.5
            while narrow(value) > 0 and narrow(value) < 4
              value = value - 1.0
            end
@@ -81,7 +81,7 @@ fn hoisted_calls_preserve_reads_before_edit_arguments_run() {
            return counter
          end
          function entry() returns Int do
-           let mut counter: Int = 1
+           var counter: Int = 1
            return counter + bump(edit counter)
          end",
     );
@@ -111,7 +111,7 @@ fn escapes_iec61131_reserved_identifiers_case_insensitively() {
            Exit
          end
          function exp(mid: Int, dt: Int, action: Action) returns Step do
-           let mut step: Int = mid + dt
+           var step: Int = mid + dt
            let limit: Int = step + 1
            match action
              case Left
@@ -253,12 +253,12 @@ fn runtime_contracts_enforce_requires_ensures_and_old_in_st() {
          function runEnsFail() returns Int do return ensureNonNeg(0, -3) end
          function runEnsEarlyFail() returns Int do return ensureNonNeg(1, -1) end
          function runOldPass() returns Int do
-           let mut c: Counter = Counter(count: 10)
+           var c: Counter = Counter(count: 10)
            bumpOk(edit c)
            return c.count
          end
          function runOldFail() returns Int do
-           let mut c: Counter = Counter(count: 10)
+           var c: Counter = Counter(count: 10)
            bumpBad(edit c)
            return c.count
          end
@@ -323,8 +323,8 @@ fn unit_return_with_ensures_emits_valid_st_and_enforces_contract() {
         "record UBox\n  v: Int\nend\n\
          function bumpUnitRet(edit b: UBox, bad: Int) returns Unit\n  ensures b.v > old(b.v)\ndo\n\
            if bad == 1\n    return Unit\n  end\n  b.v = b.v + 1\n  return Unit\nend\n\
-         function runUnitRetPass() returns Int do\n  let mut b: UBox = UBox(v: 5)\n  bumpUnitRet(edit b, 0)\n  return b.v\nend\n\
-         function runUnitRetFail() returns Int do\n  let mut b: UBox = UBox(v: 5)\n  bumpUnitRet(edit b, 1)\n  return b.v\nend",
+         function runUnitRetPass() returns Int do\n  var b: UBox = UBox(v: 5)\n  bumpUnitRet(edit b, 0)\n  return b.v\nend\n\
+         function runUnitRetFail() returns Int do\n  var b: UBox = UBox(v: 5)\n  bumpUnitRet(edit b, 1)\n  return b.v\nend",
     );
     let st = emit_module(&module, EmitTarget::St).expect("emit ST unit return");
     let (_, rest) = st.split_once("FUNCTION bumpUnitRet : BOOL").expect("bumpUnitRet");

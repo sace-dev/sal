@@ -84,6 +84,7 @@ pub(crate) fn mir_error_parts(e: MirError, layout_scope: &str) -> Result<(String
         MirError::Verify { scope, message } => Ok((scope, message)),
         MirError::Layout(message) => Ok((layout_scope.to_string(), message)),
         MirError::EntryNotFound(name) => Err(name),
+        MirError::EntryAmbiguous { .. } => Ok(("<entry>".to_string(), e.to_string())),
     }
 }
 

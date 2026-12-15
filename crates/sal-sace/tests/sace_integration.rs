@@ -56,7 +56,7 @@ fn sace_adapter_imports_validates_and_tracks_impact_in_memory() {
             .expect("transferDemo exists");
         demo.body = r#"function transferDemo(initialBalance: Int, amount: Int) returns Int
 do
-  let mut checking = Account(accountId: 1, balance: initialBalance Cents)
+  var checking = Account(accountId: 1, balance: initialBalance Cents)
   return applyTransfer(edit checking, edit checking, amount Cents)
 end
 "#

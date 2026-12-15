@@ -51,7 +51,7 @@ pub fn generate_nested_agg_case(rng: &mut Rng, seed: u64) -> RichJitCase {
          function bumpBox(edit b: NodeBox, d: Int) returns Unit\n  effects none\ndo\n\
            bumpLeaf(edit b.leaf, d)\n  b.scale = b.scale + 1\n  return\nend\n\n\
          function transformPkt(p: Packet, mult: Int) returns Packet\n  effects none\ndo\n\
-           let mut out: Packet = Empty\n\
+           var out: Packet = Empty\n\
            match p\n\
              case Empty\n\
                out = Single(item: Leaf(x: mult, y: 1))\n\
@@ -62,12 +62,12 @@ pub fn generate_nested_agg_case(rng: &mut Rng, seed: u64) -> RichJitCase {
            end\n\
            return out\nend\n\n\
          function entry() returns Int\n  effects none\ndo\n\
-           let mut bx = NodeBox(leaf: Leaf(x: {x0}, y: {y0}), scale: {s0})\n\
+           var bx = NodeBox(leaf: Leaf(x: {x0}, y: {y0}), scale: {s0})\n\
            bumpBox(edit bx, {delta})\n\
            bx = NodeBox(leaf: Leaf(x: bx.leaf.y, y: bx.leaf.x), scale: bx.scale)\n\
-           let mut env = Envelope(pkt: {init_pkt}, tag: {tag})\n\
+           var env = Envelope(pkt: {init_pkt}, tag: {tag})\n\
            env.pkt = transformPkt(env.pkt, {mult})\n\
-           let mut acc: Int = 0\n\
+           var acc: Int = 0\n\
            match env.pkt\n\
              case Empty\n\
                acc = -1\n\
@@ -112,12 +112,12 @@ pub fn generate_scalar_edit_case(rng: &mut Rng, seed: u64) -> RichJitCase {
          function bumpDec(edit d: Decimal, step: Decimal) returns Unit\n  effects none\ndo\n\
            d = d + step\n  return\nend\n\n\
          function entry() returns Int\n  effects none\ndo\n\
-           let mut x: Int = {x0}\n\
+           var x: Int = {x0}\n\
            bumpInt(edit x, {dx})\n\
          {second_call}\
-           let mut boxVal = OuterBox(inner: InnerCell(v: {v0}), tag: {tag})\n\
+           var boxVal = OuterBox(inner: InnerCell(v: {v0}), tag: {tag})\n\
            bumpInt(edit boxVal.inner.v, {dv})\n\
-           let mut d: Decimal = {d0}.5\n\
+           var d: Decimal = {d0}.5\n\
            bumpDec(edit d, {dd}.5)\n\
            let dInt: Int = (d * 10.0) as Int\n\
            return x + boxVal.inner.v * 3 + boxVal.tag + dInt\nend\n"
@@ -155,11 +155,11 @@ pub fn generate_emit_rich_host_case(rng: &mut Rng, seed: u64) -> EmitSupportedCa
            let narrow: Int8 = raw as Int8\n\
            let a: Decimal = 0.1\n\
            let b: Decimal = 0.2\n\
-           let mut bonus: Int = 0\n\
+           var bonus: Int = 0\n\
            if (a + b) == 0.3 and (env.amount as Decimal) >= 1.0\n\
              bonus = ((env.amount as Decimal) * 10.0) as Int\n\
            end\n\
-           let mut res: Int = -1\n\
+           var res: Int = -1\n\
            match act\n\
              case Noop\n\
                res = bonus + (env.inner.count as Int) + (narrow as Int)\n\
@@ -194,11 +194,11 @@ pub fn generate_wgsl_supported_case(rng: &mut Rng, seed: u64) -> WgslValidCase {
          function nudgeVec(edit v: Vec3, k: Float32) returns Unit\n  effects none\ndo\n\
            v.x = v.x + k\n  v.y = v.y * k\n  return\nend\n\n\
          function kernelEval(t: Transform, idx: UInt32) returns Float32\n  effects none\ndo\n\
-           let mut cur: Vec3 = t.pos\n\
+           var cur: Vec3 = t.pos\n\
            let s: Float32 = t.scale as Float32\n\
            nudgeVec(edit cur, s)\n\
-           let mut i: Int32 = 0\n\
-           let mut acc: Float32 = arrayGet(t.lanes, 0) + arrayGet(t.lanes, 1)\n\
+           var i: Int32 = 0\n\
+           var acc: Float32 = arrayGet(t.lanes, 0) + arrayGet(t.lanes, 1)\n\
            let n: UInt32 = arrayLength(t.lanes) as UInt32\n\
            while i < {steps}\n\
              if idx < n\n\

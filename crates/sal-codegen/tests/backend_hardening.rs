@@ -255,9 +255,9 @@ function bumpAndReturn(edit c: Counter) returns Unit do return bump(edit c) end
 function swap(p: Pair) returns Pair do return Pair(a: p.b, b: p.a) end
 function runUnitAndSelfAlias() returns Int
 do
-  let mut c = Counter(n: 5)
+  var c = Counter(n: 5)
   bumpAndReturn(edit c)
-  let mut p = Pair(a: 4, b: 9)
+  var p = Pair(a: 4, b: 9)
   p = Pair(a: p.b, b: p.a)
   p = swap(p)
   return c.n * 100 + p.a * 10 + p.b
@@ -266,7 +266,7 @@ function multiStmtMatch(k: Int, b_raw: Int, flag: Bool) returns Int
 do
   let b: UInt8 = b_raw as UInt8
   let outer = 10
-  let mut acc = 0
+  var acc = 0
   match k
     case 1
       let outer = 100

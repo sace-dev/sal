@@ -4,7 +4,7 @@ namespace stdlib.json
     return JsonDoc(nodes: listNew(), entries: listNew(), text: bytesNew(), rootId: -1)
   end
 
-  function docDrop(take doc: JsonDoc) returns Unit effects [alloc]
+  function docDrop(take doc: JsonDoc) effects [alloc]
   do
     let nodes = listDrop(doc.nodes)
     let entries = listDrop(doc.entries)
@@ -23,7 +23,7 @@ namespace stdlib.json
     return id
   end
 
-  private function setParent(edit doc: JsonDoc, id: Int, parent: Int) returns Unit effects [alloc]
+  private function setParent(edit doc: JsonDoc, id: Int, parent: Int) effects [alloc]
   do
     var n = listGet(doc.nodes, id)
     n.parent = parent
@@ -134,8 +134,7 @@ namespace stdlib.json
     return true
   end
 
-  private function appendEntry(edit doc: JsonDoc, container: Int, entry: JsonEntry) returns Unit
-    effects [alloc]
+  private function appendEntry(edit doc: JsonDoc, container: Int, entry: JsonEntry) effects [alloc]
   do
     var n = listGet(doc.nodes, container)
     let idx = listLength(doc.entries)
@@ -166,24 +165,29 @@ namespace stdlib.json
     return true
   end
 
-  function objectSet(edit doc: JsonDoc, objId: Int, key: String, child: Int) returns Bool
+  record ObjectEntry
+    key: String
+    valueId: Int
+  end
+
+  function objectSet(edit doc: JsonDoc, objectId: Int, entry: ObjectEntry) returns Bool
     effects [alloc]
   do
-    if not canAttach(doc, AttachSpec(containerId: objId, childId: child, expectedKind: JsonKind::Object))
+    if not canAttach(doc, AttachSpec(containerId: objectId, childId: entry.valueId, expectedKind: JsonKind::Object))
       return false
     end
-    let e = findEntry(doc, listGet(doc.nodes, objId), key)
-    if e >= 0
-      var entry = listGet(doc.entries, e)
-      setParent(edit doc, entry.val, -1)
-      entry.val = child
-      listSet(doc.entries, e, entry)
-      setParent(edit doc, child, objId)
+    let found = findEntry(doc, listGet(doc.nodes, objectId), entry.key)
+    if found >= 0
+      var existing = listGet(doc.entries, found)
+      setParent(edit doc, existing.val, -1)
+      existing.val = entry.valueId
+      listSet(doc.entries, found, existing)
+      setParent(edit doc, entry.valueId, objectId)
       return true
     end
-    let len = stringLength(key)
-    let start = appendText(edit doc, StringSlice(source: key, start: 0, stop: len))
-    appendEntry(edit doc, objId, JsonEntry(keyStart: start, keyLen: len, val: child, next: -1))
+    let len = stringLength(entry.key)
+    let start = appendText(edit doc, StringSlice(source: entry.key, start: 0, stop: len))
+    appendEntry(edit doc, objectId, JsonEntry(keyStart: start, keyLen: len, val: entry.valueId, next: -1))
     return true
   end
 end

@@ -53,6 +53,13 @@ namespace stdlib.proc
     stderr: Bytes
   end
 
+  record ProcessRunSpec
+    program: String
+    args: List<String>
+    stdinData: Bytes
+    timeoutMs: Int64
+  end
+
   must record ChildProcess
     handle: Int64
   end
@@ -189,18 +196,15 @@ namespace stdlib.proc
   end
 
   function runCaptureCapped(
-    program: String,
-    args: List<String>,
-    stdinData: Bytes,
-    timeoutMs: Int64,
+    spec: ProcessRunSpec,
     maxOutputBytes: Int64
   ) returns Result<RunOutput, ProcError>
     effects [alloc, io]
   do
     let argv = sal_std_proc_args_new()
     defer sal_std_proc_args_free(argv)
-    try procFillArgs(argv, args)
-    match sal_std_proc_run_capture(program, argv, stdinData, timeoutMs, maxOutputBytes)
+    try procFillArgs(argv, spec.args)
+    match sal_std_proc_run_capture(spec.program, argv, spec.stdinData, spec.timeoutMs, maxOutputBytes)
       case Ok(cap)
         return captureOutput(cap)
       case Err(code)
@@ -208,14 +212,9 @@ namespace stdlib.proc
     end
   end
 
-  function runCapture(
-    program: String,
-    args: List<String>,
-    stdinData: Bytes,
-    timeoutMs: Int64
-  ) returns Result<RunOutput, ProcError>
+  function runCapture(spec: ProcessRunSpec) returns Result<RunOutput, ProcError>
     effects [alloc, io]
   do
-    return runCaptureCapped(program, args, stdinData, timeoutMs, defaultCaptureLimit())
+    return runCaptureCapped(spec, defaultCaptureLimit())
   end
 end

@@ -53,7 +53,7 @@ namespace stdlib.json
     return JsonError(offset: offset, line: line, col: offset - lineStart + 1, kind: kind)
   end
 
-  private function skipWs(edit p: Parser) returns Unit effects none
+  private function skipWs(edit p: Parser) effects none
   do
     while p.pos < p.len
       if not isJsonWs(stringByteAt(p.text, p.pos) as UInt8)
@@ -77,7 +77,7 @@ namespace stdlib.json
     return Ok(stringByteAt(p.text, p.pos) as UInt8)
   end
 
-  private function reserveSlot(edit p: Parser, keyRange: TextRange) returns Unit effects [alloc]
+  private function reserveSlot(edit p: Parser, keyRange: TextRange) effects [alloc]
   do
     if p.stop < listLength(p.vals)
       listSet(p.vals, p.stop, -1)
@@ -198,7 +198,7 @@ namespace stdlib.json
     return Ok(pushNode(edit p.doc, n))
   end
 
-  private function closeContainer(edit p: Parser, f: ParseFrame) returns Unit effects [alloc]
+  private function closeContainer(edit p: Parser, f: ParseFrame) effects [alloc]
   do
     let n = p.stop - f.start
     let first = listLength(p.doc.entries)
@@ -264,7 +264,7 @@ namespace stdlib.json
     return Err(fail(p, JsonErrorKind::UnexpectedEof))
   end
 
-  private function dropWork(edit p: Parser) returns Unit effects [alloc]
+  private function dropWork(edit p: Parser) effects [alloc]
   do
     let a = listDrop(p.frames)
     let b = listDrop(p.vals)

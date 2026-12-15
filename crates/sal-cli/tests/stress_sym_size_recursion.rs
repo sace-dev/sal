@@ -115,7 +115,7 @@ do
   let bump = function(v: Int) returns Int do
     return v + 1
   end
-  let mut same = 0
+  var same = 0
   if p == q
     same = 1
   end
@@ -152,7 +152,7 @@ extern function sal_rt_live_allocations() returns Int
 function liveAfter(n: Int) returns Int effects [alloc]
 do
   let before = sal_rt_live_allocations()
-  let mut total: Decimal = 0.00
+  var total: Decimal = 0.00
   let step: Decimal = 0.01
   for i in 0..n
     total = total + step
@@ -242,11 +242,11 @@ fn p1_22_deep_recursion_traps_cleanly() {
 
 /// `entry` over a chain of loop helpers that each call the next one four times.
 fn sym_helper_chain(depth: usize) -> String {
-    let mut src = String::from("function h0(x: Int) returns Int\n  let mut acc = 0\n  for i in 0..x\n    acc = acc + (i % 7) * 3\n  end\n  return acc % 1000\nend\n");
+    let mut src = String::from("function h0(x: Int) returns Int\n  var acc = 0\n  for i in 0..x\n    acc = acc + (i % 7) * 3\n  end\n  return acc % 1000\nend\n");
     for k in 1..=depth {
         let p = k - 1;
         src.push_str(&format!(
-            "function h{k}(x: Int) returns Int\n  let mut acc = 0\n  for i in 0..x\n    \
+            "function h{k}(x: Int) returns Int\n  var acc = 0\n  for i in 0..x\n    \
              acc = (acc + h{p}(i % 5) + h{p}((i + 1) % 5) + h{p}((i + 2) % 5) + h{p}((i + 3) % 5)) % 100000\n  end\n  return acc\nend\n"
         ));
     }

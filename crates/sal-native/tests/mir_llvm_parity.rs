@@ -86,7 +86,7 @@ const INT_CASES: &[Case] = &[
 const FLOAT_SAL: &str = "\
 function fdiv(a: Int, b: Int) returns Int\ndo\n  let x = (a as Float) / (b as Float)\n  return (x * 1000.0) as Int\nend\n\
 function f32mix(a: Int, b: Int) returns Int\ndo\n  let x: Float32 = (a as Float32) / (b as Float32)\n  let y: Float32 = x * 3.5\n  return (y * 1000.0) as Int\nend\n\
-function nanCheck(a: Int, b: Int) returns Int\ndo\n  let x = (a as Float) / (b as Float)\n  let mut r = 0\n\
+function nanCheck(a: Int, b: Int) returns Int\ndo\n  let x = (a as Float) / (b as Float)\n  var r = 0\n\
   if x != x\n    r = r + 1\n  end\n  if x == x\n    r = r + 2\n  end\n  if x < 1.0\n    r = r + 4\n  end\n  return r\nend\n\
 function f2i8(a: Int, b: Int) returns Int do return (((a as Float) / (b as Float)) as Int8) as Int end\n\
 function f2u64(a: Int, b: Int) returns Int do return (((a as Float) / (b as Float)) as UInt64) as Int end\n\
@@ -116,11 +116,11 @@ function mkShape(k: Int, v: Int) returns Shape\ndo\n  if k == 0\n    return Dot\
 function measure(s: Shape) returns Int\ndo\n  match s\n    case Dot\n      return -1\n    case Box(r, scale)\n\
       return area(r) * scale + (r.tag as Int)\n    case Line(a, b)\n      return a.x * b.y - a.y * b.x\n  end\n  return 0\nend\n\
 function aggTest(k: Int, v: Int) returns Int\ndo\n\
-  let mut r = Rect(lo: Point(x: 1, y: 2), hi: Point(x: v, y: v + 3), tag: 7)\n  let saved = r\n  grow(edit r, 2)\n\
-  let mut s = mkShape(k, v)\n  let m = measure(s)\n  s = mkShape(2, m)\n\
+  var r = Rect(lo: Point(x: 1, y: 2), hi: Point(x: v, y: v + 3), tag: 7)\n  let saved = r\n  grow(edit r, 2)\n\
+  var s = mkShape(k, v)\n  let m = measure(s)\n  s = mkShape(2, m)\n\
   return area(r) * 1000 + area(saved) + measure(s) * 100000 + (r.tag as Int) + m * 10\nend\n\
 function tagOverflow(v: Int) returns Int\ndo\n\
-  let mut r = Rect(lo: Point(x: 0, y: 0), hi: Point(x: 1, y: 1), tag: 126)\n  grow(edit r, v)\n  grow(edit r, v)\n  return r.tag as Int\nend\n";
+  var r = Rect(lo: Point(x: 0, y: 0), hi: Point(x: 1, y: 1), tag: 126)\n  grow(edit r, v)\n  grow(edit r, v)\n  return r.tag as Int\nend\n";
 
 const AGG_CASES: &[Case] = &[
     ("aggTest", &[0, 5], Exp::Any), ("aggTest", &[1, 4], Exp::Any), ("aggTest", &[2, 9], Exp::Any),
@@ -133,11 +133,11 @@ function bounded(x: Int) returns Int\n  effects none\n  requires x >= 0\n  ensur
   if x > 100\n    return x\n  end\n  return x + 1\nend\n\
 function bumpEdit(edit acc: Int, d: Int, bug: Int) returns Int\n  effects none\n  ensures acc == old(acc) + d\ndo\n\
   acc = acc + d + bug\n  return acc\nend\n\
-function runBump(init: Int, d: Int, bug: Int) returns Int\n  effects none\ndo\n  let mut a = init\n  return bumpEdit(edit a, d, bug) * 10 + a\nend\n\
+function runBump(init: Int, d: Int, bug: Int) returns Int\n  effects none\ndo\n  var a = init\n  return bumpEdit(edit a, d, bug) * 10 + a\nend\n\
 function mkPair(x: Int, bug: Int) returns Pair\n  effects none\n  ensures result.a == x\ndo\n  return Pair(a: x + bug, b: x)\nend\n\
 function usePair(x: Int, bug: Int) returns Int\n  effects none\ndo\n  let p = mkPair(x, bug)\n  return p.a + p.b\nend\n\
 function setTo(edit v: Int, n: Int) returns Unit\n  effects none\n  ensures v == n\ndo\n  v = n\nend\n\
-function runSet(n: Int) returns Int\n  effects none\ndo\n  let mut v = 0\n  setTo(edit v, n)\n  return v\nend\n";
+function runSet(n: Int) returns Int\n  effects none\ndo\n  var v = 0\n  setTo(edit v, n)\n  return v\nend\n";
 
 const CONTRACT_CASES: &[Case] = &[
     ("bounded", &[5], Exp::V(6)), ("bounded", &[-1], Exp::Trap), ("bounded", &[101], Exp::Trap),
@@ -147,20 +147,20 @@ const CONTRACT_CASES: &[Case] = &[
 
 const RT_SAL: &str = "\
 extern function sal_rt_live_allocations() returns Int\n\
-function decSum(n: Int) returns Int\ndo\n  let mut acc: Decimal = 0.0\n  let mut i = 0\n\
+function decSum(n: Int) returns Int\ndo\n  var acc: Decimal = 0.0\n  var i = 0\n\
   while i < n\n    acc = acc + 0.1\n    i = i + 1\n  end\n  return (acc * 10.0) as Int\nend\n\
 function decLeak(n: Int) returns Int\ndo\n  let x = decSum(n)\n  return sal_rt_live_allocations() * 1000 + x\nend\n\
 function decOverflow() returns Int\ndo\n  let a: Decimal = 1000000000000000000\n  let b: Decimal = a * a\n  return b as Int\nend\n\
 function decToU8(a: Int) returns Int\ndo\n  let d: Decimal = (a as Decimal) * 1.5\n  return (d as UInt8) as Int\nend\n\
 function strTest() returns Int\n  effects [alloc]\ndo\n  let s = \"h\u{e9}llo world\"\n  let t = stringSlice(s, 1, 4)\n\
-  let mut eq = 0\n  if stringEquals(t, stringSlice(s, 1, 4))\n    eq = 1\n  end\n\
+  var eq = 0\n  if stringEquals(t, stringSlice(s, 1, 4))\n    eq = 1\n  end\n\
   return stringLength(s) * 100 + stringByteAt(t, 2) + eq\nend\n\
 function strOob(i: Int) returns Int\n  effects [alloc]\ndo\n  return stringByteAt(\"abc\", i)\nend\n\
 function bytesTest(i: Int) returns Int\n  effects [alloc]\ndo\n  let b: Bytes = bytesNew()\n  let x = bytesPush(b, 7)\n  let y = bytesPush(b, 250)\n\
   return (bytesGet(b, i) as Int) + bytesLength(b) * 1000 + x + y\nend\n\
 function collTest(i: Int) returns Int\n  effects [alloc]\ndo\n  let xs = listNew()\n  let _ = listPush(xs, 10)\n  let _ = listPush(xs, 20)\n\
   let m = mapNew()\n  let _ = mapSet(m, 5, 50)\n  let p = poolNewBounded(4)\n  let id = poolAlloc(p, 99)\n\
-  let mut total = listGet(xs, i) + listLength(xs) * 100 + mapGet(m, 5) * 1000 + poolGet(p, id) * 100000\n\
+  var total = listGet(xs, i) + listLength(xs) * 100 + mapGet(m, 5) * 1000 + poolGet(p, id) * 100000\n\
   if mapHas(m, 6)\n    total = total + 1\n  end\n  let _ = listDrop(xs)\n  let _ = mapDrop(m)\n  return total\nend\n";
 
 const RT_CASES: &[Case] = &[

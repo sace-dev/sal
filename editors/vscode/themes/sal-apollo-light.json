@@ -1,0 +1,129 @@
+{
+  "$schema": "vscode://schemas/color-theme",
+  "name": "SAL Apollo Light",
+  "type": "light",
+  "semanticHighlighting": true,
+  "colors": {
+    "editor.background": "#F7F3EA",
+    "editor.foreground": "#171B20",
+    "editorLineNumber.foreground": "#8A929B",
+    "editorLineNumber.activeForeground": "#171B20",
+    "editorCursor.foreground": "#B8421B",
+    "editor.lineHighlightBackground": "#EFE9DC",
+    "editor.selectionBackground": "#CBE0EC",
+    "editor.inactiveSelectionBackground": "#DDE7EE",
+    "editor.wordHighlightBackground": "#0A6E821F",
+    "editorBracketMatch.background": "#0A6E8226",
+    "editorBracketMatch.border": "#0A6E82AA",
+    "editorBracketHighlight.foreground1": "#0A6E82",
+    "editorBracketHighlight.foreground2": "#8C5E08",
+    "editorBracketHighlight.foreground3": "#7A3EB1",
+    "editorCodeLens.foreground": "#6A7580",
+    "editorWarning.foreground": "#8C5E08",
+    "editorError.foreground": "#B71C4A",
+    "editorIndentGuide.background1": "#E2DACB",
+    "editorIndentGuide.activeBackground1": "#BFB5A2",
+    "editorGutter.background": "#F7F3EA",
+    "sideBar.background": "#EFE9DC",
+    "sideBar.foreground": "#252B33",
+    "activityBar.background": "#E6DEC9",
+    "activityBar.foreground": "#171B20",
+    "statusBar.background": "#E6DEC9",
+    "statusBar.foreground": "#252B33",
+    "titleBar.activeBackground": "#E6DEC9",
+    "titleBar.activeForeground": "#171B20",
+    "tab.activeBackground": "#F7F3EA",
+    "tab.inactiveBackground": "#EFE9DC",
+    "tab.activeForeground": "#171B20",
+    "tab.inactiveForeground": "#6A7580",
+    "panel.background": "#EFE9DC",
+    "panel.border": "#DDD4C2"
+  },
+  "tokenColors": [
+    {
+      "name": "Comments",
+      "scope": ["comment.line.double-dash.sal", "comment"],
+      "settings": { "foreground": "#6A7580", "fontStyle": "italic" }
+    },
+    {
+      "name": "Imports and Namespaces",
+      "scope": ["keyword.control.import.sal", "entity.name.namespace.sal", "keyword.control.import"],
+      "settings": { "foreground": "#0A6E82" }
+    },
+    {
+      "name": "Ownership and Security",
+      "scope": ["storage.modifier.ownership.sal"],
+      "settings": { "foreground": "#B8421B", "fontStyle": "bold" }
+    },
+    {
+      "name": "Contracts and Effects",
+      "scope": ["keyword.other.contract.sal", "support.constant.effect.sal"],
+      "settings": { "foreground": "#8C5E08" }
+    },
+    {
+      "name": "Declarations",
+      "scope": ["storage.type.declaration.sal", "storage.type"],
+      "settings": { "foreground": "#2454A8" }
+    },
+    {
+      "name": "Control Flow",
+      "scope": ["keyword.control.sal", "keyword.control"],
+      "settings": { "foreground": "#7A3EB1" }
+    },
+    {
+      "name": "Immutable Bindings",
+      "scope": ["storage.type.binding.immutable.sal", "variable.other.constant.sal"],
+      "settings": { "foreground": "#0E7C6B" }
+    },
+    {
+      "name": "Mutable Binding Keyword",
+      "scope": ["storage.type.binding.mutable.sal"],
+      "settings": { "foreground": "#A85D00", "fontStyle": "bold" }
+    },
+    {
+      "name": "Mutable Variables",
+      "scope": ["variable.other.readwrite.sal"],
+      "settings": { "foreground": "#A85D00" }
+    },
+    {
+      "name": "Types and Units",
+      "scope": ["support.type.sal", "entity.name.type.sal", "support.type", "entity.name.type"],
+      "settings": { "foreground": "#0B6E5C" }
+    },
+    {
+      "name": "Functions and Calls",
+      "scope": ["entity.name.function.sal", "entity.name.function.call.sal", "entity.name.function"],
+      "settings": { "foreground": "#1D56B5" }
+    },
+    {
+      "name": "Record Fields and Properties",
+      "scope": ["variable.other.property.sal", "variable.other.property"],
+      "settings": { "foreground": "#6E4B2A" }
+    },
+    {
+      "name": "Strings",
+      "scope": ["string.quoted.double.sal", "string.interpolated.sal", "punctuation.definition.string.begin.sal", "punctuation.definition.string.end.sal", "string"],
+      "settings": { "foreground": "#2E7D32" }
+    },
+    {
+      "name": "String Escapes and Interpolation",
+      "scope": ["constant.character.escape.sal", "punctuation.section.interpolation.begin.sal", "punctuation.section.interpolation.end.sal"],
+      "settings": { "foreground": "#0A6E82" }
+    },
+    {
+      "name": "Embedded Interpolation Expression",
+      "scope": ["meta.embedded.expression.sal"],
+      "settings": { "foreground": "#171B20" }
+    },
+    {
+      "name": "Numbers and Constants",
+      "scope": ["constant.numeric.sal", "constant.language.sal", "constant.numeric", "constant.language"],
+      "settings": { "foreground": "#B71C4A" }
+    },
+    {
+      "name": "Operators",
+      "scope": ["keyword.operator.sal", "keyword.operator"],
+      "settings": { "foreground": "#4A5563" }
+    }
+  ]
+}

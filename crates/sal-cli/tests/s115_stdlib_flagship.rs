@@ -179,9 +179,9 @@ end
 
 function mk() returns Result<KP, Int> effects [alloc]
 do
-  let mut a = bytesNew()
+  var a = bytesNew()
   bytesPush(a, 1)
-  let mut b = bytesNew()
+  var b = bytesNew()
   bytesPush(b, 2)
   let k = KP(pk: a, sk: secret(b))
   return Ok(k)

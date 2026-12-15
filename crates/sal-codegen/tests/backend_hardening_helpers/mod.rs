@@ -185,7 +185,7 @@ do
 end
 function shortCircuitAndScoping(b: Int) returns Int
 do
-  let mut score = 0
+  var score = 0
   if b != 0 and 10 / b > 1
     score = score + 100
   end
@@ -197,7 +197,7 @@ do
     let x = 99
     score = score + x
   end
-  let mut i = 0
+  var i = 0
   while i < 2
     let x = 50
     score = score + x
@@ -207,17 +207,17 @@ do
 end
 function recordsChoicesMatch() returns Int
 do
-  let mut p = Pair(a: 11, b: 29)
+  var p = Pair(a: 11, b: 29)
   p = Pair(a: p.b, b: p.a)
   p = swap(p)
   let q = swap(p)
-  let mut c = Left(5)
+  var c = Left(5)
   c = flip(c)
   c = flip(c)
-  let mut pairC = Two(3, 8)
+  var pairC = Two(3, 8)
   pairC = flip(pairC)
   let outer = 3
-  let mut acc = 0
+  var acc = 0
   match c
     case Left(v)
       let outer = v * 10

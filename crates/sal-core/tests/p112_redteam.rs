@@ -41,7 +41,7 @@ fn p0_3_cyclic_unit_comparison_terminates() {
 fn p0_4_branch_and_assignment_slices_cannot_outlive_their_storage() {
     common::check_err("function f(c: Bool) returns Int\n  let other = [1, 2]\n  let s: Slice<Int> = if c\n    let local_arr = [10, 20]\n    asSlice(local_arr)\n  else\n    asSlice(other)\n  end\n  return sliceGet(s, 0)\nend\n", "does not outlive the branch");
     common::check_err("choice M\n  A(arr: Array<Int, 2>)\n  B\nend\nfunction f(m: M, d: Array<Int, 2>) returns Int\n  let s = match m\n    case A(arr)\n      asSlice(arr)\n    case B\n      asSlice(d)\n  end\n  return sliceGet(s, 0)\nend\n", "does not outlive the branch");
-    common::check_err("function f() returns Int\n  let outer = [1, 2]\n  let mut s = asSlice(outer)\n  if true\n    let local_arr = [99, 100]\n    s = asSlice(local_arr)\n  end\n  return sliceGet(s, 0)\nend\n", "does not live as long as `s`");
+    common::check_err("function f() returns Int\n  let outer = [1, 2]\n  var s = asSlice(outer)\n  if true\n    let local_arr = [99, 100]\n    s = asSlice(local_arr)\n  end\n  return sliceGet(s, 0)\nend\n", "does not live as long as `s`");
     // Both outer arrays stay borrowed by the branch-valued slice.
     let both = "function f(c: Bool) returns Int\n  var a = [1, 2]\n  var b = [3, 4]\n  let s = if c\n    asSlice(a)\n  else\n    asSlice(b)\n  end\n  STEP\n  return sliceGet(s, 0)\nend\n";
     common::check_ok(&both.replace("STEP", "let n = sliceLength(s)"));
@@ -68,7 +68,7 @@ fn p0_6_handle_backed_slices_survive_helpers_aliases_and_same_call_drops() {
     common::check_err(&uaf("  let s = asSlice(xs)\n  let _ = drop_it(xs)\n  return sliceGet(s, 0)\n"), "pass to allocating `drop_it`");
     common::check_err(&uaf("  let ys = xs\n  let s = asSlice(xs)\n  let _ = listDrop(ys)\n  return sliceGet(s, 0)\n"), "while slice `s` borrows it");
     common::check_err(&uaf("  let s = asSlice(xs)\n  let ys = xs\n  let _ = listDrop(ys)\n  return sliceGet(s, 0)\n"), "while slice `s` borrows it");
-    common::check_err(&uaf("  let mut ys: List<Int> = listNew()\n  ys = xs\n  let s = asSlice(ys)\n  let _ = listPush(xs, 1)\n  return sliceGet(s, 0)\n"), "while slice `s` borrows it");
+    common::check_err(&uaf("  var ys: List<Int> = listNew()\n  ys = xs\n  let s = asSlice(ys)\n  let _ = listPush(xs, 1)\n  return sliceGet(s, 0)\n"), "while slice `s` borrows it");
     common::check_err(&uaf("  return use_both(asSlice(xs), listDrop(xs))\n"), "while a slice argument of this call borrows it");
     common::check_err(&uaf("  let t = \"abc\"\n  return use_str(asStrSlice(t), drop_str(t))\n"), "while a slice argument of this call borrows it");
     common::check_err(&format!("{DROP_IT}function g(a: List<Int>, b: List<Int>) returns Int effects [alloc]\n  let s = asSlice(a)\n  let _ = listPush(b, 1)\n  return sliceLength(s)\nend\n"), "while slice `s` borrows it");

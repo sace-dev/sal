@@ -210,7 +210,7 @@ fn gpu_emit_block(ctx: &mut GpuCtx, rng: &mut Rng, vars: &mut Vec<GpuVar>, ret: 
                 let ty = gpu_pick_ty(ctx, rng);
                 let rhs = gpu_expr(ctx, rng, vars, ty, 1, &empty);
                 let (name, mutable) = (gpu_fresh(ctx, "g"), rng.next_bool());
-                let kw = if mutable { "let mut" } else { "let" };
+                let kw = if mutable { "var" } else { "let" };
                 let _ = writeln!(out, "{pad}{kw} {name}: {} = {rhs}", gpu_ty_name(ctx, ty));
                 vars.push(GpuVar { name, ty, mutable });
             }
@@ -244,7 +244,7 @@ fn gpu_emit_block(ctx: &mut GpuCtx, rng: &mut Rng, vars: &mut Vec<GpuVar>, ret: 
                 if ok {
                     if let Some(rty) = sig.ret {
                         let name = gpu_fresh(ctx, "c");
-                        let _ = writeln!(out, "{pad}let mut {name}: {} = {}({})", gpu_ty_name(ctx, rty), sig.name, args.join(", "));
+                        let _ = writeln!(out, "{pad}var {name}: {} = {}({})", gpu_ty_name(ctx, rty), sig.name, args.join(", "));
                         vars.push(GpuVar { name, ty: rty, mutable: true });
                     } else { let _ = writeln!(out, "{pad}{}({})", sig.name, args.join(", ")); }
                 }
@@ -265,7 +265,7 @@ fn gpu_emit_block(ctx: &mut GpuCtx, rng: &mut Rng, vars: &mut Vec<GpuVar>, ret: 
             }
             4 if depth > 0 => {
                 let (idx, bound) = (gpu_fresh(ctx, "wi"), rng.range_i64(1, 5));
-                let _ = writeln!(out, "{pad}let mut {idx}: Int32 = 0\n{pad}while {idx} < {bound}");
+                let _ = writeln!(out, "{pad}var {idx}: Int32 = 0\n{pad}while {idx} < {bound}");
                 let mut bv = vars.clone();
                 bv.push(GpuVar { name: idx.clone(), ty: GpuTy::I32, mutable: false });
                 gpu_emit_block(ctx, rng, &mut bv, ret, max_fn, (depth - 1, indent + 2), out);
@@ -339,7 +339,7 @@ pub fn generate_wgsl_ast_case(rng: &mut Rng, seed: u64) -> WgslAstCase {
     let kpstr: Vec<String> = kparams.iter().map(|p| format!("{}: {}", p.name, gpu_ty_name(&ctx, p.ty))).collect();
     let _ = writeln!(out, "function {kname}({}) returns {}\n  effects none\ndo", kpstr.join(", "), gpu_ty_name(&ctx, kret));
     let mut kvars: Vec<GpuVar> = kparams.iter().map(|p| GpuVar { name: p.name.clone(), ty: p.ty, mutable: false }).collect();
-    let _ = writeln!(out, "  let mut cur: {} = inRec\n  let mut si: Int32 = (idx as Int32)\n  let mut su: UInt32 = idx\n  let mut sf: Float32 = (idx as Float32)", ctx.recs[seed_rec].name);
+    let _ = writeln!(out, "  var cur: {} = inRec\n  var si: Int32 = (idx as Int32)\n  var su: UInt32 = idx\n  var sf: Float32 = (idx as Float32)", ctx.recs[seed_rec].name);
     kvars.extend([
         GpuVar { name: "cur".to_string(), ty: GpuTy::Rec(seed_rec), mutable: true },
         GpuVar { name: "si".to_string(), ty: GpuTy::I32, mutable: true },

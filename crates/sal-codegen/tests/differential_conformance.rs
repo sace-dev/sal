@@ -271,18 +271,18 @@ fn short_circuit_and_block_scoping_conformance() {
              function scOr(a: Int, b: Int) returns Int\ndo\n  if b == 0 or (a / b) > 0\n    return 1\n  else\n    return 0\n  end\nend\n\
              function entry() returns Int\ndo\n  let c1 = scAnd(10, 0)\n  let c2 = scAnd(10, 2)\n  let c3 = scAnd(-10, 2)\n\
                let c4 = scOr(10, 0)\n  let c5 = scOr(10, 2)\n  let c6 = scOr(-10, 2)\n\
-               let mut i = 0\n  let mut acc = 0\n  while i < 3 and (i == 0 or (10 / i) > 0)\n    acc = acc + 1\n    i = i + 1\n  end\n\
+               var i = 0\n  var acc = 0\n  while i < 3 and (i == 0 or (10 / i) > 0)\n    acc = acc + 1\n    i = i + 1\n  end\n\
                return c1 * 1000000 + c2 * 100000 + c3 * 10000 + c4 * 1000 + c5 * 100 + c6 * 10 + acc\nend\n",
             101_103,
         ),
         (
             "block_scoped_let_shadowing",
-            "function entry() returns Int\ndo\n  let x = 10\n  let mut sum = 0\n\
+            "function entry() returns Int\ndo\n  let x = 10\n  var sum = 0\n\
                if true\n    let x = 200\n    sum = sum + x\n  else\n    let x = 300\n    sum = sum + x\n  end\n\
                sum = sum + x\n\
                if false\n    let x = 400\n    sum = sum + x\n  else\n    let x = 50\n    sum = sum + x\n  end\n\
                sum = sum + x\n\
-               let mut i = 0\n  while i < 3\n    let x = 1000 + i\n    sum = sum + x\n    i = i + 1\n  end\n\
+               var i = 0\n  while i < 3\n    let x = 1000 + i\n    sum = sum + x\n    i = i + 1\n  end\n\
                return sum + x\nend\n",
             3283,
         ),
@@ -324,7 +324,7 @@ fn negative_rejection_matrix_matches_lean_spec() {
         ("secret_to_io", "g", "function f(s: Secret<String>) returns Unit\n  effects [io]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [io, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
         ("secret_to_ffi", "g", "extern function f(s: Secret<String>) returns Unit effects [ffi]\nfunction g(s: Secret<String>) returns Unit\n  effects [ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
         ("secret_to_hw", "g", "extern function f(s: Secret<String>) returns Unit effects [hw, ffi]\nfunction g(s: Secret<String>) returns Unit\n  effects [hw, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
-        ("mvs_edit_edit", "bad", "record Boxed\n  v: Int\nend\nfunction two(edit a: Boxed, edit b: Boxed) returns Int\ndo\n  return 0\nend\nfunction bad() returns Int\ndo\n  let mut b = Boxed(v: 1)\n  return two(edit b, edit b)\nend\n", "MVS aliasing violation"),
+        ("mvs_edit_edit", "bad", "record Boxed\n  v: Int\nend\nfunction two(edit a: Boxed, edit b: Boxed) returns Int\ndo\n  return 0\nend\nfunction bad() returns Int\ndo\n  var b = Boxed(v: 1)\n  return two(edit b, edit b)\nend\n", "MVS aliasing violation"),
         ("mvs_take_read", "bad", "record Boxed\n  v: Int\nend\nfunction both(take a: Boxed, b: Boxed) returns Int\ndo\n  return b.v\nend\nfunction bad() returns Int\ndo\n  let b = Boxed(v: 1)\n  return both(take b, b)\nend\n", "MVS aliasing violation"),
         ("mvs_read_take", "bad", "record Boxed\n  v: Int\nend\nfunction both(a: Boxed, take b: Boxed) returns Int\ndo\n  return a.v\nend\nfunction bad() returns Int\ndo\n  let b = Boxed(v: 1)\n  return both(b, take b)\nend\n", "MVS aliasing violation"),
         ("leaked_must", "bad", "must record Token\n  id: Int\nend\nfunction bad() returns Int\ndo\n  let tok = Token(id: 9)\n  return 0\nend\n", "linear `must` value `tok: Token`"),

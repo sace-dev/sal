@@ -118,17 +118,17 @@ record Inner\n  x: Int\n  y: Int\nend\n\
 choice Payload\n  NoneVal\n  Boxed(inner: Inner)\nend\n\
 record Outer\n  inner: Inner\n  payload: Payload\nend\n\
 function mvsCopyIsolation() returns Int\n  effects none\ndo\n\
-  let mut a = Outer(inner: Inner(x: 10, y: 20), payload: Boxed(inner: Inner(x: 5, y: 6)))\n\
-  let mut b = a\n  b.inner.x = 999\n\
-  let mut i = Inner(x: 1, y: 2)\n  let o = Outer(inner: i, payload: NoneVal)\n  i.x = 777\n\
+  var a = Outer(inner: Inner(x: 10, y: 20), payload: Boxed(inner: Inner(x: 5, y: 6)))\n\
+  var b = a\n  b.inner.x = 999\n\
+  var i = Inner(x: 1, y: 2)\n  let o = Outer(inner: i, payload: NoneVal)\n  i.x = 777\n\
   return a.inner.x + o.inner.x\nend\n\
 function bumpEdit(edit o: Outer) returns Unit\n  effects none\ndo\n\
   o.inner.x = o.inner.x + 1\nend\n\
 function readDoesNotMutateHost(o: Outer) returns Int\n  effects none\ndo\n\
-  let mut copy = o\n  copy.inner.x = 555\n  return copy.inner.x\nend\n\
+  var copy = o\n  copy.inner.x = 555\n  return copy.inner.x\nend\n\
 function eqOuter(a: Outer, b: Outer) returns Bool\n  effects none\ndo\n  return a == b\nend\n\
 function extractBoxed(p: Payload) returns Int\n  effects none\ndo\n\
-  match p\n    case NoneVal\n      return 0\n    case Boxed(inn)\n      let mut m = inn\n      m.x = m.x + 100\n      return m.x\n  end\nend\n";
+  match p\n    case NoneVal\n      return 0\n    case Boxed(inn)\n      var m = inn\n      m.x = m.x + 100\n      return m.x\n  end\nend\n";
     let module = check_sal(src);
     let js = emit_module(&module, EmitTarget::Js).expect("emit js mvs module");
 
@@ -208,12 +208,12 @@ record Outer\n  inner: Inner\n  code: UInt8\nend\n\
 record Inner\n  x: Int\n  y: Int\nend\n\
 choice Mode\n  Idle\n  Run\nend\n\
 function dispatchMode(m: Mode, flag: Bool, n: Int) returns Int\n  effects none\ndo\n\
-  let mut acc: Int = 0\n\
+  var acc: Int = 0\n\
   match m\n    case Idle\n      acc = 1\n    case Run\n      acc = 2\n  end\n\
   match flag\n    case true\n      acc = acc + 10\n    case false\n      acc = acc + 20\n  end\n\
   match n\n    case 0\n      return acc\n    else\n      return acc + n\n  end\nend\n\
 function buildOuter(a: Int, b: Int, c: UInt8) returns Outer\n  effects none\ndo\n\
-  let mut localOuter = Outer(inner: Inner(x: a, y: b), code: c)\n\
+  var localOuter = Outer(inner: Inner(x: a, y: b), code: c)\n\
   localOuter.inner.x = localOuter.inner.x + 1\n\
   return Outer(inner: Inner(x: localOuter.inner.x, y: b), code: c + 1)\nend\n\
 function checkedMath(a: Int8, b: Int8, w: Int16, u: UInt8) returns Int\n  effects none\ndo\n\

@@ -17,7 +17,7 @@ function decWide128Lit() returns Bool\ndo\n\
   let big: Decimal = 100000000000000000000.5\n  let base: Decimal = 100000000000000000000.0\n  let neg: Decimal = -100000000000000000000.5\n\
   return (big - base) == 0.5 and (neg + base) == -0.5\nend\n\
 function decCmpAll(x: Int, y: Int) returns Int\ndo\n\
-  let a: Decimal = x as Decimal\n  let b: Decimal = y as Decimal\n  let mut bits = 0\n\
+  let a: Decimal = x as Decimal\n  let b: Decimal = y as Decimal\n  var bits = 0\n\
   if a == b\n    bits = bits + 1\n  end\n  if a != b\n    bits = bits + 2\n  end\n\
   if a < b\n    bits = bits + 4\n  end\n  if a <= b\n    bits = bits + 8\n  end\n\
   if a > b\n    bits = bits + 16\n  end\n  if a >= b\n    bits = bits + 32\n  end\n  return bits\nend\n\
@@ -43,13 +43,13 @@ function makeC(v: Int) returns C do return C(b: B(a: A(v: v), w: 2), tag: 3) end
 function flipNode(n: Node) returns Node\ndo\n\
   match n\n    case Leaf(a)\n      return Pair(b: B(a: A(v: a.v + 1), w: 4), extra: 7)\n    case Pair(b, extra)\n      return Leaf(a: A(v: b.a.v + b.w + extra))\n    case NoneNode\n      return NoneNode\n  end\n  return NoneNode\nend\n\
 function nestedRecordAndEdit() returns Int\ndo\n\
-  let mut c = makeC(1)\n  let r0 = c.b.a.v\n  let r1 = makeC(8).b.a.v\n  c.b.a.v = 99\n  let r2 = c.b.a.v\n\
+  var c = makeC(1)\n  let r0 = c.b.a.v\n  let r1 = makeC(8).b.a.v\n  c.b.a.v = 99\n  let r2 = c.b.a.v\n\
   bumpA(edit c.b.a)\n  bumpB(edit c.b)\n  c.b = B(a: c.b.a, w: c.b.w + 1)\n  let r3 = c.b.a.v * 100 + c.b.w\n\
   c.b.a = A(v: 6)\n  return r0 * 1000000 + r1 * 100000 + r2 * 1000 + r3 + c.b.a.v + c.tag\nend\n\
 function nestedChoiceAndMatch() returns Int\ndo\n\
-  let mut env = Envelope(item: Leaf(a: A(v: 10)), code: 4)\n  env.item = flipNode(env.item)\n  let mut acc = 0\n\
+  var env = Envelope(item: Leaf(a: A(v: 10)), code: 4)\n  env.item = flipNode(env.item)\n  var acc = 0\n\
   match env.item\n    case Pair(b, extra)\n      env.item = NoneNode\n      acc = acc + b.a.v * 100 + b.w * 10 + extra\n    case Leaf(a)\n      acc = -1\n    case NoneNode\n      acc = -2\n  end\n\
-  let mut n: Node = Pair(b: B(a: A(v: 3), w: 5), extra: 9)\n  n = flipNode(n)\n\
+  var n: Node = Pair(b: B(a: A(v: 3), w: 5), extra: 9)\n  n = flipNode(n)\n\
   match n\n    case Leaf(a)\n      acc = acc + a.v\n    else\n      acc = -999\n  end\n  return acc + env.code\nend\n";
 
 const NESTED_DECIMAL_WALLET_SAL: &str = "\
@@ -61,10 +61,10 @@ function makeWallet() returns Wallet\ndo\n  let t1: Decimal = 1.5\n  let t2: Dec
 function bumpWallet(edit w: Wallet) returns Unit\ndo\n  let inc: Decimal = (0.5 as Decimal) + 0.5\n  w.primary.amt = w.primary.amt + inc\n  w.bonus = w.bonus + 0.5\nend\n\
 function makeMaybeWallet() returns MaybeWallet do return HasWallet(w: makeWallet()) end\n\
 function nestedDecimalWalletCheck() returns Int\ndo\n\
-  let mut w = makeWallet()\n  bumpWallet(edit w)\n\
+  var w = makeWallet()\n  bumpWallet(edit w)\n\
   match makeMaybeWallet()\n    case HasWallet(inner)\n      let total: Decimal = w.primary.amt + w.bonus + inner.primary.amt + inner.bonus\n      return (total * 10.0) as Int\n    case EmptyWallet\n      return -1\n  end\n  return -2\nend\n\
 function loopNestedDecimalPeak() returns Int\ndo\n\
-  let mut i = 0\n  let mut peak = 0\n  while i < 10\n    let mut w = makeWallet()\n    bumpWallet(edit w)\n    let mw = makeMaybeWallet()\n    let live = sal_rt_live_allocations()\n    if live > peak\n      peak = live\n    end\n    i = i + 1\n  end\n  return peak\nend\n";
+  var i = 0\n  var peak = 0\n  while i < 10\n    var w = makeWallet()\n    bumpWallet(edit w)\n    let mw = makeMaybeWallet()\n    let live = sal_rt_live_allocations()\n    if live > peak\n      peak = live\n    end\n    i = i + 1\n  end\n  return peak\nend\n";
 
 #[test]
 fn wasm_decimal_exactness_traps_and_zero_leaks() {
@@ -150,7 +150,7 @@ fn wasm_scalar_edit_params_and_value_semantics() {
     let _guard = lock_and_reset();
     let pure_scalar = "\
 function inc(edit x: Int) returns Unit do x = x + 1 end\n\
-function runPure() returns Int\ndo\n  let mut n = 41\n  inc(edit n)\n  return n\nend\n";
+function runPure() returns Int\ndo\n  var n = 41\n  inc(edit n)\n  return n\nend\n";
     let pure = compile_module_wasm(&common::check_sal(pure_scalar)).expect("compile pure scalar edit");
     assert_eq!(parse_wasm_sections(&pure.bytes).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![1, 3, 5, 6, 7, 10]);
     assert_eq!(run_wasm_with_runtime(&pure.bytes, "runPure", &[]).expect("runPure"), 42);

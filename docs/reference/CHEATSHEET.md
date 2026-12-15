@@ -136,11 +136,11 @@ Every command but `fmt` takes `--stdlib[=<dir>]` (bare: `$SAL_STDLIB_DIR`, then 
 | Namespace | Highlights |
 | --- | --- |
 | `bytes` · `utf8` · `encoding` | `writerNew`/`writeU32Be`/`writeVarintU64`/`writerFinish`, `readerNew`/`readU32Be` · `toBytes`/`fromBytes` · `hexEncodeLower`, `base64UrlEncodeNoPad`/`DecodeNoPad` |
-| `hash` · `text` · `json` | `xxHash64String`, `sipHash24`, `crc32String` · `formatInt64`, `parseInt64`, `trim`, `split` · `docNew`/`addObject`/`objectSet`, `stringifyCanonical`, `parse` |
-| `time` · `log` · `os` | `nowMonotonic`/`elapsed`, `formatRfc3339Utc` · `loggerNew`, `info`, `captureStart`/`captureTake` · `args`, `envVar`, `cwd`, `shutdownRequested` |
-| `fs` · `ipc` · `proc` | `writeTextAtomic`, `readText`, `walkDir`, `lockFile` → `unlock(take l)` · `unixBind`/`unixConnect`/`unixAccept` → `unixStreamClose(take s)` · `runCapture`, `spawn` → `close(take c)` |
-| `crypto` (+ `compat`) | `blake3`, `sigKeygen` + `signEnvelope`/`verifyEnvelope` (ML-DSA), `keyringNew` + `keyringSeal(edit ring, take nonce, ..)` / `keyringOpen` / `keyringRotate` / `keyringRevoke`; `compat::*` fails under `PostQuantumStrict` |
-| `sqlite` · `http` | `open` → `begin` → `txExec` → `commit(take tx)` / `rollback(take tx)`, `query`, `close(take conn)` · `serverBindTls`, `requestStart`/`requestFinish`, `TlsInfo.negotiatedGroup == "X25519MLKEM768"` |
+| `hash` · `text` · `json` | `xxHash64String`, `sipHash24`, `crc32String` · `formatInt64`, `parseInt64`, `trim`, `split` · `docNew`/`addObject`/`objectSet(edit doc, id, ObjectEntry(..))`, `stringifyCanonical`, `parse` |
+| `time` · `log` · `os` | `nowMonotonic`/`elapsed`, `formatRfc3339Utc` · `loggerNew`, `log(logger, LogEntry(..))`, `info`, `captureStart`/`captureTake` · `args`, `envVar`, `cwd`, `shutdownRequested` |
+| `fs` · `ipc` · `proc` | `writeTextAtomic`, `readText`, `walkDir`, `lockFile` → `unlock(take l)` · `unixBind`/`unixConnect`/`unixAccept` → `unixStreamClose(take s)` · `runCapture(ProcessRunSpec(..))`, `spawn` → `close(take c)` |
+| `crypto` (+ `compat`) | `blake3`, `aeadSeal`/`aeadOpen` (`AeadSealInput`/`AeadOpenInput`), `sigKeygen` + `signEnvelope`/`verifyEnvelope` (`SignRequest`/`VerifyEnvelopeRequest`), `keyringNew` + `keyringSeal(edit ring, take nonce, SealInput(..))` / `keyringOpen` / `keyringRotate` / `keyringRevoke`; `compat::*` (`VerifyInput`) fails under `PostQuantumStrict` |
+| `sqlite` · `http` | `open` → `begin` → `txExec` → `commit(take tx)` / `rollback(take tx)`, `query`, `close(take conn)` · `serverBindTls(TlsServerConfig(..))`, `respond(take ex, HttpReply(..))`, `requestStart(cfg, HttpRequestSpec(..))`/`requestFinish`, `TlsInfo.negotiatedGroup == "X25519MLKEM768"` |
 
 ```sal
 function digest(text: String) returns String effects [alloc]

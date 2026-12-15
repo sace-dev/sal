@@ -61,19 +61,19 @@ fn p1_run(src_file: &Path, entry: &str, args: &[&str]) -> String {
     line.rsplit(" = ").next().unwrap_or_default().trim().to_string()
 }
 
-const LAW_LOOP: &str = "function spin(x: UInt32) returns UInt32\n  let mut c = x\n  for k in 0..4\n    c = c ^ 1\n  end\n  return c\nend\n\n\
+const LAW_LOOP: &str = "function spin(x: UInt32) returns UInt32\n  var c = x\n  for k in 0..4\n    c = c ^ 1\n  end\n  return c\nend\n\n\
 law spinTwice(x: UInt32)\n  ensures spin(x) == x\nend\n";
 
 const LAW_FORALL: &str = "function ramp(b: UInt64) returns Array<UInt64, 4>\n  return [b, b + 1, b + 2, b + 3]\nend\n\n\
 law rampSorted(b: UInt16)\n  let xs = ramp(b as UInt64)\n  ensures forall i in 1..4 => xs[i - 1] < xs[i]\nend\n";
 
-const LAW_ARRAY_EQ: &str = "function swapArr(a: Array<Int, 3>, i: Int, j: Int) returns Array<Int, 3>\n  let mut c = a\n  let t = arrayGet(c, i)\n\
+const LAW_ARRAY_EQ: &str = "function swapArr(a: Array<Int, 3>, i: Int, j: Int) returns Array<Int, 3>\n  var c = a\n  let t = arrayGet(c, i)\n\
   arraySet(edit c, i, arrayGet(c, j))\n  arraySet(edit c, j, t)\n  return c\nend\n\n\
 law arraySwapIsInvolution(x: Int16, y: Int16, i: UInt8, j: UInt8)\n  let a = [x as Int, y as Int, 7]\n\
   let s = swapArr(a, (i % 3) as Int, (j % 3) as Int)\n  ensures swapArr(s, (i % 3) as Int, (j % 3) as Int) == a\n  proof tested\nend\n\n\
 test \"unit test still fine\"\n  assertEq(arrayGet(swapArr([1, 2, 3], 0, 2), 0), 3)\nend\n";
 
-const LAW_RUNAWAY: &str = "function long(x: UInt8) returns Int\n  let mut c = 0\n  for k in 0..2000000000\n    c = c ^ 1\n  end\n  return c + (x as Int)\nend\n\n\
+const LAW_RUNAWAY: &str = "function long(x: UInt8) returns Int\n  var c = 0\n  for k in 0..2000000000\n    c = c ^ 1\n  end\n  return c + (x as Int)\nend\n\n\
 law longIsFinite(x: UInt8)\n  ensures long(x) >= 0\nend\n";
 
 #[test]
@@ -139,7 +139,7 @@ fn p1_03_generic_record_destructure_survives_double_mono() {
 const CONTAINER_ONLY: &str = "record Order\n  id: Int64\n  qty: Int64\nend\n\nrecord Replica\n  id: Int\nend\n\n\
 record Line\n  sku: Int\nend\n\nrecord Book\n  lines: List<Line>\nend\n\nchoice Tag\n  Plain\n  Marked(level: Int)\nend\n\n\
 function count(q: Queue<Order>) returns Int\n  return queueLength(q)\nend\n\n\
-function f() returns Int effects [alloc]\n  let mut q: Queue<Order> = queueNew()\n  let n = count(q)\n  let _ = queueDrop(q)\n  return n\nend\n\n\
+function f() returns Int effects [alloc]\n  var q: Queue<Order> = queueNew()\n  let n = count(q)\n  let _ = queueDrop(q)\n  return n\nend\n\n\
 function demo(k: Int) returns Int effects [alloc]\n  let m: Map<UInt64, Replica> = mapNew()\n  let n = mapLength(m)\n  mapDrop(m)\n  return n + k\nend\n\n\
 function bookLines(b: Book) returns Int\n  return listLength(b.lines)\nend\n\n\
 function tags(k: Int) returns Int effects [alloc]\n  let s: Set<Int> = setNew()\n  let xs: List<Tag> = listNew()\n  let n = listLength(xs) + setLength(s)\n  listDrop(xs)\n  setDrop(s)\n  return n + k\nend\n\n\
@@ -158,9 +158,9 @@ fn p1_04_records_reachable_only_through_container_args_survive_tree_shaking() {
     }
 }
 
-const EDIT_CLOSURES: &str = "function varBound(n: Int) returns Int\n  let mut x = 1\n  let mut g = function() returns Unit do\n    x = x + 10\n  end\n  g()\n  g()\n  return x + n\nend\n\n\
-function shadowAtCall(n: Int) returns Int\n  let mut x = 1\n  let g = function() returns Unit do\n    x = x + 10\n  end\n  let mut seen = 0\n  if n > 0\n    let x = 5\n    g()\n    g()\n    seen = x\n  end\n  return x * 1000 + seen\nend\n\n\
-function shadowInLoop(n: Int) returns Int\n  let mut x = 0\n  let g = function() returns Unit do\n    x = x + 1\n  end\n  for x in 0..n\n    g()\n  end\n  return x\nend\n\n\
+const EDIT_CLOSURES: &str = "function varBound(n: Int) returns Int\n  var x = 1\n  var g = function() returns Unit do\n    x = x + 10\n  end\n  g()\n  g()\n  return x + n\nend\n\n\
+function shadowAtCall(n: Int) returns Int\n  var x = 1\n  let g = function() returns Unit do\n    x = x + 10\n  end\n  var seen = 0\n  if n > 0\n    let x = 5\n    g()\n    g()\n    seen = x\n  end\n  return x * 1000 + seen\nend\n\n\
+function shadowInLoop(n: Int) returns Int\n  var x = 0\n  let g = function() returns Unit do\n    x = x + 1\n  end\n  for x in 0..n\n    g()\n  end\n  return x\nend\n\n\
 function innocent(n: Int) returns Int\n  return n + 1\nend\n";
 
 #[test]
@@ -176,7 +176,7 @@ fn p1_18_edit_closures_bound_by_var_or_called_under_shadowing_stay_static() {
 const SHADOWED_CAPTURES: &str = "function readUnderParam(n: Int) returns Int\n  let x = 1\n  let get = function() returns Int do\n    return x\n  end\n  let h = function(x: Int) returns Int do\n    return get() + x\n  end\n  return h(n)\nend\n\n\
 function readUnderArm(n: Int) returns Int\n  let x = 1\n  let get = function() returns Int do\n    return x\n  end\n  let o: Option<Int> = Some(n)\n  let m = match o\n    case Some(x)\n      get() + x\n    case None\n      0\n  end\n  return m\nend\n\n\
 function readUnderLet(n: Int) returns Int\n  let x = 1\n  let get = function() returns Int do\n    return x\n  end\n  let x = n\n  return get() * 100 + x\nend\n\n\
-function editUnderArm(n: Int) returns Int\n  let mut x = 1\n  let g = function() returns Unit do\n    x = x + 10\n  end\n  let o: Option<Int> = Some(n)\n  let m = match o\n    case Some(x)\n      x\n    case None\n      0\n  end\n  g()\n  let r = match o\n    case Some(x)\n      g()\n      x\n    case None\n      0\n  end\n  return x * 100 + r + m\nend\n";
+function editUnderArm(n: Int) returns Int\n  var x = 1\n  let g = function() returns Unit do\n    x = x + 10\n  end\n  let o: Option<Int> = Some(n)\n  let m = match o\n    case Some(x)\n      x\n    case None\n      0\n  end\n  g()\n  let r = match o\n    case Some(x)\n      g()\n      x\n    case None\n      0\n  end\n  return x * 100 + r + m\nend\n";
 
 #[test]
 fn p1_18_static_calls_under_a_shadowing_binding_pass_the_captured_local() {

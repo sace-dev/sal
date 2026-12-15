@@ -43,7 +43,7 @@ end
 
 function matchWithElse(code: Int) returns Int
 do
-  let mut total = 0
+  var total = 0
   match code
     case 0
       total = 10

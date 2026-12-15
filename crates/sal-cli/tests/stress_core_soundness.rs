@@ -39,15 +39,15 @@ fn p0_02_generic_read_edit_params_never_take_linear_instantiations() {
     let sink = "function sink<a>(edit w: a, take x: a) returns Int\n  return 0\nend\n";
     let clobber = "function clobber<a>(edit w: a, take x: a) returns Int\n  w = x\n  return 0\nend\n";
     let needle = "cannot be the linear type";
-    check_err(&format!("{TOK}{forge}function f() returns Int\n  let mut t = Tok(id: 7)\n  let c = forge(edit t)\n  return consume(take t) + consume(take c)\nend\n"), needle);
-    check_err(&format!("{TOK}{sink}function f() returns Int\n  let mut k = Tok(id: 1)\n  let l = Tok(id: 2)\n  let _ = sink(edit k, take l)\n  return consume(take k)\nend\n"), needle);
-    check_err(&format!("{TOK}{clobber}function f() returns Int\n  let mut k = Tok(id: 1)\n  let o = Tok(id: 2)\n  let _ = clobber(edit k, take o)\n  return consume(take k)\nend\n"), needle);
+    check_err(&format!("{TOK}{forge}function f() returns Int\n  var t = Tok(id: 7)\n  let c = forge(edit t)\n  return consume(take t) + consume(take c)\nend\n"), needle);
+    check_err(&format!("{TOK}{sink}function f() returns Int\n  var k = Tok(id: 1)\n  let l = Tok(id: 2)\n  let _ = sink(edit k, take l)\n  return consume(take k)\nend\n"), needle);
+    check_err(&format!("{TOK}{clobber}function f() returns Int\n  var k = Tok(id: 1)\n  let o = Tok(id: 2)\n  let _ = clobber(edit k, take o)\n  return consume(take k)\nend\n"), needle);
     check_err(
-        &format!("{TOK}{forge}function f() returns Int\n  let t = Tok(id: 5)\n  let mut k = function() returns Int do\n    return consume(take t)\n  end\n  let k2 = forge(edit k)\n  return k() + k2()\nend\n"),
+        &format!("{TOK}{forge}function f() returns Int\n  let t = Tok(id: 5)\n  var k = function() returns Int do\n    return consume(take t)\n  end\n  let k2 = forge(edit k)\n  return k() + k2()\nend\n"),
         "cannot be the linear type `FnOnce",
     );
     // Copyable instantiations and `take`-only generics over linear values stay valid.
-    check_ok(&format!("{forge}{clobber}function f() returns Int\n  let mut n = 3\n  let c = forge(edit n)\n  let _ = clobber(edit n, take c)\n  return n\nend\n"));
+    check_ok(&format!("{forge}{clobber}function f() returns Int\n  var n = 3\n  let c = forge(edit n)\n  let _ = clobber(edit n, take c)\n  return n\nend\n"));
     check_ok(&format!("{TOK}function keep<a>(take x: a) returns a\n  return x\nend\nfunction f() returns Int\n  let t = Tok(id: 1)\n  let u = keep(take t)\n  return consume(take u)\nend\n"));
 }
 
@@ -80,7 +80,7 @@ fn p0_05_raw_int_values_cannot_stand_for_container_handles() {
     check_err("function spy(k: Int) returns Int\n  return listGet(k, 0)\nend\n", needle);
     check_err("function f(n: Int) returns Int effects [alloc]\n  let probe = listNew()\n  return listGet(probe - 1, 0)\nend\n", needle);
     check_err("function mk() returns Int effects [alloc]\n  return listNew()\nend\nfunction f() returns Int effects [alloc]\n  let xs = mk()\n  return listLength(xs)\nend\n", needle);
-    check_err("function f() returns Int effects [alloc]\n  let mut xs = listNew()\n  return listLength(xs)\nend\n", needle);
+    check_err("function f() returns Int effects [alloc]\n  var xs = listNew()\n  return listLength(xs)\nend\n", needle);
     check_err("function f() returns Int effects [alloc]\n  let xs = listNew()\n  return mapLength(xs)\nend\n", needle);
     check_err("function f() returns Int effects [alloc]\n  let xs = listNew()\n  let n = listPush(xs, 1)\n  return listLength(n)\nend\n", needle);
     check_ok(

@@ -81,6 +81,37 @@ namespace stdlib.crypto
     signature: Bytes
   end
 
+  record AeadSealInput
+    algorithm: AeadAlg
+    plaintext: Bytes
+    associatedData: Bytes
+  end
+
+  record AeadOpenInput
+    algorithm: AeadAlg
+    sealed: SealedBox
+    associatedData: Bytes
+  end
+
+  record SignRequest
+    algorithm: SigAlg
+    keyId: UInt64
+    payload: Bytes
+    context: Bytes
+  end
+
+  record VerifyEnvelopeRequest
+    algorithm: SigAlg
+    publicKey: Bytes
+    envelope: SignedEnvelope
+    context: Bytes
+  end
+
+  record SealInput
+    plaintext: Bytes
+    context: Bytes
+  end
+
   function cryptoError(code: Int32) returns CryptoError effects none
   do
     if code == stdlib::errPolicy()

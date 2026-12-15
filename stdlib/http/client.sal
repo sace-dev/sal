@@ -62,17 +62,14 @@ namespace stdlib.http
   end
 
   function request(
-    cfg: HttpClientConfig,
-    method: String,
-    url: String,
-    headers: List<Header>,
-    body: Bytes
+    config: HttpClientConfig,
+    spec: HttpRequestSpec
   ) returns Result<HttpResponse, HttpError>
     effects [alloc, io, net]
   do
-    let list = try headerList(headers)
+    let list = try headerList(spec.headers)
     defer sal_std_http_headers_free(list)
-    match sal_std_http_request(method, url, list, body, policyCode(cfg.policy), cfg.timeoutMs, cfg.maxBodyBytes, cfg.customCaPem)
+    match sal_std_http_request(spec.method, spec.url, list, spec.body, policyCode(config.policy), config.timeoutMs, config.maxBodyBytes, config.customCaPem)
       case Ok(msg)
         return readResponse(msg)
       case Err(code)
@@ -80,38 +77,30 @@ namespace stdlib.http
     end
   end
 
-  function get(cfg: HttpClientConfig, url: String) returns Result<HttpResponse, HttpError>
+  function get(config: HttpClientConfig, url: String) returns Result<HttpResponse, HttpError>
     effects [alloc, io, net]
   do
     let noHeaders: List<Header> = listNew()
-    return request(cfg, "GET", url, noHeaders, bytesNew())
+    return request(config, HttpRequestSpec(method: "GET", url: url, headers: noHeaders, body: bytesNew()))
   end
 
-  function post(
-    cfg: HttpClientConfig,
-    url: String,
-    contentType: String,
-    body: Bytes
-  ) returns Result<HttpResponse, HttpError>
+  function post(config: HttpClientConfig, spec: PostRequest) returns Result<HttpResponse, HttpError>
     effects [alloc, io, net]
   do
     var headers: List<Header> = listNew()
-    listPush(headers, Header(name: "Content-Type", value: contentType))
-    return request(cfg, "POST", url, headers, body)
+    listPush(headers, Header(name: "Content-Type", value: spec.contentType))
+    return request(config, HttpRequestSpec(method: "POST", url: spec.url, headers: headers, body: spec.body))
   end
 
   function requestStart(
-    cfg: HttpClientConfig,
-    method: String,
-    url: String,
-    headers: List<Header>,
-    body: Bytes
+    config: HttpClientConfig,
+    spec: HttpRequestSpec
   ) returns Result<PendingRequest, HttpError>
     effects [alloc, io, net]
   do
-    let list = try headerList(headers)
+    let list = try headerList(spec.headers)
     defer sal_std_http_headers_free(list)
-    match sal_std_http_request_start(method, url, list, body, policyCode(cfg.policy), cfg.timeoutMs, cfg.maxBodyBytes, cfg.customCaPem)
+    match sal_std_http_request_start(spec.method, spec.url, list, spec.body, policyCode(config.policy), config.timeoutMs, config.maxBodyBytes, config.customCaPem)
       case Ok(h)
         return Ok(PendingRequest(handle: h))
       case Err(code)

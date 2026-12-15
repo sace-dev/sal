@@ -105,8 +105,8 @@ function mulCases(a: Int32, b: Int32, n: Int32) returns Int32
 do
   let ov: Int32 = (46341 as Int32) * (46341 as Int32)
   let minNeg: Int32 = (-2147483648 as Int32) * (-1 as Int32)
-  let mut acc: Int32 = a + b - (-a)
-  let mut i: Int32 = 0
+  var acc: Int32 = a + b - (-a)
+  var i: Int32 = 0
   while i < n
     acc = acc * b
     i = i + 1
@@ -194,7 +194,7 @@ end
 function u32Literals(x: UInt32) returns UInt32
   effects none
 do
-  let mut uMax: UInt32 = 4294967295
+  var uMax: UInt32 = 4294967295
   uMax = 2147483648
   let b: BoxU32 = BoxU32(v: 4294967295)
   let c: UInt32 = takeU32(4294967295)

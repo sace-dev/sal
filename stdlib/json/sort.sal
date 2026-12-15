@@ -26,7 +26,7 @@ namespace stdlib.json
     end
   end
 
-  private function setSlot(edit xs: List<Int>, i: Int, v: Int) returns Unit
+  private function setSlot(edit xs: List<Int>, i: Int, v: Int)
     effects [alloc]
     requires i >= 0
   do
@@ -54,7 +54,7 @@ namespace stdlib.json
     high: Int
   end
 
-  private function mergeRuns(doc: JsonDoc, edit buffers: SortBuffers, slice: MergeSlice) returns Unit
+  private function mergeRuns(doc: JsonDoc, edit buffers: SortBuffers, slice: MergeSlice)
     effects [alloc]
   do
     var i = slice.low
@@ -76,7 +76,7 @@ namespace stdlib.json
     end
   end
 
-  private function sortEntriesByKey(doc: JsonDoc, edit buffers: SortBuffers, window: SortWindow) returns Unit
+  private function sortEntriesByKey(doc: JsonDoc, edit buffers: SortBuffers, window: SortWindow)
     effects [alloc]
     requires window.start >= 0 and window.length >= 0
   do
@@ -99,7 +99,7 @@ namespace stdlib.json
     end
   end
 
-  private function relinkLive(edit doc: JsonDoc, objId: Int) returns Unit effects [alloc]
+  private function relinkLive(edit doc: JsonDoc, objId: Int) effects [alloc]
   do
     var n = listGet(doc.nodes, objId)
     var prev = -1
@@ -127,7 +127,7 @@ namespace stdlib.json
     listSet(doc.nodes, objId, n)
   end
 
-  private function dedupObject(edit doc: JsonDoc, objectId: Int, edit buffers: SortBuffers) returns Unit
+  private function dedupObject(edit doc: JsonDoc, objectId: Int, edit buffers: SortBuffers)
     effects [alloc]
   do
     let n = listGet(doc.nodes, objectId)

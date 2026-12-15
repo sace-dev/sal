@@ -4,10 +4,10 @@
 /// Flagship SAL source, chunk 3.
 pub const PART_3: &str = r#"function flagProc() returns Int effects [alloc, io]
 do
-  let mut args: List<String> = listNew()
+  var args: List<String> = listNew()
   listPush(args, "-c")
   listPush(args, "printf sal-ok")
-  match stdlib::proc::runCapture("/bin/sh", args, bytesNew(), 10000)
+  match stdlib::proc::runCapture(stdlib::proc::ProcessRunSpec(program: "/bin/sh", args: args, stdinData: bytesNew(), timeoutMs: 10000))
     case Ok(out)
       if out.exitCode != 0
         return 1201
@@ -28,17 +28,17 @@ end
 
 function flagSign() returns Int effects [alloc]
 do
-  let alg = stdlib::crypto::SigAlg::MlDsa65
+  let algorithm = stdlib::crypto::SigAlg::MlDsa65
   let payload = bytesFromString("release 1.1.5")
   let context = bytesFromString("sal.release")
-  match stdlib::crypto::sigKeygen(alg)
-    case Ok(kp)
-      match stdlib::crypto::signEnvelope(alg, kp.secretKey, 7, payload, context)
-        case Ok(env)
-          if stdlib::crypto::verifyEnvelope(alg, kp.publicKey, env, context) != Ok(true)
+  match stdlib::crypto::sigKeygen(algorithm)
+    case Ok(keyPair)
+      match stdlib::crypto::signEnvelope(keyPair.secretKey, stdlib::crypto::SignRequest(algorithm: algorithm, keyId: 7, payload: payload, context: context))
+        case Ok(envelope)
+          if stdlib::crypto::verifyEnvelope(stdlib::crypto::VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: envelope, context: context)) != Ok(true)
             return 1302
           end
-          if stdlib::crypto::verifyEnvelope(alg, kp.publicKey, env, bytesFromString("sal.debug")) != Ok(false)
+          if stdlib::crypto::verifyEnvelope(stdlib::crypto::VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: envelope, context: bytesFromString("sal.debug"))) != Ok(false)
             return 1303
           end
         case Err(_)
@@ -64,7 +64,7 @@ function flagSeal(edit ring: stdlib::crypto::KeyRing, text: String, context: Byt
 do
   match stdlib::crypto::nonceNew()
     case Ok(nonce)
-      return stdlib::crypto::keyringSeal(edit ring, take nonce, bytesFromString(text), context)
+      return stdlib::crypto::keyringSeal(edit ring, take nonce, stdlib::crypto::SealInput(plaintext: bytesFromString(text), context: context))
     case Err(e)
       return Err(e)
   end
@@ -73,8 +73,8 @@ end
 function flagKeyring() returns Int effects [alloc]
 do
   let tenant = bytesFromString("tenant-a")
-  let mut ring = flagRing()
-  let mut code = 0
+  var ring = flagRing()
+  var code = 0
   match flagSeal(edit ring, "ledger row 1", tenant)
     case Ok(env)
       if stdlib::crypto::keyringRotate(edit ring) != Ok(2)
@@ -158,13 +158,13 @@ do
   let before = stdlib::sqlite::openCount()
   let noParams: List<stdlib::sqlite::SqlValue> = listNew()
   let r0 = stdlib::sqlite::open(stringConcat(dir, "/app.db"))
-  let mut conn = flagConn(take r0)
-  let mut code = 0
+  var conn = flagConn(take r0)
+  var code = 0
   if stdlib::sqlite::execSimple(edit conn, "CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER)") != Ok(0)
     code = 1401
   end
   let r1 = stdlib::sqlite::begin(edit conn)
-  let mut keep = flagTx(take r1)
+  var keep = flagTx(take r1)
   if code == 0 and stdlib::sqlite::txExec(edit keep, "INSERT INTO kv VALUES ('kept', 1)", noParams) != Ok(1)
     code = 1402
   end
@@ -173,7 +173,7 @@ do
     code = 1403
   end
   let r2 = stdlib::sqlite::begin(edit conn)
-  let mut undo = flagTx(take r2)
+  var undo = flagTx(take r2)
   if code == 0 and stdlib::sqlite::txExec(edit undo, "INSERT INTO kv VALUES ('dropped', 2)", noParams) != Ok(1)
     code = 1404
   end
@@ -226,7 +226,7 @@ end
 
 function flagServer() returns stdlib::http::HttpServer effects [io, net]
 do
-  match stdlib::http::serverBindTls("127.0.0.1:0", flagCertPem(), flagKeyPem(), stdlib::http::TlsPolicy::PostQuantumStrict)
+  match stdlib::http::serverBindTls(stdlib::http::TlsServerConfig(address: "127.0.0.1:0", certPem: flagCertPem(), keyPem: flagKeyPem(), policy: stdlib::http::TlsPolicy::PostQuantumStrict))
     case Ok(server)
       return server
     case Err(_)
@@ -243,7 +243,7 @@ function flagPending(url: String) returns stdlib::http::PendingRequest effects [
 do
   let cfg = stdlib::http::HttpClientConfig(policy: stdlib::http::TlsPolicy::PostQuantumStrict, timeoutMs: 10000, maxBodyBytes: 65536, customCaPem: flagCaPem())
   let headers: List<stdlib::http::Header> = listNew()
-  match stdlib::http::requestStart(cfg, "GET", url, headers, bytesNew())
+  match stdlib::http::requestStart(cfg, stdlib::http::HttpRequestSpec(method: "GET", url: url, headers: headers, body: bytesNew()))
     case Ok(pending)
       return pending
     case Err(_)
@@ -265,7 +265,7 @@ end
 function flagHttp() returns Int effects [alloc, io, net]
 do
   let before = stdlib::http::openCount()
-  let mut server = flagServer()
+  var server = flagServer()
   let port = match stdlib::http::serverPort(edit server)
     case Ok(p)
       p
@@ -275,12 +275,12 @@ do
   let url = stringConcat(stringConcat("https://127.0.0.1:", stdlib::text::formatInt64(port)), "/flagship")
   let pending = flagPending(url)
   let ex = flagExchange(edit server)
-  let mut code = 0
+  var code = 0
   if ex.path != "/flagship" or not ex.tls.isPostQuantum
     code = 1501
   end
   let noHeaders: List<stdlib::http::Header> = listNew()
-  let sent = stdlib::http::respond(take ex, 200, noHeaders, bytesFromString("quantum safe"))
+  let sent = stdlib::http::respond(take ex, stdlib::http::HttpReply(status: 200, headers: noHeaders, body: bytesFromString("quantum safe")))
   if code == 0 and not isOk(sent)
     code = 1502
   end
@@ -340,7 +340,7 @@ do
     return host
   end
   let dir = flagScratch()
-  let mut code = flagFs(dir)
+  var code = flagFs(dir)
   if code == 0
     code = flagIpc(dir)
   end

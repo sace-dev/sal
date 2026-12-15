@@ -236,12 +236,12 @@ end
         ("return reqPos(-1)", None),
         ("return ensNonNeg(12)", Some(2)),
         ("return ensNonNeg(5)", None),
-        ("let mut x = 10\n return bump(edit x, 4, 0)", Some(14)),
-        ("let mut x = 10\n return bump(edit x, 4, 1)", None),
-        ("let mut a = Account(id: 1, balance: 50)\n let mut b = Account(id: 2, balance: 20)\n return moveFunds(edit a, edit b, 15, 0)", Some(35)),
-        ("let mut a = Account(id: 1, balance: 50)\n let mut b = Account(id: 2, balance: 20)\n return moveFunds(edit a, edit b, 15, 1)", None),
-        ("let mut a = DecAccount(id: 1, balance: 10.5)\n let mut b = DecAccount(id: 2, balance: 4.5)\n return moveDec(edit a, edit b, 0)", Some(1)),
-        ("let mut a = DecAccount(id: 1, balance: 10.5)\n let mut b = DecAccount(id: 2, balance: 4.5)\n return moveDec(edit a, edit b, 1)", None),
+        ("var x = 10\n return bump(edit x, 4, 0)", Some(14)),
+        ("var x = 10\n return bump(edit x, 4, 1)", None),
+        ("var a = Account(id: 1, balance: 50)\n var b = Account(id: 2, balance: 20)\n return moveFunds(edit a, edit b, 15, 0)", Some(35)),
+        ("var a = Account(id: 1, balance: 50)\n var b = Account(id: 2, balance: 20)\n return moveFunds(edit a, edit b, 15, 1)", None),
+        ("var a = DecAccount(id: 1, balance: 10.5)\n var b = DecAccount(id: 2, balance: 4.5)\n return moveDec(edit a, edit b, 0)", Some(1)),
+        ("var a = DecAccount(id: 1, balance: 10.5)\n var b = DecAccount(id: 2, balance: 4.5)\n return moveDec(edit a, edit b, 1)", None),
     ];
     for (body, want) in cases {
         let src = format!("{base}\nfunction entry() returns Int\ndo\n {body}\nend\n");
@@ -263,7 +263,7 @@ end
 function entry() returns Int
   effects [alloc]
 do
-  let mut b = bytesNew()
+  var b = bytesNew()
   return grow(edit b)
 end
 "#;

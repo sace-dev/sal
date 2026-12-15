@@ -391,7 +391,7 @@ fn synthesized_bug_traces_rejected_by_lean() {
 const BUG_PROGRAMS: [[&str; 5]; 5] = [
     ["sal_closures_alias_bug", "MVS aliasing violation",
      "return bump(edit c, c.v)", "let seen = c.v\n return bump(edit c, seen)",
-     "record Cell\n v: Int\nend\nfunction bump(edit c: Cell, seen: Int) returns Int do\n c.v = c.v + seen\n return c.v\nend\nfunction alias() returns Int do\n let mut c = Cell(v: 1)\n return bump(edit c, c.v)\nend\n"],
+     "record Cell\n v: Int\nend\nfunction bump(edit c: Cell, seen: Int) returns Int do\n c.v = c.v + seen\n return c.v\nend\nfunction alias() returns Int do\n var c = Cell(v: 1)\n return bump(edit c, c.v)\nend\n"],
     ["sal_cancel_must_bug/unconsumedMust", "linear `must` value", "return 0", "return send(take t)",
      "must record Ticket\n id: Int\nend\nextern function send(take t: Ticket) returns Int effects [ffi]\nfunction cancel(flag: Bool) returns Int effects [ffi] do\n let t = Ticket(id: 1)\n if flag\n  return send(take t)\n end\n return 0\nend\n"],
     ["sal_cancel_must_bug/doubleConsume", "use of moved value", " let first = finish(take t)\n", "",

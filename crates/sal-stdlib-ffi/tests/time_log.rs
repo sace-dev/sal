@@ -116,7 +116,7 @@ fn time_and_log_exports_are_registered_for_the_jit() {
 
 const SECRET_STRING_USER: &str = "function leak(s: Secret<String>) returns Unit effects [log, alloc]\ndo\n  let fs: List<stdlib::log::LogField> = listNew()\n  stdlib::log::info(stdlib::log::loggerNew(stdlib::log::Info, false), s, fs)\nend\n";
 const SECRET_INT_USER: &str = "function leakInt(k: Secret<Int>) returns Unit effects [log, alloc]\ndo\n  let fs: List<stdlib::log::LogField> = listNew()\n  stdlib::log::info(stdlib::log::loggerNew(stdlib::log::Warn, true), k, fs)\nend\n";
-const SECRET_FIELD_USER: &str = "function leakField(s: Secret<String>) returns Unit effects [log, alloc]\ndo\n  let mut fs: List<stdlib::log::LogField> = listNew()\n  listPush(fs, stdlib::log::field(\"token\", s))\n  stdlib::log::info(stdlib::log::loggerNew(stdlib::log::Info, false), \"login\", fs)\nend\n";
+const SECRET_FIELD_USER: &str = "function leakField(s: Secret<String>) returns Unit effects [log, alloc]\ndo\n  var fs: List<stdlib::log::LogField> = listNew()\n  listPush(fs, stdlib::log::field(\"token\", s))\n  stdlib::log::info(stdlib::log::loggerNew(stdlib::log::Info, false), \"login\", fs)\nend\n";
 const PLAIN_USER: &str = "function fine(s: String) returns Unit effects [log, alloc]\ndo\n  let fs: List<stdlib::log::LogField> = listNew()\n  stdlib::log::info(stdlib::log::loggerNew(stdlib::log::Info, false), s, fs)\nend\n";
 
 // @sace-calls sal_bin

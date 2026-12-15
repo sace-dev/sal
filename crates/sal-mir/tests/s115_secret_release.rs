@@ -21,14 +21,14 @@ record KeyPair
   secretKey: Secret<Bytes>
 end
 function mkVault(x: Int) returns Result<Vault, Int> effects [alloc]
-  let mut t = bytesNew()
+  var t = bytesNew()
   bytesPush(t, 1)
   return Ok(Vault(tag: t, seed: secret([x as UInt8; 32])))
 end
 function mkPair(x: Int) returns Result<KeyPair, Int> effects [alloc]
-  let mut a = bytesNew()
+  var a = bytesNew()
   bytesPush(a, 1)
-  let mut b = bytesNew()
+  var b = bytesNew()
   bytesPush(b, 167)
   return Ok(KeyPair(publicKey: a, secretKey: secret(b)))
 end
@@ -44,13 +44,13 @@ end
 
 /// The overwrite shapes, over `MK` (`mkVault` / `mkPair`); each takes `(x, n)`.
 const SHAPES: &str = "function reassignMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   r = MK(x)
   return 1
 end
 function loopMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < n
     r = MK(x)
     i = i + 1
@@ -58,8 +58,8 @@ function loopMK(x: Int, n: Int) returns Int effects [alloc]
   return i
 end
 function breakMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < 2
     r = MK(x)
     break
@@ -67,8 +67,8 @@ function breakMK(x: Int, n: Int) returns Int effects [alloc]
   return 2
 end
 function continueMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
-  let mut i = 0
+  var r = MK(x)
+  var i = 0
   while i < 3
     i = i + 1
     r = MK(x)
@@ -77,7 +77,7 @@ function continueMK(x: Int, n: Int) returns Int effects [alloc]
   return i
 end
 function earlyMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   if n > 0
     r = MK(x)
     return 4
@@ -85,7 +85,7 @@ function earlyMK(x: Int, n: Int) returns Int effects [alloc]
   return 5
 end
 function aliasMK(x: Int, n: Int) returns Int effects [alloc]
-  let mut r = MK(x)
+  var r = MK(x)
   r = MK(x)
   return match r
     case Ok(v)

@@ -216,11 +216,7 @@ fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mu
     match entries {
         Some(list) => {
             for &entry in list.iter().rev() {
-                let known = |name: &str| ctx.fns.get_key_value(name).map(|(&key, _)| key);
-                let Some(key) = super::reach::resolve_entry(entry, known) else {
-                    return Err(MirError::EntryNotFound(entry.to_string()));
-                };
-                work.push(key);
+                work.push(super::reach::resolve_entry(entry, ctx.fns.keys().copied())?);
             }
         }
         None => work.extend(ctx.fns.keys().rev().copied()),

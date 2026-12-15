@@ -90,8 +90,8 @@ fn exit_sets_the_process_status_after_flushing() {
 
 const ECHO: &str = "function echoLines() returns Int effects [io, alloc]
 do
-  let mut count = 0
-  let mut done = false
+  var count = 0
+  var done = false
   while not done
     match stdlib::os::stdinReadLine()
       case Ok(line)

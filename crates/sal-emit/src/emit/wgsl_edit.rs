@@ -246,9 +246,9 @@ mod tests {
                  function bump(edit v: Int32) returns Int32\n  effects none\ndo\n\
                    v = v + 1\n  return v\nend\n\
                  function {kw}({kw}: Int32, boxIn: KwBox) returns Int32\n  effects none\ndo\n\
-                   let mut loc: Int32 = {kw} + boxIn.{kw}\n  return loc\nend\n\
+                   var loc: Int32 = {kw} + boxIn.{kw}\n  return loc\nend\n\
                  function callEntry(x: Int32) returns Int32\n  effects none\ndo\n\
-                   let mut {kw}: KwBox = KwBox({kw}: x)\n\
+                   var {kw}: KwBox = KwBox({kw}: x)\n\
                    let a: Int32 = bump(edit {kw}.{kw})\n\
                    return a + {kw}(x, {kw})\nend\n"
             );
@@ -274,14 +274,14 @@ record Pair\n  a: Int32\n  b: Int32\nend\n\
 function evalBump(edit ctr: Int32, d: Int32) returns Int32\n  effects none\ndo\n\
   ctr = ctr + d\n  return ctr\nend\n\
 function prog15() returns Int32\n  effects none\ndo\n\
-  let mut ctr: Int32 = 0\n\
+  var ctr: Int32 = 0\n\
   return evalBump(edit ctr, 10) + (evalBump(edit ctr, 20) * evalBump(edit ctr, 3))\nend\n\
 function multiArg() returns Int32\n  effects none\ndo\n\
-  let mut ctr: Int32 = 0\n\
+  var ctr: Int32 = 0\n\
   let a: Int32 = evalBump(edit ctr, 1) * 100 + evalBump(edit ctr, 2)\n\
   let b: Int32 = ctr + evalBump(edit ctr, 10)\n\
   let c: Int32 = evalBump(edit ctr, 5) + ctr\n\
-  let mut other: Int32 = 0\n\
+  var other: Int32 = 0\n\
   let p: Pair = Pair(a: evalBump(edit ctr, 1), b: evalBump(edit other, 2))\n\
   return a + b + c + p.a + p.b\nend\n";
         let parsed = parse_module(src);

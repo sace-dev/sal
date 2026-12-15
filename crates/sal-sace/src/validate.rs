@@ -340,10 +340,14 @@ pub fn inspect_symbol_edges(
     Ok((refs, contract))
 }
 
+// @sace-calls index_source_comments
+// @sace-calls leading_comments_for
 pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
     match parse_item(body) {
         Ok(item) => {
             let sc = extract_contract(&item);
+            let source_comments = crate::import::index_source_comments(body);
+            let doc = crate::import::leading_comments_for(&source_comments, &item).join("\n");
             Ok(ParsedSymbol {
                 ok: true,
                 kind: Some(item.kind_name().to_string()),
@@ -352,7 +356,7 @@ pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
                 // @sace-calls visibility_label
                 visibility: Some(visibility_label(&item).to_string()),
                 contract: Some(Contract::new(LANGUAGE, sc.surface)),
-                doc: Some(String::new()),
+                doc: Some(doc),
                 syntax_error: None,
             })
         }

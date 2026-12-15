@@ -185,7 +185,7 @@ mod tests {
                  function fn_{i}(edit {kw}: KwBox{i}, x: Int32) returns Int32\n  effects none\ndo\n\
                    {kw}.{kw} = {kw}.{kw} + x\n  return {kw}.{kw}\nend\n\
                  function probe_{i}({kw}: Int32) returns Int32\n  effects none\ndo\n\
-                   let mut b: KwBox{i} = KwBox{i}({kw}: {kw})\n\
+                   var b: KwBox{i} = KwBox{i}({kw}: {kw})\n\
                    let c: KwChoice{i} = Wrap{i}({kw}: {kw})\n\
                    match c\n    case Wrap{i}({kw})\n      return fn_{i}(edit b, {kw})\n    case Empty{i}\n      return 0\n  end\nend\n"
             );

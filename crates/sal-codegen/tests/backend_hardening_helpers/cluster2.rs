@@ -150,10 +150,10 @@ do
 end
 function loopAggregates() returns Int
 do
-  let mut i = 0
-  let mut peak = 0
+  var i = 0
+  var peak = 0
   while i < 10
-    let mut m = makeMoney()
+    var m = makeMoney()
     bumpMoney(edit m)
     let c = makeSomeDec()
     let live = sal_rt_live_allocations()
@@ -166,7 +166,7 @@ do
 end
 function useAggregates() returns Int
 do
-  let mut m = makeMoney()
+  var m = makeMoney()
   bumpMoney(edit m)
   let c = makeSomeDec()
   match c

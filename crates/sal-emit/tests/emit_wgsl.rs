@@ -65,8 +65,8 @@ function doubleScale(edit v: Vec3, k: Float32) returns Unit\n  effects none\ndo\
   scaleInPlace(edit v, k)\n\
 end\n\
 function stepKernel(n: UInt32, offset: Int32, flag: Bool) returns Float32\n  effects none\ndo\n\
-  let mut p: Vec3 = Vec3(x: 1.0, y: 2.0, z: 3.0)\n\
-  let mut i: UInt32 = 0\n\
+  var p: Vec3 = Vec3(x: 1.0, y: 2.0, z: 3.0)\n\
+  var i: UInt32 = 0\n\
   let active: Bool = flag and not (offset < 0)\n\
   while i < n\n\
     if active or (i == 0)\n\

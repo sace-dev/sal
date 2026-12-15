@@ -38,7 +38,7 @@ namespace stdlib.http
 
   private function testBindTls(policy: TlsPolicy) returns HttpServer effects [io, net]
   do
-    match serverBindTls("127.0.0.1:0", testCertPem(), testKeyPem(), policy)
+    match serverBindTls(TlsServerConfig(address: "127.0.0.1:0", certPem: testCertPem(), keyPem: testKeyPem(), policy: policy))
       case Ok(server)
         return server
       case Err(e)
@@ -80,7 +80,7 @@ namespace stdlib.http
   do
     var headers: List<Header> = listNew()
     listPush(headers, Header(name: "X-Test", value: "sal"))
-    match requestStart(spec.config, spec.method, spec.url, headers, spec.body)
+    match requestStart(spec.config, HttpRequestSpec(method: spec.method, url: spec.url, headers: headers, body: spec.body))
       case Ok(pending)
         return pending
       case Err(e)
@@ -127,7 +127,7 @@ namespace stdlib.http
     assertEq(ex.tls.isTls, false)
     var reply: List<Header> = listNew()
     listPush(reply, Header(name: "X-Reply", value: "pong"))
-    assertEq(respond(take ex, 201, reply, bytesFromString("pong")), Ok())
+    assertEq(respond(take ex, HttpReply(status: 201, headers: reply, body: bytesFromString("pong"))), Ok())
     let response = testFinish(take pending)
     assertEq(response.status, 201)
     assertEq(response.body, bytesFromString("pong"))
@@ -149,7 +149,7 @@ namespace stdlib.http
     assertEq(ex.tls.isPostQuantum, true)
     assertEq(ex.tls.negotiatedGroup, "X25519MLKEM768")
     let noHeaders: List<Header> = listNew()
-    assertEq(respond(take ex, 200, noHeaders, bytesFromString("quantum safe")), Ok())
+    assertEq(respond(take ex, HttpReply(status: 200, headers: noHeaders, body: bytesFromString("quantum safe"))), Ok())
     let response = testFinish(take pending)
     assertEq(response.status, 200)
     assertEq(response.tls.isTls, true)
@@ -193,7 +193,7 @@ namespace stdlib.http
     let ex = testAccept(edit server)
     assertEq(ex.tls.negotiatedGroup, "X25519")
     let noHeaders: List<Header> = listNew()
-    assertEq(respond(take ex, 200, noHeaders, bytesFromString("classical")), Ok())
+    assertEq(respond(take ex, HttpReply(status: 200, headers: noHeaders, body: bytesFromString("classical"))), Ok())
     let response = testFinish(take pending)
     assertEq(response.tls.isTls, true)
     assertEq(response.tls.isPostQuantum, false)
@@ -213,7 +213,7 @@ namespace stdlib.http
     end
     var evil: List<Header> = listNew()
     listPush(evil, Header(name: "X-Ok", value: "a\r\nX-Evil: 1"))
-    match request(defaultConfig(), "GET", "http://127.0.0.1:1/", evil, bytesNew())
+    match request(defaultConfig(), HttpRequestSpec(method: "GET", url: "http://127.0.0.1:1/", headers: evil, body: bytesNew()))
       case Ok(response)
         assert(false)
       case Err(e)
@@ -232,7 +232,7 @@ namespace stdlib.http
     let pending = testStart(TestRequestSpec(config: small, method: "GET", url: testUrl("http", port, "/big"), body: bytesNew()))
     let ex = testAccept(edit server)
     let noHeaders: List<Header> = listNew()
-    assertEq(respond(take ex, 200, noHeaders, bytesFromString("0123456789")), Ok())
+    assertEq(respond(take ex, HttpReply(status: 200, headers: noHeaders, body: bytesFromString("0123456789"))), Ok())
     match requestFinish(take pending)
       case Ok(response)
         assert(false)

@@ -97,7 +97,7 @@ do
   let high = a.major + gap / 2
   let low = a.minor / 2 + b.minor / 2 + a.minor % 2 * (b.minor % 2)
   let half: UInt64 = 9223372036854775808
-  let mut mid = orderKey(high, low)
+  var mid = orderKey(high, low)
   if gap % 2 == 1
     if low >= half
       mid = orderKey(high + 1, low - half)
@@ -138,7 +138,7 @@ end
 function bloomSetBit(b: Bloom256, bitIndex: UInt8) returns Bloom256 effects none
 do
   let mask: UInt64 = 1 << (bitIndex & 63) as UInt32
-  let mut out = b
+  var out = b
   if bitIndex < 64
     out.w0 = b.w0 | mask
   else if bitIndex < 128

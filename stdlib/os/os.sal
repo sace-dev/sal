@@ -92,7 +92,7 @@ namespace stdlib.os
     end
   end
 
-  function exit(code: Int32) returns Unit effects [io]
+  function exit(code: Int32) effects [io]
   do
     sal_std_os_exit(code as Int)
     return
@@ -132,13 +132,13 @@ namespace stdlib.os
     return sal_std_os_shutdown_requested() != 0
   end
 
-  function requestShutdownForTest() returns Unit effects [io]
+  function requestShutdownForTest() effects [io]
   do
     sal_std_os_request_shutdown_for_test()
     return
   end
 
-  function resetShutdownForTest() returns Unit effects [io]
+  function resetShutdownForTest() effects [io]
   do
     sal_std_os_reset_shutdown_for_test()
     return

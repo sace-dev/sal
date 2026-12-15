@@ -70,7 +70,7 @@ end
 function callBumpScalar(init: Int, delta: Int, buggy: Int) returns Int
   effects none
 do
-  let mut x = init
+  var x = init
   return bumpScalar(edit x, delta, buggy)
 end
 
@@ -93,8 +93,8 @@ end
 function runTransfer(fromId: Int, toId: Int, initFrom: Int, initTo: Int, amt: Int, corrupt: Int) returns Int
   effects none
 do
-  let mut a = Account(id: fromId, balance: initFrom Cents)
-  let mut b = Account(id: toId, balance: initTo Cents)
+  var a = Account(id: fromId, balance: initFrom Cents)
+  var b = Account(id: toId, balance: initTo Cents)
   return transfer(edit a, edit b, amt Cents, corrupt)
 end
 "#;
@@ -112,7 +112,7 @@ do
   if tag == 0
     return v
   end
-  let mut b = Slow(v)
+  var b = Slow(v)
   if tag == 1
     b = Fast(v)
   end
@@ -135,7 +135,7 @@ end
 function callVoidFallthrough(init: Int, delta: Int) returns Int
   effects none
 do
-  let mut x = init
+  var x = init
   voidFallthrough(edit x, delta)
   return x
 end
@@ -166,9 +166,9 @@ end
 function runDecTransfer(corrupt: Int, validAmt: Int) returns Int
   effects none
 do
-  let mut a = DecAccount(id: 1, balance: 100.25)
-  let mut b = DecAccount(id: 2, balance: 50.75)
-  let mut amt: Decimal = 0.0
+  var a = DecAccount(id: 1, balance: 100.25)
+  var b = DecAccount(id: 2, balance: 50.75)
+  var amt: Decimal = 0.0
   if validAmt != 0
     amt = 10.50
   end

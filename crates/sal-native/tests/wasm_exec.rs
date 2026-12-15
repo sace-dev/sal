@@ -94,7 +94,7 @@ end
 function computeNormSquared(ax: Float, ay: Float, scale: Float) returns Float
   effects none
 do
-  let mut pt = Vec2(x: ax Meters, y: ay Meters)
+  var pt = Vec2(x: ax Meters, y: ay Meters)
   negateAndScale(edit pt, scale)
   let dx = pt.x as Float
   let dy = pt.y as Float

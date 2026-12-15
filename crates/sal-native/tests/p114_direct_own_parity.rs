@@ -202,7 +202,7 @@ function addTwo(edit s: Set<Int>) returns Int effects [alloc]
   return setLength(s)
 end
 function editParamAttack() returns Int effects [alloc]
-  let mut s: Set<Int> = setNew()
+  var s: Set<Int> = setNew()
   setInsert(s, 1)
   let t = setClone(s)
   let n = addTwo(edit s)

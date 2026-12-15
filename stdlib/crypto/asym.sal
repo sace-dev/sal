@@ -76,31 +76,24 @@ namespace stdlib.crypto
   end
 
   function signEnvelope(
-    alg: SigAlg,
     secretKey: Secret<Bytes>,
-    keyId: UInt64,
-    payload: Bytes,
-    context: Bytes
+    request: SignRequest
   ) returns Result<SignedEnvelope, CryptoError>
     effects [alloc]
   do
-    let id = sigAlgId(alg)
-    return match sal_std_crypto_sign_envelope(id, secretKey, keyId, payload, context)
+    let id = sigAlgId(request.algorithm)
+    return match sal_std_crypto_sign_envelope(id, secretKey, request.keyId, request.payload, request.context)
       case Ok(signature)
-        Ok(SignedEnvelope(version: envelopeVersion(), algId: id as UInt32, keyId: keyId, payload: payload, signature: signature))
+        Ok(SignedEnvelope(version: envelopeVersion(), algId: id as UInt32, keyId: request.keyId, payload: request.payload, signature: signature))
       case Err(code)
         Err(cryptoError(code))
     end
   end
 
-  function verifyEnvelope(
-    alg: SigAlg,
-    publicKey: Bytes,
-    envelope: SignedEnvelope,
-    context: Bytes
-  ) returns Result<Bool, CryptoError>
+  function verifyEnvelope(request: VerifyEnvelopeRequest) returns Result<Bool, CryptoError>
     effects [alloc]
   do
-    return verdict(sal_std_crypto_verify_envelope(sigAlgId(alg), publicKey, envelope.version, envelope.algId, envelope.keyId, envelope.payload, context, envelope.signature))
+    let envelope = request.envelope
+    return verdict(sal_std_crypto_verify_envelope(sigAlgId(request.algorithm), request.publicKey, envelope.version, envelope.algId, envelope.keyId, envelope.payload, request.context, envelope.signature))
   end
 end

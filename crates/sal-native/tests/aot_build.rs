@@ -119,7 +119,7 @@ do
   let _ = listDrop(ys)
   let m = mapNew()
   let _ = mapSet(m, 7, 33)
-  let mut mVal = 0
+  var mVal = 0
   if mapHas(m, 7)
     mVal = mapGet(m, 7)
   end

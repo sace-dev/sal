@@ -77,13 +77,12 @@ namespace stdlib.crypto
   function keyringSeal(
     edit ring: KeyRing,
     take nonce: EphemeralNonce,
-    plaintext: Bytes,
-    context: Bytes
+    input: SealInput
   ) returns Result<SealedEnvelope, CryptoError>
     effects [alloc]
   do
     let EphemeralNonce(handle: h) = take nonce
-    return match sal_std_crypto_keyring_seal(ring.handle, h, plaintext, context)
+    return match sal_std_crypto_keyring_seal(ring.handle, h, input.plaintext, input.context)
       case Ok(wire)
         envelopeDecode(wire)
       case Err(code)
@@ -123,7 +122,7 @@ namespace stdlib.crypto
     return v
   end
 
-  private function pushBe(edit output: Bytes, v: UInt64, width: Int) returns Unit effects [alloc]
+  private function pushBe(edit output: Bytes, v: UInt64, width: Int) effects [alloc]
   do
     for i in 0..width
       let shift = ((width - 1 - i) * 8) as UInt64

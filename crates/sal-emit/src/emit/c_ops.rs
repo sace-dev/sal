@@ -283,9 +283,9 @@ mod tests {
                  function {kw}(edit boxIn: KwBox, x: Int32) returns Int32\n  effects none\ndo\n\
                    boxIn.{kw} = boxIn.{kw} + x\n  return boxIn.{kw}\nend\n\
                  function readParam({kw}: Int32, boxIn: KwBox) returns Int32\n  effects none\ndo\n\
-                   let mut v: Int32 = {kw} + boxIn.{kw}\n  return v\nend\n\
+                   var v: Int32 = {kw} + boxIn.{kw}\n  return v\nend\n\
                  function probe(x: Int32) returns Int32\n  effects none\ndo\n\
-                   let mut b: KwBox = KwBox({kw}: x)\n  let c: KwChoice = Wrap({kw}: x)\n\
+                   var b: KwBox = KwBox({kw}: x)\n  let c: KwChoice = Wrap({kw}: x)\n\
                    match c\n    case Wrap(v)\n      return {kw}(edit b, v) + readParam(v, b)\n    case Empty\n      return 0\n  end\nend\n\
                  function matchBind(c: KwChoice) returns Int32\n  effects none\ndo\n\
                    match c\n    case Wrap({kw})\n      return {kw}\n    case Empty\n      return 0\n  end\nend\n"

@@ -17,6 +17,12 @@ namespace stdlib.log
     jsonMode: Bool
   end
 
+  record LogEntry
+    level: Level
+    message: String
+    fields: List<LogField>
+  end
+
   function levelOrder(l: Level) returns Int
     effects none
     ensures result >= 0 and result <= 4
@@ -81,7 +87,7 @@ namespace stdlib.log
     return false
   end
 
-  private function logPushTextValue(edit output: Bytes, s: String) returns Unit effects [alloc]
+  private function logPushTextValue(edit output: Bytes, s: String) effects [alloc]
   do
     if logfmtNeedsQuotes(s)
       stdlib::json::pushQuotedString(edit output, s)

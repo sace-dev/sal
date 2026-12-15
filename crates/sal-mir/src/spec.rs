@@ -126,7 +126,7 @@ fn spec_mir_name(sig: &FnSig) -> String {
 
 /// `true` when `law` is kept for `entries` (all laws without entries).
 fn spec_keeps_law(law: &LawDecl, entries: Option<&[&str]>) -> bool {
-    entries.is_none_or(|list| list.iter().any(|e| *e == law.name || *e == qualify(&law.namespace, &law.name)))
+    entries.is_none_or(|list| list.contains(&qualify(&law.namespace, &law.name).as_str()))
 }
 
 // @sace-calls as_check_fn
@@ -176,6 +176,7 @@ fn spec_err(function: &str, message: impl Into<String>) -> MirError {
 // @sace-calls lower_module_to_mir
 // @sace-calls spec_predicates
 // @sace-calls spec_law_predicates
+// @sace-calls resolve_entry
 /// Lower the spec view of `module` (see the module docs). With `entries`, the view keeps the
 /// functions executable lowering keeps for those entries (including every helper a contract
 /// calls) plus their clause predicates.
@@ -184,14 +185,30 @@ fn spec_err(function: &str, message: impl Into<String>) -> MirError {
 /// Returns [`MirError`] if monomorphization, lowering, or verification fails, or if a
 /// parameter name collides with a synthesized `__old_<p>` / `result` parameter.
 pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Result<SpecModule, MirError> {
-    let (module, laws) = spec_law_predicates(module, entries);
-    let reachable: Option<BTreeSet<String>> = match entries {
-        Some(list) => {
-            // Walk law predicates before stripping contracts, so their callees and
-            // helpers used only by callee contracts participate in reachability.
+    let resolved = entries.map(|list| -> Result<(Vec<String>, BTreeSet<String>), MirError> {
+        let (mut fn_names, mut law_names) = (BTreeSet::new(), BTreeSet::new());
+        for item in &module.items {
+            match item {
+                Item::Fn(f) => { fn_names.insert(qualify(&f.sig.namespace, &f.sig.name)); }
+                Item::Law(l) => { law_names.insert(qualify(&l.namespace, &l.name)); }
+                _ => {}
+            }
+        }
+        let all: BTreeSet<&str> = fn_names.iter().chain(&law_names).map(String::as_str).collect();
+        let (mut fns, mut laws) = (Vec::new(), BTreeSet::new());
+        for &entry in list {
+            let name = crate::mir::resolve_entry(entry, all.iter().copied())?.to_string();
+            if law_names.contains(&name) { laws.insert(name.clone()); }
+            if fn_names.contains(&name) { fns.push(name); }
+        }
+        Ok((fns, laws))
+    }).transpose()?;
+    let law_filter: Option<Vec<&str>> = resolved.as_ref().map(|(_, ls)| ls.iter().map(String::as_str).collect());
+    let (module, laws) = spec_law_predicates(module, law_filter.as_deref());
+    let reachable: Option<BTreeSet<String>> = match &resolved {
+        Some((selected_fns, _)) => {
             let law_roots = laws.iter().flat_map(|l| l.requires.iter().chain(&l.ensures));
-            let fns: Vec<&str> = list.iter().copied().filter(|e| !laws.iter().any(|l| l.name == *e || l.name.rsplit("::").next() == Some(*e)))
-                .chain(law_roots.map(String::as_str)).collect();
+            let fns: Vec<&str> = selected_fns.iter().chain(law_roots).map(String::as_str).collect();
             Some(lower_module_to_mir(&module, Some(&fns))?.functions.into_iter().map(|f| f.name).collect())
         }
         None => None,

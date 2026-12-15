@@ -57,9 +57,41 @@ pub fn demangle_symbol(symbol: &str) -> Option<String> {
 }
 
 // @sace-calls demangle_symbol
-/// Resolve an `--entry` spelling (qualified or mangled) against the known function names.
-pub(super) fn resolve_entry<'k>(entry: &str, known: impl Fn(&str) -> Option<&'k str>) -> Option<&'k str> {
-    known(entry).or_else(|| demangle_symbol(entry).and_then(|name| known(&name)))
+/// Resolve an `--entry` spelling (exact qualified name, mangled symbol, or unambiguous
+/// unqualified trailing name) against `known`.
+///
+/// 1. Exact match (`name == entry`) always wins.
+/// 2. Otherwise a bijective mangled symbol (`sal_ns_...`) matches its demangled name.
+/// 3. Otherwise, when `entry` contains no `::`, every `name` whose trailing segment after
+///    the last `::` equals `entry` is collected: exactly one resolves to it, more than one
+///    fails with [`MirError::EntryAmbiguous`], and zero fails with [`MirError::EntryNotFound`].
+///
+/// # Errors
+/// Returns [`MirError::EntryNotFound`] or [`MirError::EntryAmbiguous`].
+pub fn resolve_entry<'k>(entry: &str, known: impl IntoIterator<Item = &'k str>) -> Result<&'k str, MirError> {
+    let names: BTreeSet<&'k str> = known.into_iter().collect();
+    if let Some(&exact) = names.get(entry) {
+        return Ok(exact);
+    }
+    if let Some(demangled) = demangle_symbol(entry)
+        && let Some(&exact) = names.get(demangled.as_str())
+    {
+        return Ok(exact);
+    }
+    if !entry.contains("::") {
+        let matches: Vec<&'k str> = names.into_iter().filter(|n| n.rsplit("::").next() == Some(entry)).collect();
+        match matches.as_slice() {
+            [only] => return Ok(only),
+            [_, ..] => {
+                return Err(MirError::EntryAmbiguous {
+                    entry: entry.to_string(),
+                    candidates: matches.into_iter().map(str::to_string).collect(),
+                });
+            }
+            [] => {}
+        }
+    }
+    Err(MirError::EntryNotFound(entry.to_string()))
 }
 
 /// The functions an `--entry` list exports. An entry exports every function whose qualified
@@ -76,18 +108,19 @@ pub struct EntryExports {
 }
 
 impl EntryExports {
-    // @sace-calls mangle_symbol
-    /// Resolve `entries` against the function names `names`.
+    // @sace-calls resolve_entry
+        /// Resolve `entries` against the function names `names`.
     #[must_use]
     pub fn from_entries<'n>(entries: &[&str], names: impl IntoIterator<Item = &'n str>) -> Self {
         let names: Vec<&str> = names.into_iter().collect();
         let mut out = Self::default();
         for &entry in entries {
-            let hits: Vec<&str> = names.iter().copied().filter(|n| *n == entry || mangle_symbol(n) == entry).collect();
-            if hits.is_empty() {
-                out.unresolved.push(entry.to_string());
+            match resolve_entry(entry, names.iter().copied()) {
+                Ok(name) => {
+                    out.exported.insert(name.to_string());
+                }
+                Err(_) => out.unresolved.push(entry.to_string()),
             }
-            out.exported.extend(hits.into_iter().map(str::to_string));
         }
         out
     }
@@ -105,7 +138,7 @@ impl EntryExports {
 /// entries and are dropped.
 ///
 /// # Errors
-/// Returns [`MirError::EntryNotFound`] if an entry names no function.
+/// Returns [`MirError::EntryNotFound`] or [`MirError::EntryAmbiguous`] if an entry does not resolve uniquely.
 // @sace-calls resolve_entry
 pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Module, MirError> {
     use sal_core::ast::{AstChild, Expr, Stmt};
@@ -138,16 +171,13 @@ pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Modul
             }
         }
     }
+    let fn_names: Vec<&str> = by_key
+        .iter()
+        .filter_map(|(&(ns, name), item)| (ns == "value" && matches!(item, Item::Fn(_))).then_some(name))
+        .collect();
     let mut work: Vec<(&str, &str)> = Vec::new();
     for &entry in entries {
-        let known = |name: &str| {
-            let (_, key) = *by_key.keys().find(|&&(ns, n)| ns == "value" && n == name)?;
-            matches!(by_key.get(&("value", key)), Some(Item::Fn(_))).then_some(key)
-        };
-        let Some(key) = resolve_entry(entry, known) else {
-            return Err(MirError::EntryNotFound(entry.to_string()));
-        };
-        work.push(("value", key));
+        work.push(("value", resolve_entry(entry, fn_names.iter().copied())?));
     }
     let mut keep: BTreeSet<(&str, &str)> = BTreeSet::new();
     while let Some(key) = work.pop() {

@@ -87,16 +87,14 @@ namespace stdlib.crypto
   end
 
   function aeadSeal(
-    alg: AeadAlg,
     key: Secret<Bytes>,
     take nonce: EphemeralNonce,
-    plaintext: Bytes,
-    aad: Bytes
+    input: AeadSealInput
   ) returns Result<SealedBox, CryptoError>
     effects [alloc]
   do
     let EphemeralNonce(handle: h) = take nonce
-    return match sal_std_crypto_aead_seal(aeadAlgId(alg), key, h, plaintext, aad)
+    return match sal_std_crypto_aead_seal(aeadAlgId(input.algorithm), key, h, input.plaintext, input.associatedData)
       case Ok(wire)
         Ok(SealedBox(nonce: bytesSlice(wire, 0, 12), ciphertext: bytesSlice(wire, 12, bytesLength(wire))))
       case Err(code)
@@ -104,15 +102,10 @@ namespace stdlib.crypto
     end
   end
 
-  function aeadOpen(
-    alg: AeadAlg,
-    key: Secret<Bytes>,
-    sealed: SealedBox,
-    aad: Bytes
-  ) returns Result<Bytes, CryptoError>
+  function aeadOpen(key: Secret<Bytes>, input: AeadOpenInput) returns Result<Bytes, CryptoError>
     effects [alloc]
   do
-    return bytesResult(sal_std_crypto_aead_open(aeadAlgId(alg), key, sealed.nonce, sealed.ciphertext, aad))
+    return bytesResult(sal_std_crypto_aead_open(aeadAlgId(input.algorithm), key, input.sealed.nonce, input.sealed.ciphertext, input.associatedData))
   end
 
   function cryptoOpenCount() returns Int effects [alloc]

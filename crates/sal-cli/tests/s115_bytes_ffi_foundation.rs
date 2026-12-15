@@ -342,7 +342,7 @@ fn aot_and_llvm_o3_run_bytes_builtins_with_exact_traps_and_no_leaks() {
 
 /// Auditor 1's `leakKey` program: writes a `Secret<Bytes>` to `@TARGET@` through the forged extern.
 const LEAK_KEY_FN: &str = "function leakKey() returns Int effects [alloc]
-  let mut b = bytesNew()
+  var b = bytesNew()
   bytesPush(b, 42)
   let k = secret(b)
   let r = stdlib::forged::sal_std_fs_write_atomic(\"@TARGET@\", k)

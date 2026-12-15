@@ -59,8 +59,8 @@ end
 function runTransfer(fromId: Int, toId: Int, initFrom: Int, initTo: Int, amt: Int, corrupt: Bool) returns Int
   effects none
 do
-  let mut a = Account(id: fromId, balance: initFrom)
-  let mut b = Account(id: toId, balance: initTo)
+  var a = Account(id: fromId, balance: initFrom)
+  var b = Account(id: toId, balance: initTo)
   return transfer(edit a, edit b, amt, corrupt)
 end
 
@@ -87,7 +87,7 @@ end
 function runUnit(initBal: Int, delta: Int, early: Bool, corrupt: Bool) returns Int
   effects none
 do
-  let mut a = Account(id: 7, balance: initBal)
+  var a = Account(id: 7, balance: initBal)
   bumpUnit(edit a, delta, early, corrupt)
   return a.balance
 end
@@ -145,7 +145,7 @@ fn js_keyword_escaping_checks_and_executes_reserved_identifiers() {
         let src = format!(
             "record Box_{kw}\n  {kw}: Int32\nend\n\
              function {kw}({kw}: Int32) returns Int32\n  effects none\ndo\n\
-               let mut b = Box_{kw}({kw}: {kw})\n\
+               var b = Box_{kw}({kw}: {kw})\n\
                return b.{kw} + 1\n\
              end\n"
         );
@@ -199,7 +199,7 @@ end
 function runKw() returns Int
   effects none
 do
-  let mut r = KwRec(default: 1, switch: 2, static: 3, class: 4)
+  var r = KwRec(default: 1, switch: 2, static: 3, class: 4)
   return typeof(edit r, export(new: 5), 6)
 end
 "#;
@@ -221,7 +221,7 @@ fn js_contracts_hygiene_defeats_res_old_and_param_shadowing() {
 record HBox\n  v: Int\nend\n\
 function bypassRes(sal_res: Int, bad: Bool) returns Int\n  effects none\n  ensures result == sal_res\ndo\n  if bad\n    return sal_res + 1\n  end\n  return sal_res\nend\n\
 function bypassOld(edit b: HBox, bad: Bool) returns Int\n  effects none\n  ensures b.v == old(b.v) + 1\ndo\n  let sal_old_0: Int = 999\n  if bad\n    b.v = sal_old_0 + 1\n    return b.v\n  end\n  b.v = b.v + 1\n  return b.v + sal_old_0 - sal_old_0\nend\n\
-function runOld(bad: Bool) returns Int\n  effects none\ndo\n  let mut b = HBox(v: 10)\n  return bypassOld(edit b, bad)\nend\n\
+function runOld(bad: Bool) returns Int\n  effects none\ndo\n  var b = HBox(v: 10)\n  return bypassOld(edit b, bad)\nend\n\
 function bypassParam(x: Int) returns Int\n  effects none\n  ensures result > x\ndo\n  if true\n    let x: Int = -1000\n    return x + 1000\n  end\n  return x + 1\nend\n";
     let module = check_sal(sal);
     let js = emit_module(&module, EmitTarget::Js).expect("emit js hygiene");

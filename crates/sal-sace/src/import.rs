@@ -4,6 +4,7 @@ use crate::refs::returns_fn_value;
 use crate::validate::{resolve_ref_edges, visibility_label};
 use crate::{LANGUAGE, SalAdapter};
 use sace_model::{Container, ContainerId, Contract, Snapshot, SymbolId, SymbolVersion};
+use sal_core::lexer::{TokenKind, tokenize_with_comments};
 use sal_core::{
     Item, Module, SymbolContract, extract_contract, extract_module_contracts, parse_item,
     parse_module, pretty_print_item, qualify,
@@ -14,7 +15,98 @@ use std::path::Path;
 
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "vendor", "dist", ".sace"];
 
+/// Standalone `--` comment lines and split-line visibility prefixes indexed from `.sal` source.
+pub(crate) struct SourceComments {
+    comments_by_line: BTreeMap<u32, String>,
+    visibility_line_before: BTreeMap<(u32, u32), u32>,
+}
+
+/// Indexes standalone `--` comment lines (excluding trailing inline comments on code lines) and
+/// any `public`/`private` modifier placed on a preceding line.
+// @sace-calls tokenize_with_comments
+pub(crate) fn index_source_comments(src: &str) -> SourceComments {
+    let Ok((tokens, comments)) = tokenize_with_comments(src) else {
+        return SourceComments {
+            comments_by_line: BTreeMap::new(),
+            visibility_line_before: BTreeMap::new(),
+        };
+    };
+    let mut code_lines = BTreeSet::new();
+    let mut visibility_line_before = BTreeMap::new();
+    let mut prev: Option<(u32, bool, &TokenKind)> = None;
+    for tok in &tokens {
+        if matches!(tok.kind, TokenKind::Newline | TokenKind::Eof) {
+            continue;
+        }
+        let is_line_start = code_lines.insert(tok.span.line);
+        if let Some((prev_line, prev_start, TokenKind::Ident(word))) = prev
+            && prev_start
+            && prev_line < tok.span.line
+            && (word == "public" || word == "private")
+        {
+            visibility_line_before.insert((tok.span.line, tok.span.col), prev_line);
+        }
+        prev = Some((tok.span.line, is_line_start, &tok.kind));
+    }
+    let mut comments_by_line = BTreeMap::new();
+    for comment in comments {
+        if !code_lines.contains(&comment.span.line) {
+            comments_by_line.insert(comment.span.line, comment.text);
+        }
+    }
+    SourceComments {
+        comments_by_line,
+        visibility_line_before,
+    }
+}
+
+/// Returns the contiguous leading `--` doc comment lines immediately above `item`, in source order.
+pub(crate) fn leading_comments_for(comments: &SourceComments, item: &Item) -> Vec<String> {
+    let span = item.span();
+    let start_line = if matches!(item, Item::Use(_)) {
+        span.line
+    } else {
+        comments
+            .visibility_line_before
+            .get(&(span.line, span.col))
+            .copied()
+            .unwrap_or(span.line)
+    };
+    let mut lines = Vec::new();
+    let mut line = start_line.saturating_sub(1);
+    while line >= 1 {
+        let Some(text) = comments.comments_by_line.get(&line) else {
+            break;
+        };
+        lines.push(text.clone());
+        line -= 1;
+    }
+    lines.reverse();
+    lines
+}
+
+fn attach_leading_comments(item: &Item, rendered: String, comments: &[String]) -> String {
+    if comments.is_empty() {
+        return rendered;
+    }
+    let mut prefix = String::new();
+    for line in comments {
+        prefix.push_str(line);
+        prefix.push('\n');
+    }
+    if item.namespace_path().is_empty() {
+        format!("{prefix}{rendered}")
+    } else if let Some((header, rest)) = rendered.split_once('\n') {
+        format!("{header}\n{prefix}{rest}")
+    } else {
+        format!("{prefix}{rendered}")
+    }
+}
+
 /// Import multiple `(rel_path -> source)` `.sal` files into one linked SACE `Snapshot`.
+// @sace-calls index_source_comments
+// @sace-calls leading_comments_for
+// @sace-calls attach_leading_comments
 pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
     let mut symbols: BTreeMap<SymbolId, SymbolVersion> = BTreeMap::new();
     let mut containers: BTreeMap<ContainerId, Container> = BTreeMap::new();
@@ -26,6 +118,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
 
     for (path_meta, src) in files {
         let module = parse_module(src).map_err(|e| format!("{path_meta}: {e}"))?;
+        let source_comments = index_source_comments(src);
         let container_id = format!("ctr:{path_meta}");
         let mut container = Container::new(&container_id, LANGUAGE, "module", path_meta, false);
 
@@ -60,7 +153,9 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             container.members.push(sym_id.clone());
 
             let sc = extract_contract(&item);
-            let body = pretty_print_item(&item);
+            let leading = leading_comments_for(&source_comments, &item);
+            let doc = leading.join("\n");
+            let body = attach_leading_comments(&item, pretty_print_item(&item), &leading);
             let mut sv = SymbolVersion {
                 symbol_id: sym_id.clone(),
                 alive: true,
@@ -73,7 +168,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
                 // @sace-calls visibility_label
                 visibility: visibility_label(&item).to_string(),
                 body,
-                doc: String::new(),
+                doc,
                 contract: Contract::new(LANGUAGE, sc.surface),
                 refs: BTreeSet::new(),
                 order_rank: idx as u64,

@@ -106,7 +106,7 @@ fn single_keyword_probe_sal(kw: &str) -> String {
          function readParam({kw}: Int32, boxIn: KwBox) returns Int32\n  effects none\ndo\n\
            return {kw} + boxIn.{kw}\nend\n\
          function useLocal(boxIn: KwBox) returns Int32\n  effects none\ndo\n\
-           let mut {kw}: Int32 = boxIn.{kw}\n  {kw} = {kw} + 1\n  return {kw}\nend\n\
+           var {kw}: Int32 = boxIn.{kw}\n  {kw} = {kw} + 1\n  return {kw}\nend\n\
          function callEntry(x: Int32) returns Int32\n  effects none\ndo\n\
            let b: KwBox = KwBox({kw}: x)\n  return readParam(x, b) + useLocal(b)\nend\n"
     )
@@ -121,7 +121,7 @@ record StMetrics\n  mid: Int32\n  exp: Int32\n  step: Int32\n  dt: Int32\n  min:
 function combineWave(mid: Int32, exp: Int32, step: Int32, dt: Int32, min: Int32, max: Int32, len: Int32, limit: Int32) returns Int32\n\
   effects none\ndo\n  let sel: Int32 = mid + exp + step + dt\n  let mux: Int32 = min + max + len + limit\n  return sel + mux\nend\n\
 function combineTrig(abs: Int32, sin: Int32, cos: Int32, mod: Int32, time: Int32, date: Int32, action: Int32) returns Int32\n\
-  effects none\ndo\n  let mut step: Int32 = abs + sin + cos\n  let mut dt: Int32 = mod + time + date + action\n\
+  effects none\ndo\n  var step: Int32 = abs + sin + cos\n  var dt: Int32 = mod + time + date + action\n\
   step = step + 1\n  dt = dt + 1\n  return step + dt\nend\n\
 function runStMatrix(m: StMetrics) returns Int32\n  effects none\ndo\n\
   let a: Int32 = combineWave(m.mid, m.exp, m.step, m.dt, m.min, m.max, m.len, m.limit)\n\
@@ -164,7 +164,7 @@ record KtRecord\n  val: Int32\n  var: Int32\n  object: Int32\n  when: Int32\n  i
 function combineFirst(val: Int32, var: Int32, object: Int32, when: Int32, in: Int32, is: Int32, class: Int32) returns Int32\n\
   effects none\ndo\n  let package: Int32 = val + var + object + when\n  let super: Int32 = in + is + class\n  return package + super\nend\n\
 function combineSecond(package: Int32, super: Int32, this: Int32, throw: Int32, typealias: Int32, typeof: Int32) returns Int32\n\
-  effects none\ndo\n  let mut val: Int32 = package + super + this\n  let mut object: Int32 = throw + typealias + typeof\n\
+  effects none\ndo\n  var val: Int32 = package + super + this\n  var object: Int32 = throw + typealias + typeof\n\
   val = val + 1\n  object = object + 1\n  return val + object\nend\n\
 function runKtMatrix(r: KtRecord) returns Int32\n  effects none\ndo\n\
   let a: Int32 = combineFirst(r.val, r.var, r.object, r.when, r.in, r.is, r.class)\n\
@@ -241,7 +241,7 @@ fn combined_cross_target_safe_keywords_compile_across_all_seven_emitters() {
     let src = "\
 record CrossBox\n  mid: Int32\n  exp: Int32\n  step: Int32\n  dt: Int32\n  val: Int32\n  object: Int32\n  actor: Int32\nend\n\
 function combineCross(mid: Int32, exp: Int32, step: Int32, dt: Int32, val: Int32, object: Int32, actor: Int32) returns Int32\n\
-  effects none\ndo\n  let mut acc: Int32 = mid + exp + step + dt\n  acc = acc + val + object + actor\n  return acc\nend\n\
+  effects none\ndo\n  var acc: Int32 = mid + exp + step + dt\n  acc = acc + val + object + actor\n  return acc\nend\n\
 function runCross(b: CrossBox) returns Int32\n  effects none\ndo\n\
   return combineCross(b.mid, b.exp, b.step, b.dt, b.val, b.object, b.actor)\nend\n";
     let module = check_sal(src);

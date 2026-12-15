@@ -67,7 +67,7 @@ end
 function leakTxAfterExec(edit c: stdlib::sqlite::Connection) returns Int effects [alloc, io]
 do
   let r = stdlib::sqlite::beginImmediate(edit c)
-  let mut t = sqlTxOf(take r)
+  var t = sqlTxOf(take r)
   let noParams: List<stdlib::sqlite::SqlValue> = listNew()
   let _ = stdlib::sqlite::txExec(edit t, \"DELETE FROM x\", noParams)
   return 1
@@ -133,12 +133,12 @@ end
 function sqlFlow() returns Int64 effects [alloc, io]
 do
   let r0 = stdlib::sqlite::openMemory()
-  let mut c = sqlConnOf(take r0)
-  let mut total: Int64 = 0
+  var c = sqlConnOf(take r0)
+  var total: Int64 = 0
   let _ = stdlib::sqlite::execSimple(edit c, \"CREATE TABLE t (x INTEGER)\")
   let r1 = stdlib::sqlite::begin(edit c)
-  let mut t = sqlTxOf(take r1)
-  let mut ps: List<stdlib::sqlite::SqlValue> = listNew()
+  var t = sqlTxOf(take r1)
+  var ps: List<stdlib::sqlite::SqlValue> = listNew()
   listPush(ps, stdlib::sqlite::SqlValue::Int(value: 41))
   let _ = stdlib::sqlite::txExec(edit t, \"INSERT INTO t VALUES (?1 + 1)\", ps)
   let _ = stdlib::sqlite::commit(take t)

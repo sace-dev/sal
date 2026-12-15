@@ -61,7 +61,7 @@ pub fn generate_width_case(rng: &mut Rng, seed: u64) -> WidthCase {
     let b = pick_width_operand(rng, w, !hi);
     let _ = writeln!(
         out,
-        "  let b: {ty} = {b}\n  let mut acc: {ty} = pickDiv(a, b)"
+        "  let b: {ty} = {b}\n  var acc: {ty} = pickDiv(a, b)"
     );
     let mut cur = w.checked_div(a.max(b), div_by).ok();
 
@@ -136,7 +136,7 @@ pub fn generate_decimal_case(rng: &mut Rng, seed: u64) -> DecimalCase {
     let m0 = rng.range_i64(-20_000, 20_000);
     let s0 = u8::try_from(rng.range(6)).unwrap_or(0);
     let mut acc = BigDec::from_i128_scaled(i128::from(m0), u32::from(s0));
-    let mut body = format!("  let mut acc: Decimal = decimalFromScaled({m0}, {s0})\n");
+    let mut body = format!("  var acc: Decimal = decimalFromScaled({m0}, {s0})\n");
     for step in 0..4 {
         let m = rng.range_i64(-15_000, 15_000);
         let s = u8::try_from(rng.range(5)).unwrap_or(0);

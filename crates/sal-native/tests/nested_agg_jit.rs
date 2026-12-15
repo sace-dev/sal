@@ -47,7 +47,7 @@ end
 function testDeepRecords() returns Int
 do
   let we = WithEmpty(e: Empty(), x: 5)
-  let mut c = makeC(12, 30, 4)
+  var c = makeC(12, 30, 4)
   let r1 = c.b.a.v + c.b.w + c.tag + we.x
   let r2 = makeC(3, 9, 1).b.a.v + B(a: A(v: 6, flag: true, byte: 2 as UInt8), w: 8, f: 0.5 as Float32).a.v
   let savedA = c.b.a
@@ -102,17 +102,17 @@ do
 end
 function testEditAndAlias() returns Int
 do
-  let mut b = B(a: A(v: 10), w: 3)
+  var b = B(a: A(v: 10), w: 3)
   bumpA(edit b.a, 5)
   b = B(a: b.a, w: b.a.v)
   let s1 = b.a.v * 100 + b.w
   b = B(a: A(v: b.w + 1), w: b.a.v + 2)
   let s2 = b.a.v * 100 + b.w
-  let mut c = C(b: B(a: A(v: 5), w: 1), k: 9)
+  var c = C(b: B(a: A(v: 5), w: 1), k: 9)
   bumpC(edit c)
   c.b = B(a: c.b.a, w: c.b.a.v + 7)
   let s3 = c.b.a.v * 100 + c.b.w
-  let mut p = PairB(first: B(a: A(v: 1), w: 2), second: B(a: A(v: 8), w: 9))
+  var p = PairB(first: B(a: A(v: 1), w: 2), second: B(a: A(v: 8), w: 9))
   p = PairB(first: p.second, second: p.first)
   let s4 = p.first.a.v * 1000 + p.first.w * 100 + p.second.a.v * 10 + p.second.w
   return s1 + s2 + s3 + s4
@@ -176,8 +176,8 @@ do
 end
 function testChoices() returns Int
 do
-  let mut w = HasB(b: B(a: A(v: 3), w: 4))
-  let mut fromMutMatch = 0
+  var w = HasB(b: B(a: A(v: 3), w: 4))
+  var fromMutMatch = 0
   match w
     case HasB(b)
       w = Empty
@@ -186,11 +186,11 @@ do
       fromMutMatch = -100
   end
   let afterClear = unwrapScore(w)
-  let mut h = Holder(id: 2, w: Empty, b: B(a: A(v: 6), w: 7))
+  var h = Holder(id: 2, w: Empty, b: B(a: A(v: 6), w: 7))
   setHolderW(edit h.w, B(a: A(v: 8), w: 9))
   let fromEditW = unwrapScore(getHolderW(h))
   h.w = HasB(b: h.b)
-  let mut fromFieldMatch = 0
+  var fromFieldMatch = 0
   match h.w
     case HasB(b)
       fromFieldMatch = b.a.v * 10 + b.w
@@ -256,12 +256,12 @@ end
 function makeEnvelope(kind: Int) returns Envelope
 do
   if kind == 1
-    let mut l = makeLedger(10)
+    var l = makeLedger(10)
     bumpLedger(edit l)
     return Envelope(tag: 1, payout: Paid(ledger: l))
   end
   if kind == 2
-    let mut m = Money(amt: (2.5 as Decimal) + (1.5 as Decimal))
+    var m = Money(amt: (2.5 as Decimal) + (1.5 as Decimal))
     bumpMoney(edit m)
     return Envelope(tag: 2, payout: Deferred(m: m))
   end
@@ -269,13 +269,13 @@ do
 end
 function makeOuterPayout() returns OuterPayout
 do
-  let mut l = makeLedger(4)
+  var l = makeLedger(4)
   bumpLedger(edit l)
   return Wrapped(p: Paid(ledger: l))
 end
 function replacePayout(edit env: Envelope) returns Unit
 do
-  let mut l = makeLedger(20)
+  var l = makeLedger(20)
   bumpLedger(edit l)
   env.payout = Paid(ledger: l)
 end
@@ -293,8 +293,8 @@ do
 end
 function evalNestedDecimal() returns Int
 do
-  let mut e1 = makeEnvelope(1)
-  let mut total = sumPayout(e1.payout) + sumPayout(makeEnvelope(2).payout) + sumPayout(makeEnvelope(0).payout)
+  var e1 = makeEnvelope(1)
+  var total = sumPayout(e1.payout) + sumPayout(makeEnvelope(2).payout) + sumPayout(makeEnvelope(0).payout)
   replacePayout(edit e1)
   total = total + sumPayout(e1.payout)
   let op = makeOuterPayout()
@@ -308,10 +308,10 @@ do
 end
 function loopNestedDecimals() returns Int
 do
-  let mut i = 0
-  let mut peak = 0
+  var i = 0
+  var peak = 0
   while i < 10
-    let mut env = makeEnvelope(1)
+    var env = makeEnvelope(1)
     replacePayout(edit env)
     let _op = makeOuterPayout()
     let live = sal_rt_live_allocations()
@@ -363,9 +363,9 @@ fn scalar_edit_params_and_fields_mutate_caller_in_jit() {
     let src = concat!(
         "unit Cents: Int\nrecord A\n  v: Int\nend\nrecord B\n  a: A\nend\nrecord C\n  b: B\nend\nrecord DecBox\n  amt: Decimal\nend\nrecord Point\n  x: Int\n  y: Int\nend\nchoice Shape\n  Dot\n  Rect(w: Int, h: Int)\nend\nrecord Canvas\n  origin: Point\n  active: Shape\nend\n",
         "function inc(edit x: Int) returns Unit do x = x + 1 end\nfunction inner(edit x: Int) returns Unit do x = x + 3 end\nfunction outer(edit x: Int) returns Unit do inner(edit x) end\nfunction swap(edit a: Int, edit b: Int) returns Unit do\n  let t = a\n  a = b\n  b = t\nend\nfunction bumpU8(edit b: UInt8) returns Unit do b = b + (5 as UInt8) end\nfunction scaleF64(edit f: Float64) returns Unit do f = f * 2.5 end\nfunction flipBool(edit flag: Bool) returns Unit do flag = not flag end\nfunction addCents(edit c: Cents, d: Cents) returns Unit do c = c + d end\nfunction addTax(edit d: Decimal) returns Unit do d = d * (1.1 as Decimal) end\nfunction fwdTax(edit d: Decimal) returns Unit do addTax(edit d) end\n",
-        "function areaOf(s: Shape) returns Int do\n  match s\n    case Dot\n      return 1\n    case Rect(w, h)\n      return w * h\n  end\n  return 0\nend\nfunction bumpScalar(edit v: Int, delta: Int) returns Unit do v = v + delta end\nfunction mutateNested(edit c: Canvas, dx: Int) returns Int do\n  c.origin.x = c.origin.x + dx\n  return areaOf(c.active) + c.origin.x\nend\nfunction entryInc() returns Int do\n  let mut n = 41\n  inc(edit n)\n  return n\nend\n",
-        "function testScalarsAndFields() returns Int do\n  let mut b: UInt8 = 7 as UInt8\n  bumpU8(edit b)\n  let mut f: Float64 = 4.0\n  scaleF64(edit f)\n  let mut flag: Bool = false\n  flipBool(edit flag)\n  let mut c = 15 Cents\n  addCents(edit c, 27 Cents)\n  let mut a = A(v: 9)\n  inc(edit a.v)\n  let mut deep = C(b: B(a: A(v: 19)))\n  inc(edit deep.b.a.v)\n  outer(edit deep.b.a.v)\n  let mut fw = 30\n  outer(edit fw)\n  let mut i = 0\n  while i < 3\n    inc(edit fw)\n    i = i + 1\n  end\n  let mut p = 1\n  let mut q = 2\n  swap(edit p, edit q)\n  let mut flagInt = 0\n  if flag\n    flagInt = 1\n  end\n  return (b as Int) + (f as Int) + flagInt + (c as Int) + a.v + deep.b.a.v + fw + p * 10 + q\nend\n",
-        "function testEditDecimal() returns Int do\n  let mut d: Decimal = 100.0 as Decimal\n  addTax(edit d)\n  fwdTax(edit d)\n  let mut db = DecBox(amt: 10.0 as Decimal)\n  addTax(edit db.amt)\n  return ((d + db.amt) * (100.0 as Decimal)) as Int\nend\nfunction valueSemanticsCheck() returns Int do\n  let mut a = Canvas(origin: Point(x: 3, y: 4), active: Rect(w: 5, h: 6))\n  let mut b = a\n  b.origin.x = 99\n  let r1 = mutateNested(edit a, 7)\n  let mut counter: Int = 5\n  bumpScalar(edit counter, 8)\n  return r1 + a.origin.x + b.origin.x + counter\nend\n",
+        "function areaOf(s: Shape) returns Int do\n  match s\n    case Dot\n      return 1\n    case Rect(w, h)\n      return w * h\n  end\n  return 0\nend\nfunction bumpScalar(edit v: Int, delta: Int) returns Unit do v = v + delta end\nfunction mutateNested(edit c: Canvas, dx: Int) returns Int do\n  c.origin.x = c.origin.x + dx\n  return areaOf(c.active) + c.origin.x\nend\nfunction entryInc() returns Int do\n  var n = 41\n  inc(edit n)\n  return n\nend\n",
+        "function testScalarsAndFields() returns Int do\n  var b: UInt8 = 7 as UInt8\n  bumpU8(edit b)\n  var f: Float64 = 4.0\n  scaleF64(edit f)\n  var flag: Bool = false\n  flipBool(edit flag)\n  var c = 15 Cents\n  addCents(edit c, 27 Cents)\n  var a = A(v: 9)\n  inc(edit a.v)\n  var deep = C(b: B(a: A(v: 19)))\n  inc(edit deep.b.a.v)\n  outer(edit deep.b.a.v)\n  var fw = 30\n  outer(edit fw)\n  var i = 0\n  while i < 3\n    inc(edit fw)\n    i = i + 1\n  end\n  var p = 1\n  var q = 2\n  swap(edit p, edit q)\n  var flagInt = 0\n  if flag\n    flagInt = 1\n  end\n  return (b as Int) + (f as Int) + flagInt + (c as Int) + a.v + deep.b.a.v + fw + p * 10 + q\nend\n",
+        "function testEditDecimal() returns Int do\n  var d: Decimal = 100.0 as Decimal\n  addTax(edit d)\n  fwdTax(edit d)\n  var db = DecBox(amt: 10.0 as Decimal)\n  addTax(edit db.amt)\n  return ((d + db.amt) * (100.0 as Decimal)) as Int\nend\nfunction valueSemanticsCheck() returns Int do\n  var a = Canvas(origin: Point(x: 3, y: 4), active: Rect(w: 5, h: 6))\n  var b = a\n  b.origin.x = 99\n  let r1 = mutateNested(edit a, 7)\n  var counter: Int = 5\n  bumpScalar(edit counter, 8)\n  return r1 + a.origin.x + b.origin.x + counter\nend\n",
     );
     let jit = compile_checked(src);
     assert_eq!(jit.call_i64("entryInc", &[]).expect("entryInc"), 42);

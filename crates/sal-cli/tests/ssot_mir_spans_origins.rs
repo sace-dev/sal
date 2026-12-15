@@ -132,7 +132,7 @@ do
   let bump = function(v: Int) returns Int do
     return v + 1
   end
-  let mut same = 0
+  var same = 0
   if p == q
     same = 1
   end

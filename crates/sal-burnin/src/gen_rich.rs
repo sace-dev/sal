@@ -41,7 +41,7 @@ pub fn generate_rich_jit_case(rng: &mut Rng, seed: u64) -> RichJitCase {
          function bump(edit c: Counter, delta: Int) returns Int\n  effects none\ndo\n  c.a = c.a + c.b + delta\n  if c.b != 0 and (c.a / c.b) > 0\n    c.b = c.b + 1\n  end\n  return c.a\nend\n\n\
          function makeAction(k: Int, x: Int, y: Int) returns Action\n  effects none\ndo\n  match k\n    case 0\n      return Idle\n    case 1\n      return Scale(x)\n    else\n      return Combine(x, y)\n  end\nend\n\n\
          function evalAction(act: Action, fallback: UInt8) returns Int\n  effects none\ndo\n  match act\n    case Idle\n      return fallback as Int\n    case Scale(v)\n      return v * 2\n    case Combine(x, y)\n      return x + y * 3\n  end\nend\n\n\
-         function entry() returns Int\n  effects none\ndo\n  let mut c = Counter(a: {init_a}, b: {init_b})\n  let mut i = 0\n  while i < {steps}\n    let _r = bump(edit c, i)\n    i = i + 1\n  end\n  let fb: UInt8 = {byte_seed}\n  let act = makeAction({kind}, c.a, c.b)\n  return c.a + c.b + evalAction(act, fb)\nend\n"
+         function entry() returns Int\n  effects none\ndo\n  var c = Counter(a: {init_a}, b: {init_b})\n  var i = 0\n  while i < {steps}\n    let _r = bump(edit c, i)\n    i = i + 1\n  end\n  let fb: UInt8 = {byte_seed}\n  let act = makeAction({kind}, c.a, c.b)\n  return c.a + c.b + evalAction(act, fb)\nend\n"
     );
     RichJitCase {
         seed,
@@ -108,7 +108,7 @@ pub fn generate_emit_supported_case(rng: &mut Rng, seed: u64) -> EmitSupportedCa
          record TelemetryFrame\n  metric: InnerMetric\n  bias: UInt8\nend\n\n\
          choice LinkMode\n  Idle\n  Active\nend\n\n\
          function modeWeight(m: LinkMode) returns Int\n  effects none\ndo\n\
-           let mut w: Int = 0\n\
+           var w: Int = 0\n\
            match m\n\
              case Idle\n\
                w = 1\n\
@@ -119,13 +119,13 @@ pub fn generate_emit_supported_case(rng: &mut Rng, seed: u64) -> EmitSupportedCa
          function computeFrame(f: TelemetryFrame, m: LinkMode, divBy: Int) returns Int\n  effects none\ndo\n\
            let wideBias: Int = f.bias as Int\n\
            let smallBias: Int8 = f.bias as Int8\n\
-           let mut acc: Int = 0\n\
+           var acc: Int = 0\n\
            if f.metric.ok and 0 < divBy\n\
              acc = f.metric.reading / divBy\n\
            else\n\
              acc = f.metric.reading + wideBias\n\
            end\n\
-           let mut i: Int = 0\n\
+           var i: Int = 0\n\
            while i < {limit}\n\
              acc = acc + (smallBias as Int) + i\n\
              i = i + 1\n\
@@ -272,7 +272,7 @@ pub fn generate_negative_case(rng: &mut Rng) -> NegativeCase {
         }
         5 => (
             "mvs_edit_edit_alias",
-            format!("{CELL}function clash(edit a: Cell, edit b: Cell) returns Int\n  effects none\ndo\n  return a.v + b.v\nend\nfunction bad() returns Int\n  effects none\ndo\n  let mut c = Cell(v: {k})\n  return clash(edit c, edit c)\nend\n"),
+            format!("{CELL}function clash(edit a: Cell, edit b: Cell) returns Int\n  effects none\ndo\n  return a.v + b.v\nend\nfunction bad() returns Int\n  effects none\ndo\n  var c = Cell(v: {k})\n  return clash(edit c, edit c)\nend\n"),
             "MVS aliasing",
         ),
         6 => (
