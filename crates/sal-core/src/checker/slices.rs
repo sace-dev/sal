@@ -155,8 +155,24 @@ impl<'a> FnChecker<'a> {
 
     /// Rejects mutating or moving `root` (or any handle alias of it) while a live local view,
     /// or a slice temporary of a call being checked, borrows its storage.
-    // @sace-calls handle_alias_closure
+    // @sace-calls check_borrowed_by
     pub(super) fn check_not_borrowed(&mut self, root: &str, span: Span, action: &str) {
+        self.check_borrowed_by(root, span, action, true);
+    }
+
+    /// A call through (or passing) a closure runs its `edit` captures `names` right then: no
+    /// live slice may borrow them. The closures holding them (the callee itself, copies of it)
+    /// are the borrowers that make the call legal, so they never block it.
+    // @sace-calls check_borrowed_by
+    pub(super) fn check_edits_unborrowed(&mut self, names: &[String], span: Span, action: &str) {
+        for name in names {
+            self.check_borrowed_by(name, span, action, false);
+        }
+    }
+
+    /// [`Self::check_not_borrowed`]; live closures block too only `with_closures`.
+    // @sace-calls handle_alias_closure
+    fn check_borrowed_by(&mut self, root: &str, span: Span, action: &str, with_closures: bool) {
         let Some(root_id) = self.locals.get(root).map(|b| b.id) else { return };
         if self.in_defer { self.defer_pending_mutated.insert(root_id); }
         let aliases = self.handle_alias_closure(root_id);
@@ -167,7 +183,11 @@ impl<'a> FnChecker<'a> {
             .iter()
             .find_map(|(slice_id, borrow)| {
                 let b = self.locals.get(&borrow.name).filter(|b| b.id == *slice_id && hit(&borrow.origins))?;
-                Some(if holds_fn(self.table, &b.ty) {
+                let closure = holds_fn(self.table, &b.ty);
+                if closure && !with_closures {
+                    return None;
+                }
+                Some(if closure {
                     (format!("closure `{}` captures it", borrow.name), "the closure")
                 } else {
                     (format!("slice `{}` borrows it", borrow.name), "the slice")

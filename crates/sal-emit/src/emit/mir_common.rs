@@ -109,8 +109,8 @@ fn find_secret(module: &Module) -> Option<String> {
     found
 }
 
-/// Fail-closed `SAL-MIR` front door for `target`: rejects `interface` items and `Secret<T>`
-/// (emitted host code cannot enforce information flow), then lowers the whole module.
+/// Fail-closed `SAL-MIR` front door for `target`: rejects `interface` items and `Secret<T>` (host
+/// code cannot enforce information flow; only C11 scrubs, at each `Drop`), then lowers it all.
 // @sace-calls find_secret
 // @sace-calls lower_module_to_mir
 // @sace-calls unsupported
@@ -118,7 +118,7 @@ pub(crate) fn lower_for_emit(module: &Module, target: &'static str) -> Result<Mi
     if let Some(Item::Interface(i)) = module.items.iter().find(|i| matches!(i, Item::Interface(_))) {
         return Err(unsupported(target, format!("interface `{}`", i.name)));
     }
-    if let Some(ty) = find_secret(module) {
+    if let Some(ty) = find_secret(module).filter(|_| target != "c") {
         return Err(unsupported(target, format!("`{ty}`: Secret values")));
     }
     sal_mir::mir::lower_module_to_mir(module, None).map_err(|e| unsupported(target, e.to_string()))
@@ -172,12 +172,12 @@ fn gate_ty(ty: &MirType, at: &str, target: &'static str, feats: &MirTargetFeatur
 /// Why the statement or expression `node` is outside `feats` (its own type included), if it is.
 // @sace-calls is_hash_fn
 // @sace-calls type_denial
-fn node_denial(node: MirNode<'_>, feats: &MirTargetFeatures) -> Option<String> {
+fn node_denial(mir: &MirModule, node: MirNode<'_>, feats: &MirTargetFeatures) -> Option<String> {
     let deny = |ok: bool, why: &str| (!ok).then(|| why.to_string());
     match node {
         MirNode::Stmt(MirStmt::Let { ty, .. } | MirStmt::ForRange { ty, .. }) => type_denial(ty, feats).map(|w| format!("{w} (`{ty:?}`)")),
         MirNode::Stmt(MirStmt::Match { .. }) => deny(feats.allow_match, "match"),
-        MirNode::Stmt(MirStmt::Drop(_)) => deny(feats.allow_own, "Own<T> drops"),
+        MirNode::Stmt(MirStmt::Drop(p)) => deny(feats.allow_own || !mir.needs_drop(&p.ty), "Own<T> drops"),
         MirNode::Stmt(_) => None,
         MirNode::Expr(e) => type_denial(&e.ty, feats).map(|w| format!("{w} (`{:?}`)", e.ty)).or_else(|| match &e.kind {
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => deny(feats.allow_own, "Own<T> boxes"),
@@ -264,7 +264,7 @@ pub(crate) fn gate_mir(mir: &MirModule, target: &'static str, feats: &MirTargetF
         let mut found: Option<String> = None;
         walk_block(&f.body, &mut |node| {
             if found.is_none() {
-                found = node_denial(node, feats);
+                found = node_denial(mir, node, feats);
             }
         });
         if let Some(why) = found {

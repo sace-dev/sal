@@ -10,6 +10,7 @@
 use super::JitError;
 use super::builtins::BuiltinCache;
 use super::lower::{LowerEnv, lower_function};
+use sal_mir::mir::ffi_abi::is_foreign_extern;
 use sal_mir::mir::{MirModule, MirParam, MirType, ScalarRepr, extern_symbol, mangle_symbol};
 use cranelift_codegen::ir::{AbiParam, Signature, Type, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
@@ -90,6 +91,8 @@ pub(crate) struct Declared {
 // @sace-calls mir_signature
 // @sace-calls extern_symbol
 // @sace-calls mangle_symbol
+// @sace-calls clif_ffi_signature
+// @sace-calls is_foreign_extern
 /// Import every extern (rejected unless `extern_ok(symbol)`) and declare every function.
 pub(crate) fn declare_mir<M: ClifModule>(
     module: &mut M,
@@ -106,7 +109,11 @@ pub(crate) fn declare_mir<M: ClifModule>(
                 ext.name
             )));
         }
-        let sig = mir_signature(module.make_signature(), &ext.params, &ext.ret, true, ptr_ty);
+        let sig = if is_foreign_extern(&ext.name) {
+            super::ffi_call::clif_ffi_signature(module.make_signature(), mir, ext, ptr_ty)
+        } else {
+            mir_signature(module.make_signature(), &ext.params, &ext.ret, true, ptr_ty)
+        };
         let id = module
             .declare_function(symbol, Linkage::Import, &sig)
             .map_err(|e| JitError::Module(format!("import `{}`: {e}", ext.name)))?;
@@ -128,6 +135,7 @@ pub(crate) fn declare_mir<M: ClifModule>(
 // @sace-calls data_linkage
 // @sace-calls mir_signature
 // @sace-calls lower_function
+// @sace-calls mir_recursive_fns
 /// Lower and define every function of `mir` (declared by [`declare_mir`]) in `module`.
 pub(crate) fn define_mir<M: ClifModule>(
     module: &mut M,
@@ -137,7 +145,8 @@ pub(crate) fn define_mir<M: ClifModule>(
     frontend_config: TargetFrontendConfig,
     mode: ClifTargetMode,
 ) -> Result<(), JitError> {
-    let env = LowerEnv { mir, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode };
+    let recursive = crate::llvm::inline::mir_recursive_fns(mir);
+    let env = LowerEnv { mir, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive };
     let mut cache = BuiltinCache::new(mode.data_linkage());
     let mut ctx = module.make_context();
     let mut fn_ctx = FunctionBuilderContext::new();
@@ -153,6 +162,21 @@ pub(crate) fn define_mir<M: ClifModule>(
         module.clear_context(&mut ctx);
     }
     Ok(())
+}
+
+// @sace-calls apply_direct_ownership
+// @sace-calls insert_scope_releases
+// @sace-calls verify_mir_native
+/// Native-only `SAL 1.1.4` step run on verified `SAL-MIR` by the Cranelift JIT, the Cranelift
+/// AOT object backend and the LLVM backend (never by a source emitter): lower provably
+/// `Exclusive` container mutations / drops to their `*_unique` / `*_drop_direct` runtime twins,
+/// then release compiler-owned handles at scope exits (`sal_rt_handle_release`), and verify
+/// the result again (`verify_mir_native`: types, scopes and secret exit paths included).
+pub(crate) fn native_mir(mut mir: MirModule) -> Result<MirModule, sal_mir::mir::MirError> {
+    sal_mir::mir::own_pass::apply_direct_ownership(&mut mir)?;
+    sal_mir::mir::own_pass::insert_scope_releases(&mut mir);
+    sal_mir::mir::verify_mir_native(&mir)?;
+    Ok(mir)
 }
 
 /// Map a `SAL-MIR` lowering / verification error onto the JIT error space.

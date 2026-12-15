@@ -142,12 +142,12 @@ fn escapes_iec61131_reserved_identifiers_case_insensitively() {
         "{st}"
     );
     assert!(st.contains("FUNCTION sal_exp : sal_Step"), "{st}");
-    assert!(st.contains("    sal_action : sal_Action;"), "{st}");
-    assert!(st.contains("    sal_step : LINT;"), "{st}");
+    assert!(st.contains("    sal_action_1 : sal_Action;"), "{st}");
+    assert!(st.contains("    sal_step_1 : LINT;"), "{st}");
     assert!(st.contains("    sal_limit : LINT;"), "{st}");
-    assert!(st.contains("CASE sal_action OF"), "{st}");
+    assert!(st.contains("CASE sal_action_1 OF"), "{st}");
     assert!(st.contains("sal_Left:"), "{st}");
-    assert!(st.contains("sal_exp.sal_mid := sal_step;"), "{st}");
+    assert!(st.contains("sal_exp.sal_mid := sal_step_1;"), "{st}");
     assert!(st.contains("FUNCTION sal_mid : LINT"), "{st}");
     assert!(st.contains("    sal_min : LINT;"), "{st}");
     assert!(st.contains("    sal_max : LINT;"), "{st}");
@@ -395,7 +395,7 @@ fn escapes_auto_and_rejects_reserved_contract_names() {
     let st = emit_module(&auto_mod, EmitTarget::St).expect("emit ST auto");
     assert!(st.contains("    sal_auto : LINT;"), "{st}");
     assert!(st.contains("FUNCTION sal_auto : LINT"), "{st}");
-    assert!(st.contains("    sal_AUTO : LINT;"), "{st}");
+    assert!(st.contains("    sal_AUTO_1 : LINT;"), "{st}");
     for bad in ["SAL_RES", "SAL_OLD_0"] {
         let m = check_sal(&format!(
             "function bad(v: Int) returns Int do\n  let {bad}: Int = v\n  return {bad}\nend"

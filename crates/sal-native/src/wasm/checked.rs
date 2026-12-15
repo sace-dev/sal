@@ -1,19 +1,20 @@
 //! Checked integer arithmetic and negation for WebAssembly 1.0
 //! (`unreachable` trap on overflow, div-by-zero, or `MIN / -1` / `MIN % -1`).
 
-use super::encode::{CodeBuf, SP_GLOBAL_IDX};
+use super::encode::{CodeBuf, ValType};
 use super::lower::WasmEmitter;
 use super::numeric::{WasmScalar, emit_int_cmp};
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 
 /// What a trap must undo before `unreachable`: release the frame's `Decimal128` handles (when
-/// it marks them) and restore the caller's shadow-stack pointer, so a trapping call never
-/// leaks host decimals or linear-memory stack (see [`WasmEmitter::trap_exit`]).
+/// it marks them), then `$trap_wipe` zeroes every live SAL frame (`Secret<T>` bytes included)
+/// and rewinds `$sp` to the outermost caller's, so a host that catches the trap can neither
+/// read secrets from `memory` nor leak shadow stack (see [`WasmEmitter::trap_exit`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TrapExit {
     pub(super) dec_mark: Option<u32>,
-    pub(super) saved_sp: u32,
+    pub(super) wipe_fn: u32,
 }
 
 /// Emits the cleanup of `exit`, then `unreachable`.
@@ -24,8 +25,7 @@ pub fn emit_trap_exit(code: &mut CodeBuf, exit: TrapExit) {
         code.call_import("sal_rt_dec_release_from");
         code.drop_();
     }
-    code.local_get(exit.saved_sp);
-    code.global_set(SP_GLOBAL_IDX);
+    code.call_defined(exit.wipe_fn);
     code.unreachable();
 }
 
@@ -305,4 +305,46 @@ pub fn emit_checked_wasm_int_neg(
         c.op(0x7D);
     }
     Ok(WasmScalar::Int(w))
+}
+
+/// `(lower bound, lower bound exclusive, upper bound exclusive)` of the floats
+/// `iN.trunc_fM_{s,u}` accepts (`wide` = 64-bit destination; NaN fails every compare).
+fn trunc_bounds(f64_src: bool, wide: bool, signed: bool) -> (f64, bool, f64) {
+    match (signed, wide) {
+        (true, false) if f64_src => (-2_147_483_649.0, true, 2_147_483_648.0),
+        (true, false) => (-2_147_483_648.0, false, 2_147_483_648.0),
+        (true, true) => (-9_223_372_036_854_775_808.0, false, 9_223_372_036_854_775_808.0),
+        (false, false) => (-1.0, true, 4_294_967_296.0),
+        (false, true) => (-1.0, true, 18_446_744_073_709_551_616.0),
+    }
+}
+
+// @sace-calls trap_exit
+// @sace-calls trunc_bounds
+// @sace-calls trap_if_top
+/// With a float on the stack, before `iN.trunc_fM_{s,u}`: trap through the frame cleanup
+/// (`$trap_wipe`) on NaN or an out-of-range value, so the engine's own truncation trap (which
+/// skips the wipe, even through raw exports) can never fire (V2 App 3 B3). Leaves the float.
+#[allow(clippy::cast_possible_truncation)]
+pub fn emit_float_to_int_guard(emitter: &mut WasmEmitter<'_>, f64_src: bool, wide: bool, signed: bool) {
+    let x = emitter.fresh_local(if f64_src { ValType::F64 } else { ValType::F32 });
+    let t = emitter.trap_exit();
+    let (lo, lo_strict, hi) = trunc_bounds(f64_src, wide, signed);
+    let c = &mut emitter.code;
+    c.local_set(x);
+    let lo_ops = if lo_strict { (0x64, 0x5E) } else { (0x66, 0x60) };
+    for (bound, (op64, op32)) in [(lo, lo_ops), (hi, (0x63, 0x5D))] {
+        c.local_get(x);
+        if f64_src {
+            c.f64_const(bound);
+            c.op(op64);
+        } else {
+            c.f32_const(bound as f32);
+            c.op(op32);
+        }
+    }
+    c.op(0x71); // i32.and: both bounds hold
+    c.op(0x45); // i32.eqz
+    trap_if_top(c, t);
+    c.local_get(x);
 }

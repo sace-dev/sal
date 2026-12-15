@@ -110,7 +110,10 @@ impl<'a> FnChecker<'a> {
         if let Some(res) = check_builtin_variant_var(self, name, span, expected) {
             return res;
         }
-        self.push(span, format!("unknown identifier `{name}`"), None);
+        // A private desugaring name (`$take0`) is only unbound after an already-reported error.
+        if !name.starts_with('$') {
+            self.push(span, format!("unknown identifier `{name}`"), None);
+        }
         None
     }
 
@@ -166,6 +169,15 @@ impl<'a> FnChecker<'a> {
         let real = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if matches!(n.as_str(), "Decimal" | "Float" | "Float32" | "Float64"));
         if (wide(ty) && real(&inner_ty)) || (wide(&inner_ty) && real(ty)) {
             self.push(span, "128-bit integer casts require integer operands", None);
+            return None;
+        }
+        let is_unit = |t: &TypeExpr| matches!(t, TypeExpr::Named(u) if self.table.units.contains_key(u));
+        if is_unit(&inner_ty) && is_unit(ty) && !self.table.types_equal(&inner_ty, ty) {
+            self.push(
+                span,
+                format!("cannot cast unit `{inner_ty}` as a different unit `{ty}`: distinct units never mix"),
+                Some(format!("convert to the base type first if the relabeling is intended, e.g. `(x as <base>) as {ty}`")),
+            );
             return None;
         }
         let allowed = self.table.types_equal(&inner_ty, ty)
@@ -288,6 +300,7 @@ impl<'a> FnChecker<'a> {
         self.check_expr_with_sink(expr, expected, LinearSink::Allow)
     }
 
+    // @sace-calls check_spec_expr_node
     fn check_expr_with_sink(
         &mut self,
         expr: &Expr,
@@ -303,16 +316,7 @@ impl<'a> FnChecker<'a> {
             return None;
         }
         self.depth += 1;
-        if self.spec == Some(super::loops::SpecContext::Pure) {
-            let invalid = match expr {
-                Expr::Call { args, .. } | Expr::MethodCall { args, .. } => args.iter().any(|a| a.mode != crate::ast::ParamMode::Read),
-                Expr::Try { .. } | Expr::Closure { .. } | Expr::CallExpr { .. } => true,
-                _ => false,
-            };
-            if invalid {
-                self.push(expr.span(), "specification must be pure: no edit, take, try or closures".to_string(), None);
-            }
-        }
+        self.check_spec_expr_node(expr);
         let res = match expr {
             // @sace-calls check_spec_form
             Expr::Call { callee, args, span, .. } if callee.starts_with("$spec.") => {

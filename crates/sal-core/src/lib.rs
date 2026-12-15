@@ -8,6 +8,8 @@ pub mod contract;
 pub mod lexer;
 pub mod numeric;
 pub mod parser;
+pub mod symbols;
+pub mod targets;
 
 pub use ast::{
     BinOp, ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Expr, Field, FnDecl, FnParamType, FnSig,
@@ -28,4 +30,5 @@ pub use lexer::{LexError, Token, TokenKind, tokenize};
 pub use numeric::{
     ArithError, DEC_MAX_COEFF, DEC_MAX_DIGITS, DEC_MAX_SCALE, Decimal128, IntWidth,
 };
+pub use targets::{PROFILES, TargetProfile};
 pub use parser::{ParseError, parse_item, parse_module, pretty_print_item, pretty_print_module};

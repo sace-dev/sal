@@ -41,7 +41,7 @@ impl Parser {
                         other => {
                             self.exit_depth();
                             return self.err(format!(
-                                "expected positive integer size in `Array<Item, size>`, found `{other:?}`"
+                                "expected positive integer size in `Array<Item, size>`, found {other}"
                             ));
                         }
                     };
@@ -401,7 +401,7 @@ impl Parser {
                 self.err("SAL uses `function name(...) returns Type do ... end` for functions")
             }
             other => self.err(format!(
-                "expected top-level declaration (`unit`, `record`, `must record`, `choice`, `interface`, `function`, `extern function`, `test`, `law`), found `{other:?}`"
+                "expected top-level declaration (`unit`, `record`, `must record`, `choice`, `interface`, `function`, `extern function`, `test`, `law`), found {other}"
             )),
         }
     }

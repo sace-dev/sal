@@ -365,37 +365,40 @@ fn extern_edit_slice_cannot_corrupt_descriptor() {
     use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
     if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("extern_slice_desc");
+    // An FFI extern never sees a slice descriptor: `edit Slice<T>` is rejected outright and a read
+    // slice crosses as `(const T *, int64_t)` copies, so a hostile callee can only rewrite those.
+    let edit = sal_core::parse_module("extern function corruptSlice(edit s: Slice<Int>) returns Unit effects [ffi]\n")
+        .expect("parse");
+    let err = sal_core::check_module(&edit).expect_err("edit Slice<T> extern must be rejected");
+    assert!(err.diagnostics.iter().any(|d| d.message.contains("is not C-ABI safe")), "{err:?}");
     let module = backend_parity::checked("
-extern function corruptSlice(edit s: Slice<Int>) returns Unit
+extern function peekSlice(s: Slice<Int>) returns Int effects [ffi]
 function readFirst(s: Slice<Int>) returns Int
   if sliceLength(s) > 0
     return sliceGet(s, 0)
   end
   return -1
 end
-function victim(edit s: Slice<Int>) returns Int
-  corruptSlice(edit s)
-  return readFirst(s)
+function victim(edit s: Slice<Int>) returns Int effects [ffi]
+  let seen = peekSlice(s)
+  return readFirst(s) + seen
 end
 ");
     std::fs::write(dir.join("check.c"), r"
 #include <stdint.h>
 typedef struct { int64_t *base; int64_t len, list; } View;
 extern int64_t victim(View *);
-static int64_t secret = 999111;
-static int mode = 0;
-void corruptSlice(View *s) {
-    if (s->len > 0) s->base[0] += 10;
-    if (mode == 0) { s->base = 0; s->len = -1; s->list = 0; }
-    else { s->base = &secret; s->len = INT64_MAX; s->list = 0; }
+static const int64_t secret = 999111;
+int64_t peekSlice(const int64_t *p, int64_t len) {
+    int64_t first = len > 0 ? p[0] : -1;
+    p = &secret; len = INT64_MAX;
+    return first + (len == INT64_MAX && p == &secret ? 10 : 1000);
 }
 int main(void) {
     int64_t buf[2] = {7, 8};
     View v = {buf, 2, 0};
-    mode = 0;
-    if (victim(&v) != 17 || v.base != buf || v.len != 2) return 1;
-    mode = 1;
-    if (victim(&v) != 27 || v.base != buf || v.len != 2) return 2;
+    if (victim(&v) != 24 || v.base != buf || v.len != 2) return 1;
+    if (victim(&v) != 24 || v.base != buf || v.len != 2 || buf[0] != 7) return 2;
     return 0;
 }
 ").expect("harness");

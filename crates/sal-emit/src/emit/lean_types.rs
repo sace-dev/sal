@@ -9,6 +9,7 @@ use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_decl_name, lean
 use super::{EmitError, lean_unsupported};
 use sal_core::numeric::IntWidth;
 use sal_mir::fir::{FirChoice, FirModule, FirPattern, FirRecord, FirType};
+use sal_mir::mir::MirChoiceOrigin;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -87,18 +88,24 @@ fn lean_payload(c: &FirChoice, tag: i64) -> Result<&FirType, EmitError> {
         .ok_or_else(|| lean_unsupported(format!("synthesized choice `{}` without a tag-{tag} payload", c.name)))
 }
 
+// @sace-calls of_variants
+/// The built-in origin of `FIR` choice `c`: `FIR` keeps no `SAL-MIR` origin, so it is read off the
+/// variant spelling (see [`MirChoiceOrigin::of_variants`]; a user `__sal_opt_*` choice stays a user type).
+fn lean_choice_origin(c: &FirChoice) -> MirChoiceOrigin {
+    MirChoiceOrigin::of_variants(&c.name, c.variants.iter().map(|v| v.name.as_str()))
+}
+
 /// Classifies choice `name` of `fir`.
+// @sace-calls lean_choice_origin
 // @sace-calls lean_payload
 // @sace-calls lean_unsupported
 pub(super) fn choice_kind<'a>(fir: &'a FirModule, name: &str) -> Result<ChoiceKind<'a>, EmitError> {
     let c = fir.choices.get(name).ok_or_else(|| lean_unsupported(format!("undeclared choice `{name}`")))?;
-    if name.starts_with("__sal_opt_") {
-        return Ok(ChoiceKind::Option(lean_payload(c, 1)?));
+    match lean_choice_origin(c) {
+        MirChoiceOrigin::Option => Ok(ChoiceKind::Option(lean_payload(c, 1)?)),
+        MirChoiceOrigin::Result => Ok(ChoiceKind::Result(lean_payload(c, 0)?, lean_payload(c, 1)?)),
+        MirChoiceOrigin::User | MirChoiceOrigin::ClosureFamily => Ok(ChoiceKind::User(c)),
     }
-    if name.starts_with("__sal_res_") {
-        return Ok(ChoiceKind::Result(lean_payload(c, 0)?, lean_payload(c, 1)?));
-    }
-    Ok(ChoiceKind::User(c))
 }
 
 /// The Lean type of `ty`.
@@ -203,11 +210,12 @@ fn lean_type_visit(
     Ok(())
 }
 
+// @sace-calls lean_choice_origin
 /// Every record and user choice of `fir`, dependencies first.
 fn lean_type_order(fir: &FirModule) -> Result<Vec<String>, EmitError> {
     let (mut active, mut done, mut order) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    let user = |n: &&String| !n.starts_with("__sal_opt_") && !n.starts_with("__sal_res_");
-    for name in fir.records.keys().chain(fir.choices.keys().filter(user)) {
+    let user = fir.choices.values().filter(|c| lean_choice_origin(c) == MirChoiceOrigin::User).map(|c| &c.name);
+    for name in fir.records.keys().chain(user) {
         lean_type_visit(fir, name, &mut active, &mut done, &mut order)?;
     }
     Ok(order)

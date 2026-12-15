@@ -72,7 +72,7 @@ fn emits_all_six_targets() {
 #[test]
 fn jit_entry_compilation_skips_unreachable_helpers() {
     let src = r#"
-extern function hostOnlyHook(v: Int) returns Int
+extern function hostOnlyHook(v: Int) returns Int effects [ffi]
 
 function deadArrayHelper(buf: Array<UInt8, 4>) returns UInt8
   effects none

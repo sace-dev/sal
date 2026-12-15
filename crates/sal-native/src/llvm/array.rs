@@ -3,14 +3,14 @@
 //! `Decimal128` survival for decimal arrays.
 //!
 //! Indices are `Int64`, `Int32` (sign-extended) or `UInt32` (zero-extended) and widened to
-//! `i64`; one unsigned `icmp uge i64 idx, len` then traps (`TRAP_OVERFLOW`) on both negative
+//! `i64`; one unsigned `icmp uge i64 idx, len` then traps (`TRAP_BOUNDS`) on both negative
 //! and `>= len` indices before the `getelementptr inbounds`.
 
 use super::func::FnEmitter;
 use super::range_visit::{Touch, range_visit_stmts};
 use super::{LlvmError, ModState, escape_bytes};
 use sal_core::numeric::IntWidth;
-use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirPlace, MirStmt, MirType, TRAP_OVERFLOW, ViewOp};
+use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirPlace, MirStmt, MirType, TRAP_BOUNDS, ViewOp};
 use std::fmt::Write as _;
 
 /// Largest constant array literal hoisted into a read-only module global.
@@ -55,7 +55,7 @@ impl FnEmitter<'_> {
         let len_i = i128::try_from(*len).unwrap_or(i128::MAX);
         if !proved && !self.expr_range(index_expr).is_some_and(|r| r.lo >= 0 && r.hi < len_i) {
             let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
-            self.trap_if(&oob, TRAP_OVERFLOW);
+            self.trap_if(&oob, TRAP_BOUNDS);
         }
         let stride = self.mir.size_of(elem);
         Ok(self.assign(&format!("getelementptr inbounds [{stride} x i8], ptr {base}, i64 {idx}")))
@@ -70,14 +70,18 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls elem_addr
+    // @sace-calls elem_scrub
+    // @sace-calls ll_elem_store
     /// `arraySet(edit place, index, value)`: index, then value, then bounds check and store.
     pub(super) fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr, proved: bool) -> Result<(), LlvmError> {
         let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else {
             return self.err(format!("`arraySet` on non-array {:?}", place.ty));
         };
         let i = self.scalar(index)?;
+        let scrub = sal_mir::mir::secret_scrub::elem_scrub(self.mir, self.f, place);
         let staged = if elem.is_aggregate() {
             let tmp = self.alloca(elem);
+            if scrub.is_some() { self.zero_into(&tmp, elem); }
             self.agg_into(value, &tmp)?;
             tmp
         } else {
@@ -94,7 +98,7 @@ impl FnEmitter<'_> {
             self.elem_addr(&base, &ty, &i, index, proved)?
         };
         if elem.is_aggregate() {
-            self.copy_aggregate(&at, &staged, elem, true);
+            self.ll_elem_store(scrub.as_ref(), &at, &staged, elem);
         } else {
             self.store(elem, &staged, &at);
         }
@@ -407,10 +411,15 @@ impl FnEmitter<'_> {
 
     // @sace-calls body_mutates_slice
     // @sace-calls local_is_sliced
-    fn can_hoist_const_array(&self, name: &str) -> bool {
+    // @sace-calls type_holds_secret
+    // @sace-calls is_secret_local
+    /// `true` if constant array `let name: ty` may live in `.rodata` (no secret: its scrub writes).
+    fn can_hoist_const_array(&self, name: &str, ty: &MirType) -> bool {
+        use sal_mir::mir::secret_scrub::{is_secret_local, type_holds_secret};
         !self.reassigned.contains(name)
             && !self.rcx.is_escaped(name)
             && (!body_mutates_slice(&self.f.body) || !local_is_sliced(name, &self.f.body))
+            && !type_holds_secret(self.mir, ty) && !is_secret_local(self.mir, self.f, name)
     }
 
     // @sace-calls can_hoist_const_array
@@ -418,7 +427,7 @@ impl FnEmitter<'_> {
     /// Storage address for `MirStmt::Let`: binds read-only constant arrays directly to a global.
     pub(super) fn let_slot(&mut self, name: &str, ty: &MirType, value: &MirExpr) -> Result<String, LlvmError> {
         if let MirExprKind::ArrayLit(elems) = &value.kind
-            && self.can_hoist_const_array(name)
+            && self.can_hoist_const_array(name, ty)
             && let Some((sym, _, _)) = self.const_array_global(elems, ty)
         {
             return Ok(sym);

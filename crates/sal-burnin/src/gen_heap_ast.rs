@@ -301,7 +301,6 @@ fn pool_oracle_set(pool: &mut PoolOracle, id: i64, val: i64) -> bool {
 fn gen_pool_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     let cap = 2 + rng.range(4);
     let mut pool = PoolOracle { cap, live: 0, slots: Vec::new(), free_list: Vec::new() };
-    let mut expected_stale = false;
     let mut handles: Vec<i64> = Vec::new();
     let mut acc = rng.range_i64(-30, 30);
     let mut s = format!(
@@ -330,13 +329,11 @@ fn gen_pool_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
             }
             1 => {
                 let h = rng.range(handles.len());
-                expected_stale |= handles[h] >= 0 && pool_oracle_get(&pool, handles[h]).is_none();
                 acc += if pool_oracle_free(&mut pool, handles[h]) { 19 } else { 3 };
                 let _ = writeln!(s, "  if poolFree(p, h{h})\n    acc = acc + 19\n  else\n    acc = acc + 3\n  end");
             }
             2 => {
                 let (h, nv) = (rng.range(handles.len()), rng.range_i64(-100, 300));
-                expected_stale |= handles[h] >= 0 && pool_oracle_get(&pool, handles[h]).is_none();
                 acc += if pool_oracle_set(&mut pool, handles[h], nv) { 23 } else { 5 };
                 let _ = writeln!(s, "  if poolSet(p, h{h}, {nv})\n    acc = acc + 23\n  else\n    acc = acc + 5\n  end");
             }
@@ -356,7 +353,7 @@ fn gen_pool_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
     }
     acc += i64::try_from(pool.live).unwrap_or(0) + i64::try_from(pool.cap).unwrap_or(0);
     s.push_str("  acc = acc + poolLength(p) + poolCapacity(p)\n  let pd = sal_rt_pool_drop(p)\n  if pd == 1\n    return acc\n  end\n  return -999999\nend\n");
-    HeapAstCase { seed, family: HeapAstFamily::GenPool, source: s, entry_args: Vec::new(), expected: acc, expected_stale, wasm_supported: false }
+    HeapAstCase { seed, family: HeapAstFamily::GenPool, source: s, entry_args: Vec::new(), expected: acc, expected_stale: false, wasm_supported: false }
 }
 
 fn gen_valid_secret_must_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
@@ -379,11 +376,11 @@ fn gen_valid_secret_must_case(rng: &mut Rng, seed: u64) -> HeapAstCase {
         };
         let source = format!(
             "must record Token\n  id: Int\n  tag: Int\nend\nchoice MaybeTok\n  Empty\n  Full(tok: Token)\nend\n\
-             extern function sal_rt_pool_capacity(take t: Token) returns Int\n\
+             function tokSink(take t: Token) returns Int\n  effects none\ndo\n  let Token(id: _, tag: _) = take t\n  return 0\nend\n\
              function relayTok(take t: Token) returns Token\n  effects none\ndo\n  return t\nend\n\
              function routeTok(take t: Token, early: Bool) returns Token\n  effects none\ndo\n  if early\n    return relayTok(take t)\n  end\n  return t\nend\n\
              function makeMaybe(full: Bool, x: Int, y: Int) returns MaybeTok\n  effects none\ndo\n  if full\n    return Full(tok: Token(id: x, tag: y))\n  end\n  return Empty\nend\n\
-             function consumeTok(take t: Token, score: Int) returns Int\n  effects none\ndo\n  let c = sal_rt_pool_capacity(take t)\n  return score + c\nend\n\
+             function consumeTok(take t: Token, score: Int) returns Int\n  effects none\ndo\n  let c = tokSink(take t)\n  return score + c\nend\n\
              function entry() returns Int\n  effects none\ndo\n{body}end\n"
         );
         return HeapAstCase { seed, family: HeapAstFamily::ValidSecretMust, source, entry_args: Vec::new(), expected, expected_stale: false, wasm_supported: false };
@@ -416,30 +413,30 @@ pub fn generate_heap_ast_case(rng: &mut Rng, seed: u64, family: HeapAstFamily) -
 pub fn generate_negative_secret_must_case(rng: &mut Rng, seed: u64) -> NegativeSecretMustCase {
     let k = rng.range_i64(1, 500);
     let eff = SECRET_SINKS[rng.range(SECRET_SINKS.len())];
-    let hdr = "must record Token\n  id: Int\nend\nextern function finish(take t: Token) returns Int\n";
+    let hdr = "must record Token\n  id: Int\nend\nextern function finish(take t: Token) returns Int effects [ffi]\n";
     let (label, source) = match rng.range(10) {
         0 => {
             let (ts, es) = if rng.next_bool() { ("let _a = finish(take t)", "let _b = 1") } else { ("let _a = 1", "let _b = finish(take t)") };
             ("must_asymmetric_if", format!("{hdr}function bad(flag: Bool) returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  if flag\n    {ts}\n  else\n    {es}\n  end\n  return 0\nend\n"))
         }
-        1 => ("must_early_return_leak", format!("{hdr}function bad(flag: Bool) returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  if flag\n    return {k}\n  end\n  return finish(take t)\nend\n")),
-        2 => ("must_double_consume", format!("{hdr}function bad() returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  let a = finish(take t)\n  return a + finish(take t)\nend\n")),
-        3 => ("must_double_after_if", format!("{hdr}function bad(flag: Bool) returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  if flag\n    let _a = finish(take t)\n  else\n    let _b = finish(take t)\n  end\n  return finish(take t)\nend\n")),
-        4 => ("must_moved_in_while", format!("{hdr}function bad(flag: Bool) returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  while flag\n    let _a = finish(take t)\n  end\n  return finish(take t)\nend\n")),
+        1 => ("must_early_return_leak", format!("{hdr}function bad(flag: Bool) returns Int\n  effects [ffi]\ndo\n  let t = Token(id: {k})\n  if flag\n    return {k}\n  end\n  return finish(take t)\nend\n")),
+        2 => ("must_double_consume", format!("{hdr}function bad() returns Int\n  effects [ffi]\ndo\n  let t = Token(id: {k})\n  let a = finish(take t)\n  return a + finish(take t)\nend\n")),
+        3 => ("must_double_after_if", format!("{hdr}function bad(flag: Bool) returns Int\n  effects [ffi]\ndo\n  let t = Token(id: {k})\n  if flag\n    let _a = finish(take t)\n  else\n    let _b = finish(take t)\n  end\n  return finish(take t)\nend\n")),
+        4 => ("must_moved_in_while", format!("{hdr}function bad(flag: Bool) returns Int\n  effects [ffi]\ndo\n  let t = Token(id: {k})\n  while flag\n    let _a = finish(take t)\n  end\n  return finish(take t)\nend\n")),
         5 => {
-            let line = if rng.next_bool() { "let copy = t" } else { "let x = t.id" };
-            ("must_copy_or_read", format!("{hdr}function bad() returns Int\n  effects none\ndo\n  let t = Token(id: {k})\n  {line}\n  return finish(take t)\nend\n"))
+            let line = if rng.next_bool() { "let copy = t" } else { "let x = peekId(t)" };
+            ("must_copy_or_read", format!("{hdr}function peekId(t: Token) returns Int\n  effects none\ndo\n  return 0\nend\nfunction bad() returns Int\n  effects [ffi]\ndo\n  let t = Token(id: {k})\n  {line}\n  return finish(take t)\nend\n"))
         }
         6 => ("secret_return_declassify", format!("function bad(s: Secret<Int>) returns Int\n  effects none\ndo\n  let _k = {k}\n  return s\nend\n")),
         7 if rng.next_bool() => ("secret_print_leak", format!("function bad(s: Secret<Int>) returns Int\n  effects [io]\ndo\n  let _k = {k}\n  return printInt(s)\nend\n")),
-        7 => ("secret_sink_leak", format!("extern function sink(s: Secret<Int>) returns Unit effects [{eff}]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}]\ndo\n  let _k = {k}\n  sink(s)\n  return\nend\n")),
-        8 if rng.next_bool() => ("secret_record_sink_leak", format!("record Envelope\n  secret: Secret<Int>\n  tag: Int\nend\nextern function sink(e: Envelope) returns Unit effects [{eff}]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}]\ndo\n  let env = Envelope(secret: s, tag: {k})\n  sink(env)\n  return\nend\n")),
-        8 => ("secret_nested_record_sink_leak", format!("record Inner\n  secret: Secret<Int>\nend\nrecord Outer\n  inner: Inner\n  seq: Int\nend\nextern function sink(o: Outer) returns Unit effects [{eff}]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}]\ndo\n  let o = Outer(inner: Inner(secret: s), seq: {k})\n  sink(o)\n  return\nend\n")),
+        7 => ("secret_sink_leak", format!("extern function sink(s: Secret<Int>) returns Unit effects [{eff}, ffi]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}, ffi]\ndo\n  let _k = {k}\n  sink(s)\n  return\nend\n")),
+        8 if rng.next_bool() => ("secret_record_sink_leak", format!("record Envelope\n  secret: Secret<Int>\n  tag: Int\nend\nextern function sink(e: Envelope) returns Unit effects [{eff}, ffi]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}, ffi]\ndo\n  let env = Envelope(secret: s, tag: {k})\n  sink(env)\n  return\nend\n")),
+        8 => ("secret_nested_record_sink_leak", format!("record Inner\n  secret: Secret<Int>\nend\nrecord Outer\n  inner: Inner\n  seq: Int\nend\nextern function sink(o: Outer) returns Unit effects [{eff}, ffi]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}, ffi]\ndo\n  let o = Outer(inner: Inner(secret: s), seq: {k})\n  sink(o)\n  return\nend\n")),
         _ if rng.next_bool() => {
             let op = CMP_OPS[rng.range(CMP_OPS.len())];
             ("secret_compare_leak", format!("function bad(a: Secret<Int>, b: Secret<Int>) returns Bool\n  effects none\ndo\n  let _k = {k}\n  return a {op} b\nend\n"))
         }
-        _ => ("secret_choice_sink_leak", format!("choice Packet\n  Open(v: Int)\n  Sealed(s: Secret<Int>)\nend\nextern function sink(p: Packet) returns Unit effects [{eff}]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}]\ndo\n  let pkt = Sealed(s: s)\n  let _k = {k}\n  sink(pkt)\n  return\nend\n")),
+        _ => ("secret_choice_sink_leak", format!("choice Packet\n  Open(v: Int)\n  Sealed(s: Secret<Int>)\nend\nextern function sink(p: Packet) returns Unit effects [{eff}, ffi]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}, ffi]\ndo\n  let pkt = Sealed(s: s)\n  let _k = {k}\n  sink(pkt)\n  return\nend\n")),
     };
     NegativeSecretMustCase { seed, label, source }
 }

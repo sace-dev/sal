@@ -94,7 +94,7 @@ fn nested_generic_types_still_close_with_shift_token() {
     );
 }
 
-const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int\n";
+const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int effects [ffi]\n";
 
 #[test]
 fn for_range_loops_type_check_and_roundtrip() {
@@ -127,7 +127,7 @@ fn break_and_continue_are_only_valid_inside_loops() {
 #[test]
 fn break_and_continue_cannot_abandon_loop_local_must_values() {
     check_err(
-        &format!("{TICKET}function f() returns Int\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    if index == 1\n      break\n    end\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
+        &format!("{TICKET}function f() returns Int effects [ffi]\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    if index == 1\n      break\n    end\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
         "`break` cannot abandon unconsumed linear `must` value `ticket",
     );
     check_err(
@@ -135,10 +135,10 @@ fn break_and_continue_cannot_abandon_loop_local_must_values() {
         "`continue` cannot abandon unconsumed linear `must` value `ticket",
     );
     check_ok(&format!(
-        "{TICKET}function f() returns Int\n  var total = 0\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    total = total + redeem(take ticket)\n    if total > 1\n      break\n    end\n  end\n  return total\nend\n"
+        "{TICKET}function f() returns Int effects [ffi]\n  var total = 0\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    total = total + redeem(take ticket)\n    if total > 1\n      break\n    end\n  end\n  return total\nend\n"
     ));
     check_err(
-        &format!("{TICKET}function f(take ticket: Ticket) returns Int\n  for index in 0..3\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
+        &format!("{TICKET}function f(take ticket: Ticket) returns Int effects [ffi]\n  for index in 0..3\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
         "cannot consume outer linear `must` value `ticket` inside a `for` loop",
     );
 }

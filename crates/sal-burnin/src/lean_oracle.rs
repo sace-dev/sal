@@ -49,25 +49,34 @@ impl LeanBatchOracle {
     ///
     /// Returns an error when the executable has not been built or the override is invalid.
     pub fn discover() -> io::Result<Self> {
+        let proofs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs");
         let binary = std::env::var_os("SAL_LEAN_ORACLE_BIN").map_or_else(
-            || {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-                    "../../proofs/.lake/build/bin/sal-lean-oracle{}",
-                    std::env::consts::EXE_SUFFIX
-                ))
-            },
+            || proofs.join(format!(".lake/build/bin/sal-lean-oracle{}", std::env::consts::EXE_SUFFIX)),
             PathBuf::from,
         );
         if !binary.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "Lean oracle missing at {}; build sal-lean-oracle with Lake in proofs or set SAL_LEAN_ORACLE_BIN",
-                    binary.display()
-                ),
-            ));
+            let shown = binary.display();
+            let message = format!("Lean oracle missing at {shown}; build sal-lean-oracle with Lake in proofs or set SAL_LEAN_ORACLE_BIN");
+            return Err(io::Error::new(io::ErrorKind::NotFound, message));
         }
         Ok(Self::new(binary, DEFAULT_TIMEOUT))
+    }
+
+    /// [`Self::discover`], first running `lake build sal-lean-oracle` in `proofs/` (at most once
+    /// per process) when the executable is missing and `SAL_LEAN_ORACLE_BIN` is unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns the discovery error when the executable is still missing after the build.
+    pub fn discover_or_build() -> io::Result<Self> {
+        static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        Self::discover().or_else(|missing| {
+            let proofs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs");
+            let mut lake = std::process::Command::new("lake");
+            lake.args(["build", "sal-lean-oracle"]).current_dir(proofs).stdout(std::process::Stdio::null());
+            let build = || lake.status().is_ok_and(|status| status.success());
+            if std::env::var_os("SAL_LEAN_ORACLE_BIN").is_none() && *BUILT.get_or_init(build) { Self::discover() } else { Err(missing) }
+        })
     }
 
     /// Replace the deadline for each invocation.

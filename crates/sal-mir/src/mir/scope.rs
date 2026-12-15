@@ -1,10 +1,12 @@
 //! Lexical scopes and MVS ownership of `Own` boxes during `SAL-MIR` lowering.
 //!
-//! A value *needs drop* when it holds `Own` handles inline ([`MirModule::needs_drop`]). Every
-//! owned local (`let` / `var`, `take` parameters, owned compiler temporaries) is registered
-//! with its scope depth and released by an explicit [`MirStmt::Drop`] (free, then zero) when
-//! the scope falls through, on `break` / `continue` out of it, and on `return`. Overwriting a
-//! place drops the old value after the new one is computed.
+//! A value *needs drop* when it holds `Own` handles inline ([`MirModule::needs_drop`]) or secret
+//! storage to scrub (its recorded `Secret` qualifiers, SAL 1.1.4). Every owned local (`let` / `var`, `take`
+//! parameters, owned compiler temporaries, non-owning secret `match` bindings) is registered
+//! with its scope depth and released by an explicit [`MirStmt::Drop`] (scrub, free, then zero)
+//! when the scope falls through, on `break` / `continue` out of it, and on `return`.
+//! Overwriting a place drops the old value after the new one is computed. Only `Own` holders
+//! are deep-cloned or moved; secret bytes are plain copies, each scrubbed by its own `Drop`.
 //!
 //! Expressions are *borrowed* (places, match bindings, peeking `unbox`) or *fresh* (calls,
 //! constructors, `own`, clones). A borrowed value entering an owning position (`let`,
@@ -19,8 +21,9 @@
 //! [`MirModule::needs_drop`]: super::MirModule::needs_drop
 
 use super::lower::{FnLower, not};
+use super::secret_scrub::SecretQual;
 use super::stmt::lowered_ends;
-use super::{MirError, MirExpr, MirExprKind, MirPlace, MirStmt, MirType, TRAP_CONTRACT, ViewOp};
+use super::{MirError, MirExpr, MirExprKind, MirPattern, MirPlace, MirStmt, MirType, TRAP_CONTRACT, ViewOp};
 use super::contracts::ensures_reads_outside_old;
 use sal_core::ast::{CallArg, ContractClause, Expr, ParamMode};
 
@@ -69,14 +72,30 @@ impl FnLower<'_, '_> {
         self.m.tys.needs_drop(ty)
     }
 
-    /// Register `local` as owned by the innermost scope (a no-op for non-owning types).
+    // @sace-calls dropped
+    // @sace-calls local_qual
+    /// Register `local` as owned by the innermost scope (a no-op for types without a `Drop`).
     pub(super) fn own_local(&mut self, local: &str, ty: &MirType) {
-        if self.owning(ty) {
+        if self.dropped(ty, self.local_qual(local)) {
             self.owned.push((self.scopes.len(), local.to_string(), ty.clone()));
         }
     }
 
-    fn is_owned(&self, local: &str) -> bool {
+    // @sace-calls own_local
+    // @sace-calls owning
+    /// Register the payload bindings of `pattern` that copy secret bytes out of the scrutinee
+    /// (borrowed `Own` holders stay with their owner, which drops them).
+    pub(super) fn own_bindings(&mut self, pattern: &MirPattern) {
+        if let MirPattern::Variant { bindings, .. } = pattern {
+            for b in bindings {
+                if !self.owning(&b.ty) {
+                    self.own_local(&b.local, &b.ty);
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_owned(&self, local: &str) -> bool {
         self.owned.iter().any(|(_, l, _)| l == local)
     }
 
@@ -106,8 +125,10 @@ impl FnLower<'_, '_> {
     }
 
     // @sace-calls own_local
-    /// Declare the owned temporary `name` (zeroed) ahead of the current statement.
-    pub(super) fn hoist_owned(&mut self, name: &str, ty: &MirType) {
+    // @sace-calls secret_bind
+    /// Declare the owned temporary `name` (zeroed, qualified by `qual`) ahead of the current statement.
+    pub(super) fn hoist_owned(&mut self, name: &str, ty: &MirType, qual: SecretQual) {
+        self.secret_bind(name, qual);
         let zero = MirExpr::new(ty.clone(), MirExprKind::Zero);
         self.hoisted.push(MirStmt::Let { name: name.to_string(), ty: ty.clone(), value: zero });
         self.own_local(name, ty);
@@ -126,6 +147,7 @@ impl FnLower<'_, '_> {
     // @sace-calls lowered_ends
     // @sace-calls whole
     // @sace-calls read_local
+    // @sace-calls expr_qual
     /// Park an owning sibling (a constructor field, array element or `take` argument already
     /// made owned) in an owned `$sib` slot as soon as it is lowered, so a `try` / `return` /
     /// `break` / `continue` taken by a *later* sibling drops it. [`Self::adopt_siblings`] hands
@@ -136,7 +158,7 @@ impl FnLower<'_, '_> {
         }
         let name = self.fresh("$sib");
         let ty = v.ty.clone();
-        self.hoist_owned(&name, &ty);
+        self.hoist_owned(&name, &ty, self.expr_qual(&v));
         self.pre.push(MirStmt::Assign { place: whole(&name, &ty), value: v });
         held.push(name.clone());
         read_local(&name, &ty)
@@ -156,7 +178,7 @@ impl FnLower<'_, '_> {
     pub(super) fn spill_stmt(&mut self, name: &str, value: MirExpr) -> MirStmt {
         let ty = value.ty.clone();
         if self.owning(&ty) && is_borrowed(&value) {
-            self.hoist_owned(name, &ty);
+            self.hoist_owned(name, &ty, self.expr_qual(&value));
             let clone = MirExpr::new(ty.clone(), MirExprKind::DeepClone(Box::new(value)));
             return MirStmt::Assign { place: whole(name, &ty), value: clone };
         }
@@ -166,10 +188,11 @@ impl FnLower<'_, '_> {
     // @sace-calls hoist_owned
     // @sace-calls whole
     // @sace-calls read_local
+    // @sace-calls local_qual
     /// Move owned local `name` into a fresh single-use temporary and zero the source.
     pub(super) fn move_local(&mut self, name: &str, ty: &MirType) -> MirExpr {
         let mv = self.fresh("$mv");
-        self.hoist_owned(&mv, ty);
+        self.hoist_owned(&mv, ty, self.local_qual(name).clone());
         self.temps.insert(mv.clone());
         self.pre.push(MirStmt::Assign { place: whole(&mv, ty), value: read_local(name, ty) });
         self.pre.push(MirStmt::Assign { place: whole(name, ty), value: MirExpr::new(ty.clone(), MirExprKind::Zero) });
@@ -201,14 +224,20 @@ impl FnLower<'_, '_> {
     }
 
     // @sace-calls hoist_owned
-    /// `v` in a read position: a fresh owning value is parked in an owned temporary (dropped
-    /// with the current scope); anything else is returned unchanged.
+    // @sace-calls secret_read
+    // @sace-calls expr_qual
+    /// `v` in a read position: a fresh owning value (or secret one, see `secret_read`) is parked
+    /// in an owned temporary (dropped with the current scope); anything else is unchanged.
     pub(super) fn read_value(&mut self, v: MirExpr) -> MirExpr {
-        if !self.owning(&v.ty) || is_borrowed(&v) || matches!(v.kind, MirExprKind::Zero) {
+        if !self.owning(&v.ty) {
+            let qual = self.expr_qual(&v);
+            return self.secret_read(v, &qual);
+        }
+        if is_borrowed(&v) || matches!(v.kind, MirExprKind::Zero) {
             return v;
         }
         let name = self.fresh("$own");
-        self.hoist_owned(&name, &v.ty);
+        self.hoist_owned(&name, &v.ty, self.expr_qual(&v));
         let ty = v.ty.clone();
         self.pre.push(MirStmt::Assign { place: whole(&name, &ty), value: v });
         read_local(&name, &ty)
@@ -249,11 +278,13 @@ impl FnLower<'_, '_> {
             if self.owning(&v.ty) && self.owned.iter().any(|(d, l, _)| l == name && *d > base))
     }
 
+    // @sace-calls is_owned
     /// Bind `v` to an unowned temporary in `out` so it is computed before pending drops
-    /// (constants and compiler temporaries are already independent of them).
+    /// (constants and compiler temporaries are already independent of them, unless the
+    /// temporary itself is dropped: a secret `$br` join is scrubbed with its scope).
     pub(super) fn park(&mut self, base: &str, v: MirExpr, out: &mut Vec<MirStmt>) -> MirExpr {
         let constant = matches!(v.kind, MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero);
-        if constant || matches!(&v.kind, MirExprKind::Local(n) if n.starts_with('$')) {
+        if constant || matches!(&v.kind, MirExprKind::Local(n) if n.starts_with('$') && !self.is_owned(n)) {
             return v;
         }
         let name = self.fresh(base);
@@ -263,6 +294,8 @@ impl FnLower<'_, '_> {
     }
 
     // @sace-calls ensures_reads_outside_old
+    // @sace-calls secret_bind
+    // @sace-calls local_qual
     // @sace-calls own_local
     // @sace-calls fresh
     // @sace-calls read_local
@@ -284,19 +317,22 @@ impl FnLower<'_, '_> {
             let name = self.fresh(&format!("$ens_param_{}", p.name));
             let value = MirExpr::new(ty.clone(), MirExprKind::DeepClone(Box::new(read_local(&local, &ty))));
             out.push(MirStmt::Let { name: name.clone(), ty: ty.clone(), value });
+            self.secret_bind(&name, self.local_qual(&local).clone());
             self.own_local(&name, &ty);
             self.ens_params.insert(p.name.clone(), (name, ty));
         }
     }
 
     // @sace-calls drops_above
+    // @sace-calls dropped
     // @sace-calls whole
     // @sace-calls not
     /// The check of one lowered `ensures` condition. On failure every owned local (and an
-    /// owning `result`) is dropped before the contract trap, so a failed contract leaks nothing.
+    /// owning or secret `result`) is dropped before the contract trap, so a failed contract
+    /// leaks nothing and leaves no unscrubbed `Secret<T>` result behind.
     fn ensures_check(&self, cond: MirExpr, result: Option<&str>) -> MirStmt {
         let mut drops = self.drops_above(0);
-        if let Some(name) = result.filter(|_| self.owning(&self.ret)) {
+        if let Some(name) = result.filter(|_| self.dropped(&self.ret, &self.secrets.ret)) {
             drops.push(MirStmt::Drop(whole(name, &self.ret)));
         }
         if drops.is_empty() {
@@ -313,6 +349,10 @@ impl FnLower<'_, '_> {
     // @sace-calls drops_above
     // @sace-calls last_use_moves
     // @sace-calls ensures_check
+    // @sace-calls secret_bind
+    // @sace-calls secret_join
+    // @sace-calls secret_box_value
+    // @sace-calls secret_ret
     /// `return [value]`: the value (moved when it is a local), every owned local dropped, then
     /// the `ensures` checks over `result`.
     pub(super) fn lower_return(&mut self, value: Option<&Expr>, out: &mut Vec<MirStmt>) -> Result<(), MirError> {
@@ -322,7 +362,10 @@ impl FnLower<'_, '_> {
         let mut moved_param = None;
         let val = match value {
             Some(e) => {
+                let qual = self.secrets.ret.clone();
                 let v = self.typed(e, &ret, "return")?;
+                self.secret_join(&v, &qual);
+                let v = self.secret_box_value(v, &qual);
                 if let (Expr::Var(name, _), MirExprKind::Local(local)) = (e, &v.kind)
                     && self.last_use_moves(e, &v, 0)
                 {
@@ -343,6 +386,7 @@ impl FnLower<'_, '_> {
                 Some(v) if !drops.is_empty() => Some(self.park("$ret", v, out)),
                 other => other,
             };
+            val.iter().for_each(|v| self.secret_ret(v));
             out.extend(drops);
             out.push(MirStmt::Return(val));
             self.owned.truncate(mark.min(self.owned.len()));
@@ -351,6 +395,7 @@ impl FnLower<'_, '_> {
         let result = val.or_else(|| (!ret.is_aggregate()).then(|| MirExpr::new(ret.clone(), MirExprKind::Zero)));
         let binding = result.map(|value| {
             let name = self.fresh("result");
+            self.secret_bind(&name, self.secrets.ret.clone());
             out.push(MirStmt::Let { name: name.clone(), ty: ret.clone(), value });
             name
         });

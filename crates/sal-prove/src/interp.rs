@@ -124,6 +124,46 @@ impl<'f> Interp<'f> {
         r.fields.iter().position(|(n, _)| n == field).map_or_else(|| unsupported(format!("field {rec}.{field}")), Ok)
     }
 
+    // @sace-calls eval_node
+    /// Evaluates `e` in `env`. Tail positions (`let` bodies, taken branches, passed checks,
+    /// `ret`) continue the loop instead of recursing, so thousands of sequential statements
+    /// never grow the Rust stack; every step still spends one unit of fuel.
+    ///
+    /// # Errors
+    /// As [`Self::call`].
+    pub fn eval(&mut self, e: &FirExpr, env: &mut Env) -> Result<FirVal, Stop> {
+        let mut e = e;
+        loop {
+            self.fuel = self.fuel.checked_sub(1).ok_or(Stop::Fuel)?;
+            e = match e {
+                FirExpr::Let { binds, value, body } => {
+                    let v = self.eval(value, env)?;
+                    match (binds.as_slice(), v) {
+                        ([], _) => {}
+                        ([b], v) => {
+                            env.insert(b.var, v);
+                        }
+                        (bs, FirVal::Tuple(vs)) if vs.len() == bs.len() => env.extend(bs.iter().map(|b| b.var).zip(vs)),
+                        _ => return unsupported("tuple let arity"),
+                    }
+                    body
+                }
+                FirExpr::Ite { cond, then_e, else_e } => match self.eval(cond, env)? {
+                    FirVal::Bool(true) => then_e,
+                    FirVal::Bool(false) => else_e,
+                    _ => return unsupported("non-Bool condition"),
+                },
+                FirExpr::Check { site, cond, fault, then } => match self.eval(cond, env)? {
+                    FirVal::Bool(true) => then,
+                    FirVal::Bool(false) => return Err(Stop::Trap { owner: self.owner.clone(), site: *site, fault: *fault }),
+                    _ => return unsupported("non-Bool check"),
+                },
+                FirExpr::Ret(x) => x,
+                _ => return self.eval_node(e, env),
+            };
+        }
+    }
+
     // @sace-calls field_index
     // @sace-calls zero
     // @sace-calls interp_prim
@@ -132,35 +172,15 @@ impl<'f> Interp<'f> {
     // @sace-calls interp_ctor
     // @sace-calls call
     // @sace-calls clause
-    /// Evaluates `e` in `env`.
-    ///
-    /// # Errors
-    /// As [`Self::call`].
-    pub fn eval(&mut self, e: &FirExpr, env: &mut Env) -> Result<FirVal, Stop> {
-        self.fuel = self.fuel.checked_sub(1).ok_or(Stop::Fuel)?;
+    /// [`Self::eval`] of a node that is not a tail link (its fuel is already spent).
+    fn eval_node(&mut self, e: &FirExpr, env: &mut Env) -> Result<FirVal, Stop> {
         match e {
             FirExpr::Lit(FirLit::Unit) => Ok(FirVal::Unit),
             FirExpr::Lit(FirLit::Bool(b)) => Ok(FirVal::Bool(*b)),
             FirExpr::Lit(FirLit::Int(v, w)) => Ok(FirVal::Int(*v, *w)),
             FirExpr::Var(v) => env.get(v).cloned().map_or_else(|| unsupported(format!("unbound v{}", v.0)), Ok),
             FirExpr::Default(ty) => self.zero(ty),
-            FirExpr::Let { binds, value, body } => {
-                let v = self.eval(value, env)?;
-                match (binds.as_slice(), v) {
-                    ([], _) => {}
-                    ([b], v) => {
-                        env.insert(b.var, v);
-                    }
-                    (bs, FirVal::Tuple(vs)) if vs.len() == bs.len() => env.extend(bs.iter().map(|b| b.var).zip(vs)),
-                    _ => return unsupported("tuple let arity"),
-                }
-                self.eval(body, env)
-            }
-            FirExpr::Ite { cond, then_e, else_e } => match self.eval(cond, env)? {
-                FirVal::Bool(true) => self.eval(then_e, env),
-                FirVal::Bool(false) => self.eval(else_e, env),
-                _ => unsupported("non-Bool condition"),
-            },
+            FirExpr::Let { .. } | FirExpr::Ite { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => self.eval(e, env),
             FirExpr::Match { scrutinee, arms } => {
                 let s = self.eval(scrutinee, env)?;
                 self.interp_match(&s, arms, env)
@@ -201,11 +221,6 @@ impl<'f> Interp<'f> {
                 let args = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
                 crate::interp_prim::interp_prim(*op, &args)
             }
-            FirExpr::Check { site, cond, fault, then } => match self.eval(cond, env)? {
-                FirVal::Bool(true) => self.eval(then, env),
-                FirVal::Bool(false) => Err(Stop::Trap { owner: self.owner.clone(), site: *site, fault: *fault }),
-                _ => unsupported("non-Bool check"),
-            },
             FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => unsupported("specification loop or quantifier"),
             FirExpr::ForRange { invariants, .. } if !invariants.is_empty() => unsupported("specification loop or quantifier"),
             FirExpr::ForRange { var, start, end, state, init, body, .. } => {
@@ -213,7 +228,6 @@ impl<'f> Interp<'f> {
                 let init = init.iter().map(|x| self.eval(x, env)).collect::<Result<Vec<_>, _>>()?;
                 self.interp_loop(var.var, (s, e), state, init, body, env)
             }
-            FirExpr::Ret(x) => self.eval(x, env),
         }
     }
 

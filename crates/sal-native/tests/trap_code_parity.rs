@@ -4,13 +4,15 @@
 //! (mirrored by Lean `SAL.Numeric.checkedDiv` / `checkedRem`); the LLVM backend must branch
 //! each guard to the matching `@.sal.trap(i32 code)` stub. The Cranelift AOT codes are pinned
 //! by the crate-internal `jit::trap_code_tests`, and runtime trapping (all backends, including
-//! WASM `unreachable`) by `mir_llvm_parity` and `wasm_parity`.
+//! WASM `unreachable`) by `mir_llvm_parity` and `wasm_parity`. Array and view bounds checks trap
+//! `TRAP_BOUNDS` (code 5) on LLVM as on Cranelift (`jit/arrays.rs`, `jit/slices.rs`), so a `-g`
+//! build reports them as `index out of bounds`.
 
 mod common;
 
 use common::check_sal;
 use sal_core::numeric::{ArithError, IntWidth};
-use sal_mir::mir::{TRAP_DIV_ZERO, TRAP_OVERFLOW};
+use sal_mir::mir::{TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_OVERFLOW};
 use sal_native::emit_module_llvm_ir;
 
 const DIV_SAL: &str = "\
@@ -59,4 +61,21 @@ fn llvm_min_div_neg_one_branches_to_overflow_trap() {
     let unsigned = llvm_fn(&ir, "divU32");
     assert!(unsigned.contains(&div_zero), "divU32 must still guard `b == 0`:\n{unsigned}");
     assert!(!unsigned.contains(&overflow), "unsigned division cannot overflow:\n{unsigned}");
+}
+
+const BOUNDS_SAL: &str = "\
+function pick(i: Int) returns Int\n  let a = [10, 20, 30, i]\n  return arrayGet(a, i)\nend\n\
+function sliceAt(i: Int) returns Int\n  let a = [10, 20, 30, i]\n  return sliceGet(asSlice(a), i)\nend\n\
+function subLen(x: Int, y: Int) returns Int\n  let a = [10, 20, 30, x]\n  return sliceLength(subSlice(asSlice(a), x, y))\nend\n";
+
+#[test]
+fn llvm_array_and_view_bounds_branch_to_bounds_trap() {
+    let ir = emit_module_llvm_ir(&check_sal(BOUNDS_SAL), None).expect("emit BOUNDS_SAL");
+    let bounds = format!("@.sal.trap(i32 {TRAP_BOUNDS})");
+    let overflow = format!("@.sal.trap(i32 {TRAP_OVERFLOW})");
+    for name in ["pick", "sliceAt", "subLen"] {
+        let f = llvm_fn(&ir, name);
+        assert!(f.contains(&bounds), "{name}: a bounds check must trap TRAP_BOUNDS:\n{f}");
+        assert!(!f.contains(&overflow), "{name}: a bounds check must not trap TRAP_OVERFLOW:\n{f}");
+    }
 }

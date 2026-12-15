@@ -6,13 +6,14 @@
 use crate::load_and_check;
 use sal_codegen::aot::{RuntimeLinkInfo, ensure_runtime_staticlib_for_object};
 use sal_codegen::mir::retain_reachable_items;
-use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_object, compile_module_wasm};
+use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_wasm};
 use sal_codegen::llvm::elide::elide_proved_contracts;
+use sal_mir::debug_map::DebugSources;
 use sal_mir::facts::ProvedFacts;
 use sal_prove::cache::hmac::hmac_load_key;
 use sal_prove::facts_sig::verify_signed_facts;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,10 +33,12 @@ struct BuildRequest {
     proofs: Option<String>,
     /// `--elide=smt`: also elide on two-solver SMT facts.
     elide_smt: bool,
+    /// `-g`: DWARF and located traps (LLVM builds); the source files once loaded.
+    debug: Option<DebugSources>,
 }
 
 const BUILD_USAGE: &str =
-    "usage: sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>";
+    "usage: sal build [--target native|wasm] [--release] [--size] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>";
 
 /// Parse `--entry <fn>` / `--entry=<fn>` at `args[idx]`; returns how many arguments were consumed.
 pub(crate) fn parse_entry_flag(args: &[String], idx: usize, entries: &mut Vec<String>) -> Result<usize, ExitCode> {
@@ -71,7 +74,7 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
     let mut input = Vec::new();
     let mut out: Option<String> = None;
     let (mut release, mut size, mut entries) = (false, false, Vec::new());
-    let (mut proofs, mut elide_smt) = (None, false);
+    let (mut proofs, mut elide_smt, mut debug) = (None, false, None);
     let mut idx = 0;
 
     while idx < args.len() {
@@ -79,6 +82,9 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         let consumed = parse_entry_flag(args, idx, &mut entries)?;
         if consumed > 0 {
             idx += consumed;
+        } else if arg == "-g" {
+            debug = Some(DebugSources::default());
+            idx += 1;
         } else if arg == "--release" || arg == "--size" {
             release = true;
             size |= arg == "--size";
@@ -135,18 +141,57 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         eprintln!("error: `--proofs` and `--elide` need an LLVM `--release` / `--size` native build");
         return Err(ExitCode::FAILURE);
     }
-    Ok(BuildRequest { target, input, out, release, size, entries, proofs, elide_smt })
+    if debug.is_some() && !release {
+        eprintln!("note: `-g` (DWARF and located traps) applies to LLVM `--release` / `--size` builds; ignored here");
+    }
+    Ok(BuildRequest { target, input, out, release, size, entries, proofs, elide_smt, debug })
 }
 
-/// Write a native object to `out` and stage `libsal_rt.a` next to it when the object needs it.
+/// Where a relocated `sal` looks for a prebuilt `libsal_rt.a`: next to the executable, in its
+/// `../lib`, then in `$CARGO_TARGET_DIR/{release,debug}` and `./target/{release,debug}`.
+fn prebuilt_runtime_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let exe = std::env::current_exe().ok();
+    if let Some(exe_dir) = exe.as_deref().and_then(Path::parent) {
+        dirs.push(exe_dir.to_path_buf());
+        dirs.push(exe_dir.join("..").join("lib"));
+    }
+    let roots = [std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from), Some(PathBuf::from("target"))];
+    for root in roots.into_iter().flatten() {
+        dirs.extend(["release", "debug"].map(|profile| root.join(profile)));
+    }
+    dirs
+}
+
+// @sace-calls prebuilt_runtime_dirs
+/// Copies the first prebuilt `libsal_rt.a` of [`prebuilt_runtime_dirs`] beside the object `out`
+/// (link flags: the host's usual Rust staticlib system libraries).
+fn stage_prebuilt_runtime(out: &Path) -> Option<RuntimeLinkInfo> {
+    let archive_path = out.with_file_name("libsal_rt.a");
+    let found = prebuilt_runtime_dirs().into_iter().map(|d| d.join("libsal_rt.a")).find(|p| p.is_file())?;
+    let same = fs::canonicalize(&found).ok().zip(fs::canonicalize(&archive_path).ok()).is_some_and(|(a, b)| a == b);
+    if !same {
+        fs::copy(&found, &archive_path).ok()?;
+    }
+    let flags: &[&str] = if cfg!(target_os = "macos") { &["-lSystem", "-lc", "-lm"] } else { &["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"] };
+    Some(RuntimeLinkInfo { archive_path, native_flags: flags.iter().map(|f| (*f).to_string()).collect() })
+}
+
+// @sace-calls stage_prebuilt_runtime
+/// Write a native object to `out` and stage `libsal_rt.a` next to it when the object needs it:
+/// built from the `sal-native` rlib, else copied from a prebuilt archive. On failure the object
+/// is removed, so no unlinkable `.o` is left behind.
 fn write_object_with_runtime(out: &str, bytes: &[u8]) -> Result<Option<RuntimeLinkInfo>, ExitCode> {
     if let Err(e) = fs::write(out, bytes) {
         eprintln!("error writing `{out}`: {e}");
         return Err(ExitCode::FAILURE);
     }
-    ensure_runtime_staticlib_for_object(Path::new(out)).map_err(|e| {
-        eprintln!("native runtime staticlib error: {e}");
-        ExitCode::FAILURE
+    ensure_runtime_staticlib_for_object(Path::new(out)).or_else(|e| {
+        stage_prebuilt_runtime(Path::new(out)).map(Some).ok_or_else(|| {
+            let _ = fs::remove_file(out);
+            eprintln!("native runtime staticlib error: {e}\n  hint: put a prebuilt `libsal_rt.a` next to the `sal` executable (or in its `../lib`), or set CARGO_TARGET_DIR to the cargo target directory that built `sal`; `{out}` was removed");
+            ExitCode::FAILURE
+        })
     })
 }
 
@@ -160,8 +205,9 @@ fn print_runtime_info(rt_info: Option<RuntimeLinkInfo>) {
     }
 }
 
-fn emit_native_object(module: &sal_core::Module, out: &str, check_us: u128) -> ExitCode {
-    let artifact = match compile_module_object(module) {
+// @sace-calls compile_module_object_for_entries
+fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, out: &str, check_us: u128) -> ExitCode {
+    let artifact = match sal_codegen::aot::compile_module_object_for_entries(module, entries) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("native AOT codegen error: {e}");
@@ -230,6 +276,7 @@ fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
         entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()),
         proved_facts,
         elide_smt: cfg.elide_smt,
+        debug: cfg.debug.clone(),
     };
     let artifact = match compile_module_llvm_object(module, &options) {
         Ok(a) => a,
@@ -304,37 +351,38 @@ fn emit_wasm_bundle(module: &sal_core::Module, entries: &[String], out: &str, ch
 /// Plain native builds stay on the millisecond Cranelift AOT path (optionally tree-shaken to the
 /// `--entry` roots); `--release` / `--size` lower through `SAL-MIR` to LLVM IR and run clang.
 pub fn cmd_build(args: &[String]) -> ExitCode {
-    let Ok(cfg) = parse_cli_flags(args) else {
+    let Ok(mut cfg) = parse_cli_flags(args) else {
         return ExitCode::FAILURE;
     };
-    let Ok(crate::source::Loaded { module, check_us, .. }) = load_and_check(&cfg.input) else {
+    let Ok(crate::source::Loaded { module, check_us, sources, .. }) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
+    cfg.debug = cfg.debug.and(Some(sources));
     match cfg.target {
         BuildTarget::Native if cfg.release => emit_llvm_object(&module, &cfg, check_us),
         BuildTarget::Native if !cfg.entries.is_empty() => {
             let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
             match retain_reachable_items(&module, &roots) {
-                Ok(shaken) => emit_native_object(&shaken, &cfg.out, check_us),
+                Ok(shaken) => emit_native_object(&shaken, Some(&roots), &cfg.out, check_us),
                 Err(e) => {
                     eprintln!("error: {e}");
                     ExitCode::FAILURE
                 }
             }
         }
-        BuildTarget::Native => emit_native_object(&module, &cfg.out, check_us),
+        BuildTarget::Native => emit_native_object(&module, None, &cfg.out, check_us),
         BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg.entries, &cfg.out, check_us),
     }
 }
 
-const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>...";
+const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>...";
 
 // @sace-calls load_proved_facts
 // @sace-calls emit_module_llvm_ir_with
-/// Execute `sal emit llvm [--size] [--proofs <facts>] [--entry <fn>]... <path>...`: print the
-/// `SAL-MIR` lowered LLVM IR (without the checks valid `--proofs` facts elide).
+/// Execute `sal emit llvm [--size] [-g] [--proofs <facts>] [--entry <fn>]... <path>...`: print the
+/// `SAL-MIR` lowered LLVM IR (without the checks valid `--proofs` facts elide; `-g` adds DWARF).
 pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
-    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false };
+    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false, debug: None };
     let mut idx = 0;
     while idx < args.len() {
         let consumed = match parse_entry_flag(args, idx, &mut cfg.entries) {
@@ -346,8 +394,9 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
             idx += consumed;
             continue;
         }
-        if arg == "--size" || arg == "--elide=smt" || arg == "--elide=certified" {
+        if arg == "--size" || arg == "--elide=smt" || arg == "--elide=certified" || arg == "-g" {
             cfg.size |= arg == "--size";
+            cfg.debug = cfg.debug.take().or_else(|| (arg == "-g").then(DebugSources::default));
             cfg.elide_smt |= arg == "--elide=smt";
         } else if let ("--proofs", Some(val)) = (arg, args.get(idx + 1)) {
             cfg.proofs = Some(val.clone());
@@ -364,15 +413,16 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
         eprintln!("error: missing input `<path>...`\n{EMIT_LLVM_USAGE}");
         return ExitCode::FAILURE;
     }
-    let Ok(crate::source::Loaded { module, .. }) = load_and_check(&cfg.input) else {
+    let Ok(crate::source::Loaded { module, sources, .. }) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
+    let debug = cfg.debug.is_some().then_some(sources);
     let proved_facts = match load_proved_facts(&cfg, &module, true) {
         Ok(f) => f,
         Err(code) => return code,
     };
     let opt = if cfg.size { LlvmOptLevel::Oz } else { LlvmOptLevel::O3 };
-    let options = LlvmBuildOptions { opt, entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts, elide_smt: cfg.elide_smt };
+    let options = LlvmBuildOptions { opt, entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts, elide_smt: cfg.elide_smt, debug };
     match sal_codegen::llvm::emit_module_llvm_ir_with(&module, &options) {
         Ok((ir, _)) => {
             crate::output::write(format_args!("{ir}"));

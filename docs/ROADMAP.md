@@ -13,8 +13,8 @@ SAL compiles one typed, symbol-addressed core to 10 execution targets plus kerne
 | Stage A · Stress-suite sweep | Complete | Closed all 8 P0 and targeted P1/P2 GPU/WGSL, keyword-escaping, contract, and OOB trap bugs across 5 hardware platforms. |
 | 1.0 · `SAL-MIR`, tiers & models | Complete | Structured typed `SAL-MIR`, LLVM IR `--release`/`--size`, capability profiles, `SalStore v1` additive fields, and Quint/Lean closure/region/crypto models. |
 | Verification · Phases 0–4B | Complete | `FIR` v2.5, standalone `sal prove` (Tier 0 + Z3/Bitwuzla + HMAC cache), `sal emit lean --prove`, `sal test`/`law`, and `--proofs` certified check elision. |
-| 1.1 · Real programs & Stdlib v1 | In progress | Language ergonomics, views, generics, closures, and proofs shipped; direct ownership, `Secret<T>` zeroization, `sal fmt`, `-g`, budgets, and Stdlib v1 remain. |
-| 2 · Daily-driver tooling & SACE | Planned | Integrated SACE LSP/manifest, refined bounded integers (`UInt24`/`Int24`), `target(...)` overrides, symbol packages, and SACE Core in SAL. |
+| 1.1 · Real programs & Stdlib v1 | In progress | Language ergonomics, views, generics, closures, proofs, direct ownership, `SAL-7` multi-word containers, `Secret<T>` zeroization, `sal fmt`, `-g`, and CI budgets shipped; only Stdlib v1 remains. |
+| 2 · Daily-driver tooling, SACE & bootstrap | Planned | Integrated SACE LSP/manifest, refined bounded integers (`UInt24`/`Int24`), `target(...)` overrides, symbol packages, SACE Core in SAL, and **self-hosted SAL compiler bootstrap immediately after Phase 2.1**. |
 | 3 · Concurrency & platform hosts | Planned | Lightweight fibers + DST, `Char`, hardware/memory-space/SIMD/AI types, 4-backend GPU compute, `guarantees`, hot-swap, and packaged hosts. |
 | 4+ · Optimization & public v0.1 | Planned | Matrix-unit lowering, async HBM→SRAM pipelining, static GPU graphs, certified kernel fusion, `sal build --inspect`, and v0.1 packages. |
 
@@ -45,19 +45,20 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **IR, native codegen & verification:** Structured `SAL-MIR`, LLVM IR `--release` (`-O3`) and `--size` (`-Oz`) builds with branchless `select` and interval/proof-driven elision, `FIR` v2.5, `sal prove`, `sal emit lean --prove`, and `sal test` (`test` + `law`).
 - **Types, views & ownership:** `Int128`/`UInt128`, borrowed `Slice<T>` / `edit Slice<T>` / `StrSlice`, recursive `Own<T>`, generics with specialization, closures (`read`/`edit`/`take` captures + effect/`may_suspend` polymorphism), structural `Eq`/`Ord`/`Hash`, and `Option`/`Result`/`try`.
 - **Everyday syntax & CLI:** Bitwise operators plus `leadingZeros`/`trailingZeros`/`popCount`, `min`/`max`, `var`, `for` ranges, `break`/`continue`, expression `if`/`match`, `[v; N]` repeat arrays, disjoint field-path & nested indexed `arraySet`, namespaces (`public`/`private`), and projection-invariant multi-file CLI loading (zero file `import`s).
+- **Direct ownership (1.1.4):** Uniqueness inference over `SAL-MIR` (`own_pass`) lowers provably exclusive `List`/`Map`/`Set`/`Queue` mutations and drops to in-place `*_unique` / `*_drop_direct` runtime entry points in the Cranelift JIT/AOT and LLVM backends; aliased, cloned, branch-joined and slice-borrowed handles keep copy-on-write. [Design](design/SAL_1_1_4_OWNERSHIP.md)
+- **Multi-word container elements (`SAL-7`, 1.1.4):** `record`, `choice` (incl. `Option`/`Result`), `Array<T, N>`, and `Int128`/`UInt128` elements in `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, and `Pool<T>` via stride-aware / boxed slots in the native runtime, LLVM, Cranelift JIT/AOT, and the C11/Rust/JS emitters; WASM builds keep failing closed on heap containers. [Design](design/SAL_1_1_4_CONTAINERS.md)
+- **`Secret<T>` volatile zeroization (1.1.4):** Mandatory volatile scrub-on-drop of `Secret<T>` storage in native codegen, matching `proofs/SAL/Phase1/CryptoSecret.lean` and `models/sal_crypto_*.qnt`.
+- **Tooling & debugging (1.1.4):** Canonical, byte-deterministic `sal fmt` (`--check` / `--stdout`, comment-safe refusal), DWARF v5 `-g` with located traps (`fn@file:line:col: <fault>`), and typed `extern` C ABI calls behind `effects [ffi]`. [Design](design/SAL_1_1_4_SECRET_AND_TOOLING.md)
+- **Performance & size budgets (1.1.4):** CI gates for binary size (`< 2 KB` WASM, `< 1.5 KB` MCU `-Oz` `.text`) and the `--release` 10k-symbol compile speed (`crates/sal-cli/tests/ci_budgets.rs`).
 
 ### Remaining in Phase 1.1
 
-- **Direct ownership:** Replace the Phase 0 mutex-protected handle table with direct ownership and uniqueness inference so exclusive owners reuse storage in place.
-- **Multi-word container elements (`SAL-7`, planned for 1.1.4):** Store `record`, `choice` (incl. `Option`/`Result`), `Array<T, N>`, and 128-bit (`Int128`/`UInt128`) elements in `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, and `Pool<T>` via stride-aware / boxed container slots across the native runtimes, C11, LLVM, Cranelift, WASM, and `sal-burnin`. Until then `sal check` rejects them with a one-word-slot diagnostic (store a scalar `UInt64`/`Int` index, a `unit`, or a container handle).
-- **`Secret<T>` volatile zeroization:** Enforce mandatory volatile scrub-on-drop in native codegen (formalized today in `proofs/SAL/Phase1/CryptoSecret.lean` and `models/sal_crypto_*.qnt`).
-- **Tooling & debugging:** Canonical `sal fmt` CLI with byte-deterministic `.sal` projection, DWARF debug info (`-g`), clean stack traces, and typed `extern` C ABI polish behind `effects [ffi]`.
-- **Performance & size budgets:** Lock CI binary-size gates (`< 2 KB` WASM, `< 1.5 KB` MCU `.text`) and a `--release` 10k-symbol compiler speed gate against `main`.
 - **Stdlib v1:**
   - *CLI, OS & filesystem:* `args()`, `envVar()`, `cwd()`, `exit`, stdio, pollable shutdown flag, directory walk, atomic write-then-rename, and `flock`.
   - *IPC & subprocesses:* POSIX `must record UnixListener`/`UnixStream` (`effects [io, net]`) and deadlock-free `must record ChildProcess` (`effects [io]`).
   - *Data, text & logging:* `ByteBuf`, fallible UTF-8, `hex`/`base64`, `xxHash`/`SipHash`, string formatting/parsing, deterministic JSON, monotonic `Time`, and `stdlib::log`.
   - *Networking, PQC & storage:* HTTP + PQ-first TLS (`X25519MLKEM768`), vendor-neutral `stdlib::crypto` (`CryptoPolicy.PostQuantumStrict`), and SQLite (`must record Transaction`). [Planned PQC design](design/FUTURE_ARCHITECTURE.md)
+  - *Fast SAL-only dev loop (`stdlib_sal`):* Run `sal check` and `sal test` on `stdlib/` against the prebuilt `sal` binary and prebuilt FFI shim static library (`libsal_stdlib_ffi.a`) so pure `.sal` edits skip Cargo completely until `.rs` files actually change.
 
 ## Phase 2 · Daily-driver tooling and native SACE
 
@@ -66,6 +67,7 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **Zero-`#ifdef` target overrides:** One checked symbol contract with a portable `default` body plus optional `target(...)` overrides verified against the same contract.
 - **Symbol-addressed packages:** Reproducible cross-package resolution by logical `namespace`, BLAKE3/SHA3 `ContentKey`s, and ML-DSA/SLH-DSA signatures over [SalStore v1](reference/SYMBOL_STORE_CONTRACT.md).
 - **Flagship application:** Build the HTTP/database service and dogfood a pure, single-path **SACE Core** in SAL on Stdlib v1 with `--release` performance and DB-size gates.
+- **Self-hosted SAL compiler bootstrap (after Phase 2.1):** Bootstrap the symbol-addressed SAL compiler in SAL itself immediately after Phase 2.1 (leveraging SAL's `< 1 s` / 10k-symbol compile speed, Lean 4 kernel proofs, and SAL-only `compiler_sal` dev/test suites that skip Cargo during `.sal` iteration), comparing successive bootstrap stages for a fixed point.
 
 ## Phase 3 · Structured concurrency and platform bridges
 
@@ -80,6 +82,6 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **Memory layout & certified fusion:** Scratch-arena escape analysis, caller destination-passing, AoS-to-SoA layout specialization, static HBM arena planning, and certified cross-symbol pure pipeline fusion over `SAL-MIR` (keeping intermediates in SRAM/registers).
 - **Data-center GPU & stackless suspension:** `OptDep` inlining/region tracking, `may_suspend` stackless continuations, hardware matrix units (PTX `mma`/`wgmma`, AMD `MFMA`, Apple `simdgroup_matrix`, Vulkan cooperative matrix), async HBM→SRAM pipelining (`cp.async`/TMA), and static GPU execution graphs.
 - **Inspection, compiler proofs & v0.1:** Add `sal build --inspect` (LLVM/PTX/AMDGCN/Metal dumps, occupancy, CPU↔GPU parity), prove selected compiler passes in Lean 4, and publish v0.1 release packages.
-- **Longer-term research:** Bootstrap a symbol-addressed SAL compiler and compare successive stages for a fixed point before retiring the Rust bootstrap compiler.
+- **Bootstrap retirement:** Retire the Rust Stage 0 bootstrap compiler once the post-Phase 2.1 self-hosted SAL compiler passes full fixed-point parity and verified-pass gates.
 
 [Documentation hub](README.md) · [Future architecture](design/FUTURE_ARCHITECTURE.md)

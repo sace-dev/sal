@@ -8,6 +8,7 @@
 
 use super::SymbolTable;
 use crate::ast::{TypeExpr, is_type_param_name};
+use crate::builtins::types;
 use std::collections::BTreeSet;
 
 /// Upper bound on distinct types expanded for one query; non-regular recursion
@@ -94,11 +95,18 @@ impl SymbolTable {
             != Walk::NotFound
     }
 
+    /// An `Own<T>` box is reachable inline (record / choice fields, `Option`, arrays): copying a
+    /// value of `ty` deep-clones the box. Truncated walks conservatively hold one.
+    // @sace-calls walk_types
+    pub(super) fn holds_own_box(&self, ty: &TypeExpr) -> bool {
+        self.walk_types(ty, |_, cur| matches!(cur, TypeExpr::Generic { name, .. } if name == "Own")) != Walk::NotFound
+    }
+
     /// A `Float32` / `Float64` (or a unit over one) is reachable.
     // @sace-calls walk_types
     pub fn contains_float(&self, ty: &TypeExpr) -> bool {
         self.walk_types(ty, |_, cur| {
-            matches!(cur, TypeExpr::Named(n) if matches!(n.as_str(), "Float" | "Float32" | "Float64"))
+            matches!(cur, TypeExpr::Named(n) if types::has_flag(n, types::FLOAT))
         }) != Walk::NotFound
     }
 
@@ -120,14 +128,23 @@ impl SymbolTable {
         self.walk_types(ty, |_, cur| matches!(cur, TypeExpr::Named(n) if n == name)) == Walk::Found
     }
 
+    /// A mutable heap container (`List`, `Map`, `Set`, `Queue`, `Pool` or `Bytes`) is reachable:
+    /// a copy of the value shares storage that a container builtin changes in place.
+    // @sace-calls walk_types
+    pub(super) fn holds_mutable_handle(&self, ty: &TypeExpr) -> bool {
+        self.walk_types(ty, |_, cur| match cur {
+            TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => types::has_flag(n, types::MUTABLE),
+            TypeExpr::Array { .. } | TypeExpr::Fn { .. } => false,
+        }) != Walk::NotFound
+    }
+
     /// A shared heap handle (`String`, `Bytes`, a container or `Own<T>`) is reachable, so a
     /// copy of the value aliases the same storage. Truncated walks conservatively hold one.
     // @sace-calls walk_types
     // @sace-calls holds_heap_handle
     pub(super) fn holds_heap_handle(&self, ty: &TypeExpr) -> bool {
         self.walk_types(ty, |table, cur| match cur {
-            TypeExpr::Named(n) => matches!(n.as_str(), "String" | "Bytes"),
-            TypeExpr::Generic { name, .. } => matches!(name.as_str(), "List" | "Map" | "Set" | "Queue" | "Pool" | "Own"),
+            TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => types::has_flag(n, types::HEAP),
             TypeExpr::Array { .. } => false,
             // A function type exposes only its signature: handles flow through its parameters
             // and result. Captured environments are tracked by `closure_rules` escape checks.

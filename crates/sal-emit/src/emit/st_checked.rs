@@ -6,6 +6,7 @@
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::MirType;
 use sal_core::numeric::IntWidth;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -66,12 +67,12 @@ pub fn st_register_unique(
     Ok(escaped)
 }
 
-/// `true` for the emitter's own variable names (`SAL_FAULT*`, `SAL_RES`, `SAL_TEMP_*`, `SAL_OLD_*`).
+/// `true` for the emitter's own names (`SAL_FAULT*`, `SAL_RES`, `SAL_TEMP_*`, `SAL_OLD_*`, and
+/// the named array types `SAL_ARR_*`).
 pub fn st_reserved(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     matches!(upper.as_str(), "SAL_FAULT" | "SAL_FAULT_CODE" | "SAL_RES")
-        || upper.starts_with("SAL_TEMP_")
-        || upper.starts_with("SAL_OLD_")
+        || ["SAL_TEMP_", "SAL_OLD_", "SAL_ARR_"].iter().any(|p| upper.starts_with(p))
 }
 
 /// A valid ST identifier for a mangled / synthetic `SAL-MIR` name: every run of characters
@@ -97,6 +98,12 @@ pub fn st_sanitize(raw: &str) -> String {
 pub struct StGlobals {
     pub types: BTreeMap<String, String>,
     pub fns: BTreeMap<String, String>,
+    /// Choice name -> variant tag -> enumerator.
+    pub variants: BTreeMap<String, BTreeMap<i64, String>>,
+    /// Upper-cased module-scope names (`TYPE`s, enumerators, `FUNCTION`s) no variable may take.
+    pub taken: BTreeSet<String>,
+    /// Named `ARRAY` types: every name declared so far, and the declarations not yet written.
+    pub arrays: Cell<(BTreeSet<String>, String)>,
 }
 
 impl StGlobals {
@@ -111,6 +118,7 @@ impl StGlobals {
 
 /// The ST type of a `SAL-MIR` value type (`Unit` is not a value type; see [`st_return_type`]).
 // @sace-calls type_name
+// @sace-calls array_type
 // @sace-calls st_int_width
 pub fn st_type(ty: &MirType, g: &StGlobals) -> Result<String, EmitError> {
     Ok(match ty {
@@ -120,7 +128,7 @@ pub fn st_type(ty: &MirType, g: &StGlobals) -> Result<String, EmitError> {
         MirType::Bool => "BOOL".to_string(),
         MirType::Record(n) | MirType::Choice(n) => g.type_name(n)?.to_string(),
         MirType::Array(_, 0) => return Err(unsupported(TARGET, "zero-length Array")),
-        MirType::Array(elem, size) => format!("ARRAY[0..{}] OF {}", size - 1, st_type(elem, g)?),
+        MirType::Array(elem, size) => g.array_type(&st_type(elem, g)?, *size),
         MirType::Unit => return Err(unsupported(TARGET, "Unit value type")),
         other => return Err(unsupported(TARGET, format!("type `{other:?}`"))),
     })

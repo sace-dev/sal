@@ -399,13 +399,13 @@ const BUG_PROGRAMS: [[&str; 5]; 5] = [
      "return bump(edit c, c.v)", "let seen = c.v\n return bump(edit c, seen)",
      "record Cell\n v: Int\nend\nfunction bump(edit c: Cell, seen: Int) returns Int do\n c.v = c.v + seen\n return c.v\nend\nfunction alias() returns Int do\n let mut c = Cell(v: 1)\n return bump(edit c, c.v)\nend\n"],
     ["sal_cancel_must_bug/unconsumedMust", "linear `must` value", "return 0", "return send(take t)",
-     "must record Ticket\n id: Int\nend\nextern function send(take t: Ticket) returns Int\nfunction cancel(flag: Bool) returns Int do\n let t = Ticket(id: 1)\n if flag\n  return send(take t)\n end\n return 0\nend\n"],
+     "must record Ticket\n id: Int\nend\nextern function send(take t: Ticket) returns Int effects [ffi]\nfunction cancel(flag: Bool) returns Int effects [ffi] do\n let t = Ticket(id: 1)\n if flag\n  return send(take t)\n end\n return 0\nend\n"],
     ["sal_cancel_must_bug/doubleConsume", "use of moved value", " let first = finish(take t)\n", "",
-     "must record Ticket\n id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction twice() returns Int do\n let t = Ticket(id: 1)\n let first = finish(take t)\n return finish(take t)\nend\n"],
+     "must record Ticket\n id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction twice() returns Int effects [ffi] do\n let t = Ticket(id: 1)\n let first = finish(take t)\n return finish(take t)\nend\n"],
     ["sal_crypto_downgrade_bug", "information-flow violation", "[net]", "[alloc]",
-     "extern function x25519Send(key: Secret<Int>) returns Unit effects [net]\nfunction strictHandshake(key: Secret<Int>) returns Unit effects [net] do\n x25519Send(key)\n return\nend\n"],
+     "function x25519Send(key: Secret<Int>) returns Unit effects [net] do\n return\nend\nfunction strictHandshake(key: Secret<Int>) returns Unit effects [net] do\n x25519Send(key)\n return\nend\n"],
     ["sal_effect_poly_bug", "effect violation", "Unit do", "Unit effects [log] do",
-     "extern function logLine(x: Int) returns Unit effects [log]\nfunction logCb(x: Int) returns Unit effects [log] do\n logLine(x)\n return\nend\nfunction map(x: Int) returns Unit do\n logCb(x)\n return\nend\n"],
+     "function logLine(x: Int) returns Unit effects [log] do\n return\nend\nfunction logCb(x: Int) returns Unit effects [log] do\n logLine(x)\n return\nend\nfunction map(x: Int) returns Unit do\n logCb(x)\n return\nend\n"],
 ];
 
 #[test]

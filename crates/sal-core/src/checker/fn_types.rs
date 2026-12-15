@@ -13,10 +13,15 @@
 //! `ho(cb)` is charged `instSig(ho, cb) = sig(ho) ∪ sig(cb)` at the call site. So a callback
 //! whose effects exceed the parameter's declared effects is accepted exactly when the caller
 //! declares them. Escaping callbacks (`take`, stored, returned) keep strict effect subtyping.
+//!
+//! First-class `Fn` values are defunctionalized by `sal-mir` into one family per erased
+//! signature, so a closure with `edit` captures (updated in place only by static calls) can't
+//! be one (`P1-18`), and neither can a closure capturing a value of its own family (`P1-19`).
 
 use super::branch_expr::is_never;
 use super::{FnChecker, SymbolTable};
-use crate::ast::{CallArg, EffectSet, Expr, FnSig, Param, ParamMode, Span, TypeExpr, Visibility};
+use crate::ast::{CallArg, EffectSet, Expr, FnParamType, FnSig, Param, ParamMode, Span, TypeExpr, Visibility};
+use std::collections::BTreeSet;
 
 /// The signature a call through a function value of type `ty` is checked against.
 pub(super) fn fn_value_sig(name: &str, ty: &TypeExpr, span: Span) -> Option<FnSig> {
@@ -86,10 +91,16 @@ impl SymbolTable {
     }
 }
 
-/// A non-escaping callback parameter: a `read` parameter declared with a function type
-/// (an opaque type parameter `a` or a `take` / `edit` callback does not qualify).
+/// A non-escaping, effect-polymorphic callback parameter: a `read` parameter declared with a
+/// function type, or a `take` parameter declared `FnOnce` (P2-17a: it is consumed by its call,
+/// and like a borrowed callback it never escapes, see `is_borrowed_fn_param`). An opaque type
+/// parameter `a`, an `edit` callback or a `take` reusable `Fn` does not qualify.
 pub(super) fn is_ho_param(param: &Param) -> bool {
-    param.mode == ParamMode::Read && matches!(param.ty, TypeExpr::Fn { .. })
+    match (&param.ty, param.mode) {
+        (TypeExpr::Fn { .. }, ParamMode::Read) => true,
+        (TypeExpr::Fn { once, .. }, ParamMode::Take) => *once,
+        _ => false,
+    }
 }
 
 /// `actual` with its effects clamped to `pattern`'s, so generic inference binds type
@@ -118,6 +129,7 @@ impl FnChecker<'_> {
     // @sace-calls is_own_param
     // @sace-calls inst_ho_effects
     // @sace-calls may_suspend
+    // @sace-calls is_container_builtin
     pub(super) fn check_arg_assignable(&mut self, sig: &FnSig, arg: &CallArg, param: &Param, actual: &TypeExpr, want: &TypeExpr) {
         let assignable = self.table.type_assignable(actual, want);
         let mismatch = format!("argument `{}` to `{}` expects `{want}`, got `{actual}`", param.name, sig.name);
@@ -127,7 +139,9 @@ impl FnChecker<'_> {
             }
             return;
         };
-        if !is_ho_param(param) || !self.table.same_fn_shape(actual, want) || (*oa && !*oe) {
+        // A container builtin stores a function argument as an element: no effect widening.
+        let stored = super::containers::is_container_builtin(&sig.name) && !self.table.functions.contains_key(&sig.name);
+        if stored || !is_ho_param(param) || !self.table.same_fn_shape(actual, want) || (*oa && !*oe) {
             if !assignable {
                 self.push(arg.span, mismatch, None);
             }
@@ -156,5 +170,81 @@ impl FnChecker<'_> {
         );
         let hint = format!("add the callback's effects to `{}` or pass a callback within `{want}`", self.sig.name);
         self.push(arg.span, message, Some(hint));
+    }
+}
+
+/// Canonical `ty` with every function type's effects and `FnOnce` flag dropped: the erased ABI
+/// `sal-mir` keys a closure family on (parameter modes and types, and the result).
+// @sace-calls canon_type
+pub(super) fn erase_fn(ty: &TypeExpr) -> TypeExpr {
+    match ty {
+        TypeExpr::Fn { params, ret, .. } => TypeExpr::Fn {
+            params: params.iter().map(|p| FnParamType { mode: p.mode, ty: erase_fn(&p.ty) }).collect(),
+            ret: Box::new(erase_fn(ret)),
+            effects: Box::new(EffectSet::none()),
+            once: false,
+        },
+        TypeExpr::Generic { name, args } => TypeExpr::Generic { name: name.clone(), args: args.iter().map(erase_fn).collect() },
+        TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(erase_fn(elem)), size: *size },
+        TypeExpr::Named(_) => SymbolTable::canon_type(ty),
+    }
+}
+
+/// The erased family of a closure literal with `params` returning `ret`.
+// @sace-calls erase_fn
+pub(super) fn erased_closure_type(params: &[Param], ret: &TypeExpr) -> TypeExpr {
+    let params = params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect();
+    erase_fn(&TypeExpr::Fn { params, ret: Box::new(ret.clone()), effects: Box::new(EffectSet::none()), once: false })
+}
+
+/// `ty` holds a function of erased family `own` outside any `Own` box (through containers,
+/// options, arrays and record / choice fields, expanding each instantiation once): a closure
+/// of type `own` capturing it would be a payload of its own family.
+// @sace-calls erase_fn
+// @sace-calls record_instance
+// @sace-calls choice_instance
+pub(super) fn holds_family(table: &SymbolTable, ty: &TypeExpr, own: &TypeExpr, seen: &mut BTreeSet<String>, depth: usize) -> bool {
+    match ty {
+        TypeExpr::Fn { .. } => return erase_fn(ty) == *own,
+        TypeExpr::Array { elem, .. } => return holds_family(table, elem, own, seen, depth),
+        TypeExpr::Generic { name, .. } if name == "Own" => return false,
+        TypeExpr::Generic { args, .. } if args.iter().any(|a| holds_family(table, a, own, seen, depth)) => return true,
+        TypeExpr::Generic { .. } | TypeExpr::Named(_) => {}
+    }
+    if depth >= super::closure_rules::MAX_FN_HOLDER_DEPTH || !seen.insert(ty.to_string()) {
+        return false;
+    }
+    let record = table.record_instance(ty).map(|(_, fields)| fields).unwrap_or_default();
+    let choice = table.choice_instance(ty).map(|(_, variants)| variants).unwrap_or_default();
+    let mut fields = record.into_iter().chain(choice.into_iter().flat_map(|v| v.fields));
+    fields.any(|f| holds_family(table, &f.ty, own, seen, depth + 1))
+}
+
+impl FnChecker<'_> {
+    /// Rejects a closure holding `edit` captures where it would be a first-class `Fn` value
+    /// (`what`): only a `let`-bound or directly passed closure updates its captures in place.
+    // @sace-calls closure_edit_origins
+    pub(super) fn check_first_class_edits(&mut self, expr: &Expr, what: &str) {
+        let Some((name, _)) = self.closure_edit_origins(expr).into_iter().next() else { return };
+        self.push(
+            expr.span(),
+            format!("a closure capturing `{name}` by `edit` cannot {what}"),
+            Some("call the chosen closure inside each branch, or bind each closure with its own `let`".to_string()),
+        );
+    }
+}
+
+impl FnChecker<'_> {
+    /// Whether the callee `callee` may keep its `take` argument `index`: not when the declared
+    /// parameter is an effect-polymorphic `take` `FnOnce` (P2-17a), which never escapes the
+    /// callee (it may only call it or forward it to another such parameter).
+    // @sace-calls is_ho_param
+    // @sace-calls shadowed_callee
+    pub(super) fn keeps_take_arg(&self, callee: &str, index: usize) -> bool {
+        if self.locals.contains_key(callee) {
+            return true;
+        }
+        let declared = self.shadowed_callee(callee).unwrap_or_else(|| callee.to_string());
+        !self.table.functions.get(&declared).and_then(|s| s.params.get(index)).is_some_and(is_ho_param)
     }
 }

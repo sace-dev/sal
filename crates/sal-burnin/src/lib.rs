@@ -37,7 +37,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use telemetry::{Telemetry, run_reporter};
 
-const HOSTILE_STACK_BYTES: usize = 2 * 1024 * 1024;
+const HOSTILE_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 fn spawn_guarded<F>(
     name: String,

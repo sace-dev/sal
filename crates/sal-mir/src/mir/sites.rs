@@ -11,10 +11,8 @@
 //! numbering used by `crate::fir` (own `requires` clauses, body with a `Requires` site per callee
 //! `requires` clause at each call, then own `ensures` clauses) is built with [`SiteNumbering`].
 
-use super::{
-    MirArg, MirExpr, MirExprKind, MirFunction, MirStmt, MirType, TRAP_ASSERT, TRAP_BOUNDS, TRAP_CAST,
-    TRAP_CONTRACT, TRAP_DIV_ZERO, ViewOp,
-};
+use super::{MirArg, MirExpr, MirExprKind, MirFunction, MirStmt, MirType, ViewOp};
+use crate::trap::TrapCode;
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeMap;
@@ -60,6 +58,8 @@ pub enum SiteKind {
     /// A `TRAP_CONTRACT` check in *executable* MIR, where `requires` and `ensures` are no longer
     /// distinguishable; contract-free spec MIR (`crate::spec`) never contains one.
     Contract,
+    /// A `TRAP_OVERFLOW` `TrapIf` (an explicit overflow check, not a checked operator node).
+    Overflow,
 }
 
 /// Which part of a function's obligations a site belongs to.
@@ -173,6 +173,8 @@ impl SiteWalker<'_, '_> {
 
     // @sace-calls site_walk_expr
     // @sace-calls site
+    // @sace-calls from_u8
+    // @sace-calls site_kind
     fn site_walk_stmts(&mut self, stmts: &[MirStmt]) {
         for stmt in stmts {
             match stmt {
@@ -207,7 +209,7 @@ impl SiteWalker<'_, '_> {
                 }
                 MirStmt::TrapIf { cond, code } => {
                     self.site_walk_expr(cond);
-                    self.site(site_addr(stmt), trap_site_kind(*code), true);
+                    self.site(site_addr(stmt), TrapCode::from_u8(*code).map_or(SiteKind::Runtime, TrapCode::site_kind), true);
                 }
                 MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::Drop(_) => {}
             }
@@ -231,18 +233,6 @@ impl SiteWalker<'_, '_> {
                 self.out.push((site_addr(e), SiteKind::Requires, clause), self.part, callee, false);
             }
         }
-    }
-}
-
-/// The site kind of a `TrapIf` with trap `code`.
-const fn trap_site_kind(code: u8) -> SiteKind {
-    match code {
-        TRAP_ASSERT => SiteKind::Assert,
-        TRAP_CONTRACT => SiteKind::Contract,
-        TRAP_DIV_ZERO => SiteKind::DivZero,
-        TRAP_CAST => SiteKind::CastOverflow,
-        TRAP_BOUNDS => SiteKind::ArrayBounds,
-        _ => SiteKind::Runtime,
     }
 }
 

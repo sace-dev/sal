@@ -3,15 +3,38 @@
 //! indirection (`Own<T>`, `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, `Pool<T>`).
 
 use super::{Diagnostic, SymbolTable, diag, table};
-use crate::ast::{ChoiceDecl, Field, RecordDecl, TypeExpr};
+use crate::ast::{ChoiceDecl, Field, Item, RecordDecl, TypeExpr};
+use crate::builtins::types::{self, is_builtin_type_name};
 use std::collections::BTreeSet;
+
+/// A top-level `unit`, `record`, `choice` or `interface` may not take a built-in type's name.
+// @sace-calls is_builtin_type_name
+pub(super) fn reject_builtin_type_name(item: &Item, diags: &mut Vec<Diagnostic>) {
+    let (kind, name, span) = match item {
+        Item::Unit(u) => ("unit", &u.name, u.span),
+        Item::Record(r) => ("record", &r.name, r.span),
+        Item::Choice(c) => ("choice", &c.name, c.span),
+        Item::Interface(i) => ("interface", &i.name, i.span),
+        _ => return,
+    };
+    // The checker looks built-ins up by bare name (`Secret<a>`, `Int64`), so a top-level
+    // declaration reusing one would be reached in their place; a namespaced one never collides.
+    if is_builtin_type_name(name) {
+        diags.push(diag(
+            name,
+            span,
+            format!("{kind} `{name}` cannot reuse the name of the built-in type `{name}`"),
+            Some(format!("rename the {kind}, or declare it inside a `namespace`")),
+        ));
+    }
+}
 
 /// Upper bound on distinct types expanded while searching for a direct value cycle.
 const MAX_CYCLE_TYPES: usize = 1024;
 
 /// Built-in constructors that store their arguments behind a heap indirection.
 fn is_indirection(name: &str) -> bool {
-    matches!(name, "Own" | "List" | "Map" | "Set" | "Queue" | "Pool" | "Id" | "Slice")
+    types::has_flag(name, types::INDIRECTION)
 }
 
 fn head_name(ty: &TypeExpr) -> Option<&str> {

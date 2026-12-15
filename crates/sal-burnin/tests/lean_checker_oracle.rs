@@ -12,9 +12,6 @@ use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use sal_burnin::rng::Rng;
 use sal_core::{check_module, parse_module};
 use std::fmt::Write as _;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A Lean query, its SAL program, and (for targeted cases) the exact expected Lean verdict.
@@ -23,23 +20,15 @@ struct Case(String, String, Option<&'static str>);
 /// The Lean oracle. On Linux it is Lake-built on first use and must exist; elsewhere a missing
 /// executable skips the suite.
 fn oracle() -> Option<LeanBatchOracle> {
-    static READY: OnceLock<bool> = OnceLock::new();
-    let linux = cfg!(target_os = "linux");
-    let ready = *READY.get_or_init(|| {
-        let found = || LeanBatchOracle::discover().is_ok();
-        let mut lake = Command::new("lake");
-        lake.args(["build", "sal-lean-oracle"]);
-        let proofs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs");
-        let mut build = || lake.current_dir(&proofs).stdout(Stdio::null()).status();
-        found() || (linux && build().is_ok_and(|status| status.success()) && found())
-    });
-    if !ready {
-        assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/");
-        eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
-        return None;
+    match LeanBatchOracle::discover_or_build() {
+        Ok(oracle) => Some(oracle.with_timeout(Duration::from_mins(1))),
+        Err(error) => {
+            let linux = cfg!(target_os = "linux");
+            assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/: {error}");
+            eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
+            None
+        }
     }
-    let oracle = LeanBatchOracle::discover().expect("sal-lean-oracle");
-    Some(oracle.with_timeout(Duration::from_mins(1)))
 }
 
 /// `sal-core`'s verdict: `Ok`, or its diagnostics, one per line.
@@ -129,7 +118,7 @@ fn mvs_case(args: &[(&str, &str)], expect: Option<&'static str>) -> Case {
         write!(query, " {mode}:{path}").expect("write to String");
     }
     let source = format!(
-        "{MVS_PRELUDE}extern function probe({}) returns Unit\nfunction subject() returns Unit do\n let mut bank = Bank(low: 1, high: 2)\n let mut outer = Outer(left: Leaf(a: 1, b: 2), right: Leaf(a: 3, b: 4))\n probe({})\n return\nend\n",
+        "{MVS_PRELUDE}extern function probe({}) returns Unit effects [ffi]\nfunction subject() returns Unit effects [ffi] do\n let mut bank = Bank(low: 1, high: 2)\n let mut outer = Outer(left: Leaf(a: 1, b: 2), right: Leaf(a: 3, b: 4))\n probe({})\n return\nend\n",
         params.join(", "),
         call.join(", ")
     );
@@ -182,7 +171,7 @@ fn mvs_aliasing_matches_lean() {
 
 // ---------------------------------------------------------------- linear `must`
 
-const MUST_PRELUDE: &str = "must record Ticket\n id: Int\nend\nextern function openTx() returns Ticket\nextern function consume(take t: Ticket) returns Unit\nextern function stash(take t: Ticket) returns Unit\nextern function peek(t: Ticket) returns Int\n";
+const MUST_PRELUDE: &str = "must record Ticket\n id: Int\nend\nextern function openTx() returns Ticket effects [ffi]\nextern function consume(take t: Ticket) returns Unit effects [ffi]\nextern function stash(take t: Ticket) returns Unit effects [ffi]\nextern function peek(t: Ticket) returns Int effects [ffi]\n";
 
 /// No `duplicateMust`: Lean ids name obligations, created once, but a SAL `let` may re-bind a
 /// consumed local's name. No case re-creates an id, so that fault would be a harness bug.
@@ -194,8 +183,7 @@ fn must_stmt(op: &str, index: usize) -> String {
         Some(("create", id)) => format!("let {id} = openTx()"),
         Some(("consume", id)) => format!("consume(take {id})"),
         Some(("take", id)) => format!("stash(take {id})"),
-        Some(("use", id)) if index.is_multiple_of(2) => format!("let r{index} = peek({id})"),
-        Some(("use", id)) => format!("let r{index} = {id}.id"),
+        Some(("use", id)) => format!("let r{index} = peek({id})"),
         _ => "openTx()".to_owned(),
     }
 }
@@ -205,7 +193,7 @@ fn must_case(ops: &str, expect: Option<&'static str>) -> Case {
     for (index, op) in ops.split(' ').enumerate() {
         writeln!(body, " {}", must_stmt(op, index)).expect("write to String");
     }
-    let source = format!("{MUST_PRELUDE}function subject() returns Int do\n{body} return 0\nend\n");
+    let source = format!("{MUST_PRELUDE}function subject() returns Int effects [ffi] do\n{body} return 0\nend\n");
     Case(format!("must {ops}"), source, expect)
 }
 
@@ -273,7 +261,7 @@ fn must_obligations_match_lean() {
         ("", "take:t create:u consume:u", "1"),
     ] {
         let source = format!(
-            "{MUST_PRELUDE}extern function handoff(take t: Ticket) returns Ticket\nfunction subject() returns Int do\n let t = openTx()\n let u = handoff(take t)\n{tail} consume(take u)\n return 0\nend\n"
+            "{MUST_PRELUDE}extern function handoff(take t: Ticket) returns Ticket effects [ffi]\nfunction subject() returns Int effects [ffi] do\n let t = openTx()\n let u = handoff(take t)\n{tail} consume(take u)\n return 0\nend\n"
         );
         cases.push(Case(format!("must create:t {query}"), source, Some(expect)));
     }
@@ -296,8 +284,8 @@ fn secret_source(sink: &str, ty: &str) -> String {
         // Branch on a `Secret<Bool>` itself, so no `==` on the secret rejects first.
         "branch" => format!("function subject(flag: {}) returns Int do\n if flag\n  return 1\n end\n return 0\nend\n", ty.replace("Int", "Bool")),
         "eq" => format!("function subject(k: {ty}, j: {ty}) returns Bool do\n return k == j\nend\n"),
-        "pure" => format!("extern function sink(x: {ty}) returns Unit\nfunction subject(k: {ty}) returns Unit do\n sink(k)\n return\nend\n"),
-        effect => format!("extern function sink(x: {ty}) returns Unit effects [{effect}]\nfunction subject(k: {ty}) returns Unit effects [{effect}] do\n sink(k)\n return\nend\n"),
+        "pure" => format!("function sink(x: {ty}) returns Unit do\n return\nend\nfunction subject(k: {ty}) returns Unit do\n sink(k)\n return\nend\n"),
+        effect => format!("function sink(x: {ty}) returns Unit effects [{effect}] do\n return\nend\nfunction subject(k: {ty}) returns Unit effects [{effect}] do\n sink(k)\n return\nend\n"),
     }
 }
 
@@ -333,7 +321,7 @@ fn effect_case(budget: &[&str], callee: &[&str]) -> Case {
     };
     let clause = |set: &[&str]| format!(" effects [{}]", set.join(", ")).replace(" effects []", "");
     let source = format!(
-        "extern function callee(x: Int) returns Unit{}\nfunction subject(x: Int) returns Unit{} do\n callee(x)\n return\nend\n",
+        "function callee(x: Int) returns Unit{} do\n return\nend\nfunction subject(x: Int) returns Unit{} do\n callee(x)\n return\nend\n",
         clause(callee),
         clause(budget)
     );

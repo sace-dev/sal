@@ -17,9 +17,6 @@ use sal_burnin::lean_oracle::p113::{CaptureCase, CaptureMode, well_signed_query}
 use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use sal_core::{check_module, parse_module};
 use std::fmt::Write as _;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A Lean query and the SAL program it models.
@@ -52,23 +49,15 @@ struct Suite {
 /// The Lean oracle. On Linux it is Lake-built on first use and must exist; elsewhere a missing
 /// executable skips the suite.
 fn oracle() -> Option<LeanBatchOracle> {
-    static READY: OnceLock<bool> = OnceLock::new();
-    let linux = cfg!(target_os = "linux");
-    let ready = *READY.get_or_init(|| {
-        let found = || LeanBatchOracle::discover().is_ok();
-        let proofs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs");
-        let mut lake = Command::new("lake");
-        lake.args(["build", "sal-lean-oracle"]).current_dir(&proofs);
-        let mut build = || lake.stdout(Stdio::null()).status();
-        found() || (linux && build().is_ok_and(|status| status.success()) && found())
-    });
-    if !ready {
-        assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/");
-        eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
-        return None;
+    match LeanBatchOracle::discover_or_build() {
+        Ok(oracle) => Some(oracle.with_timeout(Duration::from_mins(2))),
+        Err(error) => {
+            let linux = cfg!(target_os = "linux");
+            assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/: {error}");
+            eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
+            None
+        }
     }
-    let oracle = LeanBatchOracle::discover().expect("sal-lean-oracle");
-    Some(oracle.with_timeout(Duration::from_mins(2)))
 }
 
 /// `sal-core`'s verdict on a generated program: `Ok`, or its diagnostics, one per line.
@@ -127,7 +116,7 @@ fn differential(suite: &Suite, cases: &[Case]) {
 
 // ---------------------------------------------------------------- closure captures
 
-const CAPTURE_PRELUDE: &str = "record Cell\n v: Int\nend\nmust record Token\n v: Int\nend\nextern function peekCell(c: Cell) returns Unit\nextern function touchCell(edit c: Cell) returns Unit\nextern function dropCell(take c: Cell) returns Unit\nextern function peekToken(t: Token) returns Unit\nextern function touchToken(edit t: Token) returns Unit\nextern function consume(take t: Token) returns Unit\n";
+const CAPTURE_PRELUDE: &str = "record Cell\n v: Int\nend\nmust record Token\n v: Int\nend\nfunction peekCell(c: Cell) returns Unit do\n return\nend\nfunction touchCell(edit c: Cell) returns Unit do\n c.v = c.v + 1\n return\nend\nfunction dropCell(take c: Cell) returns Unit do\n return\nend\nfunction peekToken(t: Token) returns Unit do\n return\nend\nfunction touchToken(edit t: Token) returns Unit do\n t.v = t.v + 1\n return\nend\nfunction consume(take t: Token) returns Unit do\n consume(take t)\n return\nend\n";
 
 /// `sal-core`'s refusal of a `read` / `edit` use of the `must` `x`.
 const MUST_USE: &str = "cannot copy or read linear `must` value `x: Token`";
@@ -172,12 +161,15 @@ fn capture_case(case: CaptureCase) -> Case {
     };
     let source = format!("{CAPTURE_PRELUDE}function subject() returns {ret} do\n{body}end\n");
     // Closure `f` can only hold an `edit` of a `let mut`, non-`must` `x` (otherwise `f` itself
-    // is the fault), and `sal-core` refuses any `read` / `edit` use of a `must`, inside a
-    // closure or not: such rows agree but cannot isolate the capture rule.
+    // is the fault). Since SAL 1.1.3 `sal-core` treats `f`'s `edit` capture of a `must` as a
+    // move, so `c` captures a moved value; a `c` holding an `edit` of a `must` blocks the later
+    // `consume(take x)`; a `read` use of a `must` is refused outright. Such rows agree but
+    // cannot isolate the capture rule.
     let unreachable = match (case.aliased_edit, case.must, case.mutable) {
         (true, false, false) => Some("cannot capture immutable binding `x` by `edit`"),
-        (true, true, _) => Some(MUST_USE),
-        (false, true, _) if case.mode != CaptureMode::Take => Some(MUST_USE),
+        (true, true, _) => Some("closure captures moved value `x`"),
+        (false, true, _) if case.mode == CaptureMode::Edit => Some("while closure `c` captures it"),
+        (false, true, _) if case.mode == CaptureMode::Read => Some(MUST_USE),
         _ => None,
     };
     Case { query: case.query(), source, unreachable }
@@ -221,7 +213,7 @@ fn capture_matrix_check_module_matches_lean() {
 
 // ---------------------------------------------------------------- `must` ledger
 
-const LEDGER_PRELUDE: &str = "must record Token\n v: Int\nend\nextern function consume(take t: Token) returns Unit\nextern function callOnce(take cb: FnOnce() returns Unit) returns Unit\n";
+const LEDGER_PRELUDE: &str = "must record Token\n v: Int\nend\nfunction consume(take t: Token) returns Unit do\n consume(take t)\n return\nend\nfunction callOnce(take cb: FnOnce() returns Unit) returns Unit do\n cb()\n return\nend\n";
 
 /// A single-use closure that moves the `must` token `t` (resource `0`).
 const TAKE_T: &str = "function() returns Unit do\n  consume(take t)\n end";
@@ -284,13 +276,13 @@ fn must_ledger_check_module_matches_lean() {
 
 // ---------------------------------------------------------------- `may_suspend` polymorphism
 
-/// A SAL effect, the extern function performing it, and its `SuspendPoly` event mask bit.
+/// A SAL effect, the function performing it, and its `SuspendPoly` event mask bit.
 type Effect = (&'static str, &'static str, u8);
 
 /// `io` = 2, `log` = 4, `net` = 8, `alloc` = 16 (`suspend` = 1 is derived, never declared).
 const EFFECTS: [Effect; 4] = [("io", "doIo", 2), ("log", "doLog", 4), ("net", "doNet", 8), ("alloc", "doAlloc", 16)];
 
-const SUSPEND_PRELUDE: &str = "extern function doIo() returns Unit effects [io]\nextern function doLog() returns Unit effects [log]\nextern function doNet() returns Unit effects [net]\nextern function doAlloc() returns Unit effects [alloc]\n";
+const SUSPEND_PRELUDE: &str = "function doIo() returns Unit effects [io] do\n return\nend\nfunction doLog() returns Unit effects [log] do\n return\nend\nfunction doNet() returns Unit effects [net] do\n return\nend\nfunction doAlloc() returns Unit effects [alloc] do\n return\nend\n";
 
 /// The effects of subset `bits` of [`EFFECTS`].
 fn effect_subset(bits: u8) -> Vec<Effect> {

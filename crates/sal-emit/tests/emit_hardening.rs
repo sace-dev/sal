@@ -141,10 +141,14 @@ fn unsupported_generics_must_interfaces_payload_choices_and_builtins_fail_closed
     ];
     for (name, src) in generic_cases {
         let m = check_sal(src);
-        for (target, tname) in ALL_TARGETS {
+        // C11 lays a `Secret<T>` field out as `T` and scrubs it on drop (SAL 1.1.4).
+        let c_scrubs = |t: &str| name == "Secret" && t == "c";
+        for (target, tname) in ALL_TARGETS.into_iter().filter(|(_, t)| !c_scrubs(t)) {
             assert_emit_unsupported(&m, target, tname, name);
         }
     }
+    let secret_field = check_sal("record R\n  k: Secret<Int>\nend\n");
+    assert_emits_needles(&secret_field, EmitTarget::C, "secret", &["int64_t k;"]);
     // Monomorphization lowers `Option<Int>` to a payload choice: the host targets emit it, while
     // WGSL / Structured Text still reject payload choices.
     let option_mod = check_sal("record R\n  o: Option<Int>\nend\n");
@@ -191,11 +195,15 @@ fn unsupported_generics_must_interfaces_payload_choices_and_builtins_fail_closed
             "target `{tname}` must fail closed on listNew"
         );
     }
+    // `P0-05` rejects an untyped inline `listLength(listNew())`; a typed binding reaches the gate.
     let direct_builtin = check_sal(
-        "function f() returns Int\n  effects [alloc]\ndo\n  return listLength(listNew())\nend\n",
+        "function f() returns Int\n  effects [alloc]\ndo\n  let xs: List<Int> = listNew()\n  return listLength(xs)\nend\n",
     );
     for (target, tname) in HOST_AND_PLC_TARGETS {
-        assert_emit_unsupported(&direct_builtin, target, tname, "list");
+        let Err(EmitError::Unsupported { target: t, construct }) = emit_module(&direct_builtin, target) else {
+            panic!("target `{tname}` must fail closed on `listLength`");
+        };
+        assert!(t == tname && construct.to_lowercase().contains("list"), "target `{tname}`: {construct}");
     }
     assert!(matches!(emit_module(&direct_builtin, EmitTarget::Wgsl), Err(EmitError::Unsupported { target: "wgsl", .. })));
 }
@@ -387,8 +395,8 @@ function entry(k: Int32) returns Int32 do\n  return apply(function(x: Int32) ret
 }
 
 /// Neon Wave 2 P0-5: a `Secret<T>` written only inside a closure (its parameters, its return
-/// type, a nested closure, or a `let` / cast in its body) fails closed on every emitter instead
-/// of being silently erased.
+/// type, a nested closure, or a `let` / cast in its body) fails closed on every source emitter
+/// instead of being silently erased; C11 scrubs it instead (SAL 1.1.4).
 #[test]
 fn secret_types_inside_closures_fail_closed_on_every_target() {
     let wrap = |sig: &str, inner: &str| {
@@ -408,8 +416,13 @@ fn secret_types_inside_closures_fail_closed_on_every_target() {
     let modules = checked.iter().map(|src| check_sal(src)).chain(
         unchecked.iter().map(|src| sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"))),
     );
-    for module in modules {
-        for (target, label) in ALL_TARGETS {
+    // C11 scrubs `Secret<T>` (SAL 1.1.4): it emits each value as `T` and volatile-zeroes every
+    // owned secret binding (the `let`s of modules 2, 3 and 5) instead of failing closed.
+    let c_scrubs = [false, false, true, true, false, true];
+    for (module, scrubs) in modules.zip(c_scrubs) {
+        let code = emit_module(&module, EmitTarget::C).unwrap_or_else(|e| panic!("C11 emits `Secret<T>` as `T`: {e}"));
+        assert_eq!(code.contains("sal_volatile_zero((volatile unsigned char *)"), scrubs, "{code}");
+        for (target, label) in ALL_TARGETS.into_iter().filter(|(t, _)| *t != EmitTarget::C) {
             assert_emit_unsupported(&module, target, label, "Secret");
         }
     }

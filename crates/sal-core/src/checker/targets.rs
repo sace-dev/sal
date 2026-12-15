@@ -1,12 +1,14 @@
 //! Per-symbol capability tiers and deterministic target-compatibility analysis.
 //!
-//! Each rule mirrors a fail-closed rejection in a `sal-codegen` backend. The analysis reads
+//! Each rule reads a [`crate::targets::TargetProfile`] capability, the single matrix that also
+//! drives `sal-mir`'s target specs and mirrors every backend's fail-closed gate. The analysis reads
 //! declared types, effects, constructs, builtins, and the call graph without type inference,
 //! so a backend remains the final authority on expression-level typing.
 
 mod lowering;
 mod scan;
 mod structural;
+mod types;
 
 use super::SymbolTable;
 use crate::ast::{ContractClause, Item, Module};
@@ -15,6 +17,8 @@ use scan::{Key, Node};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+pub use crate::targets::TargetProfile;
 
 /// Minimum runtime profile a symbol and its dependencies need, ordered weakest to strongest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -50,28 +54,16 @@ impl TargetId {
 
     #[must_use]
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Native => "Native",
-            Self::Wasm => "WASM",
-            Self::C11 => "C11",
-            Self::Rust => "Rust",
-            Self::Swift => "Swift",
-            Self::Kotlin => "Kotlin",
-            Self::Js => "JS",
-            Self::Wgsl => "WGSL",
-            Self::St => "PLC",
-        }
+        self.profile().label
+    }
+
+    // @sace-calls profile_of
+    /// This target's row of the [`crate::targets`] capability matrix.
+    #[must_use]
+    pub const fn profile(self) -> &'static TargetProfile {
+        crate::targets::profile_of(self)
     }
 }
-
-/// Source emitters, none of which lower interfaces, heap-runtime types, `Secret<T>` or `Id<T>`.
-const EMITTED: &[TargetId] = &[
-    TargetId::C11, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js, TargetId::Wgsl,
-    TargetId::St,
-];
-
-/// Zero-heap device subsets.
-const DEVICE: &[TargetId] = &[TargetId::Wgsl, TargetId::St];
 
 /// Deterministic reason code explaining why a target cannot compile a symbol.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -228,7 +220,7 @@ fn calls_back(nodes: &BTreeMap<Key, Node>, start: &str) -> bool {
     false
 }
 
-// @sace-calls reject
+// @sace-calls reject_unless
 /// Mark direct and mutual recursion in the module call graph.
 fn mark_call_graph(nodes: &mut BTreeMap<Key, Node>) {
     let recursive: Vec<Key> = nodes
@@ -239,7 +231,7 @@ fn mark_call_graph(nodes: &mut BTreeMap<Key, Node>) {
     for key in recursive {
         if let Some(node) = nodes.get_mut(&key) {
             node.facts.is_recursive = true;
-            node.reject(DEVICE, &TargetIncompatibilityReason::UsesRecursion);
+            node.reject_unless(|p| p.recursion, &TargetIncompatibilityReason::UsesRecursion);
         }
     }
 }
@@ -310,6 +302,8 @@ pub fn analyze_module_targets(module: &Module) -> ModuleTargetReport {
 }
 
 // @sace-calls reject
+// @sace-calls reject_unless
+// @sace-calls check_stack_secrets
 // @sace-calls use_type
 // @sace-calls use_sig
 // @sace-calls use_choice
@@ -328,7 +322,7 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
         }
         Item::Choice(c) => node.use_choice(c),
         Item::Interface(i) => {
-            node.reject(EMITTED, &TargetIncompatibilityReason::UsesInterface);
+            node.reject_unless(|p| p.interfaces, &TargetIncompatibilityReason::UsesInterface);
             for method in &i.methods {
                 node.use_sig(method, table);
             }
@@ -359,11 +353,11 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             structural::implied_builtins(&decl, table).into_iter().for_each(|b| node.use_builtin(b));
         }
         Item::ExternFn(sig) => {
-            use TargetId::{Js, Rust, St, Wgsl};
             node.facts.uses_ffi = true;
-            node.reject(&[Rust, Js, Wgsl, St], &TargetIncompatibilityReason::UsesExternFn);
+            node.reject_unless(|p| p.ffi, &TargetIncompatibilityReason::UsesExternFn);
             node.use_sig(sig, table);
         }
     }
+    node.check_stack_secrets(table);
     node
 }

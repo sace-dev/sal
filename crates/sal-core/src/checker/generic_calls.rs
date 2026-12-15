@@ -4,56 +4,17 @@
 use super::generics::Infer;
 use super::traits::StructuralTrait;
 use super::{FnChecker, table};
-use crate::ast::{CallArg, Expr, FnSig, Item, Param, ParamMode, Span, TypeExpr};
+use crate::ast::{CallArg, Expr, FnSig, Param, ParamMode, Span, TypeExpr};
+use crate::builtins::poly::is_rvalue_sink;
 
-/// Signatures of the pure (or `alloc`) polymorphic helpers, in SAL syntax.
-const POLY_BUILTINS_SRC: &str = "
-extern function secret<a>(value: a) returns Secret<a>
-extern function own<a>(value: a) returns Own<a> effects [alloc]
-extern function unbox<a>(box: Own<a>) returns a
-extern function isSome<a>(opt: Option<a>) returns Bool
-extern function isNone<a>(opt: Option<a>) returns Bool
-extern function isOk<a, e>(res: Result<a, e>) returns Bool
-extern function isErr<a, e>(res: Result<a, e>) returns Bool
-extern function unwrapOr<a>(val: Option<a>, default: a) returns a
-extern function unwrapOrResult<a, e>(val: Result<a, e>, default: a) returns a
-extern function okOr<a, e>(opt: Option<a>, err: e) returns Result<a, e>
-extern function withContext<a, e, e2>(res: Result<a, e>, newErr: e2) returns Result<a, e2>
-extern function hash<a>(value: a) returns UInt64
-extern function asEditSlice<a>(edit arr: Array<a, 1>) returns Slice<a>
-extern function subSliceEdit<a>(edit s: Slice<a>, start: Int, stop: Int) returns Slice<a>
-extern function sliceSet<a>(edit s: Slice<a>, index: Int, value: a) returns Unit
-extern function asSlice<a>(arr: List<a>) returns Slice<a>
-extern function subSlice<a>(s: Slice<a>, start: Int, stop: Int) returns Slice<a>
-extern function sliceGet<a>(s: Slice<a>, index: Int) returns a
-extern function sliceLength<a>(s: Slice<a>) returns Int
-extern function asStrSlice(text: String) returns StrSlice
-extern function strSubSlice(s: StrSlice, start: Int, stop: Int) returns StrSlice
-extern function strSliceByteAt(s: StrSlice, index: Int) returns Int
-extern function strSliceLength(s: StrSlice) returns Int
-extern function strSliceEquals(a: StrSlice, b: StrSlice) returns Bool
-";
+pub use crate::builtins::poly::POLY_BUILTINS;
 
-/// Every polymorphic helper and borrowed-view builtin name a program may call.
-pub const POLY_BUILTINS: [&str; 23] = [
-    "secret", "asEditSlice", "subSliceEdit", "sliceSet",
-    "own", "unbox", "isSome", "isNone", "isOk", "isErr", "unwrapOr", "okOr", "withContext", "hash",
-    "asSlice", "subSlice", "sliceGet", "sliceLength", "asStrSlice", "strSubSlice", "strSliceByteAt",
-    "strSliceLength", "strSliceEquals",
-];
-
+// @sace-calls parsed_sig
 /// The generic signature of a polymorphic built-in (`unwrapOrResult` is the `Result`
-/// overload of `unwrapOr`).
+/// overload of `unwrapOr`), parsed once from the [`crate::builtins::poly`] table.
 #[must_use]
 pub fn poly_builtin_sig(name: &str) -> Option<FnSig> {
-    if !POLY_BUILTINS.contains(&name) && name != "unwrapOrResult" {
-        return None;
-    }
-    let module = crate::parser::parse_module(POLY_BUILTINS_SRC).ok()?;
-    module.items.into_iter().find_map(|item| match item {
-        Item::ExternFn(sig) if sig.name == name => Some(sig),
-        _ => None,
-    })
+    crate::builtins::poly::parsed_sig(name)
 }
 
 impl<'a> FnChecker<'a> {
@@ -170,6 +131,7 @@ impl<'a> FnChecker<'a> {
     // @sace-calls begin_inference
     // @sace-calls check_call_against_sig
     // @sace-calls finish_inference
+    // @sace-calls reject_linear_copyable
     pub(super) fn check_generic_call(
         &mut self,
         sig: &FnSig,
@@ -181,7 +143,32 @@ impl<'a> FnChecker<'a> {
         let mut infer = self.begin_inference(&sig.name, &sig.type_params, type_args, &sig.ret, expected, span);
         let _ = self.check_call_against_sig(sig, args, span, infer.as_mut());
         let ty = self.finish_inference(&sig.name, infer.as_ref(), &sig.ret, span);
+        self.reject_linear_copyable(sig, infer.as_ref(), span);
         (ty, infer)
+    }
+
+    /// A declared generic function treats each type parameter held by a `read` or `edit`
+    /// parameter as copyable (`SymbolTable::scoped_for_sig`): its body may copy, overwrite
+    /// or drop such values. Instantiating one with a linear `must` type (a `must record`, a
+    /// `FnOnce`) would duplicate or lose the value, as in `forge<a>(edit w: a) returns a`.
+    // @sace-calls physically_contains
+    fn reject_linear_copyable(&mut self, sig: &FnSig, infer: Option<&Infer>, span: Span) {
+        let Some(infer) = infer.filter(|_| self.table.functions.get(&sig.name).is_some_and(|s| !s.type_params.is_empty())) else {
+            return;
+        };
+        for param in &sig.type_params {
+            let held = |p: &Param| p.mode != ParamMode::Take && self.table.physically_contains(&p.ty, param);
+            if let Some(ty) = infer.subst.get(param)
+                && sig.params.iter().any(held)
+                && self.table.is_must_type(ty)
+            {
+                self.push(
+                    span,
+                    format!("type parameter `{param}` of `{}` cannot be the linear type `{ty}`: a `read` or `edit` parameter holds it, so the generic body may copy, overwrite or drop it", sig.name),
+                    Some("pass linear values only through `take` parameters of a bare type parameter".to_string()),
+                );
+            }
+        }
     }
 
     /// Per argument of a call to the declared function `callee`: why the argument escapes
@@ -199,6 +186,27 @@ impl<'a> FnChecker<'a> {
         };
         let sites = sig.map(|s| s.params.iter().map(site).collect::<Vec<_>>()).unwrap_or_default();
         sites.into_iter().chain(std::iter::repeat(None)).take(args).collect()
+    }
+
+    /// `asSlice([3, 65, 2])` borrows a temporary array whose untyped literals the targets
+    /// lay out at their default `Int` / `Float` width, so the view's element type must be
+    /// that default; a narrower element type needs a typed array (`let`) or typed literals.
+    fn reject_untyped_slice_literal(&mut self, callee: &str, args: &[CallArg], infer: Option<&Infer>) {
+        let Some((elements, span)) = args.first().filter(|_| callee == "asSlice").and_then(|a| match &a.expr {
+            Expr::ArrayLit { elements, span, .. } => Some((elements, *span)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(elem) = infer.and_then(|i| i.subst.get("a")) else { return };
+        let default = ["Int", "Float"].into_iter().any(|d| self.table.types_equal(elem, &TypeExpr::named(d)));
+        if !default && elements.iter().any(Expr::is_untyped_numeric) {
+            self.push(
+                span,
+                format!("`asSlice` of an array literal with untyped numeric elements cannot view them as `{elem}`"),
+                Some(format!("bind `let xs: Array<{elem}, N> = [...]` first, or write each element as `value as {elem}`")),
+            );
+        }
     }
 
     /// Rejects an instantiation that would silently drop a linear `must` value.
@@ -222,6 +230,7 @@ impl<'a> FnChecker<'a> {
     // @sace-calls probe_type
     // @sace-calls check_generic_call
     // @sace-calls reject_dropped_must
+    // @sace-calls reject_untyped_slice_literal
     // @sace-calls structural_trait_violation
     pub(super) fn check_poly_builtin(
         &mut self,
@@ -247,7 +256,7 @@ impl<'a> FnChecker<'a> {
         self.adjust_slice_sig(&mut sig, args);
         // `secret` / `own` / `unbox` / `okOr` / `withContext` move their first operand when
         // written `take`; a linear operand must be.
-        if matches!(callee, "secret" | "own" | "unbox" | "okOr" | "withContext")
+        if is_rvalue_sink(callee)
             && let (Some(param), Some(arg)) = (sig.params.first_mut(), args.first())
             && arg.mode == ParamMode::Take
         {
@@ -262,6 +271,7 @@ impl<'a> FnChecker<'a> {
             _ => &[],
         };
         self.reject_dropped_must(callee, infer.as_ref(), dropped, span);
+        self.reject_untyped_slice_literal(callee, args, infer.as_ref());
         if callee == "hash"
             && let Some(arg_ty) = infer.as_ref().and_then(|i| i.subst.get("a"))
             && let Some(why) = self.table.structural_trait_violation(arg_ty, StructuralTrait::Hash)

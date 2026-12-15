@@ -319,9 +319,9 @@ fn llvm_ir_mvs_attributes_intrinsics_and_size_attrs() {
 #[test]
 fn entry_tree_shaking_drops_dead_functions_externs_and_types() {
     let module = check_sal(
-        "extern function missingHost(x: Int) returns Int\nrecord Unused\n  v: Int\nend\n\
+        "extern function missingHost(x: Int) returns Int effects [ffi]\nrecord Unused\n  v: Int\nend\n\
          record Used\n  v: Int\nend\n\
-         function deadHelper(x: Int) returns Int do return missingHost(x) end\n\
+         function deadHelper(x: Int) returns Int effects [ffi] do return missingHost(x) end\n\
          function helper(x: Int) returns Int\ndo\n  let u = Used(v: x)\n  return u.v * 2\nend\n\
          function liveMain(x: Int) returns Int do return helper(x) + 1 end\n",
     );
@@ -365,7 +365,7 @@ fn verify_mir_accepts_valid_lowered_and_optimized_modules() {
             pure: true,
             body: vec![MirStmt::TrapIf { cond: MirExpr::new(MirType::Bool, MirExprKind::Bool(true)), code: TRAP_CONTRACT }],
             dec_frame: MirDecFrame::Skip,
-            keep_decimals: vec![],
+            keep_decimals: vec![], origin: sal_mir::mir::MirFnOrigin::User, linkage: sal_mir::mir::MirLinkage::Export,
         }],
         ..MirModule::default()
     };
@@ -378,7 +378,7 @@ fn verify_mir_rejects_malformed_modules_with_clear_diagnostics() {
     let i64_lit = |v| MirExpr::new(i64_ty.clone(), MirExprKind::Int(v));
     let bool_lit = |b| MirExpr::new(MirType::Bool, MirExprKind::Bool(b));
     let mk_fn = |name: &str, params: Vec<MirParam>, ret: MirType, body: Vec<MirStmt>| MirFunction {
-        name: name.to_string(), params, ret, pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: vec![],
+        name: name.to_string(), params, ret, pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: vec![], origin: sal_mir::mir::MirFnOrigin::User, linkage: sal_mir::mir::MirLinkage::Export,
     };
     let assert_bad = |mir: &MirModule, needle: &str| match verify_mir(mir) {
         Err(MirError::Verify { message, .. }) => assert!(message.contains(needle), "expected `{needle}` in `{message}`"),
@@ -396,7 +396,7 @@ fn verify_mir_rejects_malformed_modules_with_clear_diagnostics() {
     }, "duplicate callable");
     let mut dup_agg = MirModule::default();
     dup_agg.records.insert("T".to_string(), MirRecord { name: "T".to_string(), fields: vec![], size: 8, align: 8 });
-    dup_agg.choices.insert("T".to_string(), MirChoice { name: "T".to_string(), variants: vec![], size: 8, align: 8, tag_bytes: 8 });
+    dup_agg.choices.insert("T".to_string(), MirChoice { name: "T".to_string(), variants: vec![], size: 8, align: 8, tag_bytes: 8, origin: sal_mir::mir::MirChoiceOrigin::User });
     assert_bad(&dup_agg, "duplicate record");
     assert_bad(&one_fn(mk_fn("badRec", vec![], MirType::Record("Ghost".to_string()), vec![])), "unknown record");
     assert_bad(&one_fn(mk_fn("badCh", vec![], MirType::Choice("Phantom".to_string()), vec![])), "unknown choice");

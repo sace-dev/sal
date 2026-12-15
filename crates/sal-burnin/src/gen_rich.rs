@@ -161,6 +161,9 @@ const ALL_EMIT_TARGETS: [EmitTarget; 7] = [
 
 pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
     const PAYLOAD_REJECT_TARGETS: [EmitTarget; 2] = [EmitTarget::Wgsl, EmitTarget::St];
+    // C11 scrubs stack `Secret<T>` with `sal_volatile_zero` (SAL 1.1.4); host targets reject it.
+    const NON_C_EMIT_TARGETS: [EmitTarget; 6] =
+        [EmitTarget::Rust, EmitTarget::Swift, EmitTarget::Kotlin, EmitTarget::Js, EmitTarget::St, EmitTarget::Wgsl];
     const CASES: [(&str, &str, &[EmitTarget]); 6] = [
         (
             "generic_result_gpu_plc",
@@ -185,7 +188,7 @@ pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
         (
             "generic_secret_option",
             "record Vault\n  key: Secret<Int>\n  opt: Option<Int>\nend\n",
-            &ALL_EMIT_TARGETS,
+            &NON_C_EMIT_TARGETS,
         ),
         (
             "interface_decl",
@@ -239,7 +242,7 @@ pub struct NegativeCase {
 /// effect violations, MVS aliasing, unit mismatches, and non-exhaustive `match`.
 pub fn generate_negative_case(rng: &mut Rng) -> NegativeCase {
     const TICKET: &str = "must record Ticket\n  id: Int\nend\n";
-    const CONSUME: &str = "extern function consume(take t: Ticket) returns Int\n";
+    const CONSUME: &str = "extern function consume(take t: Ticket) returns Int effects [ffi]\n";
     const CELL: &str = "record Cell\n  v: Int\nend\n";
     const SINKS: [&str; 5] = ["log", "net", "io", "ffi", "hw"];
     const EFFS: [&str; 4] = ["io", "net", "alloc", "log"];
@@ -253,19 +256,19 @@ pub fn generate_negative_case(rng: &mut Rng) -> NegativeCase {
         ),
         1 => (
             "must_double_take",
-            format!("{TICKET}{CONSUME}function bad() returns Int\n  effects none\ndo\n  let t = Ticket(id: {k})\n  let a = consume(take t)\n  return consume(take t)\nend\n"),
+            format!("{TICKET}{CONSUME}function bad() returns Int\n  effects [ffi]\ndo\n  let t = Ticket(id: {k})\n  let a = consume(take t)\n  return consume(take t)\nend\n"),
             "moved",
         ),
         2 => (
             "must_asymmetric_if",
-            format!("{TICKET}{CONSUME}function bad(flag: Bool) returns Int\n  effects none\ndo\n  let t = Ticket(id: {k})\n  if flag\n    let a = consume(take t)\n  else\n    let b = {k}\n  end\n  return 0\nend\n"),
+            format!("{TICKET}{CONSUME}function bad(flag: Bool) returns Int\n  effects [ffi]\ndo\n  let t = Ticket(id: {k})\n  if flag\n    let a = consume(take t)\n  else\n    let b = {k}\n  end\n  return 0\nend\n"),
             "branch",
         ),
         3 => {
             let eff = SINKS[rng.range(SINKS.len())];
             (
                 "secret_sink_leak",
-                format!("extern function sink(s: Secret<Int>) returns Unit effects [{eff}]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}]\ndo\n  sink(s)\n  return\nend\n"),
+                format!("extern function sink(s: Secret<Int>) returns Unit effects [{eff}, ffi]\nfunction bad(s: Secret<Int>) returns Unit\n  effects [{eff}, ffi]\ndo\n  sink(s)\n  return\nend\n"),
                 "information-flow",
             )
         }

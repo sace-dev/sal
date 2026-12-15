@@ -3,6 +3,7 @@
 //! `sal_mir::mir::prop_shape`), and SAL literal printing ([`format_sal_literal`]).
 
 use crate::PropShape;
+use sal_mir::mir::MirChoiceOrigin;
 use sal_core::numeric::IntWidth;
 
 /// One generated value of a [`PropShape`].
@@ -197,11 +198,13 @@ fn prop_variant_name<'v>(choice: &str, variant: &'v str) -> &'v str {
     base.strip_prefix(choice).and_then(|v| v.strip_prefix("__")).filter(|v| !v.is_empty()).unwrap_or(base)
 }
 
-/// `true` for a built-in `Option` / `Result` instance, whose variants take one positional
-/// argument (`Some(x)`, `Ok(x)`, `Err(e)`).
-fn prop_is_builtin_choice(mir_choice: &str) -> bool {
-    let base = mir_choice.rsplit("::").next().unwrap_or(mir_choice);
-    base.starts_with("__sal_opt_") || base.starts_with("__sal_res_")
+// @sace-calls of_variants
+/// `true` for variant `variant` of a built-in `Option` / `Result` instance, whose variants take one
+/// positional argument (`Some(x)`, `Ok(x)`, `Err(e)`). Classified like `FIR` (see
+/// [`MirChoiceOrigin::of_variants`]): a user `choice __sal_opt_custom { A(v: Int) }` keeps named fields.
+fn prop_is_builtin_choice(mir_choice: &str, variant: &str) -> bool {
+    let (choice, variant) = (mir_choice.rsplit("::").next().unwrap_or(mir_choice), variant.rsplit("::").next().unwrap_or(variant));
+    matches!(MirChoiceOrigin::of_variants(choice, [variant]), MirChoiceOrigin::Option | MirChoiceOrigin::Result)
 }
 
 // @sace-calls prop_write_literal
@@ -244,7 +247,7 @@ fn prop_write_literal(value: &PropValue, out: &mut String) {
                 return;
             }
             out.push('(');
-            if let (true, [(_, only)]) = (prop_is_builtin_choice(choice), fields.as_slice()) {
+            if let (true, [(_, only)]) = (prop_is_builtin_choice(choice, variant), fields.as_slice()) {
                 prop_write_literal(only, out);
             } else {
                 named(fields, out);

@@ -9,7 +9,7 @@
 
 use super::JitError;
 use super::lower::FnLowerer;
-use sal_mir::mir::{MirExpr, MirPlace, MirType, ScalarRepr, TRAP_BOUNDS};
+use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, TRAP_BOUNDS};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, types};
 use cranelift_module::Module as ClifModule;
@@ -29,6 +29,21 @@ const fn clif_int_type(bytes: u32) -> Type {
         4 => types::I32,
         _ => types::I64,
     }
+}
+
+/// Array literals with more identical literal / local slots than this (`[v; N]` lowers to one)
+/// fill through one counted loop instead of `N` inline stores (`[7; 4000]` stays a few dozen
+/// instructions, as in the WASM and LLVM backends).
+const CLIF_UNROLL_MAX: usize = 8;
+
+/// The one literal or local every slot of `elems` repeats, if the literal is long enough to loop.
+fn clif_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
+    let (first, rest) = elems.split_first()?;
+    let atom = matches!(
+        first.kind,
+        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero | MirExprKind::Local(_)
+    );
+    (atom && CLIF_UNROLL_MAX < elems.len() && rest.iter().all(|e| e == first)).then_some(first)
 }
 
 /// In-memory byte width of a scalar of type `ty` (one byte for a `Bool`).
@@ -225,14 +240,20 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls temp
     // @sace-calls checked_elem_ptr
     // @sace-calls clif_store_scalar
+    // @sace-calls elem_scrub
+    // @sace-calls clif_elem_store
     /// `arraySet(edit place, index, value)`: index, then value, then bounds check and store.
     pub fn lower_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), JitError> {
         let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else {
             return self.err(format!("`arraySet` on non-array {:?}", place.ty));
         };
         let i = self.scalar(index)?;
+        let scrub = sal_mir::mir::secret_scrub::elem_scrub(self.mir(), self.f, place);
         let staged = if elem.is_aggregate() {
             let tmp = self.temp(elem);
+            if scrub.is_some() {
+                self.zero_bytes(tmp, self.mir().size_of(elem));
+            }
             self.write_agg(value, tmp)?;
             tmp
         } else {
@@ -241,19 +262,32 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let (base, ty) = self.place_addr(place)?;
         let at = self.checked_elem_ptr(base, &ty, i, &index.ty)?;
         if elem.is_aggregate() {
-            self.copy_bytes(staged, at, self.mir().size_of(elem));
+            self.clif_elem_store(scrub.as_ref(), at, staged, elem)?;
         } else {
             self.clif_store_scalar(elem, staged, at);
         }
         Ok(())
     }
 
-    /// Materialize `[e0, e1, ...]` (of type `arr_ty`) element by element into `dst`.
+    // @sace-calls clif_uniform_slot
+    // @sace-calls for_each_index
+    // @sace-calls index_addr
+    // @sace-calls store_value
+    /// Materialize `[e0, e1, ...]` (of type `arr_ty`) element by element into `dst`; a long
+    /// `[v; N]` of one literal / local stores it from a counted loop (`v` has no side effects,
+    /// so evaluating it per slot equals evaluating it once).
     pub fn write_array_lit(&mut self, elems: &[MirExpr], arr_ty: &MirType, dst: Value) -> Result<(), JitError> {
         let MirType::Array(elem, _) = arr_ty else {
             return self.err(format!("array literal typed as {arr_ty:?}"));
         };
         let stride = self.mir().size_of(elem);
+        if let Some(value) = clif_uniform_slot(elems) {
+            let n = self.b.ins().iconst(types::I64, i64::try_from(elems.len()).unwrap_or(i64::MAX));
+            return self.for_each_index(n, |l, i| {
+                let at = l.index_addr(dst, i, stride);
+                l.store_value(elem, value, at)
+            });
+        }
         let mut offset = 0u32;
         for e in elems {
             let at = self.at(dst, offset);

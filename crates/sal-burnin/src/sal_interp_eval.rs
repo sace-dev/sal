@@ -109,6 +109,7 @@ pub(super) struct Interpreter<'a> {
 
 impl<'a> Interpreter<'a> {
     // @sace-calls invoke
+    // @sace-calls new
     pub(super) fn run(
         module: &'a Module,
         entry_fn: &str,
@@ -125,7 +126,7 @@ impl<'a> Interpreter<'a> {
         if entry.sig.params.len() != args.len() {
             return Err(format!("incorrect arity for entry function {entry_fn}"));
         }
-        let mut interpreter = Self { module, fuel, depth: 0, heap: Heap::default(), next_frame_id: 0, consumed_once: BTreeSet::new() };
+        let mut interpreter = Self { module, fuel, depth: 0, heap: Heap::new(module), next_frame_id: 0, consumed_once: BTreeSet::new() };
         // @sace-calls value_from_host
         // @sace-calls value_to_host
         let args = args

@@ -1,7 +1,7 @@
 //! End-to-end regressions for the `sace-v3` Batch 1 field report fixes:
 //! - SAL-8: reject `Own<T>` inside heap containers during `sal check`
-//! - SAL-7: clear 64-bit container word-slot diagnostics (no self-contradicting
-//!   `expects Record("Node"), got Record("Node")`, plus 128-bit integer guards)
+//! - SAL-7: multi-word container elements (records, choices, `UInt128`) lower through
+//!   `SAL-MIR`; `Own`, `Decimal`, `Bytes`-holding elements and non-integer keys fail closed
 //! - SAL-9: native `secret(v)` constructor with full taint enforcement
 //! - SAL-6: clean C-ABI header & C11 enum names for qualified choice variants
 //! - SAL-1: Lean 4 `exitRule` / `vc.rule` unification across early-return / multi-branch loops
@@ -30,27 +30,42 @@ fn sal8_rejects_own_in_heap_containers_at_check_time() {
     sal_core::check_module(&parsed).expect("Option<Own<Node>> must stay valid");
 }
 
+const SAL7_DECLS: &str = "record Node\n  a: UInt64\n  b: UInt64\nend\nrecord WithBytes\n  b: Bytes\n  n: Int\nend\n\
+choice Mode\n  Off\n  On(level: UInt128)\nend\n";
+
 #[test]
-fn sal7_container_multiword_elements_report_clear_word_slot_diagnostic() {
-    let cases = [
-        ("pool_record", "record Node\n  a: UInt64\n  b: UInt64\nend\nfunction f() returns Int effects [alloc]\n  let p = poolNew<Node>()\n  let _ = poolAlloc(p, Node(a: 1, b: 2))\n  return poolLength(p)\nend\n", "single 64-bit word"),
-        ("list_record", "record Node\n  a: UInt64\n  b: UInt64\nend\nfunction f() returns Int effects [alloc]\n  let xs = listNew<Node>()\n  let _ = listPush(xs, Node(a: 1, b: 2))\n  return listLength(xs)\nend\n", "single 64-bit word"),
-        ("map_record", "record Node\n  a: UInt64\n  b: UInt64\nend\nfunction f() returns Int effects [alloc]\n  let m = mapNew<UInt64, Node>()\n  let _ = mapSet(m, 1, Node(a: 1, b: 2))\n  return mapLength(m)\nend\n", "single 64-bit word"),
-        ("queue_record", "record Node\n  a: UInt64\n  b: UInt64\nend\nfunction f() returns Int effects [alloc]\n  let q = queueNew<Node>()\n  let _ = queuePush(q, Node(a: 1, b: 2))\n  return queueLength(q)\nend\n", "single 64-bit word"),
-        ("list_u128", "function f(x: UInt128) returns Int effects [alloc]\n  let xs = listNew<UInt128>()\n  let _ = listPush(xs, x)\n  return listLength(xs)\nend\n", "128 bits"),
-        ("map_key_u128", "function f(k: UInt128) returns Int effects [alloc]\n  let m = mapNew<UInt128, Int>()\n  let _ = mapSet(m, k, 1)\n  return mapLength(m)\nend\n", "128 bits"),
+fn sal7_multiword_container_elements_lower_and_unsupported_ones_fail_closed() {
+    let accepted = [
+        ("pool_record", "  let p = poolNew<Node>()\n  let id = poolAlloc(p, Node(a: 1, b: 2))\n  return poolGet(p, id).b as Int + poolLength(p)\n"),
+        ("list_record", "  let xs = listNew<Node>()\n  let _ = listPush(xs, Node(a: 1, b: 2))\n  return listGet(xs, 0).a as Int + listLength(xs)\n"),
+        ("map_u128_record", "  let m = mapNew<UInt128, Node>()\n  let _ = mapSet(m, 1, Node(a: 1, b: 2))\n  return mapGet(m, 1).b as Int + mapLength(m)\n"),
+        ("queue_choice", "  let q = queueNew<Mode>()\n  let _ = queuePush(q, On(level: 7))\n  let _ = queuePop(q)\n  return queueLength(q)\n"),
+        ("set_u128", "  let s = setNew<UInt128>()\n  let _ = setInsert(s, 9)\n  return setLength(s)\n"),
     ];
-    for (label, src, needle) in cases {
-        let module = backend_parity::checked(src);
-        let err = sal_mir::mir::lower_module_to_mir(&module, None)
-            .and_then(|m| sal_mir::mir::verify_mir(&m))
-            .expect_err(label)
-            .to_string();
-        assert!(err.contains(needle), "{label}: expected `{needle}`, got: {err}");
-        assert!(
-            !err.contains("expects Record(\"Node\"), got Record(\"Node\")"),
-            "{label}: self-contradicting diagnostic returned: {err}"
-        );
+    for (label, body) in accepted {
+        let src = format!("{SAL7_DECLS}function f() returns Int effects [alloc]\n{body}end\n");
+        let module = backend_parity::checked(&src);
+        sal_core::check_module_native(&module).unwrap_or_else(|e| panic!("{label}: `sal check` must accept: {e:?}"));
+        let mir = sal_mir::mir::lower_module_to_mir(&module, None).unwrap_or_else(|e| panic!("{label}: lower: {e}"));
+        sal_mir::mir::verify_mir(&mir).unwrap_or_else(|e| panic!("{label}: verify: {e}"));
+    }
+    let rejected = [
+        ("list_own", "List<Own<Node>>", "escape scope-based drops"), ("list_decimal", "List<Decimal>", "frame-scoped"),
+        ("map_string_key", "Map<String, Int>", "map keys and set elements"),
+        ("set_float", "Set<Float64>", "map keys and set elements"), ("list_record_bytes", "List<WithBytes>", "Bytes"),
+    ];
+    for (label, ty, needle) in rejected {
+        let src = format!("{SAL7_DECLS}function f(c: {ty}) returns Int\n  return 0\nend\n");
+        let module = sal_core::parse_module(&src).unwrap_or_else(|e| panic!("{label}: parse: {e}"));
+        let err = format!("{:?}", sal_core::check_module_native(&module).expect_err(label));
+        assert!(err.contains(needle), "{label}: `sal check` expected `{needle}`, got: {err}");
+        if sal_core::check_module(&module).is_ok() {
+            let err = sal_mir::mir::lower_module_to_mir(&module, None)
+                .and_then(|m| sal_mir::mir::verify_mir(&m))
+                .expect_err(label)
+                .to_string();
+            assert!(err.contains(needle), "{label}: SAL-MIR expected `{needle}`, got: {err}");
+        }
     }
 }
 
@@ -112,17 +127,17 @@ end
         assert!(sal_core::check_module(&parsed).is_err(), "{label} must be rejected by sal check");
     }
 
-    let cdir = backend_parity::temp_dir("sal9-c-reject");
+    // SAL 1.1.4: C11 volatile-zeroes a stack secret on drop and still rejects runtime-held ones.
+    let cdir = backend_parity::temp_dir("sal9-c-scrub");
     std::fs::write(cdir.join("s.sal"), "function f() returns Int\n  let _ = secret(1)\n  return 0\nend\n").expect("write");
-    let c_out = Command::new(env!("CARGO_BIN_EXE_sal"))
-        .current_dir(&cdir)
-        .args(["emit", "c", "s.sal"])
-        .output()
-        .expect("emit c");
+    std::fs::write(cdir.join("h.sal"), "function f() returns Int\n  let _ = secret(\"pw\")\n  return 0\nend\n").expect("write");
+    let emit = |file: &str| Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(&cdir).args(["emit", "c", file]).output().expect("emit c");
+    let (c_out, heap_out) = (emit("s.sal"), emit("h.sal"));
     let _ = std::fs::remove_dir_all(&cdir);
-    assert!(!c_out.status.success(), "C emitter must reject secret(...)");
-    let stderr = String::from_utf8_lossy(&c_out.stderr);
-    assert!(stderr.contains("Secret"), "{stderr}");
+    assert!(c_out.status.success(), "C11 scrubs a stack secret: {}", String::from_utf8_lossy(&c_out.stderr));
+    let c = String::from_utf8_lossy(&c_out.stdout);
+    assert!(c.contains("static void sal_volatile_zero(") && c.contains("sal_volatile_zero((volatile unsigned char *)"), "{c}");
+    assert!(!heap_out.status.success(), "C11 must reject a runtime-held `Secret<String>`");
 }
 
 #[test]

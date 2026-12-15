@@ -285,6 +285,7 @@ impl Mono {
     // @sace-calls hash_expr
     // @sace-calls hash_fold
     // @sace-calls hash_scalar
+    // @sace-calls hash_wide
     // @sace-calls int
     // @sace-calls let_
     // @sace-calls match_stmt
@@ -336,10 +337,39 @@ impl Mono {
                     m.uses_dec_hash = true;
                     vec![ret(call("sal_rt_dec_hash", vec![acc.clone(), x.clone()]))]
                 }
+                Kind::Int(w @ (IntWidth::Int128 | IntWidth::UInt128)) => m.hash_wide(*w == IntWidth::Int128)?,
                 _ => Self::hash_scalar(&kind),
             })
         };
         if matches!(kind, Kind::Other | Kind::Id | Kind::Float) { None } else { Some(run(self)) }
+    }
+
+    /// `Int128` / `UInt128` without a trapping cast: a value inside the `Int64` / `UInt64`
+    /// range keeps its single word (the reference interpreter's stream); any other value
+    /// folds its high then its low 64-bit word, each masked into `UInt64` range first.
+    // @sace-calls bin
+    // @sace-calls cast
+    // @sace-calls hash_expr
+    // @sace-calls if_
+    // @sace-calls int
+    // @sace-calls mix
+    // @sace-calls named
+    // @sace-calls neg
+    // @sace-calls ret
+    // @sace-calls var
+    fn hash_wide(&mut self, signed: bool) -> MonoResult<Vec<Stmt>> {
+        let (acc, x, u64_ty) = (var("acc"), var("x"), named("UInt64"));
+        let mask = || int(i128::from(u64::MAX));
+        let word = |e: Expr| cast(bin(BinOp::BitAnd, e, mask()), named("UInt64"));
+        let in_word = bin(BinOp::And, bin(BinOp::Ge, x.clone(), int(0)), bin(BinOp::Le, x.clone(), mask()));
+        let mut out = vec![if_(in_word, vec![ret(self.hash_expr(&u64_ty, acc.clone(), cast(x.clone(), u64_ty.clone()))?)])];
+        if signed {
+            let negative_word = bin(BinOp::And, bin(BinOp::Lt, x.clone(), int(0)), bin(BinOp::Ge, x.clone(), neg(9_223_372_036_854_775_808)));
+            out.push(if_(negative_word, vec![ret(mix(acc.clone(), cast(x.clone(), named("Int"))))]));
+        }
+        let high = self.hash_expr(&u64_ty, acc, word(bin(BinOp::Shr, x.clone(), int(64))))?;
+        out.push(ret(self.hash_expr(&u64_ty, high, word(x))?));
+        Ok(out)
     }
 
     /// Word streams of integers (unsigned zero-extended, `UInt64` bit-cast) and `Bool` (a

@@ -30,20 +30,13 @@ pub(super) fn emit_js_preamble(out: &mut String, has_runtime: bool, use_decimal:
     }
 }
 
-/// Strict-mode reserved words plus the globals the emitted code relies on: a SAL name that
-/// would shadow one of them is prefixed with `sal_`.
-const RESERVED: &[&str] = &[
-    "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-    "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in",
-    "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static",
-    "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "undefined",
-    "NaN", "Infinity", "globalThis", "Object", "Array", "Number", "BigInt", "Math", "String", "Error", "RangeError",
-    "TextEncoder", "Symbol", "SAL_TRAPS", "SAL_SLICE", "SAL_DEC_MAX_COEFF", "SAL_DEC_MAX_SCALE",
-];
-
-/// `name` escaped against [`RESERVED`].
+// @sace-calls is_js_reserved
+/// `name` prefixed with `sal_` when it is a reserved word, a global the emitted code relies on,
+/// or a dangerous property key (`sal_core::symbols::js`): every identifier, record field, choice
+/// constructor and export goes through here, so an export named `then` never makes the module
+/// namespace thenable and a field named `__proto__` never reaches `out[k] = v` / `Object.assign`.
 pub(super) fn js_ident(name: &str) -> String {
-    if RESERVED.contains(&name) { format!("sal_{name}") } else { name.to_string() }
+    if sal_core::symbols::js::is_js_reserved(name) { format!("sal_{name}") } else { name.to_string() }
 }
 
 /// A `SAL-MIR` local: compiler names (`x.1`, `$t.2`) spell `.` as `$`, which no SAL identifier

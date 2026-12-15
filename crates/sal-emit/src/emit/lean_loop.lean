@@ -35,16 +35,16 @@ def «$SalProof».«$vc».iterate : Nat → Int → S → Except SalRt.SalFault 
       else .ok x
     else .error .contract
 def «$SalProof».«$vc».loop (_ : S → Prop) (s : S) :=
-  iterate guard rank step tests (2^64+1) (2^64) s
+  iterate guard rank step tests (2^128+1) (2^128) s
 theorem «$SalProof».«$vc».rule (s : S) (post : S → Prop)
     (base : inv s ∧ tests s = .ok true)
     (progress : ∀ x, inv x → tests x = .ok true → wp (guard x) (fun b => if b then
-      wp (rank x) (fun r => 0 ≤ r ∧ r < 2^64 ∧ wp (step x) (fun y =>
+      wp (rank x) (fun r => 0 ≤ r ∧ r < 2^128 ∧ wp (step x) (fun y =>
         (inv y ∧ tests y = .ok true) ∧ wp (rank y) (fun t => t < r))) else post x)) :
     wp (loop guard rank step tests inv s) post := by
   have aux (n : Nat) (prev : Int) (x : S) (hx : inv x ∧ tests x = .ok true)
       (hn : prev < n) (pos : 0 ≤ prev)
-      (dec : prev = 2^64 ∨ wp (rank x) (fun t => t < prev)) :
+      (dec : prev = 2^128 ∨ wp (rank x) (fun t => t < prev)) :
       wp (iterate guard rank step tests n prev x) post := by
     induction n generalizing x prev with
     | zero => omega

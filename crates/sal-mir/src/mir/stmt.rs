@@ -7,9 +7,16 @@
 use super::lower::{FnLower, not};
 use super::scope::var_uses;
 use super::opt::block_terminates;
-use super::{MirArm, MirBinding, MirChoice, MirError, MirExpr, MirExprKind, MirModule, MirPattern, MirStmt, MirType, ScalarRepr};
-use sal_core::ast::{Expr, MatchArm, Pattern, Stmt};
+use super::{MirArm, MirBinding, MirChoice, MirError, MirExpr, MirExprKind, MirModule, MirPattern, MirPlace, MirStmt, MirType, ScalarRepr};
+use sal_core::ast::{Expr, MatchArm, Pattern, Span, Stmt};
 use std::collections::BTreeMap;
+
+/// Drop the `-g` span marker at index `mark` of `out` when nothing was lowered after it.
+pub(super) fn drop_lone_mark(mark: Option<usize>, out: &mut Vec<MirStmt>) {
+    if mark.is_some_and(|at| at + 1 == out.len()) {
+        out.pop();
+    }
+}
 
 // @sace-calls block_terminates
 /// `true` if control never falls off the end of freshly lowered `stmts`. Checked matches are
@@ -48,9 +55,22 @@ impl FnLower<'_, '_> {
         out.append(&mut self.pre);
     }
 
+    // @sace-calls span_marker
+    /// With `-g`, put the span marker of source `span` at the end of `out` and return its index
+    /// there (see `crate::debug_map`: it never ends a block that does not end anyway).
+    pub(super) fn span_mark(&mut self, span: Span, out: &mut Vec<MirStmt>) -> Option<usize> {
+        let marks = self.marks.as_mut().filter(|_| span.line > 0)?;
+        out.push(crate::debug_map::span_marker(marks.len()));
+        marks.push(Some(span));
+        Some(out.len() - 1)
+    }
+
     // @sace-calls lowered_ends
     // @sace-calls lower_stmt
-    /// Lower `stmts` into `out` (pending outer temporary declarations stay with their statement).
+    // @sace-calls span_mark
+    // @sace-calls drop_lone_mark
+    /// Lower `stmts` into `out` (pending outer temporary declarations stay with their statement),
+    /// each after its `-g` span marker (dropped again when it lowers to nothing).
     pub(super) fn lower_stmts_into(&mut self, stmts: &[Stmt], out: &mut Vec<MirStmt>) -> Result<(), MirError> {
         let outer = std::mem::take(&mut self.hoisted);
         let mut res = Ok(());
@@ -58,7 +78,9 @@ impl FnLower<'_, '_> {
             if lowered_ends(out) {
                 break;
             }
+            let mark = self.span_mark(stmt.span(), out);
             res = self.lower_stmt(stmt, out);
+            drop_lone_mark(mark, out);
             if res.is_err() {
                 break;
             }
@@ -77,13 +99,20 @@ impl FnLower<'_, '_> {
     // @sace-calls lower_assign
     // @sace-calls read_value
     // @sace-calls drops_above
+    // @sace-calls expr_qual
+    // @sace-calls qual
+    // @sace-calls secret_bind
+    // @sace-calls secret_join
+    // @sace-calls secret_box_value
+    // @sace-calls destructure_move
     fn lower_stmt(&mut self, stmt: &Stmt, out: &mut Vec<MirStmt>) -> Result<(), MirError> {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
                 let hint = ty.as_ref().map(|t| self.m.resolve(t));
                 let v = self.lower_expr(value, hint.as_ref())?;
+                let qual = ty.as_ref().map_or_else(|| self.expr_qual(&v), |t| self.m.qual(t));
                 let ty = match hint {
-                    Some(h) if !v.ty.is_aggregate() => {
+                    Some(h) if !v.ty.is_aggregate() || h == v.ty => {
                         if !h.same_layout(&v.ty) {
                             return self.err(format!("let `{name}` type mismatch: expected {h:?}, got {:?}", v.ty));
                         }
@@ -91,10 +120,14 @@ impl FnLower<'_, '_> {
                     }
                     _ => v.ty.clone(),
                 };
+                self.secret_join(&v, &qual);
+                let v = self.secret_box_value(v, &qual);
+                let v = self.destructure_move(name, value, v);
                 let v = self.owned_value(v);
                 self.flush(out);
                 if !lowered_ends(out) {
                     let name = self.bind(name, ty.clone());
+                    self.secret_bind(&name, qual);
                     self.own_local(&name, &ty);
                     out.push(MirStmt::Let { name, ty, value: v });
                 }
@@ -130,6 +163,37 @@ impl FnLower<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    // @sace-calls is_owned
+    // @sace-calls move_local
+    // @sace-calls hoist_owned
+    // @sace-calls expr_qual
+    /// A destructuring move `let R(f) = take r` (parsed as `$takeN = r`, then `f = $takeN.f`)
+    /// moves its `Own` holders instead of deep-cloning them: `r` itself into `$takeN`, then each
+    /// projected field into a single-use temporary, zeroing it in `$takeN` (its `Drop` skips it).
+    fn destructure_move(&mut self, name: &str, value: &Expr, v: MirExpr) -> MirExpr {
+        let from_take = |e: &Expr| matches!(e, Expr::Var(n, _) if n.starts_with("$take"));
+        match (value, &v.kind) {
+            _ if !self.owning(&v.ty) => v,
+            (Expr::Var(..), MirExprKind::Local(src)) if name.starts_with("$take") && self.is_owned(src) => {
+                let src = src.clone();
+                self.move_local(&src, &v.ty)
+            }
+            (Expr::FieldAccess { base, .. }, MirExprKind::Field { base: root, field }) if from_take(base) => {
+                let (MirExprKind::Local(root), ty) = (&root.kind, v.ty.clone()) else { return v };
+                if !self.is_owned(root) {
+                    return v;
+                }
+                let (place, mv) = (MirPlace { local: root.clone(), fields: vec![field.clone()], ty: ty.clone() }, self.fresh("$mv"));
+                self.hoist_owned(&mv, &ty, self.expr_qual(&v));
+                self.temps.insert(mv.clone());
+                self.pre.push(MirStmt::Assign { place: MirPlace { local: mv.clone(), fields: Vec::new(), ty: ty.clone() }, value: v });
+                self.pre.push(MirStmt::Assign { place, value: MirExpr::new(ty.clone(), MirExprKind::Zero) });
+                MirExpr::new(ty, MirExprKind::Local(mv))
+            }
+            _ => v,
+        }
     }
 
     // @sace-calls spill_at
@@ -242,6 +306,13 @@ impl FnLower<'_, '_> {
     // @sace-calls lowered_ends
     /// `target = value`. Overwriting an owning place computes the new value first, then drops
     /// the old one; the target's single read inside `value` is its last use (a move).
+    // @sace-calls target_qual
+    // @sace-calls dropped
+    // @sace-calls secret_place
+    // @sace-calls secret_join
+    // @sace-calls secret_box_value
+    // @sace-calls secret_bind
+    // @sace-calls owning
     fn lower_assign(&mut self, target: &Expr, value: &Expr, out: &mut Vec<MirStmt>) -> Result<(), MirError> {
         let place = self.lower_place(target)?;
         if let Expr::Var(name, _) = target
@@ -250,22 +321,33 @@ impl FnLower<'_, '_> {
             self.move_candidate = Some(place.local.clone());
         }
         let res = self.typed(value, &place.ty.clone(), "assignment");
-        let value = res.map(|v| self.owned_value(v));
+        let qual = self.target_qual(&place);
+        let value = res.map(|v| {
+            self.secret_join(&v, &qual);
+            let v = self.secret_box_value(v, &qual);
+            self.owned_value(v)
+        });
         self.move_candidate = None;
         let value = value?;
         self.flush(out);
         if lowered_ends(out) {
             return Ok(());
         }
-        if !self.owning(&place.ty) {
+        if !self.dropped(&place.ty, &qual) {
             out.push(MirStmt::Assign { place, value });
             return Ok(());
         }
+        self.secret_place(&place.local, &place.fields, qual.clone());
         let staged = self.fresh("$new");
         let ty = place.ty.clone();
+        self.secret_bind(&staged, qual);
         out.push(MirStmt::Let { name: staged.clone(), ty: ty.clone(), value });
         out.push(MirStmt::Drop(place.clone()));
-        out.push(MirStmt::Assign { place, value: MirExpr::new(ty, MirExprKind::Local(staged)) });
+        out.push(MirStmt::Assign { place, value: MirExpr::new(ty.clone(), MirExprKind::Local(staged.clone())) });
+        // The staged copy of a secret is scrubbed at once (an `Own` holder's boxes moved on).
+        if !self.owning(&ty) {
+            out.push(MirStmt::Drop(super::MirPlace { local: staged, fields: Vec::new(), ty }));
+        }
         Ok(())
     }
 
@@ -298,10 +380,7 @@ impl FnLower<'_, '_> {
         let choice = choice_of(&m.tys, &scrutinee.ty);
         let mut mir_arms = Vec::with_capacity(arms.len());
         for arm in arms {
-            self.scopes.push(BTreeMap::new());
-            let res = self.lower_arm(arm, choice);
-            self.scopes.pop();
-            let arm = res?;
+            let arm = self.lower_arm(arm, choice)?;
             let wildcard = arm.pattern == MirPattern::Wildcard;
             mir_arms.push(arm);
             if wildcard {
@@ -313,12 +392,30 @@ impl FnLower<'_, '_> {
     }
 
     // @sace-calls lower_pattern
+    // @sace-calls own_bindings
+    // @sace-calls lower_block
+    // @sace-calls close_scope
+    /// One statement `match` arm in its own scope: payload bindings, then the body; secret
+    /// bindings are dropped when the arm ends.
     fn lower_arm(&mut self, arm: &MatchArm, choice: Option<&MirChoice>) -> Result<MirArm, MirError> {
-        let pattern = self.lower_pattern(&arm.pattern, choice)?;
-        Ok(MirArm { pattern, body: self.lower_block(&arm.body)? })
+        self.scopes.push(BTreeMap::new());
+        let pattern = self.lower_pattern(&arm.pattern, choice);
+        if let Ok(p) = &pattern {
+            self.own_bindings(p);
+        }
+        let body = pattern.and_then(|p| self.lower_block(&arm.body).map(|b| (p, b)));
+        let mut out = Vec::new();
+        self.close_scope(&mut out);
+        let (pattern, mut body) = body?;
+        if !lowered_ends(&body) {
+            body.append(&mut out);
+        }
+        Ok(MirArm { pattern, body })
     }
 
     /// Lower a pattern, binding variant payload locals in the current (arm) scope.
+    // @sace-calls secret_bind
+    // @sace-calls variant_field_qual
     pub(super) fn lower_pattern(&mut self, pattern: &Pattern, choice: Option<&MirChoice>) -> Result<MirPattern, MirError> {
         Ok(match pattern {
             Pattern::Wildcard => MirPattern::Wildcard,
@@ -329,15 +426,16 @@ impl FnLower<'_, '_> {
                 let Some(c) = choice else {
                     return self.err(format!("variant pattern `{name}` on non-choice scrutinee"));
                 };
-                let Some(v) = c.variants.iter().find(|v| sal_core::ast::matches_variant(&c.name, &v.name, name)) else {
+                let Some((row, v)) = c.variants.iter().enumerate().find(|(_, v)| sal_core::ast::matches_variant(&c.name, &v.name, name)) else {
                     return self.err(format!("unknown variant `{name}` for `{}`", c.name));
                 };
                 if bindings.len() != v.fields.len() {
                     return self.err(format!("pattern `{name}` binds {} field(s), expected {}", bindings.len(), v.fields.len()));
                 }
                 let mut out = Vec::with_capacity(bindings.len());
-                for (b, f) in bindings.iter().zip(&v.fields).filter(|(b, _)| b.as_str() != "_") {
+                for (i, (b, f)) in bindings.iter().zip(&v.fields).enumerate().filter(|(_, (b, _))| b.as_str() != "_") {
                     let local = self.bind(b, f.ty.clone());
+                    self.secret_bind(&local, self.variant_field_qual(&c.name, row, i));
                     out.push(MirBinding { local, field: f.name.clone(), ty: f.ty.clone() });
                 }
                 MirPattern::Variant { name: v.name.clone(), tag: v.tag, bindings: out }

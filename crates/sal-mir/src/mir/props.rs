@@ -287,6 +287,8 @@ fn prop_law_harness(mir: &MirModule, law: &MirLaw) -> Result<(MirFunction, LawHa
         body,
         dec_frame: MirDecFrame::Skip,
         keep_decimals: Vec::new(),
+        origin: crate::mir::MirFnOrigin::Synth,
+        linkage: crate::mir::MirLinkage::Internal,
     };
     let harness = LawHarness { law: law.name.clone(), function, params, words, ensures: law.ensures.len(), proof: law.proof.clone() };
     Ok((f, harness))

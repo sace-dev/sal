@@ -66,12 +66,12 @@ variable (guard : S → Except SalFault Bool) (rank : S → Except SalFault Int)
 def exitLoop (check : S → Except SalFault Bool) (measure : S → Except SalFault Int)
     (body : S → Except SalFault (LoopStep P R)) (assertion : S → Except SalFault Bool)
     (_ : S → Prop) (inc : S → P → S) (out : S → P) (s : S) (k : P → Except SalFault R) :=
-  exitIter check measure body assertion inc out k (2^64+1) (2^64) s
+  exitIter check measure body assertion inc out k (2^128+1) (2^128) s
 
 theorem exitRule (s : S) (post : R → Prop)
     (base : inv s ∧ tests s = .ok true)
     (progress : ∀ x, inv x → tests x = .ok true → exitWP (guard x) (fun b => if b then
-      exitWP (rank x) (fun r => 0 ≤ r ∧ r < 2^64 ∧ exitWP (step x) (fun
+      exitWP (rank x) (fun r => 0 ≤ r ∧ r < 2^128 ∧ exitWP (step x) (fun
         | .next p => let y := advance x p
                      (inv y ∧ tests y = .ok true) ∧ exitWP (rank y) (fun t => 0 ≤ t ∧ t < r)
         | .stop p => exitWP (after p) post
@@ -79,7 +79,7 @@ theorem exitRule (s : S) (post : R → Prop)
     exitWP (exitLoop guard rank step tests inv advance project s after) post := by
   have aux (n : Nat) (prev : Int) (x : S) (hx : inv x ∧ tests x = .ok true)
       (hn : prev < n) (pos : 0 ≤ prev)
-      (dec : prev = 2^64 ∨ exitWP (rank x) (fun t => 0 ≤ t ∧ t < prev)) :
+      (dec : prev = 2^128 ∨ exitWP (rank x) (fun t => 0 ≤ t ∧ t < prev)) :
       exitWP (exitIter guard rank step tests advance project after n prev x) post := by
     induction n generalizing x prev with
     | zero => omega

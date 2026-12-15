@@ -14,7 +14,7 @@ Quick lookup for SAL syntax, types, intrinsics, contracts, and CLI commands. See
 | Unit / Record | `unit Cents: Int` · `record Pair<a, b> ... end` · `must record Token ... end` |
 | Choice / Interface | `choice Status<a> Ok(val: a) Err(code: Int) end` · `interface Reader ... end` |
 | Function | `function f<a>(mode x: a) returns Int effects [alloc] [do] ... end` (`do` optional) |
-| Extern function | `extern function write(text: String) returns Unit effects [io]` |
+| Extern function | `extern function write(text: StrSlice) returns Unit effects [io, ffi]` |
 | Test / Law | `test "adds" [effects ...] [do] ... end` · `law comm(a: Int, b: Int) ... end` |
 | Namespace / Visibility | `namespace bank.core ... end` (refer via `bank::core::Name`) · `public` (default) / `private` |
 | Comments / Naming | `--` line comment · `PascalCase` types/units/variants · `camelCase` values/functions/fields |

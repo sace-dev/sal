@@ -16,6 +16,10 @@ pub(crate) struct LoopFrame {
     pub(super) watermark: u64,
     entry_moved: BTreeSet<u64>,
     defer_depth: usize,
+    /// Outer bindings moved on some path that leaves the loop by `break`.
+    break_moved: BTreeSet<u64>,
+    /// Outer bindings a nested loop already reported as moved on its back edge.
+    reported: BTreeSet<u64>,
 }
 
 /// Enters a loop whose body bindings start at the next binding id.
@@ -24,7 +28,42 @@ pub(super) fn push_loop_frame(checker: &mut FnChecker<'_>) {
         watermark: checker.next_binding_id,
         entry_moved: checker.moved_ids.clone(),
         defer_depth: checker.defer_frames.len(),
+        break_moved: BTreeSet::new(),
+        reported: BTreeSet::new(),
     });
+}
+
+/// Leaves the innermost loop (entered in state `before`; its last body pass `diverged` or
+/// not). A non-linear binding from before the loop that the body moves (`take xs`) on a path
+/// back to the loop head would be used again, after the move, by the next iteration (linear
+/// `must` values are `reject_outer_must_moves`' job). Every binding moved on a path out of the
+/// loop, back edge or `break`, stays moved after it.
+// @sace-calls reject_outer_must_moves
+pub(super) fn finish_loop(checker: &mut FnChecker<'_>, before: ScopeState, diverged: bool, keyword: &str, span: Span) {
+    let frame = checker.loop_stack.pop();
+    reject_outer_must_moves(checker, &before, keyword, span);
+    let fresh = |id: &u64| !before.moved_ids.contains(id) && before.locals.values().any(|b| b.id == *id && !b.is_must);
+    let back_edge: Vec<u64> = if diverged { Vec::new() } else { checker.moved_ids.iter().copied().filter(fresh).collect() };
+    // A `while` condition's moves happen before the body is first entered.
+    let exits = frame.as_ref().map(|f| f.break_moved.iter().chain(&f.entry_moved).copied().filter(fresh).collect());
+    let mut moved: BTreeSet<u64> = exits.unwrap_or_default();
+    for id in back_edge {
+        moved.insert(id);
+        if frame.as_ref().is_some_and(|f| f.reported.contains(&id)) {
+            continue;
+        }
+        let Some(name) = before.locals.iter().find(|(_, b)| b.id == id).map(|(n, _)| n.clone()) else { continue };
+        checker.push(
+            span,
+            format!("`{name}` is moved (`take`) inside a `{keyword}` loop but bound before it: the next iteration would use it after the move"),
+            Some(format!("move `{name}` after the loop, bind a fresh value inside the loop, or `break` / `return` right after moving it")),
+        );
+        for f in &mut checker.loop_stack {
+            f.reported.insert(id);
+        }
+    }
+    checker.restore_scope_state(before);
+    checker.moved_ids.extend(moved);
 }
 
 /// Origins of every view bound before the loop (binding ids below `watermark`).
@@ -48,7 +87,7 @@ pub(super) fn check_loop_body(
     cond: Option<&Expr>,
     body: &[Stmt],
     span: Span,
-) {
+) -> bool {
     let (saved, next_id, diags) = (checker.scope_state(), checker.next_binding_id, checker.diags.len());
     for pass in 1..=MAX_LOOP_PASSES {
         let carried = outer_view_origins(checker, next_id);
@@ -58,12 +97,13 @@ pub(super) fn check_loop_body(
         checker.pop_defer_frame(!diverged, span);
         if !diverged { check_block_local_must_leaks(checker, before, span); }
         if outer_view_origins(checker, next_id) == carried || pass == MAX_LOOP_PASSES {
-            return;
+            return diverged;
         }
         checker.diags.truncate(diags);
         checker.restore_scope_state(saved.clone());
         checker.next_binding_id = next_id;
     }
+    false
 }
 
 /// Integer type shared by both range bounds; an untyped literal bound takes its sibling's type.
@@ -152,10 +192,9 @@ pub(super) fn check_for_stmt(
     let binding = LocalBinding { id, ty, mutable: false, is_must: false, span, scope: checker.depth + 1 };
     checker.locals.insert(var.to_string(), binding);
     // @sace-calls check_loop_body
-    check_loop_body(checker, &before, None, body, span);
-    checker.loop_stack.pop();
-    reject_outer_must_moves(checker, &before, "for", span);
-    checker.restore_scope_state(before);
+    // @sace-calls finish_loop
+    let diverged = check_loop_body(checker, &before, None, body, span);
+    finish_loop(checker, before, diverged, "for", span);
     checker.diverged_expr = bounds_diverged;
 }
 
@@ -175,6 +214,8 @@ pub(super) fn check_loop_exit(checker: &mut FnChecker<'_>, keyword: &str, span: 
     // @sace-calls check_outer_slices_against_defers
     checker.check_outer_slices_against_defers(defer_depth, watermark, span);
     report_outer_must_moved_before_exit(checker, keyword, span);
+    // @sace-calls note_outer_moves_at_exit
+    note_outer_moves_at_exit(checker, keyword, span);
     let leaked: Vec<(String, TypeExpr)> = checker
         .locals
         .iter()
@@ -186,6 +227,31 @@ pub(super) fn check_loop_exit(checker: &mut FnChecker<'_>, keyword: &str, span: 
             span,
             format!("`{keyword}` cannot abandon unconsumed linear `must` value `{name}: {ty}` created inside the loop"),
             Some(format!("consume `{name}` with `take {name}` before `{keyword}`")),
+        );
+    }
+}
+
+/// Non-linear bindings from before the innermost loop moved on this path: after the loop when
+/// it is a `break`, or used again after the move by the next iteration when a `continue`.
+fn note_outer_moves_at_exit(checker: &mut FnChecker<'_>, keyword: &str, span: Span) {
+    let Some(frame) = checker.loop_stack.last() else { return };
+    let moved: Vec<(String, u64)> = checker
+        .locals
+        .iter()
+        .filter(|(_, b)| !b.is_must && b.id < frame.watermark && !frame.entry_moved.contains(&b.id) && checker.moved_ids.contains(&b.id))
+        .map(|(name, b)| (name.clone(), b.id))
+        .collect();
+    if keyword == "break" {
+        if let Some(frame) = checker.loop_stack.last_mut() {
+            frame.break_moved.extend(moved.into_iter().map(|(_, id)| id));
+        }
+        return;
+    }
+    for (name, _) in moved {
+        checker.push(
+            span,
+            format!("`{name}` is moved (`take`) inside a loop but bound before it: `continue` would use it again after the move"),
+            Some(format!("move `{name}` after the loop, or `break` / `return` right after moving it")),
         );
     }
 }
@@ -221,6 +287,8 @@ fn report_outer_must_moved_before_exit(checker: &mut FnChecker<'_>, keyword: &st
 pub(super) enum SpecContext {
     Predicate,
     Pure,
+    /// An `old(...)` entry snapshot inside a pure specification: it may also allocate.
+    Snapshot,
 }
 
 pub(super) fn check_spec_form(

@@ -5,9 +5,10 @@
 use super::encode::{CodeBuf, RawFuncBody, SP_GLOBAL_IDX, STACK_INIT_BYTES, ValType};
 use super::layout::{RetShape, is_mem};
 use super::checked::TrapExit;
-use super::numeric::{WasmScalar, emit_narrow_mask, scalar_of};
-use super::{ModCtx, WasmError};
-use sal_mir::mir::{MirDecFrame, MirFunction, MirModule, MirType};
+use super::lower_ctrl::PlaceRef;
+use super::numeric::{WasmScalar, emit_narrow_mask, emit_zero_val, scalar_of, wasm_val_type};
+use super::{ModCtx, WasmError, entry};
+use sal_mir::mir::{MirDecFrame, MirFunction, MirModule, MirPlace, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,20 +125,24 @@ impl WasmEmitter<'_> {
         Ok(MemLoc::Frame(self.reserve_frame(size)?))
     }
 
+    /// `$leave(saved_sp)`: rewind `$sp` (and release `$top` when this is the outermost frame).
+    /// In a module that holds any `Secret`, `$wipe_leave` first zeroes the whole returning frame,
+    /// so unnamed secret temporaries (call-result staging, `arraySet` / assignment / return
+    /// copies) never outlive it (V2 App 3 B1).
     pub fn restore_stack(&mut self) {
         self.used_restore = true;
+        let secrets = !self.mir.scrubs.fns.is_empty() || !self.mir.scrubs.fields.is_empty();
         self.code.local_get(self.saved_sp);
-        self.code.global_set(SP_GLOBAL_IDX);
+        self.code.call_defined(self.ctx.helper_base + if secrets { entry::WIPE_LEAVE } else { entry::LEAVE });
     }
 
-    /// The cleanup every trap in this function runs before `unreachable` (the prologue then
-    /// always saves the incoming stack pointer).
+    /// The cleanup every trap in this function runs before `unreachable` (`$trap_wipe` zeroes
+    /// the live frames and rewinds `$sp` itself).
     pub fn trap_exit(&mut self) -> TrapExit {
-        self.used_restore = true;
         if self.dec_mark.is_some() {
             self.used_imports.insert("sal_rt_dec_release_from".to_string());
         }
-        TrapExit { dec_mark: self.dec_mark, saved_sp: self.saved_sp }
+        TrapExit { dec_mark: self.dec_mark, wipe_fn: self.ctx.helper_base + entry::TRAP_WIPE }
     }
 
     /// Pushes the base address of `loc` and returns the static offset to add to it.
@@ -185,6 +190,37 @@ impl WasmEmitter<'_> {
             self.code.i64_const(0);
             self.code.wasm_store_mem(ValType::I64, width, dst_off);
         }
+    }
+
+    // @sace-calls drop_scrub
+    // @sace-calls calls_runtime
+    // @sace-calls place_ref
+    // @sace-calls emit_zero_val
+    // @sace-calls zero_bytes
+    /// Secret `Drop` (SAL 1.1.4 §1.6): zero every secret byte range of a linear-memory value, or
+    /// clear a scalar's wasm local (engine-held, like register residue). Secret handle buffers
+    /// and `Own` boxes need the SAL heap runtime, so they fail closed instead of going unscrubbed.
+    pub fn wasm_scrub(&mut self, place: &MirPlace) -> Result<(), WasmError> {
+        let Some(plan) = sal_mir::mir::secret_scrub::drop_scrub(self.mir, &self.f.name, place) else {
+            return Ok(());
+        };
+        if plan.calls_runtime() {
+            return self.fail("`Secret` handle buffers and `Own` boxes cannot be scrubbed: they need the SAL heap runtime, which WebAssembly 1.0 builds do not link");
+        }
+        match self.place_ref(place)? {
+            PlaceRef::Local { idx, scalar } => {
+                emit_zero_val(&mut self.code, wasm_val_type(scalar));
+                self.code.local_set(idx);
+            }
+            PlaceRef::Mem { loc, .. } => {
+                for op in &plan.ops {
+                    if let sal_mir::mir::secret_scrub::ScrubOp::VolatileZero { offset, bytes, .. } = op {
+                        self.zero_bytes(&loc.add_offset(*offset), *bytes);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // @sace-calls temp_slot
@@ -236,11 +272,13 @@ impl WasmEmitter<'_> {
             }
             prologue.global_get(SP_GLOBAL_IDX);
             prologue.local_set(self.saved_sp);
-            // Shadow stack exhausted: trap before `$sp` would wrap below address 0.
+            // Shadow stack exhausted: wipe the live frames and trap before `$sp` would wrap
+            // below address 0.
             prologue.local_get(self.saved_sp);
             prologue.i32_const(frame_size.cast_signed());
             prologue.op(0x49);
             prologue.if_void();
+            prologue.call_defined(self.ctx.helper_base + entry::TRAP_WIPE);
             prologue.unreachable();
             prologue.end();
             prologue.local_get(self.saved_sp);
@@ -249,6 +287,8 @@ impl WasmEmitter<'_> {
             prologue.local_set(self.frame_ptr);
             prologue.local_get(self.frame_ptr);
             prologue.global_set(SP_GLOBAL_IDX);
+            prologue.local_get(self.saved_sp);
+            prologue.call_defined(self.ctx.helper_base + entry::ENTER);
         } else if self.used_restore {
             prologue.global_get(SP_GLOBAL_IDX);
             prologue.local_set(self.saved_sp);

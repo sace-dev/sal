@@ -86,10 +86,12 @@ fn pool_reuses_slots_without_reviving_stale_ids() {
         &[],
         42,
     );
-    for (operation, jit_traps) in [
-        ("return poolGet(pool, previous)", true),
-        ("let _ignored = poolSet(pool, previous, 9)\n return 0", false),
-        ("let _ignored = poolFree(pool, previous)\n return 0", false),
+    // A stale `poolSet` / `poolFree` is `false` in both (the runtime's contract); a stale read
+    // still faults.
+    for (operation, jit_traps, interp) in [
+        ("return poolGet(pool, previous)", true, EvalOutcome::Fault(SalFault::StaleHandle)),
+        ("if poolSet(pool, previous, 9)\n return 1\n end\n return 0", false, EvalOutcome::Value(EvalValue::Int(0))),
+        ("if poolFree(pool, previous)\n return 1\n end\n return 0", false, EvalOutcome::Value(EvalValue::Int(0))),
     ] {
         let source = format!("{setup}\n {operation}\nend");
         let module = check_sal(&source);
@@ -108,10 +110,7 @@ fn pool_reuses_slots_without_reviving_stale_ids() {
                 0
             );
         }
-        assert_eq!(
-            eval_sal_int_entry(&source).expect("stale pool case"),
-            EvalOutcome::Fault(SalFault::StaleHandle)
-        );
+        assert_eq!(eval_sal_int_entry(&source).expect("stale pool case"), interp);
     }
 }
 
@@ -225,9 +224,9 @@ fn try_unwraps_and_propagates_to_the_current_function() {
 
 #[test]
 fn pop_and_remove_preserve_the_cloned_collections() {
-    let source = "extern function listPop(list: Int) returns Int effects [alloc]
-    extern function mapRemove(map: Int, key: Int) returns Bool effects [alloc]
-    function entry() returns Int effects [alloc] do
+    let source = "extern function listPop(list: Int) returns Int effects [alloc, ffi]
+    extern function mapRemove(map: Int, key: Int) returns Bool effects [alloc, ffi]
+    function entry() returns Int effects [alloc, ffi] do
       let originalList = listNew()
       let _length = listPush(originalList, 17)
       let copiedList = listClone(originalList)

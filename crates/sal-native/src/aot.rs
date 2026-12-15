@@ -1,15 +1,18 @@
 #![forbid(unsafe_code)]
 //! Standalone native AOT object file builder (`cranelift-object`) and system linker helpers.
 
+mod entry;
 mod link;
+mod symbols;
 
 pub use link::{build_runtime_staticlib, object_needs_sal_runtime};
 
 use crate::jit::JitError;
-use crate::jit::driver::{ClifTargetMode, declare_mir, define_mir, mir_error};
+use crate::jit::driver::{ClifTargetMode, define_mir, mir_error, native_mir};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 pub(crate) use link::run_tool_capture;
+pub(crate) use symbols::{internal_fn_symbol, reserved_export_error};
 use sal_core::ast::Module;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -68,10 +71,19 @@ fn aot_error(err: JitError) -> AotError {
 /// Compile a checked SAL module into a standalone relocatable native object file (`.o`).
 /// The module is lowered through `SAL-MIR` (namespaces resolved, generics monomorphized,
 /// contracts and `Own<T>` drops made explicit); `test` items are skipped.
-// @sace-calls object_for_isa
+// @sace-calls compile_module_object_for_entries
 pub fn compile_module_object(sal_mod: &Module) -> Result<AotArtifact, AotError> {
+    compile_module_object_for_entries(sal_mod, None)
+}
+
+// @sace-calls object_for_isa
+/// [`compile_module_object`] tree-shaken to `entries` (`sal build --entry`): only the entry
+/// functions are exported, every other function is `Linkage::Local` (a reserved name such as
+/// `memset` becomes `.sal.fn.memset`), exactly like the LLVM backend, so two objects built
+/// with `--entry` link into one binary.
+pub fn compile_module_object_for_entries(sal_mod: &Module, entries: Option<&[&str]>) -> Result<AotArtifact, AotError> {
     let isa_builder = cranelift_native::builder().map_err(|e| AotError::Isa(e.to_string()))?;
-    object_for_isa(sal_mod, isa_builder)
+    object_for_isa(sal_mod, isa_builder, entries)
 }
 
 /// Package a compiled `.o` object file into a static library archive (`.a`) via `ar rcs`.
@@ -172,18 +184,45 @@ pub fn ensure_runtime_staticlib_for_object(
     }))
 }
 
+// @sace-calls mir_object_for_isa
+/// Compile already-lowered `SAL-MIR` exactly as given (no `native_mir` rewrite, like
+/// `llvm::compile_mir_llvm_object`) into a relocatable native object file (`.o`).
+pub fn compile_mir_object(mir: &sal_mir::mir::MirModule) -> Result<AotArtifact, AotError> {
+    let isa_builder = cranelift_native::builder().map_err(|e| AotError::Isa(e.to_string()))?;
+    mir_object_for_isa(mir, isa_builder, Instant::now(), None)
+}
+
 // @sace-calls lower_module_to_mir
 // @sace-calls mir_error
 // @sace-calls aot_error
-// @sace-calls declare_mir
-// @sace-calls define_mir
-fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder) -> Result<AotArtifact, AotError> {
+// @sace-calls native_mir
+// @sace-calls mir_object_for_isa
+fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder, entries: Option<&[&str]>) -> Result<AotArtifact, AotError> {
     let start = Instant::now();
-    let mir = sal_mir::mir::lower_module_to_mir(sal_mod, None).map_err(|e| aot_error(mir_error(e)))?;
+    let mir = sal_mir::mir::lower_module_to_mir(sal_mod, entries).and_then(native_mir).map_err(|e| aot_error(mir_error(e)))?;
+    mir_object_for_isa(&mir, isa_builder, start, entries)
+}
+
+// @sace-calls aot_error
+// @sace-calls declare_aot
+// @sace-calls define_mir
+// @sace-calls define_aot_guards
+// @sace-calls define_aot_stack_floor
+/// Exports that take views get checked entry guards (see [`entry`]); SAL calls skip them.
+/// The thread-local recursion floor of the stack guard needs the object format's TLS model.
+/// With `entries`, only those functions are exported.
+fn mir_object_for_isa(
+    mir: &sal_mir::mir::MirModule,
+    isa_builder: cranelift_codegen::isa::Builder,
+    start: Instant,
+    entries: Option<&[&str]>,
+) -> Result<AotArtifact, AotError> {
     let mut flag_builder = settings::builder();
     flag_builder.set("opt_level", "speed").map_err(|e| AotError::Isa(e.to_string()))?;
     flag_builder.set("enable_llvm_abi_extensions", "true").map_err(|e| AotError::Isa(e.to_string()))?;
     flag_builder.set("is_pic", "true").map_err(|e| AotError::Isa(e.to_string()))?;
+    let tls = match format!("{:?}", isa_builder.triple().binary_format).as_str() { "Macho" => "macho", "Coff" => "coff", _ => "elf_gd" };
+    flag_builder.set("tls_model", tls).map_err(|e| AotError::Isa(e.to_string()))?;
     let isa = isa_builder.finish(settings::Flags::new(flag_builder)).map_err(|e| AotError::Isa(e.to_string()))?;
     let target_triple = isa.triple().to_string();
     let frontend_config = isa.frontend_config();
@@ -191,8 +230,10 @@ fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder
     let builder = ObjectBuilder::new(isa, "sal_aot_module", cranelift_module::default_libcall_names())
         .map_err(|e| AotError::Module(e.to_string()))?;
     let mut obj_mod = ObjectModule::new(builder);
-    let declared = declare_mir(&mut obj_mod, &mir, ptr_ty, |_| true).map_err(aot_error)?;
-    define_mir(&mut obj_mod, &mir, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
+    let (declared, guards) = entry::declare_aot(&mut obj_mod, mir, ptr_ty, entries).map_err(aot_error)?;
+    define_mir(&mut obj_mod, mir, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
+    entry::define_aot_guards(&mut obj_mod, mir, &declared, &guards, ptr_ty, frontend_config).map_err(aot_error)?;
+    crate::jit::stack_guard::define_aot_stack_floor(&mut obj_mod).map_err(aot_error)?;
     let product = obj_mod.finish();
     let object_bytes = product.emit().map_err(|e| AotError::ObjectEmit(e.to_string()))?;
     Ok(AotArtifact {
@@ -223,7 +264,7 @@ end";
     for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
         let triple = target.parse().map_err(|e| format!("{e:?}"))?;
         let Ok(builder) = cranelift_codegen::isa::lookup(triple) else { continue };
-        let artifact = object_for_isa(&module, builder).map_err(|e| e.to_string())?;
+        let artifact = object_for_isa(&module, builder, None).map_err(|e| e.to_string())?;
         assert_eq!(artifact.target_triple, target);
         assert!(!artifact.object_bytes.is_empty());
         eprintln!("emitted {target}");

@@ -2,7 +2,7 @@
 //! `sal` CLI — check, run (Cranelift JIT), build (native `.o` via Cranelift or LLVM release / `.wasm`),
 //! benchmark, emit targets (including LLVM IR), and run `test` items and `law` property tests natively.
 
-use sal_codegen::emit::{CEmitOptions, emit_c_with_options};
+use sal_codegen::emit::{CAbi, CEmitOptions, emit_c_with_abi};
 use sal_codegen::jit::compile_module_native_for_entry;
 use sal_codegen::mir::retain_reachable_items;
 use sal_codegen::{EmitTarget, emit_module};
@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 mod build;
+mod fmt_cmd;
 mod lean_check;
 mod lean_cmd;
 mod prop_exec;
@@ -18,17 +19,19 @@ mod prove_cmd;
 mod prove_lean;
 mod source;
 mod test_cmd;
+mod test_guided;
 
 fn usage() {
     eprintln!(
         "SAL (Symbol-Addressed Language) Stage 0 CLI\n\n\
          USAGE:\n\
            sal check <path>...\n\
+           sal fmt   [--check] [--stdout] <path>...\n\
            sal run   <path> <functionName> [intArgs...]\n\
            sal bench <path> <functionName> [intArgs...]\n\
            sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...\n\
            sal build [--target native|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
-           sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
+           sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
            sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
            sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
            sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>..."
@@ -40,17 +43,63 @@ pub(crate) fn load_and_check(inputs: &[String]) -> Result<source::Loaded, ExitCo
     source::load_projection(inputs)
 }
 
-fn parse_i64_args(raw: &[String]) -> Result<Vec<i64>, ExitCode> {
+/// Unsigned integer width (at most 64 bits) of a named type, e.g. `UInt64`.
+fn run_unsigned_width(ty: &sal_core::ast::TypeExpr) -> Option<sal_core::numeric::IntWidth> {
+    let sal_core::ast::TypeExpr::Named(name) = ty else { return None };
+    sal_core::numeric::IntWidth::from_type_name(name).filter(|w| !w.is_signed() && w.bit_width() <= 64)
+}
+
+/// The unsigned parameter widths and unsigned return width of function `fn_name`.
+type RunSignature = (Vec<Option<sal_core::numeric::IntWidth>>, Option<sal_core::numeric::IntWidth>);
+
+// @sace-calls run_unsigned_width
+/// Unsigned parameter / return widths of `fn_name` from its checked signature (empty if unknown).
+fn run_signature(module: &sal_core::Module, fn_name: &str) -> RunSignature {
+    let found = module.items.iter().find_map(|item| match item {
+        sal_core::ast::Item::Fn(f) if sal_core::ast::qualify(&f.sig.namespace, &f.sig.name) == fn_name => Some(f),
+        _ => None,
+    });
+    found.map_or_else(Default::default, |f| (f.sig.params.iter().map(|p| run_unsigned_width(&p.ty)).collect(), run_unsigned_width(&f.sig.ret)))
+}
+
+/// Parses `sal run` arguments: `Int` words, or unsigned values (up to `u64::MAX`) for unsigned
+/// parameters, passed as their 64-bit pattern.
+fn parse_i64_args(raw: &[String], widths: &[Option<sal_core::numeric::IntWidth>]) -> Result<Vec<i64>, ExitCode> {
     raw.iter()
-        .map(|s| {
-            s.parse::<i64>().map_err(|_| {
+        .enumerate()
+        .map(|(i, s)| match widths.get(i).copied().flatten() {
+            Some(w) => s.parse::<u64>().ok().filter(|v| w.in_range(i128::from(*v))).map(u64::cast_signed).ok_or_else(|| {
+                eprintln!("error: argument `{s}` is not a valid {w:?}");
+                ExitCode::FAILURE
+            }),
+            None => s.parse::<i64>().map_err(|_| {
                 eprintln!("error: argument `{s}` is not a valid Int");
                 ExitCode::FAILURE
-            })
+            }),
         })
         .collect()
 }
 
+/// A `sal run` value: unsigned (masked to its width) for an unsigned type, else signed.
+fn run_value_text(v: i64, width: Option<sal_core::numeric::IntWidth>) -> String {
+    match width.map(sal_core::numeric::IntWidth::bit_width) {
+        Some(bits @ 1..64) => (v.cast_unsigned() & ((1u64 << bits) - 1)).to_string(),
+        Some(_) => v.cast_unsigned().to_string(),
+        None => v.to_string(),
+    }
+}
+
+// @sace-calls run_value_text
+/// `[a, b]` with each argument shown in its parameter's signedness.
+fn run_args_text(args: &[i64], widths: &[Option<sal_core::numeric::IntWidth>]) -> String {
+    let shown: Vec<String> = args.iter().enumerate().map(|(i, v)| run_value_text(*v, widths.get(i).copied().flatten())).collect();
+    format!("[{}]", shown.join(", "))
+}
+
+// @sace-calls run_signature
+// @sace-calls parse_i64_args
+// @sace-calls run_value_text
+// @sace-calls run_args_text
 pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
     if args.len() < 2 {
         usage();
@@ -60,9 +109,11 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
     let Ok(source::Loaded { module, check_us, .. }) = load_and_check(&args[..1]) else {
         return ExitCode::FAILURE;
     };
-    let Ok(call_args) = parse_i64_args(&args[2..]) else {
+    let (param_widths, ret_width) = run_signature(&module, fn_name);
+    let Ok(call_args) = parse_i64_args(&args[2..], &param_widths) else {
         return ExitCode::FAILURE;
     };
+    let shown_args = run_args_text(&call_args, &param_widths);
     let compiled = match compile_module_native_for_entry(&module, fn_name) {
         Ok(c) => c,
         Err(e) => {
@@ -76,8 +127,10 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
             Ok(res) => {
                 let run_ns = t_run.elapsed().as_nanos();
                 crate::output::line!(
-                    "{fn_name}({call_args:?}) = {res}\n  [target: {} | check: {check_us} µs | native JIT compile: {} µs | exec: {run_ns} ns]",
-                    compiled.target_triple, compiled.compile_micros
+                    "{fn_name}({shown_args}) = {}\n  [target: {} | check: {check_us} µs | native JIT compile: {} µs | exec: {run_ns} ns]",
+                    run_value_text(res, ret_width),
+                    compiled.target_triple,
+                    compiled.compile_micros
                 );
                 ExitCode::SUCCESS
             }
@@ -101,14 +154,15 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
     }
     let ns_per_call = (t_run.elapsed().as_nanos() as f64) / (iters as f64);
     crate::output::line!(
-        "SAL Native Benchmark ({})\n  fn: {fn_name}({call_args:?}) -> {last}\n  parse + verify:     {check_us} µs\n  ARM64/x86 codegen:  {} µs\n  1,000,000 calls:    {:.2} ns/call",
-        compiled.target_triple, compiled.compile_micros, ns_per_call
+        "SAL Native Benchmark ({})\n  fn: {fn_name}({shown_args}) -> {}\n  parse + verify:     {check_us} µs\n  ARM64/x86 codegen:  {} µs\n  1,000,000 calls:    {:.2} ns/call",
+        compiled.target_triple, run_value_text(last, ret_width), compiled.compile_micros, ns_per_call
     );
     ExitCode::SUCCESS
 }
 
 struct EmitRequest {
     c_opts: CEmitOptions,
+    abi: CAbi,
     used_c_flag: bool,
     entries: Vec<String>,
     input: Vec<String>,
@@ -135,6 +189,7 @@ fn parse_fault_mode(val: &str, c_opts: &mut CEmitOptions) -> Result<(), ExitCode
 // @sace-calls parse_fault_mode
 fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, ExitCode> {
     let mut c_opts = CEmitOptions::default();
+    let mut abi = CAbi::Auto;
     let mut used_c_flag = false;
     let mut entries = Vec::new();
     let mut input = Vec::new();
@@ -149,6 +204,16 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, 
         if arg == "--header" {
             c_opts.emit_header = true;
             used_c_flag = true;
+        } else if let Some(val) = arg.strip_prefix("--abi=") {
+            used_c_flag = true;
+            abi = match val {
+                "auto" => CAbi::Auto,
+                "native" => CAbi::Native,
+                _ => {
+                    eprintln!("unknown `--abi` `{val}` (expected: auto, native)");
+                    return Err(ExitCode::FAILURE);
+                }
+            };
         } else if let Some(val) = arg.strip_prefix("--fault=") {
             used_c_flag = true;
             parse_fault_mode(val, &mut c_opts)?;
@@ -169,14 +234,14 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, 
         idx += 1;
     }
     if used_c_flag && target != EmitTarget::C {
-        eprintln!("error: `--header` and `--fault` are only supported for target `c`");
+        eprintln!("error: `--header`, `--abi` and `--fault` are only supported for target `c`");
         return Err(ExitCode::FAILURE);
     }
     if input.is_empty() {
         usage();
         return Err(ExitCode::FAILURE);
     }
-    Ok(EmitRequest { c_opts, used_c_flag, entries, input })
+    Ok(EmitRequest { c_opts, abi, used_c_flag, entries, input })
 }
 
 // @sace-calls cmd_emit_llvm
@@ -219,7 +284,7 @@ fn cmd_emit(args: &[String]) -> ExitCode {
         }
     };
     let emitted = if target == EmitTarget::C && req.used_c_flag {
-        emit_c_with_options(&module, req.c_opts)
+        emit_c_with_abi(&module, req.c_opts, req.abi)
     } else {
         emit_module(&module, target)
     };
@@ -238,8 +303,12 @@ fn cmd_emit(args: &[String]) -> ExitCode {
 // @sace-calls cmd_build
 // @sace-calls cmd_emit
 // @sace-calls cmd_prove
+// @sace-calls cmd_fmt
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).is_some_and(|cmd| cmd == "fmt") {
+        return fmt_cmd::cmd_fmt(&args[2..]);
+    }
     if args.len() < 3 {
         usage();
         return ExitCode::FAILURE;

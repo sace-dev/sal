@@ -17,6 +17,9 @@ mod swift_rt;
 #[path = "swift_stmt.rs"]
 mod swift_stmt;
 
+#[path = "swift_view.rs"]
+mod swift_view;
+
 use super::common::unsupported;
 use super::mir_common::{
     MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, mir_ident_mangle, mir_uses_decimal, mir_uses_views, topo_type_order,

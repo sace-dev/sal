@@ -64,6 +64,10 @@ impl<'a> FnChecker<'a> {
             }
             _ => self.check_expr_for_sink(&arg.expr, expected.as_ref()),
         };
+        // @sace-calls check_own_copy
+        if let (ParamMode::Read, Some(ty)) = (arg.mode, &arg_ty) {
+            self.check_own_copy(&arg.expr, ty, arg.span, false);
+        }
         let mut arg_roots = BTreeSet::new();
         collect_expr_root_vars(&arg.expr, &mut arg_roots);
         for root in &arg_roots {

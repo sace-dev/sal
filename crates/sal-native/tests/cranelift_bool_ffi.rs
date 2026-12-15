@@ -20,10 +20,10 @@ function boolEq(b: Bool) returns Int\n  if b == true\n    return 1\n  end\n  ret
 function boolStore(b: Bool) returns Int\n  var flags = [false; 4]\n  arraySet(edit flags, 2, b)\n  if arrayGet(flags, 2)\n    return 1\n  end\n  return 0\nend\n";
 
 const EXTERN_SAL: &str = "\
-extern function c_raw_bool(x: Int) returns Bool\n\
-extern function c_raw_set(edit b: Bool, x: Int)\n\
-function viaExtern(x: Int) returns Int\n  if not c_raw_bool(x)\n    return 3\n  end\n  return 7\nend\n\
-function viaEdit(x: Int) returns Int\n  var b = false\n  c_raw_set(edit b, x)\n  if b == true\n    return 7\n  end\n  return 3\nend\n";
+extern function c_raw_bool(x: Int) returns Bool effects [ffi]\n\
+extern function c_raw_set(edit b: Bool, x: Int) effects [ffi]\n\
+function viaExtern(x: Int) returns Int effects [ffi]\n  if not c_raw_bool(x)\n    return 3\n  end\n  return 7\nend\n\
+function viaEdit(x: Int) returns Int effects [ffi]\n  var b = false\n  c_raw_set(edit b, x)\n  if b == true\n    return 7\n  end\n  return 3\nend\n";
 
 /// `(true word, expected)` per function: `0` is false, `1` / `2` / `256` are all `true`.
 fn expected(name: &str, word: i64) -> i64 {

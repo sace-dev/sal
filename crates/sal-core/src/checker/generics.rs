@@ -3,24 +3,15 @@
 //! unification against explicit type arguments, the contextual type and argument types.
 
 use super::SymbolTable;
+use crate::builtins::types;
 use crate::ast::{ChoiceVariant, EffectSet, Field, FnParamType, FnSig, ParamMode, TypeExpr, is_type_param_name};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Arity of a built-in generic type constructor; `None` for non-built-ins.
 /// `Array<T>` and `Bytes<..>` keep their historical permissive spellings.
 pub(super) fn builtin_generic_arity(name: &str) -> Option<Option<usize>> {
-    Some(match name {
-        "Secret" | "Option" | "Pool" | "Id" | "List" | "Set" | "Queue" | "Own" | "Slice" => Some(1),
-        "Result" | "Map" => Some(2),
-        "Array" | "Bytes" => None,
-        _ => return None,
-    })
+    types::generic_arity(name)
 }
-
-const SCALARS: [&str; 20] = [
-    "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Int128", "UInt128", "Float",
-    "Float32", "Float64", "Decimal", "Bool", "Unit", "String", "Bytes", "StrSlice",
-];
 
 /// Substitution binding each of `params` to the matching entry of `args`.
 pub(super) fn bind_params(params: &[String], args: &[TypeExpr]) -> BTreeMap<String, TypeExpr> {
@@ -70,7 +61,7 @@ impl SymbolTable {
         match ty {
             TypeExpr::Named(n) if is_type_param_name(n) => scope.contains(n),
             TypeExpr::Named(n) => {
-                SCALARS.contains(&n.as_str())
+                types::has_flag(n, types::SCALAR)
                     || self.units.contains_key(n)
                     || self.interfaces.contains_key(n)
                     || self.decl_type_params(n).is_some_and(<[String]>::is_empty)

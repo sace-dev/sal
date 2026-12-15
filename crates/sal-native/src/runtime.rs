@@ -3,15 +3,25 @@
 mod collections;
 mod cow;
 mod decimal;
+mod direct;
+mod direct_abi;
 mod ordered;
 mod own;
 mod pool;
+mod secret;
+mod secret_abi;
+mod tomb;
+mod words;
+mod words_ffi;
+mod words_keyed;
+mod words_pool;
 
 pub use collections::{
     sal_rt_list_clone, sal_rt_list_drop, sal_rt_list_get, sal_rt_list_len, sal_rt_list_new,
     sal_rt_list_push, sal_rt_list_rc, sal_rt_list_set, sal_rt_live_allocations, sal_rt_map_clone,
     sal_rt_map_drop, sal_rt_map_get, sal_rt_map_has, sal_rt_map_key_at, sal_rt_map_len,
     sal_rt_map_new, sal_rt_map_rc, sal_rt_map_remove, sal_rt_map_set, sal_rt_map_val_at,
+    sal_rt_handle_release, sal_rt_live_strings,
 };
 pub use decimal::{
     live_decimal_bytes_allocations, sal_rt_bytes_drop, sal_rt_bytes_get, sal_rt_bytes_len,
@@ -22,6 +32,11 @@ pub use decimal::{
     sal_rt_dec_release_from, sal_rt_dec_scale, sal_rt_dec_sub, sal_rt_dec_to_f64,
     sal_rt_dec_to_int, sal_rt_dec_to_u64, sal_rt_has_arith_error, sal_rt_set_arith_error,
     sal_rt_take_arith_error,
+};
+pub use direct_abi::{
+    sal_rt_list_drop_direct, sal_rt_list_push_unique, sal_rt_list_set_unique, sal_rt_map_drop_direct,
+    sal_rt_map_remove_unique, sal_rt_map_set_unique, sal_rt_queue_drop_direct, sal_rt_queue_pop_unique,
+    sal_rt_queue_push_unique, sal_rt_set_drop_direct, sal_rt_set_insert_unique, sal_rt_set_remove_unique,
 };
 pub use ordered::{
     sal_rt_queue_clone, sal_rt_queue_drop, sal_rt_queue_len, sal_rt_queue_new, sal_rt_queue_peek,
@@ -36,7 +51,19 @@ pub use own::{
 pub use pool::{
     sal_rt_pool_alloc, sal_rt_pool_capacity, sal_rt_pool_drop, sal_rt_pool_free, sal_rt_pool_get,
     sal_rt_pool_is_live, sal_rt_pool_len, sal_rt_pool_new, sal_rt_pool_new_bounded,
-    sal_rt_pool_set,
+    sal_rt_pool_new_bounded_words, sal_rt_pool_set,
+};
+pub use secret_abi::{sal_rt_own_scrub, sal_rt_secret_scrub_bytes, sal_rt_secret_scrub_str};
+pub use words_ffi::{
+    sal_rt_words_clone, sal_rt_words_drop, sal_rt_words_rc, sal_rt_words_len,
+    sal_rt_list_new_words, sal_rt_list_push_words, sal_rt_list_get_words, sal_rt_list_set_words,
+    sal_rt_map_new_words, sal_rt_map_set_words, sal_rt_map_get_words, sal_rt_map_has_words,
+    sal_rt_map_remove_words, sal_rt_map_key_at_words, sal_rt_map_val_at_words,
+    sal_rt_set_new_words, sal_rt_set_insert_words, sal_rt_set_contains_words,
+    sal_rt_set_remove_words, sal_rt_set_get_at_words, sal_rt_queue_new_words,
+    sal_rt_queue_push_words, sal_rt_queue_pop_words, sal_rt_queue_peek_words,
+    sal_rt_pool_new_words, sal_rt_pool_alloc_words, sal_rt_pool_get_words, sal_rt_pool_set_words,
+    sal_rt_pool_free_words, sal_rt_pool_is_live_words, sal_rt_pool_capacity_words,
 };
 
 use cow::{CowTable, cow_clear, cow_new};
@@ -44,13 +71,18 @@ use ordered::{OrderedMap, OrderedSet};
 use own::OwnBox;
 use pool::GenPool;
 use sal_core::numeric::Decimal128;
-use std::collections::{BTreeMap, VecDeque};
+use sal_mir::trap::TrapCode;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::atomic::{AtomicI64, Ordering};
+use words::WordsState;
 
 pub(crate) struct RuntimeState {
     pub(crate) next_handle: i64,
     pub(crate) strings: BTreeMap<i64, Vec<u8>>,
+    /// Interned literal bytes -> their immortal `strings` handle (`sal_rt_str_from_utf8`).
+    pub(crate) literals: BTreeMap<Vec<u8>, i64>,
     pub(crate) lists: CowTable<Vec<i64>>,
     pub(crate) pools: BTreeMap<i64, GenPool>,
     pub(crate) maps: CowTable<OrderedMap>,
@@ -59,26 +91,73 @@ pub(crate) struct RuntimeState {
     pub(crate) owns: BTreeMap<i64, OwnBox>,
     pub(crate) decimals: BTreeMap<i64, Decimal128>,
     pub(crate) bytes: BTreeMap<i64, Vec<u8>>,
+    pub(crate) words: WordsState,
+    /// `String` / `Bytes` handles marked by `sal_rt_secret_scrub_*` (zeroed at final release).
+    pub(crate) secret: BTreeSet<i64>,
 }
 
-static RUNTIME: LazyLock<Mutex<RuntimeState>> = LazyLock::new(|| {
-    Mutex::new(RuntimeState {
-        next_handle: 1,
-        strings: BTreeMap::new(),
-        lists: cow_new(),
-        pools: BTreeMap::new(),
-        maps: cow_new(),
-        sets: cow_new(),
-        queues: cow_new(),
-        owns: BTreeMap::new(),
-        decimals: BTreeMap::new(),
-        bytes: BTreeMap::new(),
-    })
-});
+thread_local! {
+    /// Per-thread runtime state. SAL handles are thread-affine (`SAL_1_1_4_OWNERSHIP.md` §1), so
+    /// no lock sits on any `sal_rt_*` path and threads never contend. `next_handle == 0` until
+    /// the thread's first runtime call assigns its tag ([`thread_handle_base`]).
+    static RUNTIME: RefCell<RuntimeState> = const {
+        RefCell::new(RuntimeState {
+            next_handle: 0,
+            strings: BTreeMap::new(),
+            literals: BTreeMap::new(),
+            lists: cow_new(),
+            pools: BTreeMap::new(),
+            maps: cow_new(),
+            sets: cow_new(),
+            queues: cow_new(),
+            owns: BTreeMap::new(),
+            decimals: BTreeMap::new(),
+            bytes: BTreeMap::new(),
+            words: WordsState::new(),
+            secret: BTreeSet::new(),
+        })
+    };
+}
 
-pub(crate) fn with_state<R>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
-    let mut guard = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
-    f(&mut guard)
+/// Handle bits below a thread's tag: each thread mints handles `tag << 40 | 1..2^40`, so a
+/// handle minted on one thread is never live in another thread's tables (P0-17b).
+const HANDLE_TAG_SHIFT: u32 = 40;
+
+/// The next unused thread tag (`1..2^23`, so every handle stays positive).
+static NEXT_THREAD_TAG: AtomicI64 = AtomicI64::new(1);
+
+/// First handle of a new thread: a fresh tag above [`HANDLE_TAG_SHIFT`], or `i64::MAX` (every
+/// allocation fails with `0`) once the tags are exhausted, which never aliases another thread.
+fn thread_handle_base() -> i64 {
+    let tag = NEXT_THREAD_TAG.fetch_add(1, Ordering::Relaxed);
+    if (1..1 << (63 - HANDLE_TAG_SHIFT)).contains(&tag) { (tag << HANDLE_TAG_SHIFT) | 1 } else { i64::MAX }
+}
+
+// @sace-calls thread_handle_base
+/// Tag this thread's handle space on first use; a counter that ran out of its 40 bits stops at
+/// `i64::MAX` instead of spilling into the next thread's tag.
+fn ensure_handle_space(st: &mut RuntimeState) {
+    if st.next_handle == 0 {
+        st.next_handle = thread_handle_base();
+    } else if st.next_handle & ((1 << HANDLE_TAG_SHIFT) - 1) == 0 {
+        st.next_handle = i64::MAX;
+    }
+}
+
+// @sace-calls ensure_handle_space
+/// Run `f` on this thread's runtime state. Re-entrant use or access during thread teardown
+/// never panics: it sets the sticky runtime trap and returns `R::default()` (fail closed).
+pub(crate) fn with_state<R: Default>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
+    let ran = RUNTIME.try_with(|cell| {
+        cell.try_borrow_mut().ok().map(|mut st| {
+            ensure_handle_space(&mut st);
+            f(&mut st)
+        })
+    });
+    ran.ok().flatten().unwrap_or_else(|| {
+        decimal::set_arith_error_flag();
+        R::default()
+    })
 }
 
 pub(crate) fn alloc_handle(st: &mut RuntimeState) -> Option<i64> {
@@ -101,34 +180,52 @@ thread_local! {
     static LAST_TRAP_CODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// Record a JIT trap: keep the first `TRAP_*` `code` and set the sticky error flag (returns `0`).
+// @sace-calls trap_with
+/// Record a JIT trap: keep the first `TRAP_*` `code` (preserving `u8::MAX` for law-budget bail;
+/// any other unknown code is [`TrapCode::Overflow`]) and set the sticky error flag (returns `0`).
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_set_trap(code: i64) -> i64 {
-    let code = u8::try_from(code).unwrap_or(sal_mir::mir::TRAP_OVERFLOW);
-    LAST_TRAP_CODE.with(|last| {
+    let raw = u8::try_from(code).ok();
+    let (stored, trap) = if raw == Some(u8::MAX) {
+        (u8::MAX, TrapCode::Overflow)
+    } else {
+        let t = raw.and_then(TrapCode::from_u8).unwrap_or(TrapCode::Overflow);
+        (t.code(), t)
+    };
+    let _ = LAST_TRAP_CODE.try_with(|last| {
         if last.get() == 0 {
-            last.set(code);
+            last.set(stored);
         }
     });
-    sal_rt_set_arith_error()
+    decimal::trap_with(trap)
 }
 
+// @sace-calls from_u8
 /// Take (and clear) the pending trap of this thread: `Some(TRAP_*)` if the sticky error flag
-/// was set. A runtime builtin error without a recorded code reports `TRAP_OVERFLOW`, exactly
-/// like the AOT backend's runtime-error trap.
+/// was set. A JIT trap reports its own code; a runtime builtin error reports the exact
+/// [`TrapCode`] it recorded (`Bounds` for an index, `Cast` for a conversion, else `Overflow`).
 pub fn take_trap() -> Option<u8> {
-    let code = LAST_TRAP_CODE.with(|last| last.replace(0));
-    (sal_rt_take_arith_error() != 0).then_some(if code == 0 { sal_mir::mir::TRAP_OVERFLOW } else { code })
+    let code = LAST_TRAP_CODE.try_with(|last| last.replace(0)).unwrap_or(0);
+    let pending = sal_rt_take_arith_error();
+    let builtin = u8::try_from(pending).ok().and_then(TrapCode::from_u8).unwrap_or(TrapCode::Overflow);
+    (pending != 0).then_some(if code == 0 { builtin.code() } else { code })
 }
 
+// @sace-calls clear
 // @sace-calls take_trap
-/// Reset all handle tables and restart handle IDs at `1` for deterministic test isolation.
+// @sace-calls reclaim
+/// Reset this thread's handle tables and restart its handle IDs at `1` above its thread tag
+/// (deterministic test isolation; other threads' state is untouched).
 pub fn reset_runtime_state() {
     let _ = take_trap();
     let _ = sal_rt_dec_release_from(0, -1);
     with_state(|st| {
-        st.next_handle = 1;
+        secret::reclaim(st);
+        if st.next_handle != i64::MAX {
+            st.next_handle = (st.next_handle & !((1 << HANDLE_TAG_SHIFT) - 1)) | 1;
+        }
         st.strings.clear();
+        st.literals.clear();
         cow_clear(&mut st.lists);
         st.pools.clear();
         cow_clear(&mut st.maps);
@@ -137,10 +234,28 @@ pub fn reset_runtime_state() {
         st.owns.clear();
         st.decimals.clear();
         st.bytes.clear();
+        st.words.clear();
     });
 }
 
-/// Allocate a managed UTF-8/byte string handle from a raw pointer and byte length.
+/// The interned handle of literal `bytes`: one immortal `strings` entry per distinct content, so
+/// evaluating a literal in a loop allocates once (P1-08). Strings are immutable, and a compiler
+/// release (`sal_rt_handle_release`) never frees an interned handle.
+fn intern_literal(st: &mut RuntimeState, bytes: &[u8]) -> i64 {
+    if let Some(&id) = st.literals.get(bytes)
+        && st.strings.contains_key(&id)
+    {
+        return id;
+    }
+    let id = insert_string(st, bytes.to_vec());
+    if id != 0 {
+        st.literals.insert(bytes.to_vec(), id);
+    }
+    id
+}
+
+// @sace-calls intern_literal
+/// Intern a UTF-8/byte string literal from a raw pointer and byte length (see [`intern_literal`]).
 ///
 /// Returns a positive handle ID on success, or `0` on negative length or null non-empty pointer.
 ///
@@ -152,14 +267,14 @@ pub unsafe extern "C" fn sal_rt_str_from_utf8(ptr: *const u8, len: i64) -> i64 {
         return 0;
     };
     if n == 0 {
-        return with_state(|st| insert_string(st, Vec::new()));
+        return with_state(|st| intern_literal(st, &[]));
     }
     if ptr.is_null() || n > isize::MAX as usize {
         return 0;
     }
     // SAFETY: Caller guarantees `ptr` is valid for `n` readable bytes; non-null and <= isize::MAX checked.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, n).to_vec() };
-    with_state(|st| insert_string(st, bytes))
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, n) };
+    with_state(|st| intern_literal(st, bytes))
 }
 
 /// Return the byte length of a string handle (`0` if `handle` is invalid).
@@ -172,28 +287,43 @@ pub extern "C" fn sal_rt_str_len(handle: i64) -> i64 {
     })
 }
 
-/// Return byte `0..=255` at `idx` in a string handle, trapping (sticky error + `-1`) if `handle` or `idx` is invalid.
+/// Address of the first byte of a string handle (`0` if `handle` is invalid). The bytes are
+/// immutable and stay put while the handle is live, so a foreign `extern` (SAL 1.1.4 D3) may
+/// read a `StrSlice` view through this pointer for the duration of its call. An empty string
+/// gets a real static byte, not the dangling non-null pointer of an empty buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_str_byte_at(handle: i64, idx: i64) -> i64 {
-    let Ok(i) = usize::try_from(idx) else {
-        decimal::set_arith_error_flag();
-        return -1;
-    };
+pub extern "C" fn sal_rt_str_data(handle: i64) -> i64 {
+    static EMPTY: [u8; 1] = [0];
     with_state(|st| {
-        let Some(&byte) = st.strings.get(&handle).and_then(|bytes| bytes.get(i)) else {
-            decimal::set_arith_error_flag();
-            return -1;
-        };
-        i64::from(byte)
+        st.strings.get(&handle).map_or(0, |bytes| {
+            let data = if bytes.is_empty() { EMPTY.as_ptr() } else { bytes.as_ptr() };
+            i64::try_from(data.addr()).unwrap_or(0)
+        })
     })
 }
 
+// @sace-calls trap_with
+/// Return byte `0..=255` at `idx` in a string handle, trapping (sticky error + `-1`) if `handle`
+/// is invalid (`TrapCode::Overflow`) or `idx` is out of bounds (`TrapCode::Bounds`).
+#[unsafe(no_mangle)]
+pub extern "C" fn sal_rt_str_byte_at(handle: i64, idx: i64) -> i64 {
+    with_state(|st| {
+        let Some(bytes) = st.strings.get(&handle) else {
+            decimal::set_arith_error_flag();
+            return -1;
+        };
+        let byte = usize::try_from(idx).ok().and_then(|i| bytes.get(i));
+        byte.map_or_else(|| decimal::trap_with(TrapCode::Bounds) - 1, |&b| i64::from(b))
+    })
+}
+
+// @sace-calls trap_with
 /// Slice UTF-8 bytes `[start, end)` from a string handle, returning a new handle.
 ///
 /// Traps (sets sticky runtime error and returns `0` without allocating a handle)
-/// when `handle` is invalid, `start < 0`, `end < 0`, `start > end`, `end > len`,
-/// either endpoint falls inside a multi-byte UTF-8 codepoint, or the source
-/// handle is not valid UTF-8.
+/// when `handle` is invalid (`TrapCode::Overflow`), or (`TrapCode::Bounds`) when `start < 0`,
+/// `end < 0`, `start > end`, `end > len`, either endpoint falls inside a multi-byte UTF-8
+/// codepoint, or the source handle is not valid UTF-8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_str_slice(handle: i64, start: i64, end: i64) -> i64 {
     with_state(|st| {
@@ -215,8 +345,7 @@ pub extern "C" fn sal_rt_str_slice(handle: i64, start: i64, end: i64) -> i64 {
         if let Some(sliced) = valid {
             return insert_string(st, sliced);
         }
-        decimal::set_arith_error_flag();
-        0
+        decimal::trap_with(TrapCode::Bounds)
     })
 }
 
@@ -271,104 +400,46 @@ pub extern "C" fn sal_rt_io_print_str(handle: i64) -> i64 {
     }
 }
 
-/// Return `(symbol_name, fn_ptr)` entries for registering all `sal_rt_*` functions in `JITBuilder`.
+/// `(stringify!(f), f as *const u8)` for each runtime export `f`: a name can never drift from
+/// its function pointer.
+macro_rules! rt_table {
+    ($($f:ident),* $(,)?) => { vec![$((stringify!($f), $f as *const u8)),*] };
+}
+
+/// `(symbol_name, fn_ptr)` of every `sal_rt_*` export for registering in `JITBuilder`, in
+/// [`sal_mir::rt_manifest::RT_MANIFEST`] order (`runtime_rt` checks the two match 1-to-1).
 pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
-    vec![
-        ("sal_rt_str_from_utf8", sal_rt_str_from_utf8 as *const u8),
-        ("sal_rt_str_len", sal_rt_str_len as *const u8),
-        ("sal_rt_str_byte_at", sal_rt_str_byte_at as *const u8),
-        ("sal_rt_str_slice", sal_rt_str_slice as *const u8),
-        ("sal_rt_str_concat", sal_rt_str_concat as *const u8),
-        ("sal_rt_str_eq", sal_rt_str_eq as *const u8),
-        ("sal_rt_list_new", sal_rt_list_new as *const u8),
-        ("sal_rt_list_clone", sal_rt_list_clone as *const u8),
-        ("sal_rt_list_drop", sal_rt_list_drop as *const u8),
-        ("sal_rt_list_rc", sal_rt_list_rc as *const u8),
-        ("sal_rt_list_push", sal_rt_list_push as *const u8),
-        ("sal_rt_list_len", sal_rt_list_len as *const u8),
-        ("sal_rt_list_get", sal_rt_list_get as *const u8),
-        ("sal_rt_list_set", sal_rt_list_set as *const u8),
-        ("sal_rt_pool_new", sal_rt_pool_new as *const u8),
-        ("sal_rt_pool_new_bounded", sal_rt_pool_new_bounded as *const u8),
-        ("sal_rt_pool_drop", sal_rt_pool_drop as *const u8),
-        ("sal_rt_pool_alloc", sal_rt_pool_alloc as *const u8),
-        ("sal_rt_pool_get", sal_rt_pool_get as *const u8),
-        ("sal_rt_pool_set", sal_rt_pool_set as *const u8),
-        ("sal_rt_pool_free", sal_rt_pool_free as *const u8),
-        ("sal_rt_pool_is_live", sal_rt_pool_is_live as *const u8),
-        ("sal_rt_pool_len", sal_rt_pool_len as *const u8),
-        ("sal_rt_pool_capacity", sal_rt_pool_capacity as *const u8),
-        ("sal_rt_map_new", sal_rt_map_new as *const u8),
-        ("sal_rt_map_clone", sal_rt_map_clone as *const u8),
-        ("sal_rt_map_drop", sal_rt_map_drop as *const u8),
-        ("sal_rt_map_rc", sal_rt_map_rc as *const u8),
-        ("sal_rt_map_set", sal_rt_map_set as *const u8),
-        ("sal_rt_map_get", sal_rt_map_get as *const u8),
-        ("sal_rt_map_has", sal_rt_map_has as *const u8),
-        ("sal_rt_map_len", sal_rt_map_len as *const u8),
-        ("sal_rt_map_remove", sal_rt_map_remove as *const u8),
-        ("sal_rt_map_key_at", sal_rt_map_key_at as *const u8),
-        ("sal_rt_map_val_at", sal_rt_map_val_at as *const u8),
-        ("sal_rt_set_new", sal_rt_set_new as *const u8),
-        ("sal_rt_set_clone", sal_rt_set_clone as *const u8),
-        ("sal_rt_set_drop", sal_rt_set_drop as *const u8),
-        ("sal_rt_set_rc", sal_rt_set_rc as *const u8),
-        ("sal_rt_set_insert", sal_rt_set_insert as *const u8),
-        ("sal_rt_set_contains", sal_rt_set_contains as *const u8),
-        ("sal_rt_set_remove", sal_rt_set_remove as *const u8),
-        ("sal_rt_set_len", sal_rt_set_len as *const u8),
-        ("sal_rt_set_get_at", sal_rt_set_get_at as *const u8),
-        ("sal_rt_queue_new", sal_rt_queue_new as *const u8),
-        ("sal_rt_queue_clone", sal_rt_queue_clone as *const u8),
-        ("sal_rt_queue_drop", sal_rt_queue_drop as *const u8),
-        ("sal_rt_queue_rc", sal_rt_queue_rc as *const u8),
-        ("sal_rt_queue_push", sal_rt_queue_push as *const u8),
-        ("sal_rt_queue_pop", sal_rt_queue_pop as *const u8),
-        ("sal_rt_queue_peek", sal_rt_queue_peek as *const u8),
-        ("sal_rt_queue_len", sal_rt_queue_len as *const u8),
-        ("sal_rt_own_new", sal_rt_own_new as *const u8),
-        ("sal_rt_own_mark_child", sal_rt_own_mark_child as *const u8),
-        ("sal_rt_own_get_word", sal_rt_own_get_word as *const u8),
-        ("sal_rt_own_set_word", sal_rt_own_set_word as *const u8),
-        ("sal_rt_own_take_child", sal_rt_own_take_child as *const u8),
-        ("sal_rt_own_clone", sal_rt_own_clone as *const u8),
-        ("sal_rt_own_drop", sal_rt_own_drop as *const u8),
-        ("sal_rt_hash_init", sal_rt_hash_init as *const u8),
-        ("sal_rt_hash_mix", sal_rt_hash_mix as *const u8),
-        ("sal_rt_live_allocations", sal_rt_live_allocations as *const u8),
-        ("sal_rt_io_print_i64", sal_rt_io_print_i64 as *const u8),
-        ("sal_rt_io_print_str", sal_rt_io_print_str as *const u8),
-        ("sal_rt_has_arith_error", sal_rt_has_arith_error as *const u8),
-        ("sal_rt_set_arith_error", sal_rt_set_arith_error as *const u8),
-        ("sal_rt_set_trap", sal_rt_set_trap as *const u8),
-        ("sal_rt_take_arith_error", sal_rt_take_arith_error as *const u8),
-        ("sal_rt_dec_from_int", sal_rt_dec_from_int as *const u8),
-        ("sal_rt_dec_from_u64", sal_rt_dec_from_u64 as *const u8),
-        ("sal_rt_dec_from_scaled", sal_rt_dec_from_scaled as *const u8),
-        ("sal_rt_dec_from_str", sal_rt_dec_from_str as *const u8),
-        ("sal_rt_dec_from_f64", sal_rt_dec_from_f64 as *const u8),
-        ("sal_rt_dec_add", sal_rt_dec_add as *const u8),
-        ("sal_rt_dec_sub", sal_rt_dec_sub as *const u8),
-        ("sal_rt_dec_mul", sal_rt_dec_mul as *const u8),
-        ("sal_rt_dec_neg", sal_rt_dec_neg as *const u8),
-        ("sal_rt_dec_eq", sal_rt_dec_eq as *const u8),
-        ("sal_rt_dec_lt", sal_rt_dec_lt as *const u8),
-        ("sal_rt_dec_cmp", sal_rt_dec_cmp as *const u8),
-        ("sal_rt_dec_hash", sal_rt_dec_hash as *const u8),
-        ("sal_rt_dec_mantissa", sal_rt_dec_mantissa as *const u8),
-        ("sal_rt_dec_scale", sal_rt_dec_scale as *const u8),
-        ("sal_rt_dec_to_int", sal_rt_dec_to_int as *const u8),
-        ("sal_rt_dec_to_u64", sal_rt_dec_to_u64 as *const u8),
-        ("sal_rt_dec_to_f64", sal_rt_dec_to_f64 as *const u8),
-        ("sal_rt_dec_drop", sal_rt_dec_drop as *const u8),
-        ("sal_rt_dec_mark", sal_rt_dec_mark as *const u8),
-        ("sal_rt_dec_keep", sal_rt_dec_keep as *const u8),
-        ("sal_rt_dec_release_from", sal_rt_dec_release_from as *const u8),
-        ("sal_rt_bytes_new", sal_rt_bytes_new as *const u8),
-        ("sal_rt_bytes_drop", sal_rt_bytes_drop as *const u8),
-        ("sal_rt_bytes_len", sal_rt_bytes_len as *const u8),
-        ("sal_rt_bytes_push", sal_rt_bytes_push as *const u8),
-        ("sal_rt_bytes_get", sal_rt_bytes_get as *const u8),
-        ("sal_rt_bytes_set", sal_rt_bytes_set as *const u8),
+    rt_table![
+        sal_rt_str_from_utf8, sal_rt_str_len, sal_rt_str_byte_at, sal_rt_str_slice, sal_rt_str_concat,
+        sal_rt_str_eq, sal_rt_hash_init, sal_rt_hash_mix, sal_rt_live_allocations, sal_rt_io_print_i64,
+        sal_rt_io_print_str, sal_rt_has_arith_error, sal_rt_set_arith_error, sal_rt_set_trap,
+        sal_rt_take_arith_error, sal_rt_handle_release, sal_rt_live_strings, sal_rt_list_new, sal_rt_list_clone, sal_rt_list_drop, sal_rt_list_rc,
+        sal_rt_list_push, sal_rt_list_len, sal_rt_list_get, sal_rt_list_set, sal_rt_map_new, sal_rt_map_clone,
+        sal_rt_map_drop, sal_rt_map_rc, sal_rt_map_set, sal_rt_map_get, sal_rt_map_has, sal_rt_map_len,
+        sal_rt_map_remove, sal_rt_map_key_at, sal_rt_map_val_at, sal_rt_set_new, sal_rt_set_clone,
+        sal_rt_set_drop, sal_rt_set_rc, sal_rt_set_insert, sal_rt_set_contains, sal_rt_set_remove,
+        sal_rt_set_len, sal_rt_set_get_at, sal_rt_queue_new, sal_rt_queue_clone, sal_rt_queue_drop,
+        sal_rt_queue_rc, sal_rt_queue_push, sal_rt_queue_pop, sal_rt_queue_peek, sal_rt_queue_len,
+        sal_rt_pool_new, sal_rt_pool_new_bounded, sal_rt_pool_drop, sal_rt_pool_alloc, sal_rt_pool_get,
+        sal_rt_pool_set, sal_rt_pool_free, sal_rt_pool_is_live, sal_rt_pool_len, sal_rt_pool_capacity,
+        sal_rt_own_new, sal_rt_own_mark_child, sal_rt_own_get_word, sal_rt_own_set_word, sal_rt_own_take_child,
+        sal_rt_own_clone, sal_rt_own_drop, sal_rt_dec_from_int, sal_rt_dec_from_u64, sal_rt_dec_from_scaled,
+        sal_rt_dec_from_str, sal_rt_dec_from_f64, sal_rt_dec_add, sal_rt_dec_sub, sal_rt_dec_mul,
+        sal_rt_dec_neg, sal_rt_dec_eq, sal_rt_dec_lt, sal_rt_dec_cmp, sal_rt_dec_hash, sal_rt_dec_mantissa,
+        sal_rt_dec_scale, sal_rt_dec_to_int, sal_rt_dec_to_u64, sal_rt_dec_to_f64, sal_rt_dec_drop,
+        sal_rt_dec_mark, sal_rt_dec_keep, sal_rt_dec_release_from, sal_rt_bytes_new, sal_rt_bytes_drop,
+        sal_rt_bytes_len, sal_rt_bytes_push, sal_rt_bytes_get, sal_rt_bytes_set, sal_rt_list_push_unique,
+        sal_rt_list_set_unique, sal_rt_map_set_unique, sal_rt_map_remove_unique, sal_rt_set_insert_unique,
+        sal_rt_set_remove_unique, sal_rt_queue_push_unique, sal_rt_queue_pop_unique, sal_rt_list_drop_direct,
+        sal_rt_map_drop_direct, sal_rt_set_drop_direct, sal_rt_queue_drop_direct, sal_rt_words_clone,
+        sal_rt_words_drop, sal_rt_words_rc, sal_rt_words_len, sal_rt_list_new_words, sal_rt_list_push_words,
+        sal_rt_list_get_words, sal_rt_list_set_words, sal_rt_map_new_words, sal_rt_map_set_words,
+        sal_rt_map_get_words, sal_rt_map_has_words, sal_rt_map_remove_words, sal_rt_map_key_at_words,
+        sal_rt_map_val_at_words, sal_rt_set_new_words, sal_rt_set_insert_words, sal_rt_set_contains_words,
+        sal_rt_set_remove_words, sal_rt_set_get_at_words, sal_rt_queue_new_words, sal_rt_queue_push_words,
+        sal_rt_queue_pop_words, sal_rt_queue_peek_words, sal_rt_pool_new_words, sal_rt_pool_alloc_words,
+        sal_rt_pool_get_words, sal_rt_pool_set_words, sal_rt_pool_free_words, sal_rt_pool_is_live_words,
+        sal_rt_pool_capacity_words, sal_rt_pool_new_bounded_words, sal_rt_secret_scrub_str, sal_rt_secret_scrub_bytes, sal_rt_own_scrub,
+        sal_rt_str_data,
     ]
 }

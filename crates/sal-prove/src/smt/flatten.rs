@@ -216,13 +216,33 @@ impl<'f> Encoder<'f> {
     // @sace-calls enc_ctor
     // @sace-calls enc_prim
     // @sace-calls enc_loop
-    /// Encodes `e`.
+    // @sace-calls enc_let_link
+    // @sace-calls enc_check_link
+    // @sace-calls enc_unwind
+    /// Encodes `e`. A straight-line `let` / `check` / `ret` chain (one link per sequential
+    /// statement) is encoded in a loop, each link's path mark and `ok` terms kept on a heap
+    /// stack and conjoined innermost-first afterwards, so long bodies never grow the Rust stack.
     ///
     /// # Errors
     /// A construct or primitive outside the dialect.
     pub fn expr(&mut self, e: &FirExpr) -> Result<Enc, EncodeError> {
         let t = |leaves: Vec<Leaf>, ty: FirType| Ok(Enc { leaves, ty, ok: "true".into() });
-        match e {
+        let (mut e, mut links) = (e, Vec::new());
+        let node = loop {
+            e = match e {
+                FirExpr::Let { binds, value, body } => {
+                    links.push(self.enc_let_link(binds, value)?);
+                    body
+                }
+                FirExpr::Check { site, cond, then, .. } => {
+                    links.push(self.enc_check_link(*site, cond)?);
+                    then
+                }
+                FirExpr::Ret(x) => x,
+                _ => break e,
+            };
+        };
+        let r = match node {
             FirExpr::Lit(FirLit::Unit) => t(Vec::new(), FirType::Unit),
             FirExpr::Lit(FirLit::Bool(b)) => t(vec![Leaf { term: b.to_string(), sort: LeafSort::Bool }], FirType::Bool),
             FirExpr::Lit(FirLit::Int(v, w)) => t(vec![Leaf { term: self.d.lit(*v, *w), sort: LeafSort::Int(*w) }], FirType::Int(*w)),
@@ -234,27 +254,7 @@ impl<'f> Encoder<'f> {
                 let z = self.zero(ty)?;
                 t(z, ty.clone())
             }
-            FirExpr::Let { binds, value, body } => {
-                let v = self.expr(value)?;
-                let mark = self.path.len();
-                self.path.push(v.ok.clone());
-                let leaves: Vec<Leaf> = v.leaves.into_iter().map(|l| self.define(l)).collect();
-                match binds.as_slice() {
-                    [] => {}
-                    [b] => {
-                        self.env.insert(b.var, (leaves, b.ty.clone()));
-                    }
-                    many => {
-                        let tys: Vec<FirType> = many.iter().map(|b| b.ty.clone()).collect();
-                        for (b, part) in many.iter().zip(self.split(leaves, &tys)?) {
-                            self.env.insert(b.var, (part, b.ty.clone()));
-                        }
-                    }
-                }
-                let b = self.expr(body)?;
-                self.path.truncate(mark);
-                Ok(Enc { ok: smt_and(&[v.ok, b.ok]), ..b })
-            }
+            FirExpr::Let { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => Err("unlinked statement chain".into()),
             FirExpr::Ite { cond, then_e, else_e } => self.enc_ite(cond, then_e, else_e),
             FirExpr::Match { scrutinee, arms } => self.enc_match(scrutinee, arms),
             FirExpr::Call { callee, args } => self.enc_call(callee, args),
@@ -288,26 +288,11 @@ impl<'f> Encoder<'f> {
                 Ok(Enc { leaves: vs.into_iter().flat_map(|v| v.leaves).collect(), ty, ok })
             }
             FirExpr::Prim { op, args } => self.enc_prim(*op, args),
-            FirExpr::Check { site, cond, then, .. } => {
-                let c = self.expr(cond)?;
-                let cv = c.leaves.first().map(|l| l.term.clone()).ok_or("check without a condition")?;
-                if self.goal_mode {
-                    let mut path = self.path.clone();
-                    path.push(c.ok.clone());
-                    self.goals.push(Goal { site: *site, path, cond: cv.clone() });
-                }
-                let mark = self.path.len();
-                self.path.push(c.ok.clone());
-                self.path.push(cv.clone());
-                let r = self.expr(then)?;
-                self.path.truncate(mark);
-                Ok(Enc { ok: smt_and(&[c.ok, cv, r.ok]), ..r })
-            }
             FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => Err("specification loop or quantifier".into()),
             FirExpr::ForRange { invariants, .. } if !invariants.is_empty() => Err("specification loop or quantifier".into()),
             FirExpr::ForRange { var, start, end, state, init, body, .. } => self.enc_loop(var, start, end, state, init, body),
-            FirExpr::Ret(x) => self.expr(x),
-        }
+        }?;
+        Ok(self.enc_unwind(links, r))
     }
 
     // @sace-calls expr

@@ -174,9 +174,9 @@ fn typed_and_legacy_containers_run_and_trap_natively() {
 }
 
 #[test]
-fn multi_word_and_unordered_container_elements_fail_closed() {
+fn unstorable_and_unordered_container_elements_fail_closed() {
     let rejected = [
-        ("record Pt\n  x: Int\n  y: Int\nend\nfunction f() returns Int effects [alloc]\n  let xs: List<Pt> = listNew()\n  return listLength(xs)\nend\n", "single 64-bit word"),
+        ("record Pt\n  x: Int\n  b: Bytes\nend\nfunction f() returns Int effects [alloc]\n  let xs: List<Pt> = listNew()\n  return listLength(xs)\nend\n", "Bytes"),
         ("function f() returns Int effects [alloc]\n  let s: Set<String> = setNew()\n  return setLength(s)\nend\n", "map keys and set elements"),
         ("function f() returns Int effects [alloc]\n  let m: Map<String, Int> = mapNew()\n  return mapLength(m)\nend\n", "map keys and set elements"),
         ("function f() returns Int effects [alloc]\n  let q: Queue<Decimal> = queueNew()\n  return queueLength(q)\nend\n", "frame-scoped"),
@@ -186,6 +186,13 @@ fn multi_word_and_unordered_container_elements_fail_closed() {
         let err = lower_module_to_mir(&module, None).map(|_| ()).expect_err("container element must be rejected");
         assert!(err.to_string().contains(needle), "{err}");
     }
+    // SAL-7: multi-word elements (records, choices, `UInt128` keys) lower and verify.
+    let accepted = "record Pt\n  x: Int\n  y: Int\nend\nchoice Mode\n  Off\n  On(level: UInt128)\nend\n\
+function f() returns Int effects [alloc]\n  let xs: List<Pt> = listNew()\n  listPush(xs, Pt(x: 1, y: 2))\n\
+  let m: Map<UInt128, Pt> = mapNew()\n  mapSet(m, 5, listGet(xs, 0))\n  let q: Queue<Mode> = queueNew()\n  queuePush(q, On(level: 3))\n\
+  let s: Set<UInt128> = setNew()\n  setInsert(s, 7)\n  return listLength(xs) + mapGet(m, 5).y + queueLength(q) + setLength(s)\nend\n";
+    let mir = lower_module_to_mir(&check_sal(accepted), None).unwrap_or_else(|e| panic!("multi-word elements must lower: {e}"));
+    verify_mir(&mir).unwrap_or_else(|e| panic!("multi-word elements must verify: {e}"));
 }
 
 #[test]
@@ -315,7 +322,7 @@ fn redteam_verify_rejects_array_views_outliving_their_storage() {
     let local = |n: &str, ty: &MirType| MirExpr::new(ty.clone(), MirExprKind::Local(n.to_string()));
     let view = |op, args| MirExpr::new(if op == ViewOp::AsSlice { slice_ty.clone() } else { int.clone() }, MirExprKind::View { op, args });
     let module = |body: Vec<MirStmt>| MirModule {
-        functions: vec![MirFunction { name: "f".into(), params: Vec::new(), ret: int.clone(), pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: Vec::new() }],
+        functions: vec![MirFunction { name: "f".into(), params: Vec::new(), ret: int.clone(), pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: Vec::new(), origin: sal_mir::mir::MirFnOrigin::User, linkage: sal_mir::mir::MirLinkage::Export }],
         ..MirModule::default()
     };
     let len_of = |s: MirExpr| MirStmt::Return(Some(view(ViewOp::SliceLength, vec![s])));

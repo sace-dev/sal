@@ -111,7 +111,7 @@ pub fn replay_fir(fir: &FirModule, owner: &str, site: &ObligationSite, args: &[F
 // @sace-calls to_prop_value
 // @sace-calls encode_words
 /// Whether `args` make the native law harness of `law` fail like `site` (`None`: not
-/// replayable, e.g. no harness). The harness reports a failing `ensures` clause exactly, but
+/// replayable: no harness, a harness error, or a case past the per-case budget). The harness reports a failing `ensures` clause exactly, but
 /// a trap only by fault kind (it may come from a callee), so a matching trap is `None`: the
 /// `FIR` replay must attribute it.
 pub fn replay_jit(exec: &mut dyn CaseExecutor, fir: &FirModule, law: &PrefilterLaw, site: &ObligationSite, args: &[FirVal]) -> Option<bool> {
@@ -124,6 +124,7 @@ pub fn replay_jit(exec: &mut dyn CaseExecutor, fir: &FirModule, law: &PrefilterL
             _ if code == FaultKind::of_site(site.kind).trap_code() => return None,
             _ => false,
         },
-        _ => false,
+        ExecOutcome::BudgetExceeded | ExecOutcome::HarnessError(_) => return None,
+        ExecOutcome::Pass | ExecOutcome::Discard | ExecOutcome::Fail { trap_code: None, .. } => false,
     })
 }

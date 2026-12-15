@@ -7,10 +7,11 @@
 
 #![forbid(unsafe_code)]
 
-use super::c_ops::{TARGET, c_decl, c_local, c_name, c_sizeof, c_type, c_zero, strip_outer_parens, trap};
+use super::c_ops::{TARGET, c_decl, c_local, c_sizeof, c_type, c_zero, strip_outer_parens, trap};
+use super::c_secret::param_scrubs;
 use super::c_runtime::CUses;
 use super::super::{EmitError, unsupported};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirParam, MirPattern, MirStmt, MirType};
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirParam, MirPattern, MirPlace, MirStmt, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -26,6 +27,8 @@ pub struct CLoops {
 /// Per-function printer state.
 pub struct FnCx<'m> {
     pub m: &'m MirModule,
+    /// Name of the function being printed (keys its `Secret` qualifiers).
+    pub fname: &'m str,
     pub uses: &'m mut CUses,
     /// Parameters passed by pointer (`edit`, and `read` records): reads go through `*p` / `p->f`.
     pub ptrs: BTreeSet<&'m str>,
@@ -39,6 +42,14 @@ pub struct FnCx<'m> {
     pub loops: CLoops,
     /// `return` tail of a fault-flag trap: `""` or `" <zero value>"`.
     pub ret_tail: String,
+    /// C result type (a scrubbed exit stages the returned value in a temporary of it).
+    pub ret_ty: String,
+    /// Scrubs of the by-value secret `read` parameter copies, run before every exit (`""` if none).
+    pub exit_scrub: String,
+    /// `--fault=flag`: scrubs of the secret locals in scope, run by every trap and fault poll.
+    pub live: Vec<String>,
+    /// While a secret value is built: scrubs of the `sal_tN` temporaries staging it.
+    pub secret_temps: Option<Vec<String>>,
 }
 
 // @sace-calls scan_expr
@@ -142,9 +153,9 @@ pub fn param_list(params: &[MirParam], uses: &mut CUses) -> Result<String, EmitE
     Ok(parts.join(", "))
 }
 
-/// `true` for a `Unit` value with nothing to evaluate (`Unit` itself or a `Unit` local).
-fn unit_noop(e: &MirExpr) -> bool {
-    e.ty == MirType::Unit && matches!(e.kind, MirExprKind::Zero | MirExprKind::Local(_))
+/// `true` for a `Unit` value with nothing to evaluate (`Unit` itself, a `Unit` local or field).
+pub fn unit_noop(e: &MirExpr) -> bool {
+    e.ty == MirType::Unit && matches!(e.kind, MirExprKind::Zero | MirExprKind::Local(_) | MirExprKind::Field { .. })
 }
 
 /// Writes one pending setup chunk per line at `pad`.
@@ -159,11 +170,13 @@ pub fn flush(out: &mut String, pre: &mut Vec<String>, pad: &str) {
 /// The C definition of `f`.
 // @sace-calls c_type
 // @sace-calls c_zero
-// @sace-calls c_name
+// @sace-calls fn_storage
+// @sace-calls fn_symbol
 // @sace-calls c_local
 // @sace-calls param_list
 // @sace-calls scan_block
 // @sace-calls block
+// @sace-calls param_scrubs
 pub fn emit_fn(m: &MirModule, f: &MirFunction, uses: &mut CUses, out: &mut String) -> Result<(), EmitError> {
     if matches!(f.ret, MirType::Array(..)) {
         return Err(unsupported(TARGET, format!("function `{}` returning an Array", f.name)));
@@ -172,13 +185,17 @@ pub fn emit_fn(m: &MirModule, f: &MirFunction, uses: &mut CUses, out: &mut Strin
     let ret_tail = if f.ret == MirType::Unit { String::new() } else { format!(" {}", c_zero(&f.ret, uses)?) };
     let params = param_list(&f.params, uses)?;
     let ptrs = f.params.iter().filter(|p| !matches!(p.ty, MirType::Array(..)) && (p.mode == ParamMode::Edit || (p.mode == ParamMode::Read && matches!(p.ty, MirType::Record(_))))).map(|p| p.name.as_str()).collect();
-    let mut cx = FnCx { m, uses, ptrs, names: f.params.iter().map(|p| c_local(&p.name)).collect(), reads: BTreeSet::new(), mentioned: BTreeSet::new(), next_tmp: 0, loops: CLoops::default(), ret_tail };
+    let exit_scrub = param_scrubs(m, f, uses);
+    let mut cx = FnCx { m, fname: &f.name, uses, ptrs, names: f.params.iter().map(|p| c_local(&p.name)).collect(), reads: BTreeSet::new(), mentioned: BTreeSet::new(), next_tmp: 0, loops: CLoops::default(), ret_tail, ret_ty: ret.clone(), exit_scrub, live: Vec::new(), secret_temps: None };
     scan_block(&f.body, &mut cx);
-    let _ = writeln!(out, "{ret} {}({params}) {{", c_name(&f.name));
+    let _ = writeln!(out, "{}{ret} {}({params}) {{", cx.uses.fn_storage(f), cx.uses.fn_symbol(&f.name));
     for p in &f.params {
         let _ = writeln!(out, "    (void){};", c_local(&p.name));
     }
     cx.block(&f.body, 4, out)?;
+    if !cx.exit_scrub.is_empty() && !matches!(f.body.last(), Some(MirStmt::Return(_))) {
+        let _ = writeln!(out, "    {}", cx.exit_scrub.trim_end());
+    }
     out.push_str("}\n\n");
     Ok(())
 }
@@ -199,18 +216,22 @@ impl FnCx<'_> {
     // @sace-calls trap
     pub fn trap_stmt(&mut self, code: u8) -> String {
         let tail = self.ret_tail.clone();
-        trap(self.uses, code, &tail)
+        format!("{}{}{}", self.live.concat(), self.exit_scrub, trap(self.uses, code, &tail))
     }
 
+    /// The statements of `body`; secret locals it declares leave the fault-exit scrubs after it.
     // @sace-calls stmt
     pub fn block(&mut self, body: &[MirStmt], ind: usize, out: &mut String) -> Result<(), EmitError> {
-        body.iter().try_for_each(|s| self.stmt(s, ind, out))
+        let mark = self.live.len();
+        let done = body.iter().try_for_each(|s| self.stmt(s, ind, out));
+        self.live.truncate(mark);
+        done
     }
 
     /// Renders `e` as a statement condition / value, flushing its setup first.
     // @sace-calls rv
     // @sace-calls flush
-    fn value(&mut self, e: &MirExpr, out: &mut String, pad: &str) -> Result<String, EmitError> {
+    pub fn value(&mut self, e: &MirExpr, out: &mut String, pad: &str) -> Result<String, EmitError> {
         let mut pre = Vec::new();
         let (v, _) = self.rv(e, &mut pre)?;
         flush(out, &mut pre, pad);
@@ -227,6 +248,8 @@ impl FnCx<'_> {
     // @sace-calls trap_stmt
     // @sace-calls strip_outer_parens
     // @sace-calls unit_noop
+    // @sace-calls scrub_drop
+    // @sace-calls return_value
     fn stmt(&mut self, s: &MirStmt, ind: usize, out: &mut String) -> Result<(), EmitError> {
         let pad = " ".repeat(ind);
         match s {
@@ -252,27 +275,41 @@ impl FnCx<'_> {
                 let _ = writeln!(out, "{pad}if ({}) {{ {t} }}", strip_outer_parens(&c));
             }
             MirStmt::Return(None) => {
-                let _ = writeln!(out, "{pad}return;");
+                let _ = writeln!(out, "{pad}{}return;", self.exit_scrub);
             }
             MirStmt::Return(Some(e)) if e.ty == MirType::Unit => {
                 if !unit_noop(e) {
                     let v = self.value(e, out, &pad)?;
                     let _ = writeln!(out, "{pad}{v};");
                 }
-                let _ = writeln!(out, "{pad}return;");
+                let _ = writeln!(out, "{pad}{}return;", self.exit_scrub);
             }
-            MirStmt::Return(Some(e)) => {
-                let v = self.value(e, out, &pad)?;
-                let _ = writeln!(out, "{pad}return {v};");
-            }
+            MirStmt::Return(Some(e)) => self.return_value(e, &pad, out)?,
             MirStmt::Expr(e) if unit_noop(e) => {}
             MirStmt::Expr(e) => {
                 let v = self.value(e, out, &pad)?;
                 let line = if e.ty == MirType::Unit { format!("{v};") } else { format!("(void)({v});") };
                 let _ = writeln!(out, "{pad}{line}");
             }
-            MirStmt::Drop(_) => return Err(unsupported(TARGET, "Own<T> drops")),
+            MirStmt::Drop(place) => self.scrub_drop(place, &pad, out)?,
         }
+        Ok(())
+    }
+
+    // @sace-calls drop_scrub
+    // @sace-calls calls_runtime
+    // @sace-calls zero_place
+    /// Secret `Drop`: zero the whole dead stack value. `Own` releases and secret `String` /
+    /// `Bytes` buffers need the SAL heap runtime, which C11 does not link, so they stay rejected.
+    fn scrub_drop(&mut self, place: &MirPlace, pad: &str, out: &mut String) -> Result<(), EmitError> {
+        match sal_mir::mir::secret_scrub::drop_scrub(self.m, self.fname, place) {
+            Some(_) if self.m.needs_drop(&place.ty) => return Err(unsupported(TARGET, "Own<T> drops")),
+            Some(plan) if plan.calls_runtime() => return Err(unsupported(TARGET, "`Secret` String / Bytes buffers")),
+            Some(_) => {}
+            None => return Err(unsupported(TARGET, "Own<T> drops")),
+        }
+        let line = self.zero_place(place)?;
+        let _ = writeln!(out, "{pad}{line}");
         Ok(())
     }
 
@@ -282,14 +319,19 @@ impl FnCx<'_> {
     // @sace-calls c_local
     // @sace-calls c_decl
     // @sace-calls unit_noop
+    // @sace-calls note_secret_local
+    // @sace-calls is_secret_local
+    // @sace-calls scrub_secret_temps
     fn let_stmt(&mut self, name: &str, ty: &MirType, value: &MirExpr, pad: &str, out: &mut String) -> Result<(), EmitError> {
         let zero = matches!(value.kind, MirExprKind::Zero);
+        self.secret_temps = self.is_secret_local(name, ty).then(Vec::new);
         if *ty == MirType::Unit || !self.mentioned.contains(name) {
             if !unit_noop(value) {
                 let v = self.value(value, out, pad)?;
                 let line = if *ty == MirType::Unit { format!("{v};") } else { format!("(void)({v});") };
                 let _ = writeln!(out, "{pad}{line}");
             }
+            self.scrub_secret_temps(pad, out);
             return Ok(());
         }
         let cname = c_local(name);
@@ -302,7 +344,8 @@ impl FnCx<'_> {
         self.uses.uses_memcpy |= matches!(ty, MirType::Array(..));
         let unread = if self.reads.contains(name) { String::new() } else { format!(" (void){cname};") };
         let _ = writeln!(out, "{pad}{line}{unread}");
-        Ok(())
+        self.scrub_secret_temps(pad, out);
+        self.note_secret_local(name, ty)
     }
 
     // @sace-calls value

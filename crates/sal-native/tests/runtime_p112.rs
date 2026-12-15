@@ -385,10 +385,11 @@ fn own_empty_box_and_i64_min_boundaries_trap() {
 fn own_clone_rejects_dangling_future_handle_and_diamond_alias() {
     let _guard = common::lock_and_reset();
     let (root, leaf) = (sal_rt_own_new(2), sal_rt_own_new(1));
-    assert_eq!((root, leaf), (1, 2), "reproducer pins handle numbering");
-    assert_eq!(sal_rt_own_set_word(root, 0, leaf) + sal_rt_own_set_word(root, 1, 4), 2);
+    // Handles carry the thread tag above bit 40; the per-thread counter is pinned below it.
+    assert_eq!((root & 0xFF_FFFF_FFFF, leaf - root), (1, 1), "reproducer pins handle numbering");
+    assert_eq!(sal_rt_own_set_word(root, 0, leaf) + sal_rt_own_set_word(root, 1, root + 3), 2);
     assert_eq!(sal_rt_own_mark_child(root, 0) + sal_rt_own_mark_child(root, 1), 2);
-    // Copies land at 3 (root) and 4 (leaf); dangling child `4` must not read back the copy.
+    // Copies land at root + 2 and root + 3; dangling child `root + 3` must not read the copy.
     assert_traps("clone(dangling future handle)", sal_rt_own_clone(root));
     assert_eq!(sal_rt_live_allocations(), 2, "partial copies rolled back");
     assert_eq!(sal_rt_own_drop(root), 1);

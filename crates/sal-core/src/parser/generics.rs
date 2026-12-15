@@ -5,7 +5,7 @@
 
 use super::{ParseError, Parser};
 use crate::ast::{CallArg, EffectSet, Expr, FnParamType, FnSig, TypeExpr, is_lowercase_ident};
-use crate::lexer::TokenKind;
+use crate::lexer::{Token, TokenKind};
 
 impl Parser {
     /// Function-value type after its `Fn` / `FnOnce` name:
@@ -105,7 +105,11 @@ impl Parser {
     /// holds only type tokens, and its closing `>` touches `(`. Spaced comparisons such
     /// as `x < y` or `a < b and c > (d)` are never call type arguments. Parentheses, modes
     /// and `returns` / `effects` clauses count only inside an `Fn(...)` / `FnOnce(...)` type.
+    /// The closing `>` must come within [`MAX_TYPE_ARG_TOKENS`] tokens, and starts that can
+    /// never close ([`hopeless_type_arg_starts`]) are rejected without scanning, so a list of
+    /// `a<b` comparisons costs linear time.
     // @sace-calls prev_ident_end
+    // @sace-calls type_arg_token_ok
     fn at_call_type_args(&self) -> bool {
         let Some((line, end_col)) = self.prev_ident_end() else {
             return false;
@@ -114,11 +118,14 @@ impl Parser {
             Some(tok) if tok.kind == TokenKind::Lt && tok.span.line == line && tok.span.col == end_col => {}
             _ => return false,
         }
+        if self.hopeless_type_args.get(self.pos).copied().unwrap_or(true) {
+            return false;
+        }
         let prev = |i: usize| i.checked_sub(1).and_then(|j| self.tokens.get(j)).map(|t| &t.kind);
         let mut depth: i64 = 0;
         let mut parens: i64 = 0;
         let mut idx = self.pos;
-        while let Some(tok) = self.tokens.get(idx) {
+        while let Some(tok) = self.tokens.get(idx).filter(|_| idx - self.pos <= MAX_TYPE_ARG_TOKENS) {
             let width = match tok.kind {
                 TokenKind::Lt => {
                     depth += 1;
@@ -132,9 +139,6 @@ impl Parser {
                     depth -= 2;
                     2
                 }
-                TokenKind::Ident(_) | TokenKind::ColonColon | TokenKind::Comma => 0,
-                // Only an `Array<T, N>` size: `x<1>(y)` stays a comparison.
-                TokenKind::Int(_) if matches!(prev(idx), Some(TokenKind::Comma)) => 0,
                 TokenKind::LParen if matches!(prev(idx), Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {
                     parens += 1;
                     0
@@ -144,8 +148,7 @@ impl Parser {
                     0
                 }
                 TokenKind::Read | TokenKind::Edit | TokenKind::Take if parens > 0 => 0,
-                TokenKind::LBracket if matches!(prev(idx), Some(TokenKind::Effects)) => 0,
-                TokenKind::Returns | TokenKind::Effects | TokenKind::NoneKw | TokenKind::RBracket => 0,
+                _ if type_arg_token_ok(&tok.kind, prev(idx)) => 0,
                 _ => return false,
             };
             if depth < 0 {
@@ -294,6 +297,47 @@ impl Parser {
         self.consume_type_close()?;
         Ok(Some(args))
     }
+}
+
+/// Most tokens a call type argument list may span, from its `<` to its closing `>`.
+const MAX_TYPE_ARG_TOKENS: usize = 256;
+
+/// Context-free type-argument tokens: names, paths, commas, `returns` / `effects` / `none`,
+/// an `Array<T, N>` size after a comma (`x<1>(y)` stays a comparison) and the `[` of an
+/// `effects [...]` list. `<`, `>`, `>>` and the paren-tracked `(`, `)` and modes are handled
+/// by the scan itself.
+fn type_arg_token_ok(kind: &TokenKind, prev: Option<&TokenKind>) -> bool {
+    match kind {
+        TokenKind::Ident(_) | TokenKind::ColonColon | TokenKind::Comma => true,
+        TokenKind::Returns | TokenKind::Effects | TokenKind::NoneKw | TokenKind::RBracket => true,
+        TokenKind::Int(_) => matches!(prev, Some(TokenKind::Comma)),
+        TokenKind::LBracket => matches!(prev, Some(TokenKind::Effects)),
+        _ => false,
+    }
+}
+
+/// Per token: a type argument list opened there can never close, because a token no
+/// type list may contain comes before the next `>` / `>>`, or that `>` lies more than
+/// [`MAX_TYPE_ARG_TOKENS`] tokens away. One backward pass, so the type-argument lookahead
+/// stays linear on long lists of `a<b` comparisons.
+// @sace-calls type_arg_token_ok
+pub(super) fn hopeless_type_arg_starts(tokens: &[Token]) -> Vec<bool> {
+    let mut out = vec![true; tokens.len()];
+    let (mut next_close, mut next_bad) = (usize::MAX, usize::MAX);
+    for (idx, tok) in tokens.iter().enumerate().rev() {
+        let prev = idx.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.kind);
+        match &tok.kind {
+            TokenKind::Gt | TokenKind::Shr => next_close = idx,
+            TokenKind::Lt | TokenKind::RParen | TokenKind::Read | TokenKind::Edit | TokenKind::Take => {}
+            TokenKind::LParen if matches!(prev, Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {}
+            kind if type_arg_token_ok(kind, prev) => {}
+            _ => next_bad = idx,
+        }
+        if let Some(slot) = out.get_mut(idx) {
+            *slot = next_bad < next_close || next_close.saturating_sub(idx) > MAX_TYPE_ARG_TOKENS;
+        }
+    }
+    out
 }
 
 /// Gleam-style implicit generics: without an explicit `<...>`, a function's type

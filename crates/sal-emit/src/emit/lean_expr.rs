@@ -262,7 +262,7 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
 // @sace-calls lean_for_range
 // @sace-calls lean_indent
 // @sace-calls lean_is_pure
-// @sace-calls lean_let
+// @sace-calls lean_spine
 // @sace-calls lean_match
 // @sace-calls lean_pure
 // @sace-calls lean_unsupported
@@ -278,16 +278,11 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
     }
     match e {
         FirExpr::Ret(x) => lean_monadic(cx, x),
-        FirExpr::Let { binds, value, body } => lean_let(cx, binds, value, body),
+        FirExpr::Let { .. } | FirExpr::Check { .. } => lean_loop::lean_spine(cx, e),
         FirExpr::Ite { cond, then_e, else_e } => {
             let (pre, c) = lean_condition(cx, cond)?;
             let (t, f) = (lean_monadic(cx, then_e)?, lean_monadic(cx, else_e)?);
             Ok(format!("{pre}if {c} then\n  {}\nelse\n  {}", lean_indent(&lean_wrap(&t), 2), lean_indent(&lean_wrap(&f), 2)))
-        }
-        FirExpr::Check { cond, fault, then, .. } => {
-            let (pre, c) = lean_condition(cx, cond)?;
-            let t = lean_monadic(cx, then)?;
-            Ok(format!("{pre}if {c} then\n  {}\nelse .error {}", lean_indent(&lean_wrap(&t), 2), lean_fault(*fault)))
         }
         FirExpr::Match { scrutinee, arms } => lean_match(cx, scrutinee, arms, true),
         FirExpr::Call { callee, args } => Ok([lean_ref(cx.fir, callee)].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" ")),
@@ -303,31 +298,6 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
         FirExpr::While { .. } | FirExpr::ForRange { .. } => lean_loop::annotated_loop(cx, e, None),
         _ => Err(lean_unsupported("a faulting operand inside a constructor or operator")),
     }
-}
-
-/// A (non-pure) `Let`: `let v : T := e` for a pure value, `SalRt.bind (e : M T) fun v =>` otherwise.
-fn lean_let(cx: &mut LeanExprCx<'_>, binds: &[FirBind], value: &FirExpr, body: &FirExpr) -> Result<String, EmitError> {
-    if matches!(value, FirExpr::ForRange { .. } | FirExpr::While { .. }) && lean_loop::exiting(value) {
-        return lean_loop::annotated_loop(cx, value, Some((binds, body)));
-    }
-    if lean_is_pure(cx.fir, value) {
-        if binds.is_empty() {
-            return lean_monadic(cx, body);
-        }
-        let v = lean_pure(cx, value)?;
-        let ty = lean_binds_type(cx.fir, binds)?;
-        let pat = lean_bind_pattern(cx, binds);
-        let head = if binds.len() == 1 { format!("let {pat} : {ty} := {v}") } else { format!("let {pat} := {v}") };
-        return Ok(format!("{head}\n{}", lean_monadic(cx, body)?));
-    }
-    let v = lean_monadic(cx, value)?;
-    let value = if binds.is_empty() {
-        lean_arg(&lean_wrap(&v))
-    } else {
-        format!("({} : {LEAN_M} {})", lean_indent(&v, 1), lean_binds_type(cx.fir, binds)?)
-    };
-    let pat = lean_bind_pattern(cx, binds);
-    Ok(format!("SalRt.bind {value} fun {pat} =>\n{}", lean_monadic(cx, body)?))
 }
 
 /// A condition as `(prefix, term)`: a faulting condition (a `requires` call) is first bound.

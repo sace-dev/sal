@@ -1,8 +1,9 @@
 //! Insertion-ordered `Map` / `Set` and FIFO `Queue` handles, mirroring the runtime's ordered
 //! tables: overwriting a key keeps its first position, removal shifts later entries down,
-//! and an absent key or value never splits a shared (aliased) buffer.
+//! and an absent key or value never splits a shared (aliased) buffer. Map values and queue
+//! elements own their child handles (see `sal_interp_slots.rs`); keys and set elements never do.
 
-use super::{Heap, as_index, length};
+use super::{Family, Heap, as_index, length};
 use crate::sal_interp::{Eval, SalFault, Value, runtime};
 use std::rc::Rc;
 
@@ -17,12 +18,17 @@ impl Heap {
         self.sets.get(&handle)?.iter().position(|v| self.values_equal(v, value))
     }
 
-    // @sace-calls lifecycle
+    // @sace-calls ensure_live
+    // @sace-calls family_call
     // @sace-calls store
     // @sace-calls map_position
+    // @sace-calls retain_slot
+    // @sace-calls release_slot
+    // @sace-calls split
     pub(super) fn map_call(&mut self, name: &str, args: &[Value]) -> Eval {
         let op = name.strip_prefix("map").unwrap_or_default();
-        if let Some(value) = self.lifecycle(|heap| &mut heap.maps, op, args) {
+        self.ensure_live(Family::Map, op, args)?;
+        if let Some(value) = self.family_call(Family::Map, op, args) {
             return Ok(value);
         }
         let value = match (op, args) {
@@ -31,7 +37,8 @@ impl Heap {
                 let key = self.store(*handle, key)?;
                 let map = self.maps.get(handle).ok_or(SalFault::StaleHandle)?;
                 let pos = self.map_position(*handle, &key).ok_or(SalFault::Bounds)?;
-                map.get(pos).ok_or(SalFault::Bounds)?.1.clone()
+                let read = map.get(pos).ok_or(SalFault::Bounds)?.1.clone();
+                self.retain_slot(*handle, read)?
             }
             ("Has", [Value::Int(handle), key]) => {
                 let key = self.store(*handle, key)?;
@@ -39,41 +46,58 @@ impl Heap {
             }
             ("Set" | "Insert", [Value::Int(handle), key, value]) => {
                 let (key, value) = (self.store(*handle, key)?, self.store(*handle, value)?);
+                if !self.maps.contains_key(handle) {
+                    return Ok(Value::Int(0));
+                }
+                let value = self.retain_slot(*handle, value)?;
+                self.split(Family::Map, *handle)?;
                 let pos = self.map_position(*handle, &key);
                 let Some(map) = self.maps.get_mut(handle) else {
                     return Ok(Value::Int(0));
                 };
                 let map = Rc::make_mut(map);
-                match pos.and_then(|pos| map.get_mut(pos)) {
-                    Some(entry) => entry.1 = value,
-                    None => map.push((key, value)),
+                let old = match pos.and_then(|pos| map.get_mut(pos)) {
+                    Some(entry) => Some(std::mem::replace(&mut entry.1, value)),
+                    None => {
+                        map.push((key, value));
+                        None
+                    }
+                };
+                if let Some(old) = old {
+                    self.release_slot(*handle, old);
                 }
                 Value::Int(1)
             }
             ("Remove", [Value::Int(handle), key]) => {
                 let key = self.store(*handle, key)?;
-                let pos = self.map_position(*handle, &key);
-                let removed = pos.zip(self.maps.get_mut(handle)).map(|(pos, map)| {
-                    Rc::make_mut(map).remove(pos);
-                });
+                let Some(pos) = self.map_position(*handle, &key) else {
+                    return Ok(Value::Bool(false));
+                };
+                self.split(Family::Map, *handle)?;
+                let removed = self.maps.get_mut(handle).map(|map| Rc::make_mut(map).remove(pos).1);
+                if let Some(old) = removed.clone() {
+                    self.release_slot(*handle, old);
+                }
                 Value::Bool(removed.is_some())
             }
             ("KeyAt" | "ValAt", [Value::Int(handle), Value::Int(index)]) => {
                 let map = self.maps.get(handle).ok_or(SalFault::StaleHandle)?;
                 let (key, value) = map.get(as_index(*index)).ok_or(SalFault::Bounds)?;
-                if op == "KeyAt" { key.clone() } else { value.clone() }
+                if op == "KeyAt" { key.clone() } else { self.retain_slot(*handle, value.clone())? }
             }
             _ => return Err(runtime(format!("unbound map operation {name}"))),
         };
         Ok(value)
     }
 
-    // @sace-calls lifecycle
+    // @sace-calls ensure_live
+    // @sace-calls family_call
     // @sace-calls store
     // @sace-calls set_position
     pub(super) fn set_call(&mut self, name: &str, args: &[Value]) -> Eval {
         let op = name.strip_prefix("set").unwrap_or_default();
-        if let Some(value) = self.lifecycle(|heap| &mut heap.sets, op, args) {
+        self.ensure_live(Family::Set, op, args)?;
+        if let Some(value) = self.family_call(Family::Set, op, args) {
             return Ok(value);
         }
         let value = match (op, args) {
@@ -107,11 +131,15 @@ impl Heap {
         Ok(value)
     }
 
-    // @sace-calls lifecycle
+    // @sace-calls ensure_live
+    // @sace-calls family_call
     // @sace-calls store
+    // @sace-calls retain_slot
+    // @sace-calls split
     pub(super) fn queue_call(&mut self, name: &str, args: &[Value]) -> Eval {
         let op = name.strip_prefix("queue").unwrap_or_default();
-        if let Some(value) = self.lifecycle(|heap| &mut heap.queues, op, args) {
+        self.ensure_live(Family::Queue, op, args)?;
+        if let Some(value) = self.family_call(Family::Queue, op, args) {
             return Ok(value);
         }
         let value = match (op, args) {
@@ -120,6 +148,11 @@ impl Heap {
             }
             ("Push", [Value::Int(handle), value]) => {
                 let value = self.store(*handle, value)?;
+                if !self.queues.contains_key(handle) {
+                    return Ok(Value::Int(0));
+                }
+                let value = self.retain_slot(*handle, value)?;
+                self.split(Family::Queue, *handle)?;
                 let Some(queue) = self.queues.get_mut(handle) else {
                     return Ok(Value::Int(0));
                 };
@@ -127,17 +160,20 @@ impl Heap {
                 queue.push_back(value);
                 length(queue.len())
             }
-            // An empty queue traps without splitting a shared buffer.
+            // An empty queue traps without splitting a shared buffer; a pop moves the front's
+            // children out (R4), a peek hands out fresh aliases of them (R5).
             ("Pop", [Value::Int(handle)]) => {
-                let queue = self.queues.get_mut(handle).ok_or(SalFault::StaleHandle)?;
-                if queue.is_empty() {
+                if self.queues.get(handle).ok_or(SalFault::StaleHandle)?.is_empty() {
                     return Err(SalFault::Bounds);
                 }
+                self.split(Family::Queue, *handle)?;
+                let queue = self.queues.get_mut(handle).ok_or(SalFault::StaleHandle)?;
                 Rc::make_mut(queue).pop_front().ok_or(SalFault::Bounds)?
             }
             ("Peek", [Value::Int(handle)]) => {
                 let queue = self.queues.get(handle).ok_or(SalFault::StaleHandle)?;
-                queue.front().ok_or(SalFault::Bounds)?.clone()
+                let read = queue.front().ok_or(SalFault::Bounds)?.clone();
+                self.retain_slot(*handle, read)?
             }
             _ => return Err(runtime(format!("unbound queue operation {name}"))),
         };

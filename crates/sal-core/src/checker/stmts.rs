@@ -1,5 +1,5 @@
 use super::branch_expr::{BranchValues, check_branch_body};
-use super::loops::{check_for_stmt, check_loop_body, check_loop_exit, push_loop_frame, reject_outer_must_moves};
+use super::loops::{check_for_stmt, check_loop_body, check_loop_exit, finish_loop, push_loop_frame};
 use super::match_stmt::{check_block_local_must_leaks, check_match_stmt};
 use super::{FnChecker, LocalBinding, MAX_CHECK_DEPTH};
 use crate::ast::{Expr, Span, Stmt, TypeExpr};
@@ -72,6 +72,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                 None => return,
             },
         };
+        // @sace-calls check_own_copy
+        self.check_own_copy(value, &final_ty, span, false);
         if let Some(prev) = self.locals.get(name).cloned()
             && prev.is_must
             && !self.moved_ids.contains(&prev.id)
@@ -142,11 +144,21 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
         }
         let lhs_ty = self.check_expr(target);
         let rhs_ty = self.check_expr_expected(value, lhs_ty.as_ref());
+        if let Some(r) = &rhs_ty {
+            self.check_own_copy(value, r, span, matches!(value, Expr::Var(v, _) if target.root_var() == Some(v.as_str())));
+        }
         // @sace-calls type_assignable
         if let (Some(l), Some(r)) = (lhs_ty, rhs_ty)
             && !self.table.type_assignable(&r, &l)
         {
             self.push(span, format!("cannot assign `{r}` to target of type `{l}`"), None);
+        }
+        // `x = f(take x)` moves the old value out, then re-initializes `x` with the new one (a
+        // linear `must` value keeps the stricter consume-once tracking).
+        if let Expr::Var(root, _) = target
+            && let Some(id) = self.locals.get(root).filter(|b| !b.is_must).map(|b| b.id)
+        {
+            self.moved_ids.remove(&id);
         }
     }
 
@@ -206,6 +218,9 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
         false
     }
 
+    // @sace-calls push_loop_frame
+    // @sace-calls check_loop_body
+    // @sace-calls finish_loop
     fn check_while_stmt(&mut self, cond: &Expr, body: &[Stmt], span: Span) {
         let before = self.scope_state();
         if let Some(cty) = self.check_expr(cond)
@@ -214,12 +229,9 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
             self.push(span, format!("`while` condition must be `Bool`, got `{cty}`"), None);
         }
         let cond_diverged = std::mem::take(&mut self.diverged_expr);
-        // @sace-calls reject_outer_must_moves, push_loop_frame, check_loop_body
         push_loop_frame(self);
-        check_loop_body(self, &before, Some(cond), body, span);
-        self.loop_stack.pop();
-        reject_outer_must_moves(self, &before, "while", span);
-        self.restore_scope_state(before);
+        let diverged = check_loop_body(self, &before, Some(cond), body, span);
+        finish_loop(self, before, diverged, "while", span);
         self.diverged_expr = cond_diverged;
     }
 
@@ -237,6 +249,11 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
             Some(expr) => self.check_expr_for_sink(expr, Some(&expected_ret)),
             None => Some(TypeExpr::unit()),
         };
+        // A returned field path deep-clones its `Own` boxes, and so does a returned `read`
+        // parameter; a bare owned local moves out instead (`moves`).
+        if let (Some(expr @ (Expr::FieldAccess { .. } | Expr::Var(..))), Some(ty)) = (value, &actual) {
+            self.check_own_copy(expr, ty, span, matches!(expr, Expr::Var(..)));
+        }
         // @sace-calls check_defer_view_invalidation
         if let Some(expr) = value && !self.table.type_may_escape(&expected_ret) {
             self.check_defer_view_invalidation(expr, &expected_ret, false, span, "returned");
@@ -258,16 +275,27 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
     }
 
     // @sace-calls mark_must_moved
+    // @sace-calls bind_take_temp
 fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt], span: Span) {
-        let Expr::Var(source, at) = value else { return };
-        let Some(ty) = self.check_take_var(source, *at, span, None) else { return };
-        self.check_not_borrowed(source, span, "take");
-        if let Some(local) = self.locals.get(source).map(|l| l.id) {
-            self.mark_must_moved(source, local, span);
-        }
+        let ty = match value {
+            Expr::Var(source, at) => {
+                let Some(ty) = self.check_take_var(source, *at, span, None) else { return self.bind_take_temp(temp, record, value, span) };
+                self.check_not_borrowed(source, span, "take");
+                if let Some(local) = self.locals.get(source).map(|l| l.id) {
+                    self.mark_must_moved(source, local, span);
+                }
+                ty
+            }
+            // A nested pattern (P2-17c) moves its field out of the enclosing move binding.
+            Expr::FieldAccess { base, .. } if matches!(base.as_ref(), Expr::Var(n, _) if n.starts_with("$take")) => {
+                let Some(ty) = self.check_expr(value) else { return self.bind_take_temp(temp, record, value, span) };
+                ty
+            }
+            _ => return self.bind_take_temp(temp, record, value, span),
+        };
         let Some((owner, fields)) = self.table.record_instance(&ty) else {
             self.push(span, format!("cannot destructure non-record `{ty}`"), None);
-            return;
+            return self.bind_take_temp(temp, record, value, span);
         };
         if record != &TypeExpr::named(&owner) {
             self.push(span, format!("record pattern `{record}` does not match `{ty}`"), None);
@@ -276,7 +304,12 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
         let mut names = std::collections::BTreeSet::new();
         for stmt in rest {
             let Stmt::Let { name, value: Expr::FieldAccess { base, field, .. }, .. } = stmt else { break };
-            if !matches!(base.as_ref(), Expr::Var(n, _) if n == temp) { break; }
+            let Expr::Var(owner, _) = base.as_ref() else { break };
+            // Projections of a nested pattern's own move binding are interleaved with ours.
+            if owner != temp {
+                if owner.starts_with("$take") { continue; }
+                break;
+            }
             if !seen.insert(field) || !names.insert(name) {
                 self.push(span, "duplicate field or binding in record pattern", None);
             }
@@ -289,16 +322,26 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 self.push(span, format!("missing field `{}` in record pattern", field.name), None);
             }
         }
-        // Only the projected user bindings carry obligations after the move.
+        self.bind_take_temp(temp, &ty, value, span);
+    }
+
+    /// Binds the private move binding `temp` of a record pattern at `ty`; only the projected user
+    /// bindings carry obligations after the move. After a failed move (already reported) it is
+    /// bound at the pattern's record type, so the field bindings type-check without cascading
+    /// diagnostics about the private name (P2-18c).
+    // @sace-calls note_handle_copy
+    fn bind_take_temp(&mut self, temp: &str, ty: &TypeExpr, value: &Expr, span: Span) {
+        if self.table.record_instance(ty).is_none() {
+            return;
+        }
         let id = self.next_binding_id;
         self.next_binding_id += 1;
-        self.note_handle_copy(id, &ty, value);
-        self.locals.insert(temp.to_owned(), LocalBinding {
-            id, ty, mutable: false, is_must: false, span, scope: self.depth,
-        });
+        self.note_handle_copy(id, ty, value);
+        self.locals.insert(temp.to_owned(), LocalBinding { id, ty: ty.clone(), mutable: false, is_must: false, span, scope: self.depth });
     }
 
     /// Returns true if all paths in `stmts` unconditionally returned.
+    // @sace-calls note_legacy_handle
     pub fn check_stmts(&mut self, stmts: &[Stmt]) -> bool {
         if self.depth >= MAX_CHECK_DEPTH {
             if let Some(first) = stmts.first() {
@@ -321,6 +364,7 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 Stmt::Let { mutable, name, ty, value, span } => {
                     self.check_let_stmt(*mutable, name, ty.as_ref(), value, *span);
                     self.note_closure_binding(name, value);
+                    self.note_legacy_handle(name, *mutable, value);
                 }
                 Stmt::Assign { target, value, span } => {
                     self.check_assign_stmt(target, value, *span);

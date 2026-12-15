@@ -49,7 +49,8 @@ fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effs: &[&str]) -> FnSig {
 
 fn func(sig: FnSig, body: Vec<Stmt>) -> Item { Item::Fn(FnDecl { sig, contracts: Vec::new(), body }) }
 
-/// `must record Token { id: Int }`, `consume(take Token)`, `bump(edit Int)` and an `io` sink.
+/// `must record Token { id: Int }`, `consume(take Token)`, `bump(edit Int)` and an `io` sink
+/// (bodied stubs: `consume` discharges its token by recursing, never run by these checker tests).
 fn prelude() -> Vec<Item> {
     vec![
         Item::Record(RecordDecl {
@@ -61,9 +62,9 @@ fn prelude() -> Vec<Item> {
             visibility: Visibility::Public,
             span: SP,
         }),
-        Item::ExternFn(sig("consume", vec![param(TAKE, "t", ty("Token"))], TypeExpr::unit(), &[])),
-        Item::ExternFn(sig("bump", vec![param(EDIT, "v", ty("Int"))], TypeExpr::unit(), &[])),
-        Item::ExternFn(sig("emit", vec![param(READ, "v", ty("Int"))], TypeExpr::unit(), &["io"])),
+        func(sig("consume", vec![param(TAKE, "t", ty("Token"))], TypeExpr::unit(), &[]), vec![run(call("consume", vec![arg(TAKE, var("t"))])), ret(None)]),
+        func(sig("bump", vec![param(EDIT, "v", ty("Int"))], TypeExpr::unit(), &[]), vec![assign(var("v"), add(var("v"), int(1))), ret(None)]),
+        func(sig("emit", vec![param(READ, "v", ty("Int"))], TypeExpr::unit(), &["io"]), vec![ret(None)]),
     ]
 }
 
@@ -200,8 +201,8 @@ fn capture_rules_reject_moved_and_borrowed_must_values() {
 #[test]
 fn edit_capture_aliased_in_the_same_call_is_rejected() {
     let cb = fn_ty(&[], TypeExpr::unit(), &[], false);
-    let apply = Item::ExternFn(sig("apply", vec![param(READ, "cb", cb.clone()), param(EDIT, "v", ty("Int"))], TypeExpr::unit(), &[]));
-    let observe = Item::ExternFn(sig("observe", vec![param(READ, "v", ty("Int")), param(READ, "cb", cb)], TypeExpr::unit(), &[]));
+    let apply = func(sig("apply", vec![param(READ, "cb", cb.clone()), param(EDIT, "v", ty("Int"))], TypeExpr::unit(), &[]), vec![ret(None)]);
+    let observe = func(sig("observe", vec![param(READ, "v", ty("Int")), param(READ, "cb", cb)], TypeExpr::unit(), &[]), vec![ret(None)]);
     let case = |name: &str, call: Expr| {
         let mut items = prelude();
         items.extend([apply.clone(), observe.clone()]);
@@ -257,8 +258,8 @@ fn nested_closures_capture_through_their_parents() {
 #[test]
 fn fn_values_widen_to_wider_effects_and_fn_once_only() {
     let unit = || closure(Vec::new(), TypeExpr::unit(), &[], Vec::new());
-    let run_io = Item::ExternFn(sig("runIo", vec![param(READ, "cb", fn_ty(&[], TypeExpr::unit(), &["io"], true))], TypeExpr::unit(), &["io"]));
-    let run_pure = Item::ExternFn(sig("runPure", vec![param(READ, "cb", fn_ty(&[], TypeExpr::unit(), &[], false))], TypeExpr::unit(), &[]));
+    let run_io = func(sig("runIo", vec![param(READ, "cb", fn_ty(&[], TypeExpr::unit(), &["io"], true))], TypeExpr::unit(), &["io"]), vec![ret(None)]);
+    let run_pure = func(sig("runPure", vec![param(READ, "cb", fn_ty(&[], TypeExpr::unit(), &[], false))], TypeExpr::unit(), &[]), vec![ret(None)]);
     let case = |f: Item| {
         let mut items = prelude();
         items.extend([run_io.clone(), run_pure.clone(), f]);
@@ -346,8 +347,8 @@ fn fn_subtyping_applies_at_let_assign_return_and_branch_joins() {
 #[test]
 fn let_bound_edit_closures_hold_their_captures_exclusively() {
     let cb = fn_ty(&[], TypeExpr::unit(), &[], false);
-    let ho = Item::ExternFn(sig("ho", vec![param(READ, "cb", cb.clone()), param(READ, "v", ty("Int"))], TypeExpr::unit(), &[]));
-    let two = Item::ExternFn(sig("two", vec![param(READ, "a", cb.clone()), param(READ, "b", cb)], TypeExpr::unit(), &[]));
+    let ho = func(sig("ho", vec![param(READ, "cb", cb.clone()), param(READ, "v", ty("Int"))], TypeExpr::unit(), &[]), vec![ret(None)]);
+    let two = func(sig("two", vec![param(READ, "a", cb.clone()), param(READ, "b", cb)], TypeExpr::unit(), &[]), vec![ret(None)]);
     let case = |body: Vec<Stmt>| {
         let mut stmts = vec![let_(true, "n", None, int(0))];
         stmts.extend(body);
@@ -383,7 +384,7 @@ fn let_bound_edit_closures_hold_their_captures_exclusively() {
 #[test]
 fn closures_cannot_exfiltrate_secrets_through_edit_captures_or_local_sinks() {
     let secret = TypeExpr::Generic { name: "Secret".to_string(), args: vec![ty("Int")] };
-    let extract = Item::ExternFn(sig("extract", vec![param(READ, "v", secret.clone())], ty("Int"), &[]));
+    let extract = func(sig("extract", vec![param(READ, "v", secret.clone())], ty("Int"), &[]), vec![ret(Some(int(0)))]);
     let check = |body: Vec<Stmt>| {
         let mut items = prelude();
         items.extend([extract.clone(), func(sig("f", vec![param(READ, "s", secret.clone())], TypeExpr::unit(), &["io"]), body)]);

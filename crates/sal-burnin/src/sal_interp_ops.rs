@@ -1,6 +1,7 @@
 use super::{Eval, EvalValue, SalFault, Value, runtime};
 use crate::bigdec::BigDec;
 use sal_core::checker::SymbolTable;
+use sal_core::numeric::{IntWidth, checked_decimal_to_int, checked_f32_to_i128, checked_f32_to_u128, checked_f64_to_i128, checked_f64_to_u128};
 use sal_core::{BinOp, Decimal128, TypeExpr};
 use std::cmp::Ordering;
 
@@ -282,9 +283,27 @@ macro_rules! bitwise_types {
 
 bitwise_types!(Int(i64), Int8(i8), Int16(i16), Int32(i32), UInt8(u8), UInt16(u16), UInt32(u32), UInt64(u64), Int128(i128), UInt128(u128));
 
-// Rust truncates finite float-to-integer casts toward zero. Checking the
-// truncated value against the integer width also accepts inputs in (-1, 0)
-// for unsigned targets and avoids rounded floating-point integer bounds.
+// @sace-calls checked_f32_to_u128
+// @sace-calls checked_f64_to_u128
+// @sace-calls checked_f32_to_i128
+// @sace-calls checked_f64_to_i128
+// @sace-calls checked_decimal_to_int
+/// `value` cast to integer width `w` (canonical type `name`), `None` exactly where the backends
+/// trap: float and `Decimal` sources use the shared `sal_core::numeric` bounds (`UInt128` keeps
+/// its full `[0, 2^128)` range, a `Decimal` truncates through the runtime's 64-bit carrier).
+fn int_cast(value: &Value, w: IntWidth, name: &str) -> Option<Value> {
+    let n = match *value {
+        Value::Float32(n) if w == IntWidth::UInt128 => return checked_f32_to_u128(n, w).ok().map(Value::UInt128),
+        Value::Float64(n) if w == IntWidth::UInt128 => return checked_f64_to_u128(n, w).ok().map(Value::UInt128),
+        Value::Float32(n) => checked_f32_to_i128(n, w).ok(),
+        Value::Float64(n) => checked_f64_to_i128(n, w).ok(),
+        Value::Decimal(n, scale) => Decimal128::from_scaled(n, scale).and_then(|d| checked_decimal_to_int(d, w)).ok(),
+        _ => value.integer(),
+    };
+    n.and_then(|n| make_int(n, name))
+}
+
+// @sace-calls int_cast
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub(super) fn cast(value: Value, ty: &TypeExpr) -> Eval {
     let name = type_name(ty);
@@ -292,18 +311,8 @@ pub(super) fn cast(value: Value, ty: &TypeExpr) -> Eval {
     if name == "Int" && matches!(value, Value::PoolHandle { .. }) {
         return Ok(value);
     }
-    if sal_core::IntWidth::from_type_name(name).is_some() {
-        let n = match &value {
-            Value::Float32(n) if n.is_finite() => Some(*n as i128),
-            Value::Float64(n) if n.is_finite() => Some(*n as i128),
-            Value::Decimal(n, scale) => 10_i128
-                .checked_pow(u32::from(*scale))
-                .map(|divisor| n / divisor),
-            _ => value.integer(),
-        };
-        return n
-            .and_then(|n| make_int(n, name))
-            .ok_or(SalFault::CastOverflow);
+    if let Some(w) = IntWidth::from_type_name(name) {
+        return int_cast(&value, w, name).ok_or(SalFault::CastOverflow);
     }
     if name == "Decimal" {
         let decimal = match value {
@@ -321,6 +330,10 @@ pub(super) fn cast(value: Value, ty: &TypeExpr) -> Eval {
             Value::Decimal(n, scale) => Decimal128::from_scaled(n, scale)
                 .map_err(|_| SalFault::CastOverflow)?
                 .to_f64(),
+            // Directly from `u128`: `[2^127, 2^128)` has no `i128` carrier.
+            Value::UInt128(n) => {
+                return Ok(if name == "Float32" { Value::Float32(n as f32) } else { Value::Float64(n as f64) });
+            }
             _ => {
                 let n = value.integer().ok_or(SalFault::CastOverflow)?;
                 return Ok(if name == "Float32" {

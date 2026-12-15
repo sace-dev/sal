@@ -1,11 +1,17 @@
 //! Well-formedness of declared types beyond name resolution: typed containers hold no
-//! linear `must` values and hash their `Map` keys / `Set` elements, and borrowed views
+//! linear `must` values, `Own` boxes, `Pool`s, bare `Bytes` or elements over the container slot
+//! limit and hash their `Map` keys / `Set` elements, and borrowed views
 //! (`Slice<T>`, `StrSlice`) are never nested inside another type constructor. Function types
 //! name only known effects and well-formed parameter / result types, and never return a view.
 
 use super::SymbolTable;
 use super::traits::StructuralTrait;
 use crate::ast::{EffectSet, FnParamType, FnSig, ParamMode, TypeExpr};
+use crate::builtins::ContainerFamily;
+use crate::builtins::effects::{effect_list, is_known_effect};
+use crate::builtins::slot_rules::{self, MAX_ALIAS_ELEMS, MAX_SLOT_DEPTH, MAX_SLOT_WORDS};
+use crate::builtins::types::{self, CONTAINER, COW_CHILD};
+use crate::numeric::IntWidth;
 use std::collections::BTreeSet;
 
 /// Upper bound on distinct generic instantiations expanded for one well-formedness query.
@@ -13,22 +19,19 @@ const MAX_INSTANCES: usize = 1024;
 
 /// Built-in heap containers whose element arguments are owned by the container.
 fn is_container(name: &str) -> bool {
-    matches!(name, "List" | "Map" | "Set" | "Queue" | "Pool" | "Id")
+    types::has_flag(name, CONTAINER)
 }
 
 /// Whether slot `index` of native container `name` is a raw-word key (`Map` key, `Set`
 /// element) rather than a stored value, or `None` when it is not a native word slot.
 fn native_slot_is_key(name: &str, index: usize) -> Option<bool> {
-    match (name, index) {
-        ("List" | "Queue" | "Pool" | "Id", 0) | ("Map", 1) => Some(false),
-        ("Map" | "Set", 0) => Some(true),
-        _ => None,
-    }
+    slot_rules::slot_is_key(ContainerFamily::from_name(name)?, index)
 }
 
 impl SymbolTable {
-        /// Why one container argument is not a valid element, key or value.
+    /// Why one container argument is not a valid element, key or value.
     // @sace-calls is_container
+    // @sace-calls slot_min_bytes
     // @sace-calls structural_trait_violation
     // @sace-calls native_word_violation
     fn container_arg_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
@@ -37,12 +40,26 @@ impl SymbolTable {
                 "`{name}` cannot hold linear `must` values of type `{arg}` (dropping or overwriting the container would lose them)"
             ));
         }
+        // @sace-calls oversized_child_array
+        if is_container(name) && let Some(size) = self.oversized_child_array(arg, 0) {
+            return Some(format!(
+                "`{name}` cannot hold `{arg}`: it keeps container handles in an `Array` of {size} elements, more than the {MAX_ALIAS_ELEMS} a container read can alias (use a `List` instead of the large array)"
+            ));
+        }
         if is_container(name) {
             let mut cur = arg;
             for _ in 0..16 {
                 match cur {
                     TypeExpr::Named(n) => match self.units.get(n) {
                         Some(u) => cur = &u.base,
+                        // A `Bytes` buffer, like a `Pool`, has no runtime clone or child kind: a
+                        // stored copy would alias the original, and a read out of a `read`
+                        // container would hand its holder the caller's mutable buffer.
+                        None if n == "Bytes" => {
+                            return Some(format!(
+                                "`{name}` cannot hold `Bytes` buffer `{arg}`: a `Bytes` buffer has no runtime clone or child kind, so a stored copy would alias (and let a `read` holder mutate) the original (keep each buffer in its own binding, or store its bytes as `List<UInt8>`)"
+                            ));
+                        }
                         None => break,
                     },
                     TypeExpr::Generic { name: g, args } if g == "Secret" && args.len() == 1 => {
@@ -53,9 +70,22 @@ impl SymbolTable {
                             "`{name}` cannot hold `Own` box `{arg}` (`Own` boxes inside a container would escape scope-based drops)"
                         ));
                     }
+                    // A pool is single-owner storage with no runtime clone or child kind, so a
+                    // stored copy could not own it (the same rule as a `Pool` record field).
+                    TypeExpr::Generic { name: g, .. } if g == "Pool" => {
+                        return Some(format!(
+                            "`{name}` cannot hold `Pool` handle `{arg}`: a `Pool` has no runtime clone or child kind, so a stored copy could not own it (store an `Id` or index instead)"
+                        ));
+                    }
                     _ => break,
                 }
             }
+        }
+        let words = if is_container(name) { self.slot_min_bytes(arg, 0).div_ceil(8) } else { 0 };
+        if words > u64::from(MAX_SLOT_WORDS) {
+            return Some(format!(
+                "`{name}` cannot hold `{arg}`: it takes at least {words} words, over the {MAX_SLOT_WORDS}-word container slot limit"
+            ));
         }
         if self.native_words && let Some(why) = self.native_word_violation(name, index, arg) {
             return Some(why);
@@ -67,47 +97,156 @@ impl SymbolTable {
         None
     }
 
-    /// Why `arg` cannot fill native container slot `index` of `name` (SAL-7): every compiled
-    /// target stores one 64-bit word per element and compares `Map` keys / `Set` elements as
-    /// raw words. Opaque type parameters are left to `SAL-MIR` after monomorphization.
+    /// The value types stored inline in a value of `ty` (unit bases, record / choice fields,
+    /// `Secret` / `Option` / `Result` payloads, array elements); container elements live elsewhere.
+    // @sace-calls record_instance
+    // @sace-calls choice_instance
+    fn inline_parts(&self, ty: &TypeExpr) -> Vec<TypeExpr> {
+        if let TypeExpr::Named(n) = ty && let Some(u) = self.units.get(n) {
+            return vec![u.base.clone()];
+        }
+        if let Some((_, fields)) = self.record_instance(ty) {
+            return fields.into_iter().map(|f| f.ty).collect();
+        }
+        if let Some((_, variants)) = self.choice_instance(ty) {
+            return variants.into_iter().flat_map(|v| v.fields.into_iter().map(|f| f.ty)).collect();
+        }
+        match ty {
+            TypeExpr::Generic { name, args } if matches!(name.as_str(), "Secret" | "Option" | "Result") => args.clone(),
+            TypeExpr::Array { elem, .. } => vec![elem.as_ref().clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A `List` / `Map` / `Set` / `Queue` handle (a container's child) is stored inline in `ty`.
+    // @sace-calls inline_parts
+    fn holds_child_handle(&self, ty: &TypeExpr, depth: usize) -> bool {
+        matches!(ty, TypeExpr::Generic { name, .. } if types::has_flag(name, COW_CHILD))
+            || (depth < MAX_SLOT_DEPTH && self.inline_parts(ty).iter().any(|p| self.holds_child_handle(p, depth + 1)))
+    }
+
+    /// The size of an `Array` stored inline in `ty` with more than [`MAX_ALIAS_ELEMS`] elements
+    /// that hold container handles, if any.
+    // @sace-calls holds_child_handle
+    // @sace-calls inline_parts
+    fn oversized_child_array(&self, ty: &TypeExpr, depth: usize) -> Option<usize> {
+        if let TypeExpr::Array { elem, size } = ty
+            && *size > MAX_ALIAS_ELEMS
+            && self.holds_child_handle(elem, 0)
+        {
+            return Some(*size);
+        }
+        if depth >= MAX_SLOT_DEPTH {
+            return None;
+        }
+        self.inline_parts(ty).iter().find_map(|p| self.oversized_child_array(p, depth + 1))
+    }
+
+    /// Why `arg` cannot fill native container slot `index` of `name` (SAL-7): the AST mirror of
+    /// `sal_mir::mir::container_layout::elem_slot_layout` / `can_be_map_key`. One-word scalars
+    /// and handles, `Int128` / `UInt128`, and records, choices and arrays of storable leaves
+    /// fit; keys and set elements need every leaf to be an integer or `Bool`. Opaque type
+    /// parameters are left to `SAL-MIR` after monomorphization.
     // @sace-calls native_slot_is_key
+    // @sace-calls slot_key
     fn native_word_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
         let key = native_slot_is_key(name, index)?;
-        let mut cur = arg;
-        for _ in 0..16 {
-            match cur {
-                TypeExpr::Named(n) => match self.units.get(n) {
-                    Some(u) => cur = &u.base,
-                    None => break,
-                },
-                TypeExpr::Generic { name: g, args } if g == "Secret" && args.len() == 1 => cur = &args[0],
-                _ => break,
-            }
+        match self.slot_key(arg, true, 0) {
+            Err(why) => Some(format!("`{name}` cannot hold `{arg}`: {why}")),
+            Ok(false) if key => Some(format!(
+                "`{name}` key `{arg}`: map keys and set elements must be integers, `Bool`, or records / choices / arrays of only integers and `Bool` (the runtime compares canonical words, so `{arg}` would compare by handle or bit pattern)"
+            )),
+            Ok(_) => None,
         }
-        let plan = "multi-word container elements are planned for SAL 1.1.4; until then store a scalar `UInt64` / `Int` index, a `unit` over one, or a container handle instead";
-        let decl = |n: &String| self.records.contains_key(n) || self.choices.contains_key(n);
-        let multi = match cur {
-            TypeExpr::Named(n) if matches!(n.as_str(), "Int128" | "UInt128") => {
-                return Some(format!("`{name}` cannot hold `{arg}`: it is 128 bits and does not fit in a single 64-bit container word ({plan})"));
-            }
-            TypeExpr::Named(n) if n == "Decimal" => {
-                return Some(format!("`{name}` cannot hold `{arg}`: `Decimal` handles are frame-scoped and would dangle inside a container"));
-            }
-            TypeExpr::Named(n) => decl(n),
-            TypeExpr::Generic { name: g, .. } => matches!(g.as_str(), "Option" | "Result") || decl(g),
-            TypeExpr::Array { .. } => true,
-            TypeExpr::Fn { .. } => false,
+    }
+
+    /// Whether a container slot of type `ty` compares as canonical key words (every leaf an
+    /// integer or `Bool`), or why it cannot be stored. Every built-in leaf is classified by the
+    /// exhaustive [`slot_rules::SlotLeaf`] allowlist, so `Bytes`, `Pool`s, `Decimal`s, `Own`
+    /// boxes, views and unknown types are rejected at any depth; only an interface value at the
+    /// slot itself (`top`) is a plain one-word handle.
+    // @sace-calls slot_key
+    // @sace-calls slot_fields_key
+    fn slot_key(&self, ty: &TypeExpr, top: bool, depth: usize) -> Result<bool, String> {
+        if depth > MAX_SLOT_DEPTH {
+            return Err(format!("`{ty}` nests too deeply to lay out as container words"));
+        }
+        let (name, args) = match ty {
+            TypeExpr::Named(n) if self.scope_params.contains(n) => return Ok(true),
+            TypeExpr::Named(n) => match self.units.get(n) {
+                Some(u) => return self.slot_key(&u.base, top, depth + 1),
+                None => (n, &[][..]),
+            },
+            TypeExpr::Generic { name, args } => (name, args.as_slice()),
+            TypeExpr::Array { elem, .. } => return self.slot_key(elem, false, depth + 1),
+            TypeExpr::Fn { .. } => return Ok(false),
         };
-        if multi {
-            return Some(format!(
-                "`{name}` cannot hold `{arg}`: it is not a single 64-bit word (native containers store one word per element and fail closed instead of auto-boxing multi-word records, choices and arrays; {plan})"
-            ));
+        if let ("Secret", [inner]) = (name.as_str(), args) {
+            return self.slot_key(inner, top, depth + 1);
         }
-        let word_key = matches!(cur, TypeExpr::Named(n) if self.scope_params.contains(n) || matches!(n.as_str(),
-            "Bool" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"));
-        (key && !word_key).then(|| format!(
-            "`{name}` key `{arg}`: map keys and set elements must be 64-bit-or-narrower integers or `Bool` (the runtime compares raw 64-bit words, so `{arg}` would compare by handle or bit pattern)"
-        ))
+        if let Some(leaf) = types::slot_leaf(name) {
+            return leaf.verdict(name).unwrap_or_else(|| self.slot_fields_key(ty, depth));
+        }
+        if self.records.contains_key(name) || self.choices.contains_key(name) {
+            return self.slot_fields_key(ty, depth);
+        }
+        if top && self.interfaces.contains_key(name) {
+            return Ok(false);
+        }
+        Err(slot_rules::opaque_reason(name))
+    }
+
+    /// A lower bound on the bytes one `ty` value takes in a container slot (`SAL-MIR` owns the
+    /// exact layout), so `sal check` rejects an element certainly over [`MAX_SLOT_WORDS`].
+    // @sace-calls slot_min_bytes
+    // @sace-calls record_instance
+    // @sace-calls choice_instance
+    fn slot_min_bytes(&self, ty: &TypeExpr, depth: usize) -> u64 {
+        let part = |t: &TypeExpr| if depth < MAX_SLOT_DEPTH { self.slot_min_bytes(t, depth + 1) } else { 0 };
+        let name = match ty {
+            TypeExpr::Array { elem, size } => return u64::try_from(*size).unwrap_or(u64::MAX).saturating_mul(part(elem)),
+            TypeExpr::Fn { .. } => return 8,
+            TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => n,
+        };
+        if let Some(u) = self.units.get(name) {
+            return part(&u.base);
+        }
+        if let Some(w) = IntWidth::from_type_name(name) {
+            return u64::from(w.bit_width() / 8);
+        }
+        match (name.as_str(), ty) {
+            ("Bool", _) => 1,
+            ("Float32", _) => 4,
+            ("Unit", _) => 0,
+            ("Secret" | "Option" | "Result", TypeExpr::Generic { args, .. }) => args.iter().map(part).max().unwrap_or(0),
+            _ if self.scope_params.contains(name) => 0,
+            _ if types::is_builtin_type_name(name) => 8,
+            _ => {
+                if let Some((_, fields)) = self.record_instance(ty) {
+                    return fields.iter().map(|f| part(&f.ty)).fold(0, u64::saturating_add);
+                }
+                let variants = self.choice_instance(ty).map(|(_, v)| v).unwrap_or_default();
+                variants.iter().map(|v| v.fields.iter().map(|f| part(&f.ty)).fold(0, u64::saturating_add)).max().unwrap_or(8)
+            }
+        }
+    }
+
+    /// [`Self::slot_key`] of every field of the record / choice instance `ty` (built-in
+    /// `Option<T>` / `Result<T, E>` payloads are their type arguments), combined.
+    // @sace-calls record_instance
+    // @sace-calls choice_instance
+    // @sace-calls slot_key
+    fn slot_fields_key(&self, ty: &TypeExpr, depth: usize) -> Result<bool, String> {
+        let fields: Vec<TypeExpr> = if let Some((_, fields)) = self.record_instance(ty) {
+            fields.into_iter().map(|f| f.ty).collect()
+        } else if let Some((_, variants)) = self.choice_instance(ty) {
+            variants.into_iter().flat_map(|v| v.fields.into_iter().map(|f| f.ty)).collect()
+        } else if let TypeExpr::Generic { args, .. } = ty {
+            args.clone()
+        } else {
+            Vec::new()
+        };
+        fields.iter().try_fold(true, |key, f| self.slot_key(f, false, depth + 1).map(|k| key && k))
     }
 
     /// Why `ty` is not a well-formed type, or `None`. `top` is true for the outermost type
@@ -141,6 +280,8 @@ impl SymbolTable {
     /// Why a function type is ill-formed: an unknown effect, an unknown or ill-formed
     /// parameter or result type, a non-`read` view parameter, or a returned view.
     // @sace-calls wf_violation_at
+    // @sace-calls is_known_effect
+    // @sace-calls effect_list
     fn fn_type_violation(
         &self,
         ty: &TypeExpr,
@@ -148,8 +289,8 @@ impl SymbolTable {
         ret: &TypeExpr,
         effects: &EffectSet,
     ) -> Option<String> {
-        if let Some(bad) = effects.effects.iter().find(|e| !EffectSet::is_valid_effect(e)) {
-            return Some(format!("function type `{ty}` has unknown effect `{bad}` (allowed effects: alloc, io, log, net, hw, ffi)"));
+        if let Some(bad) = effects.effects.iter().find(|e| !is_known_effect(e)) {
+            return Some(format!("function type `{ty}` has unknown effect `{bad}` (allowed effects: {})", effect_list()));
         }
         for p in params {
             if !self.is_valid_type(&p.ty) {

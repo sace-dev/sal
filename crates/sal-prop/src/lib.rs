@@ -32,13 +32,13 @@ pub mod value;
 pub use generate::{GenMode, decode_tape, default_seed, domain_size, nth_values, param_signature, values_to_tape};
 pub use regressions::RegressionStore;
 pub use rng::{ChoiceTape, SplitMix64};
-pub use runner::{Counterexample, LawReport, LawStatus, PrefilterOutcome, PropConfig, run_law, run_laws, run_prefilter};
+pub use runner::{Counterexample, LawReport, LawStatus, PrefilterOutcome, PropConfig, gave_up, run_extra_cases, run_law, run_laws, run_prefilter};
 pub use sal_mir::mir::prop_shape::{PropShape, PropVariant};
 pub use shrink::{ShrinkResult, shrink_failure};
 pub use value::{PropValue, decode_words, encode_words, format_sal_literal};
 
 /// Result of running a law on one input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecOutcome {
     /// Every `ensures` clause held.
     Pass,
@@ -51,11 +51,17 @@ pub enum ExecOutcome {
         /// Fault site: the failing `ensures` clause index, when known.
         site_id: Option<u32>,
     },
+    /// The case exhausted the executor's per-case budget (loop iterations): it neither passed
+    /// nor failed, so it never refutes, replays or shrinks anything.
+    BudgetExceeded,
+    /// The executor could not run the case at all (no harness, a native error): never a
+    /// counterexample; the run stops and reports the error.
+    HarnessError(String),
 }
 
 impl ExecOutcome {
     #[must_use]
-    pub const fn is_fail(self) -> bool {
+    pub const fn is_fail(&self) -> bool {
         matches!(self, Self::Fail { .. })
     }
 }

@@ -1,3 +1,4 @@
+mod destructure;
 mod exprs;
 mod specs;
 mod generics;
@@ -74,16 +75,24 @@ struct Parser {
     depth: usize,
     paren_depth: usize,
     last_expr_height: usize,
+    /// Per token: a call type argument list opened there can never close.
+    hopeless_type_args: Vec<bool>,
+    /// Record destructurings so far in the current item: numbers their private bindings
+    /// (`$take0`, `$ignore1`) by source order, so reformatting never renames them.
+    destructures: usize,
 }
 
 impl Parser {
+    // @sace-calls hopeless_type_arg_starts
     fn new(tokens: Vec<Token>) -> Self {
         Self {
+            hopeless_type_args: generics::hopeless_type_arg_starts(&tokens),
             tokens,
             pos: 0,
             depth: 0,
             paren_depth: 0,
             last_expr_height: 0,
+            destructures: 0,
         }
     }
 
@@ -181,7 +190,7 @@ impl Parser {
         if self.peek_kind() == expected {
             Ok(self.advance().span)
         } else {
-            self.err(format!("expected {label}, found `{:?}`", self.peek_kind()))
+            self.err(format!("expected {label}, found {}", self.peek_kind()))
         }
     }
 
@@ -199,7 +208,7 @@ impl Parser {
                 }
                 Ok(())
             }
-            other => self.err(format!("expected `>`, found `{other:?}`")),
+            other => self.err(format!("expected `>`, found {other}")),
         }
     }
 
@@ -209,7 +218,7 @@ impl Parser {
                 let sp = self.advance().span;
                 Ok((s, sp))
             }
-            other => self.err(format!("expected {label}, found `{other:?}`")),
+            other => self.err(format!("expected {label}, found {other}")),
         }
     }
 
@@ -277,6 +286,7 @@ impl Parser {
                 if self.at_word("public") || self.at_word("private") {
                     self.advance();
                 }
+                self.destructures = 0;
                 let mut item = self.parse_decl()?;
                 item.set_scope(namespace, visibility);
                 items.push(item);

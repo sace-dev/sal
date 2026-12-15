@@ -12,6 +12,7 @@
 
 use super::lower::{FnLower, not};
 use super::stmt::{choice_of, lowered_ends};
+use super::secret_scrub::{SecretQual, scrub_plan};
 use super::{MirArm, MirError, MirExpr, MirExprKind, MirPlace, MirStmt, MirType, ScalarRepr};
 use sal_core::ast::{BinOp, Expr, Stmt};
 use std::collections::BTreeMap;
@@ -104,6 +105,9 @@ impl FnLower<'_, '_> {
 
     // @sace-calls choice_of
     // @sace-calls lower_pattern
+    // @sace-calls own_bindings
+    // @sace-calls drops_above
+    // @sace-calls discard_scope
     // @sace-calls read_value
     // @sace-calls lower_cond
     // @sace-calls value_body
@@ -136,11 +140,16 @@ impl FnLower<'_, '_> {
                 let head = std::mem::take(&mut self.pre);
                 let m = self.m;
                 let choice = choice_of(&m.tys, &scrutinee.ty);
-                let (mut patterns, mut branches) = (Vec::new(), Vec::new());
+                let (mut patterns, mut branches, mut exits) = (Vec::new(), Vec::new(), Vec::new());
                 for arm in arms {
                     self.scopes.push(BTreeMap::new());
-                    let res = self.lower_pattern(&arm.pattern, choice).and_then(|p| self.value_body(&arm.body, hint).map(|b| (p, b)));
-                    self.scopes.pop();
+                    let res = self.lower_pattern(&arm.pattern, choice).and_then(|p| {
+                        self.own_bindings(&p);
+                        self.value_body(&arm.body, hint).map(|b| (p, b))
+                    });
+                    // Secret payload bindings are scrubbed after the arm stores its value.
+                    exits.push(self.drops_above(self.scopes.len().saturating_sub(1)));
+                    self.discard_scope();
                     let (pattern, branch) = res?;
                     let wildcard = pattern == super::MirPattern::Wildcard;
                     patterns.push(pattern);
@@ -150,7 +159,13 @@ impl FnLower<'_, '_> {
                     }
                 }
                 let (decl, value) = self.join(&mut branches, hint)?;
-                let arms = patterns.into_iter().zip(branches).map(|(pattern, (body, _))| MirArm { pattern, body }).collect();
+                let arms = patterns.into_iter().zip(branches).zip(exits).map(|((pattern, (mut body, _)), mut drops)| {
+                    if !lowered_ends(&body) {
+                        body.append(&mut drops);
+                    }
+                    MirArm { pattern, body }
+                });
+                let arms = arms.collect();
                 self.pre = head;
                 self.pre.extend(decl);
                 self.pre.push(MirStmt::Match { scrutinee, arms });
@@ -178,8 +193,11 @@ impl FnLower<'_, '_> {
     // @sace-calls last_use
     // @sace-calls drops_above
     // @sace-calls park
+    // @sace-calls expr_qual
+    // @sace-calls secret_bind
     /// An owning tail becomes an owned value (moving a local of this branch); any tail that
-    /// may read storage about to be dropped is parked in a temporary first.
+    /// may read storage about to be dropped is parked in a `$bv` temporary first, qualified
+    /// like the value it copies (`join` scrubs a secret `$bv` once `$br` holds the value).
     fn settle_tail<'e>(&mut self, body: &[Stmt], mut tail: BranchValue<'e>, out: &mut Vec<MirStmt>) -> BranchValue<'e> {
         if tail.literal.is_some() {
             return tail;
@@ -190,7 +208,13 @@ impl FnLower<'_, '_> {
         }
         self.flush(out);
         if !self.drops_above(base).is_empty() {
+            let qual = self.expr_qual(&tail.value);
             tail.value = self.park("$bv", tail.value, out);
+            if let MirExprKind::Local(name) = &tail.value.kind
+                && name.starts_with("$bv")
+            {
+                self.secret_bind(name, qual);
+            }
         }
         tail
     }
@@ -198,6 +222,7 @@ impl FnLower<'_, '_> {
     // @sace-calls lowered_ends
     // @sace-calls flush
     // @sace-calls lower_stmts_into
+    // @sace-calls span_mark
     fn value_tail<'e>(&mut self, body: &'e [Stmt], hint: Option<&MirType>, out: &mut Vec<MirStmt>) -> Result<Option<BranchValue<'e>>, MirError> {
         let Some((tail, init)) = body.split_last() else {
             return self.err("a branch of an `if`/`match` expression must produce a value");
@@ -213,6 +238,8 @@ impl FnLower<'_, '_> {
             }
             return Ok(None);
         };
+        // The value tail is a source statement too: its span covers the value's preamble and the join.
+        self.span_mark(tail.span(), out);
         let value = self.lower_expr(expr, hint)?;
         self.flush(out);
         if lowered_ends(out) {
@@ -223,14 +250,21 @@ impl FnLower<'_, '_> {
 
     // @sace-calls dead_value
     // @sace-calls hoist_owned
+    // @sace-calls expr_qual
+    // @sace-calls local_qual
+    // @sace-calls scrub_plan
     /// Join live branch values into one `$br` local (an owned single-use temporary when it
-    /// holds `Own` boxes); all-diverging branches yield a dead value.
+    /// holds `Own` boxes; owned, so scrubbed with its scope, when it holds secret storage);
+    /// all-diverging branches yield a dead value. A secret `$bv` tail is scrubbed right after
+    /// `$br` copies it.
     fn join(&mut self, branches: &mut [Branch<'_>], hint: Option<&MirType>) -> Result<(Option<MirStmt>, MirExpr), MirError> {
         let typed = branches.iter().filter_map(|(_, v)| v.as_ref()).find(|v| v.literal.is_none());
         let typed = typed.or_else(|| branches.iter().find_map(|(_, v)| v.as_ref()));
-        let Some(ty) = typed.map(|v| v.value.ty.clone()) else {
+        let Some((ty, qual)) = typed.map(|v| (v.value.ty.clone(), self.expr_qual(&v.value))) else {
             return Ok((None, dead_value(hint)));
         };
+        let secret = branches.iter().filter_map(|(_, v)| v.as_ref()).map(|v| self.expr_qual(&v.value)).find(SecretQual::has_secret);
+        let qual = secret.unwrap_or(qual);
         let name = self.fresh("$br");
         let owning = self.owning(&ty);
         let place = MirPlace { local: name.clone(), fields: Vec::new(), ty: ty.clone() };
@@ -243,11 +277,21 @@ impl FnLower<'_, '_> {
             if value.ty != ty {
                 return self.err(format!("`if`/`match` expression branches have mismatched types: {ty:?} and {:?}", value.ty));
             }
+            let parked = match &value.kind {
+                MirExprKind::Local(n) if n.starts_with("$bv") && !owning => {
+                    let q = self.local_qual(n);
+                    scrub_plan(&self.m.tys, &ty, q).is_some().then(|| MirPlace { local: n.clone(), fields: Vec::new(), ty: ty.clone() })
+                }
+                _ => None,
+            };
             body.push(MirStmt::Assign { place: place.clone(), value });
+            body.extend(parked.map(MirStmt::Drop));
         }
-        if owning {
-            self.hoist_owned(&name, &ty);
-            self.temps.insert(name.clone());
+        if owning || scrub_plan(&self.m.tys, &ty, &qual).is_some() {
+            self.hoist_owned(&name, &ty, qual);
+            if owning {
+                self.temps.insert(name.clone());
+            }
             return Ok((None, MirExpr::new(ty, MirExprKind::Local(name))));
         }
         let decl = MirStmt::Let { name: name.clone(), ty: ty.clone(), value: MirExpr::new(ty.clone(), MirExprKind::Zero) };

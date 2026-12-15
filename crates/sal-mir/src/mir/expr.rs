@@ -4,6 +4,7 @@
 use super::branch::dead_value;
 use super::lower::FnLower;
 use super::stmt::lowered_ends;
+use super::secret_scrub::SecretQual;
 use super::{MirArg, MirError, MirExpr, MirExprKind, MirField, MirPlace, MirType};
 use super::ast_helpers::{is_float_lit_expr, is_pure_int_expr};
 use super::contracts::old_expr_key;
@@ -183,6 +184,9 @@ impl FnLower<'_, '_> {
     // @sace-calls typed_arg
     // @sace-calls hold_sibling
     // @sace-calls adopt_siblings
+    // @sace-calls secret_read
+    // @sace-calls expr_qual
+    // @sace-calls qual
     fn lower_call(&mut self, callee: &str, args: &[CallArg], type_args: &[TypeExpr], hint: Option<&MirType>) -> Result<MirExpr, MirError> {
         let m = self.m;
         if let Some(rec) = m.tys.records.get(callee) {
@@ -221,6 +225,13 @@ impl FnLower<'_, '_> {
                 } else {
                     let take = param.mode == ParamMode::Take;
                     let v = self.typed_arg(arg, &pty, &what, take)?;
+                    // A fresh secret `read` argument is scrubbed by the caller (a `take` one by the callee).
+                    let v = if take {
+                        v
+                    } else {
+                        let q = Some(m.qual(&param.ty)).filter(SecretQual::has_secret).unwrap_or_else(|| self.expr_qual(&v));
+                        self.secret_read(v, &q)
+                    };
                     MirArg::Value(if take && idx + 1 < args.len() { self.hold_sibling(v, &mut held) } else { v })
                 };
                 let earlier = mir_args.iter_mut().filter_map(|a| match a {

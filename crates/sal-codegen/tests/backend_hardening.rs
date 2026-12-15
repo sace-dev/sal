@@ -314,8 +314,8 @@ end
     );
 
     let ext_mod = check_sal(
-        "extern function missing_host_fn(x: Int) returns Int\n\
-         function callMissing(x: Int) returns Int do return missing_host_fn(x) end",
+        "extern function missing_host_fn(x: Int) returns Int effects [ffi]\n\
+         function callMissing(x: Int) returns Int effects [ffi] do return missing_host_fn(x) end",
     );
     assert!(
         matches!(compile_module_native(&ext_mod), Err(JitError::Module(_))),

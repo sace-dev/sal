@@ -76,10 +76,9 @@ impl SalDecimal {
     pub fn to_u64(self) -> u64 {
         match <u64 as std::convert::TryFrom<i128>>::try_from(self.trunc_i128()) { Ok(v) => v, Err(_) => sal_trap("sal: decimal out of u64 range") }
     }
+    /// Correctly rounded (`mantissa e-scale` parsed once), like the native runtime.
     pub fn to_f64(self) -> f64 {
-        let mut v = self.mantissa as f64;
-        for _ in 0..self.scale { v /= 10.0; }
-        v
+        format!("{}e-{}", self.mantissa, self.scale).parse::<f64>().unwrap_or(0.0)
     }
 }
 impl PartialEq for SalDecimal { fn eq(&self, other: &Self) -> bool { self.cmp_val(*other) == std::cmp::Ordering::Equal } }

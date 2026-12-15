@@ -85,7 +85,7 @@ fn law_rules_are_enforced() {
     check_err(&format!("{RIGHTS}law reqNotBool(a: Rights)\n  requires a.builtin\n  ensures true\nend\n"), "mismatch");
     check_err(&format!("{RIGHTS}law edits(edit a: Rights)\n  ensures true\nend\n"), "law parameter `a` must be read-only");
     check_err(&format!("{RIGHTS}law takes(take a: Rights)\n  ensures true\nend\n"), "law parameter `a` must be read-only");
-    check_err("extern function log(n: Int) returns Bool effects [io]\nlaw effectful(n: Int)\n  ensures log(n)\nend\n", "effect violation");
+    check_err("extern function log(n: Int) returns Bool effects [io, ffi]\nlaw effectful(n: Int)\n  ensures log(n)\nend\n", "effect violation");
     check_err(&format!("{RIGHTS}law dup(a: Rights)\n  ensures true\nend\nlaw dup(b: Rights)\n  ensures true\nend\n"), "duplicate law `dup`");
     check_err(&format!("{RIGHTS}law rightsUnion(a: Rights)\n  ensures true\nend\n"), "has the same name as a function");
     check_err(&format!("{RIGHTS}law l(a: Rights)\n  ensures true\nend\nfunction f(a: Rights) returns Bool\n  return l(a)\nend\n"), "is a `law`");

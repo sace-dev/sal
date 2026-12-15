@@ -4,11 +4,14 @@
 //! the address of element 0; over a `List` handle `base` is the first list index. A string
 //! view is `{string handle, start, len}`. `subSlice` / `strSubSlice` trap unless
 //! `0 <= start <= stop <= len`; element reads trap unless `0 <= i < len` (one unsigned compare
-//! of the widened index), all with `TRAP_BOUNDS` like array bounds.
+//! of the widened index), all with `TRAP_BOUNDS` like array bounds. A list-backed view of a
+//! multi-word (`SAL-7` `InlineWords`) element uses the list's `*_words` length and reader.
 
 use super::JitError;
 use super::lower::FnLowerer;
-use sal_mir::mir::{MirExpr, MirExprKind, MirType, TRAP_BOUNDS, ViewOp};
+use sal_core::numeric::IntWidth;
+use sal_mir::lower_abi::words_op_plan;
+use sal_mir::mir::{MirExpr, MirExprKind, MirType, TRAP_BOUNDS, ViewOp, module_slices_lists};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, Value, types};
 use cranelift_module::Module as ClifModule;
@@ -66,16 +69,40 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
 
     // @sace-calls view_index
     // @sace-calls view_base
-    /// Address of an aggregate `sliceGet` element (only array-backed slices hold aggregates).
+    // @sace-calls index_addr
+    // @sace-calls module_slices_lists
+    // @sace-calls clif_list_elem_slot
+    /// Address of the checked `sliceGet` element: the array element itself, or a slot holding the
+    /// list read of a list-backed view (through the `*_words` reader for a multi-word element).
     pub fn slice_elem_ptr(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let MirExprKind::View { op: ViewOp::SliceGet, args } = &e.kind else {
             return self.err("expected `sliceGet`");
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
         let (addr, idx) = self.view_index(s, i, 1)?;
-        let base = self.view_base(addr);
         let stride = self.mir().size_of(&e.ty);
-        Ok(self.index_addr(base, idx, stride))
+        // Like LLVM, a module that never slices a `List` reads multi-word elements in place (a
+        // foreign list-backed view traps), so its object needs no runtime list reader.
+        let words = e.ty.is_aggregate() || e.ty.int_width().is_some_and(|w| w.bit_width() == 128);
+        if words && !module_slices_lists(self.mir()) {
+            let base = self.view_base(addr);
+            return Ok(self.index_addr(base, idx, stride));
+        }
+        let list = self.load_word(addr, 16);
+        let (arr_b, list_b, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let out = self.b.append_block_param(done, self.env.ptr_ty);
+        self.b.ins().brif(list, list_b, &[], arr_b, &[]);
+        self.b.switch_to_block(arr_b);
+        let base = self.view_base(addr);
+        let elem = self.index_addr(base, idx, stride);
+        self.b.ins().jump(done, &[elem.into()]);
+        self.b.switch_to_block(list_b);
+        let first = self.load_word(addr, 0);
+        let at = self.b.ins().iadd(first, idx);
+        let slot = self.clif_list_elem_slot(e, list, at)?;
+        self.b.ins().jump(done, &[slot.into()]);
+        self.b.switch_to_block(done);
+        Ok(out)
     }
 
     // @sace-calls check_range
@@ -101,6 +128,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls check_range
     // @sace-calls sub_slice_into
     // @sace-calls slice_elem_ptr
+    // @sace-calls words_op_plan
     /// Materialize a view-valued operation (or an aggregate slice element) into `dst`.
     pub fn view_agg_into(&mut self, e: &MirExpr, dst: Value) -> Result<(), JitError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
@@ -114,7 +142,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                     self.store_view(dst, [base, count, zero]);
                 } else {
                     let list = self.scalar(src)?;
-                    let count = self.rt("sal_rt_list_len", &[list])?;
+                    let len = words_op_plan(self.mir(), "sal_rt_list_len", &[&src.ty], &MirType::Int(IntWidth::Int64));
+                    let count = self.rt(len.as_ref().map_or("sal_rt_list_len", |p| p.target.as_str()), &[list])?;
+                    self.check_rt_error()?;
                     let zero = self.b.ins().iconst(types::I64, 0);
                     self.store_view(dst, [zero, count, list]);
                 }
@@ -151,7 +181,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
 
     // @sace-calls view_index
     // @sace-calls view_words
-    // @sace-calls view_base
+    // @sace-calls slice_elem_ptr
     // @sace-calls str_view_equals
     /// A scalar view operation: lengths, element / byte reads, and `strSliceEquals`.
     pub fn view_scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
@@ -172,31 +202,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 self.check_rt_error()?;
                 Ok(byte)
             }
-            (ViewOp::SliceGet, _) if e.ty.int_width().is_some_and(|w| w.bit_width() == 128) => {
+            (ViewOp::SliceGet, _) => {
                 let ptr = self.slice_elem_ptr(e)?;
                 Ok(self.load(&e.ty, ptr))
-            }
-            (ViewOp::SliceGet, [view, index]) => {
-                let (addr, idx) = self.view_index(view, index, 1)?;
-                let list = self.load_word(addr, 16);
-                let (arr_b, list_b, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
-                let out = self.b.append_block_param(done, super::driver::scalar_type(&e.ty));
-                self.b.ins().brif(list, list_b, &[], arr_b, &[]);
-                self.b.switch_to_block(arr_b);
-                let base = self.view_base(addr);
-                let stride = self.mir().size_of(&e.ty);
-                let elem = self.index_addr(base, idx, stride);
-                let from_array = self.load(&e.ty, elem);
-                self.b.ins().jump(done, &[from_array.into()]);
-                self.b.switch_to_block(list_b);
-                let first = self.load_word(addr, 0);
-                let at = self.b.ins().iadd(first, idx);
-                let word = self.rt("sal_rt_list_get", &[list, at])?;
-                self.check_rt_error()?;
-                let from_list = self.narrow_i64(word, &e.ty);
-                self.b.ins().jump(done, &[from_list.into()]);
-                self.b.switch_to_block(done);
-                Ok(out)
             }
             (ViewOp::StrEquals, [lhs, rhs]) => self.str_view_equals(lhs, rhs),
             _ => self.err(format!("view `{op:?}` is not a scalar {:?}", e.ty)),

@@ -8,7 +8,7 @@
 use super::st_checked::{ST_FAULT_ARGS, ST_FAULT_GUARD, TARGET, st_int_width};
 use super::st_expr::StFn;
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType};
+use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType, WrapOp};
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
@@ -54,6 +54,38 @@ fn st_to_bits(w: IntWidth, value: &str) -> String {
 // @sace-calls st_int_width
 fn st_from_bits(w: IntWidth, value: &str) -> String {
     format!("{}_TO_{}({value})", st_bits_of(w), st_int_width(w))
+}
+
+/// `wrappingAdd` / `wrappingSub` / `wrappingMul` (two's complement, modulo `2^bits`). Up to 32
+/// bits the unsigned residue is computed in `ULINT` and reduced with `MOD 2^bits` (operands are
+/// below `2^32`, and `-` adds `2^bits` first, so nothing overflows): a PLC that evaluates narrow
+/// arithmetic at register width (MatIEC's C promotes `USINT + USINT` to `int`) still sees the
+/// wrapped value. Signed operands go through their ANY_BIT / unsigned twins; 64-bit wraps in `ULINT`.
+// @sace-calls st_bits_of
+// @sace-calls st_to_bits
+// @sace-calls st_from_bits
+// @sace-calls st_int_width
+pub fn st_wrapping(op: WrapOp, w: IntWidth, l: &str, r: &str) -> Result<String, EmitError> {
+    let u = match w.bit_width() {
+        8 => IntWidth::UInt8,
+        16 => IntWidth::UInt16,
+        32 => IntWidth::UInt32,
+        64 => IntWidth::UInt64,
+        _ => return Err(unsupported(TARGET, "128-bit wrapping arithmetic")),
+    };
+    let ut = st_int_width(u);
+    let unsigned = |v: &str| if w.is_signed() { format!("{}_TO_{ut}({})", st_bits_of(w), st_to_bits(w, v)) } else { v.to_string() };
+    let (a, b) = (unsigned(l), unsigned(r));
+    let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
+    let wrapped = if u == IntWidth::UInt64 {
+        format!("({a} {sym} {b})")
+    } else {
+        let modulus = 1u64 << u.bit_width();
+        let (a, b) = (format!("{ut}_TO_ULINT({a})"), format!("{ut}_TO_ULINT({b})"));
+        let sum = if op == WrapOp::Sub { format!("{a} + {modulus} - {b}") } else { format!("{a} {sym} {b}") };
+        format!("ULINT_TO_{ut}(({sum}) MOD {modulus})")
+    };
+    Ok(if w.is_signed() { st_from_bits(w, &format!("{ut}_TO_{}({wrapped})", st_bits_of(w))) } else { wrapped })
 }
 
 /// Source of the checked `op` (`SHL` / `SHR` / `ROL` / `ROR`) helper for a `w` value shifted

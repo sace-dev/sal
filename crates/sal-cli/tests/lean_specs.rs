@@ -23,11 +23,20 @@ fn check(tag: &str, source: &str, valid: bool) {
     assert!(!post.is_empty(), "{msg}\n{rows}\n{}", String::from_utf8_lossy(&result.stderr));
     if tag == "loops" || tag == "broken" {
         assert_eq!(post.len(), 4, "{rows}");
-        for row in rows.lines().filter(|l| l.contains("\"obligation\"")) {
+        for row in rows.lines().filter(|l| l.contains("\"obligation\"") && !l.contains("\"kind\":\"Ensures\"")) {
             assert_eq!(row.contains("\"trust\":\"kernel\""), valid, "{rows}");
         }
     }
+    // `holds_loop` is partial correctness: a loop whose broken invariant or rank traps at run
+    // time keeps that unproved trap, while its conditional `ensures` holds trivially on fault.
+    let trapped = |owner: &str| ["badBase", "badStep", "stalled"].contains(&owner) && tag == "broken";
     for row in post {
+        let owner = row.split("\"owner\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default();
+        if !valid && trapped(owner) {
+            let trap = format!("\"owner\":\"{owner}\"");
+            assert!(rows.lines().any(|l| l.contains(&trap) && l.contains("\"kind\":\"Contract\"") && !l.contains("\"trust\":\"kernel\"")), "{rows}");
+            continue;
+        }
         assert!(if valid { row.contains("\"trust\":\"kernel\"") } else {
             row.contains("\"status\":\"unknown\"") || row.contains("\"status\":\"refuted\"")
         }, "{msg}\n{rows}");

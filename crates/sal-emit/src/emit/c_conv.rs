@@ -3,7 +3,8 @@
 //! promotion or signed shifts), exact `Decimal128` arithmetic and ordering, checked numeric
 //! casts, the libc-backed `String` builtins (`strcmp` / `strlen` / bounds-checked
 //! `sal_str_byte_at`), and scalar `Slice<T>` views. Each returns `(code, may_trap)`: a trapping
-//! rendering is sequenced like a call by the expression printer.
+//! rendering is sequenced like a call by the expression printer; [`may_fault`] names the
+//! expressions whose rendering may raise `sal_fault` under `--fault=flag`.
 
 #![forbid(unsafe_code)]
 
@@ -11,8 +12,8 @@ use super::c_ops::{TARGET, c_type, trap};
 use super::c_runtime::{CUses, c_width_suffix, c_width_type};
 use super::super::p112_views::render_view;
 use super::super::{EmitError, unsupported};
-use sal_mir::mir::{MirType, ViewOp};
-use sal_core::ast::BinOp;
+use sal_mir::mir::{MirExpr, MirExprKind, MirType, ViewOp};
+use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
 
 fn unsigned_of(w: IntWidth) -> IntWidth {
@@ -22,6 +23,29 @@ fn unsigned_of(w: IntWidth) -> IntWidth {
         IntWidth::Int32 | IntWidth::UInt32 => IntWidth::UInt32,
         IntWidth::Int64 | IntWidth::UInt64 => IntWidth::UInt64,
         IntWidth::Int128 | IntWidth::UInt128 => IntWidth::UInt128,
+    }
+}
+
+/// `true` for an expression whose rendering may raise `sal_fault`: checked integer / `Decimal`
+/// arithmetic, shifts and rotates, checked casts, bounds-checked indices and views, runtime
+/// builtins, and every call (a SAL callee or a foreign-extern shim may fault).
+pub fn may_fault(e: &MirExpr) -> bool {
+    match &e.kind {
+        MirExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(operand.ty, MirType::Int(_) | MirType::Decimal),
+        MirExprKind::Binary { op, lhs, .. } => match &lhs.ty {
+            MirType::Int(_) => matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr),
+            MirType::Decimal => matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul),
+            _ => false,
+        },
+        MirExprKind::Cast(inner) => match (&inner.ty, &e.ty) {
+            (src, dst) if src == dst => false,
+            (MirType::Int(s), MirType::Int(d)) => !IntWidth::can_widen(*s, *d),
+            (MirType::Decimal, _) | (_, MirType::Decimal) | (MirType::Float32 | MirType::Float64, MirType::Int(_)) => true,
+            _ => false,
+        },
+        MirExprKind::View { op, .. } => matches!(op, ViewOp::SubSlice | ViewOp::SliceGet),
+        MirExprKind::Call { .. } | MirExprKind::Runtime { .. } | MirExprKind::Rotate { .. } | MirExprKind::ArrayGet { .. } => true,
+        _ => false,
     }
 }
 

@@ -16,6 +16,9 @@ use std::fmt::Write as _;
 #[path = "select.rs"]
 mod select;
 
+#[path = "runtime_call.rs"]
+mod runtime_call;
+
 /// Emission state for one function body.
 pub(super) struct FnEmitter<'a> {
     pub mir: &'a MirModule,
@@ -54,6 +57,7 @@ pub(super) struct LlFnAttrs {
     pub internal: bool,
     pub inline: &'static str,
     pub checked: bool,
+    pub recursive: bool,
 }
 
 // @sace-calls cache_slice_params
@@ -65,6 +69,7 @@ pub(super) struct LlFnAttrs {
 // @sace-calls ll_byte_slot
 // @sace-calls ll_zero_bytes
 // @sace-calls with_module
+// @sace-calls ll_stack_guard
 /// Emit `define [internal] ... { ... }` for one `SAL-MIR` function (`fn_ranges`: sound
 /// return ranges of integer functions, used to elide provably impossible traps).
 pub(super) fn emit_function(
@@ -119,13 +124,12 @@ pub(super) fn emit_function(
         }
     }
     e.cache_slice_params(f);
+    if attrs.recursive { e.ll_stack_guard(); }
     if f.dec_frame != MirDecFrame::Skip {
-        e.dec_mark = Some(e.rt_call("i64", "sal_rt_dec_mark", &[]));
+        e.dec_mark = Some(e.rt("sal_rt_dec_mark", &[]));
     }
     e.stmts(&f.body)?;
-    if !e.terminated {
-        e.emit_return(None)?;
-    }
+    if !e.terminated { e.emit_return(None)?; }
     // Merge scalar fields before packing the SSA result to avoid aggregate selects.
     if let (Some(shape), Some(slot)) = (e.small_ret.clone(), e.sret.clone()) {
         e.start_block("small_return");
@@ -220,40 +224,34 @@ impl FnEmitter<'_> {
         self.assign(&format!("zext {mem} {v} to {val}"))
     }
 
-    /// Branch to the shared `@.sal.trap(code)` block when the `i1` value `cond` is true.
+    // @sace-calls ll_dbg_trap
+    /// Branch to the shared `@.sal.trap(code)` block (with `-g`, a located one) when the `i1` value `cond` is true.
     pub fn trap_if(&mut self, cond: &str, code: u8) {
         let next = self.label("trap_label");
-        let trap = self.trap_blocks.entry(code).or_insert(next).clone();
+        let trap = if self.st.dbg.is_some() { self.ll_dbg_trap(next, code) } else { self.trap_blocks.entry(code).or_insert(next).clone() };
         let ok = self.label("ok");
         self.emit(&format!("br i1 {cond}, label %{trap}, label %{ok}, !prof !0"));
         self.start_block(&ok);
     }
 
-    /// Call a C-ABI symbol, declaring it on first use; returns the result (`0` for `void`).
-    pub fn rt_call(&mut self, ret: &str, symbol: &str, args: &[(&str, String)]) -> String {
-        let tys: Vec<&str> = args.iter().map(|(t, _)| *t).collect();
-        self.st.declare(symbol, ret, &tys.join(", "));
-        let vals: Vec<String> = args.iter().map(|(t, v)| format!("{t} {v}")).collect();
-        let call = format!("call {ret} {}({})", global(symbol), vals.join(", "));
-        if ret == "void" {
-            self.emit(&call);
-            return "0".to_string();
-        }
-        self.assign(&call)
+    // @sace-calls rt
+    /// [`Self::rt`] for call sites that still spell operand types: the `RT_MANIFEST` signature
+    /// of the `sal_rt_*` `symbol` decides the declaration and the call (`_ret` and types unused).
+    pub fn rt_call(&mut self, _ret: &str, symbol: &str, args: &[(&str, String)]) -> String {
+        self.rt(symbol, &args.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
     }
 
     // @sace-calls stmt
     // @sace-calls dead_zero_store
     // @sace-calls forget_root
+    // @sace-calls ll_dbg_scoped
     pub fn stmts(&mut self, stmts: &[MirStmt]) -> Result<(), LlvmError> {
         let mut folded = std::collections::BTreeSet::new();
         for (idx, stmt) in stmts.iter().enumerate() {
             if self.terminated {
                 break;
             }
-            if folded.remove(&idx) {
-                continue;
-            }
+            if folded.remove(&idx) { continue; }
             let rest = stmts.get(idx + 1..).unwrap_or_default();
             // @sace-calls fold_row
             if let Some(end) = self.fold_row(stmt, rest)? {
@@ -268,19 +266,20 @@ impl FnEmitter<'_> {
                 self.locals.insert(name.clone(), (slot, ty.clone()));
                 continue;
             }
-            self.stmt(stmt, rest)?;
+            self.ll_dbg_scoped(stmt, rest, Self::stmt)?;
         }
         Ok(())
     }
 
     // @sace-calls zero_store_is_dead
-    /// `true` for a `let $br = Zero` branch temporary (no `Decimal` / `Own` inside) whose every
-    /// path through `rest` overwrites it before any read: its zeroing store is skipped.
+    // @sace-calls ll_secret_local
+    /// `true` for a `let $br = Zero` branch temporary (no `Decimal` / `Own`, never a secret) whose
+    /// every path through `rest` overwrites it before any read: its zeroing store is skipped.
     fn dead_zero_store(&self, name: &str, ty: &MirType, value: &MirExpr, rest: &[MirStmt]) -> bool {
         name.starts_with("$br")
             && matches!(value.kind, MirExprKind::Zero)
             && !self.mir.contains_decimal(ty)
-            && !self.mir.needs_drop(ty)
+            && !self.mir.needs_drop(ty) && !self.ll_secret_local(name)
             && zero_store_is_dead(self.mir, name, rest)
     }
 
@@ -311,8 +310,8 @@ impl FnEmitter<'_> {
                 if ty.is_aggregate() {
                     let tmp = self.alloca(&ty);
                     self.agg_into(value, &tmp)?;
-                    // @sace-calls copy_aggregate
-                    self.copy_aggregate(&addr, &tmp, &ty, true);
+                    // @sace-calls ll_assign_copy
+                    self.ll_assign_copy(place, &addr, &tmp, &ty);
                 } else {
                     let v = self.scalar(value)?;
                     self.store(&ty, &v, &addr);
@@ -345,9 +344,7 @@ impl FnEmitter<'_> {
                 let tmp = self.alloca(&e.ty);
                 self.agg_into(e, &tmp)?;
             }
-            MirStmt::Expr(e) => {
-                self.scalar(e)?;
-            }
+            MirStmt::Expr(e) => { self.scalar(e)?; }
             MirStmt::Drop(place) => self.emit_drop(place)?,
         }
         Ok(())
@@ -384,11 +381,13 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls finish_return
+    // @sace-calls ll_return_scrub
     pub fn emit_return(&mut self, value: Option<&MirExpr>) -> Result<(), LlvmError> {
         let f = self.f;
         let ret_val = if f.ret.is_aggregate() {
             if let (Some(v), Some(sret)) = (value, self.sret.clone()) {
                 self.agg_into(v, &sret)?;
+                self.ll_return_scrub(v, &sret);
             }
             "0".to_string()
         } else {
@@ -411,7 +410,7 @@ impl FnEmitter<'_> {
             MirType::Array(elem, len) if mir.contains_decimal(elem) => self.keep_array_decimals(addr, elem, *len),
             MirType::Decimal => {
                 let h = self.load(ty, addr);
-                self.rt_call("i64", "sal_rt_dec_keep", &[("i64", h)]);
+                self.rt("sal_rt_dec_keep", &[h]);
             }
             MirType::Record(n) => {
                 for field in mir.records.get(n).into_iter().flat_map(|r| &r.fields) {

@@ -7,7 +7,7 @@
 use super::driver::mir_error;
 use super::{JitBuildState, JitError, WordCall};
 use super::CompiledModule;
-use sal_core::ast::Module;
+use sal_core::ast::{BinOp, Expr, Item, LawClause, LawDecl, Module, UnaryOp, qualify};
 use sal_mir::mir::props::{
     LAW_PROP_DISCARD, LAW_PROP_FAIL_BASE, LAW_PROP_PASS, LawHarness, LawHarnessEntry, lower_law_harnesses_to_mir,
 };
@@ -32,10 +32,99 @@ pub enum LawCallOutcome {
 pub struct LawHarnessModule {
     compiled: Option<CompiledModule>,
     entries: Vec<LawHarnessEntry>,
+    /// `(qualified law, bounded parameters)` for every law with simple `requires` bounds.
+    bounds: Vec<(String, Vec<(String, RequiresBounds)>)>,
     compile_micros: u128,
 }
 
+/// Inclusive integer bounds that a law's `requires` clauses put on one parameter (`x >= lo`,
+/// `x < hi`, `lo <= x`, `x == c`, `x != c`, joined by `and`), used to steer generation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequiresBounds {
+    pub lo: Option<i128>,
+    pub hi: Option<i128>,
+    /// Values a `x != c` clause rules out.
+    pub excluded: Vec<i128>,
+}
+
+/// An integer literal, possibly negated or cast.
+fn law_const_int(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::IntLit(v, _) => Some(*v),
+        Expr::Unary { op: UnaryOp::Neg, expr, .. } => law_const_int(expr)?.checked_neg(),
+        Expr::Cast { expr, .. } => law_const_int(expr),
+        _ => None,
+    }
+}
+
+/// `c <op> x` as `x <op'> c`.
+const fn law_flip_cmp(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+// @sace-calls law_const_int
+// @sace-calls law_flip_cmp
+/// Records the bound of every `param <op> const` / `const <op> param` conjunct of `e`.
+fn law_bound_conjuncts(expr: &Expr, params: &[String], out: &mut Vec<(String, RequiresBounds)>) {
+    let Expr::Binary { op, lhs, rhs, .. } = expr else { return };
+    if *op == BinOp::And {
+        law_bound_conjuncts(lhs, params, out);
+        law_bound_conjuncts(rhs, params, out);
+        return;
+    }
+    let (name, value, op) = match (&**lhs, &**rhs) {
+        (Expr::Var(var, _), other) if law_const_int(other).is_some() => (var, law_const_int(other), *op),
+        (other, Expr::Var(var, _)) => (var, law_const_int(other), law_flip_cmp(*op)),
+        _ => return,
+    };
+    let (Some(value), true) = (value, params.contains(name)) else { return };
+    let (lo, hi) = match op {
+        BinOp::Ge => (Some(value), None),
+        BinOp::Gt => (value.checked_add(1), None),
+        BinOp::Le => (None, Some(value)),
+        BinOp::Lt => (None, value.checked_sub(1)),
+        BinOp::Eq => (Some(value), Some(value)),
+        BinOp::Ne => (None, None),
+        _ => return,
+    };
+    let at = out.iter().position(|(known, _)| known == name).unwrap_or_else(|| {
+        out.push((name.clone(), RequiresBounds::default()));
+        out.len() - 1
+    });
+    let Some((_, bound)) = out.get_mut(at) else { return };
+    bound.lo = bound.lo.max(lo);
+    bound.hi = match (bound.hi, hi) {
+        (Some(old), Some(new)) => Some(old.min(new)),
+        (old, new) => old.or(new),
+    };
+    if op == BinOp::Ne {
+        bound.excluded.push(value);
+    }
+}
+
+// @sace-calls law_bound_conjuncts
+/// The `requires` bounds of `law`'s parameters (a parameter shadowed by a `let` is dropped).
+fn law_requires_bounds(law: &LawDecl) -> Vec<(String, RequiresBounds)> {
+    let mut visible: Vec<String> = law.params.iter().map(|p| p.name.clone()).collect();
+    let mut out = Vec::new();
+    for clause in &law.clauses {
+        match clause {
+            LawClause::Requires(e, _) => law_bound_conjuncts(e, &visible, &mut out),
+            LawClause::Let { name, .. } => visible.retain(|p| p != name),
+            LawClause::Ensures(..) => {}
+        }
+    }
+    out
+}
+
 // @sace-calls lower_law_harnesses_to_mir
+// @sace-calls law_requires_bounds
 // @sace-calls mir_error
 // @sace-calls prepare
 // @sace-calls finish
@@ -60,7 +149,12 @@ pub fn compile_law_harnesses_native(sal_mod: &Module) -> Result<LawHarnessModule
             .map_err(|e| JitError::Module(e.to_string()))?;
         Some(build.finish(start)?)
     };
-    Ok(LawHarnessModule { compiled, entries, compile_micros: start.elapsed().as_micros() })
+    let bounds = sal_mod.items.iter().filter_map(|item| match item {
+        Item::Law(l) => Some((qualify(&l.namespace, &l.name), law_requires_bounds(l))),
+        _ => None,
+    });
+    let bounds = bounds.filter(|(_, b)| !b.is_empty()).collect();
+    Ok(LawHarnessModule { compiled, entries, bounds, compile_micros: start.elapsed().as_micros() })
 }
 
 impl LawHarnessModule {
@@ -77,6 +171,12 @@ impl LawHarnessModule {
             LawHarnessEntry::Ready(h) if h.law == law => Some(h),
             _ => None,
         })
+    }
+
+    /// The simple `requires` bounds of law `law` (qualified name), one entry per bounded parameter.
+    #[must_use]
+    pub fn requires_bounds(&self, law: &str) -> &[(String, RequiresBounds)] {
+        self.bounds.iter().find(|(n, _)| n == law).map_or(&[], |(_, b)| b.as_slice())
     }
 
     /// Lowering + native compilation time.

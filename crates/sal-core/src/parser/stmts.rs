@@ -43,7 +43,7 @@ impl Parser {
                         Ok(Pattern::Int(self.neg_u128_to_i128(n, sp)?))
                     }
                     other => self.err(format!(
-                        "expected integer literal after `-` in pattern, found `{other:?}`"
+                        "expected integer literal after `-` in pattern, found {other}"
                     )),
                 }
             }
@@ -55,7 +55,7 @@ impl Parser {
                 self.advance();
                 Ok(Pattern::Bool(false))
             }
-            other => self.err(format!("expected match pattern, found `{other:?}`")),
+            other => self.err(format!("expected match pattern, found {other}")),
         }
     }
 
@@ -90,38 +90,23 @@ impl Parser {
         };
         self.consume(&TokenKind::Eq, "`=`")?;
         let value = self.parse_expr()?;
-        Ok(Stmt::Let {
-            mutable,
-            name,
-            ty,
-            value,
-            span,
-        })
+        Ok(Stmt::Let { mutable, name, ty, value, span })
     }
 
     fn parse_return(&mut self) -> Result<Stmt, ParseError> {
         let span = self.consume(&TokenKind::Return, "`return`")?;
-        if matches!(
-            self.peek_kind(),
-            TokenKind::Newline
-                | TokenKind::End
-                | TokenKind::Else
-                | TokenKind::Case
-                | TokenKind::Eof
-        ) {
-            Ok(Stmt::Return { value: None, span })
-        } else {
-            let expr = self.parse_expr()?;
-            Ok(Stmt::Return {
-                value: Some(expr),
-                span,
-            })
+        if matches!(self.peek_kind(), TokenKind::Newline | TokenKind::End | TokenKind::Else | TokenKind::Case | TokenKind::Eof) {
+            return Ok(Stmt::Return { value: None, span });
         }
+        Ok(Stmt::Return { value: Some(self.parse_expr()?), span })
     }
 
         pub fn parse_if_chain(&mut self, span: Span) -> Result<Stmt, ParseError> {
         self.enter_depth()?;
         let cond = self.parse_expr()?;
+        if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "then") {
+            return self.err("SAL `if` has no `then`: end the condition with a line break, put each branch on its own lines and close with `end`");
+        }
         let then_body = self.parse_block(&[TokenKind::Else, TokenKind::End])?;
         let else_body = if matches!(self.peek_kind(), TokenKind::Else) {
             self.advance();
@@ -228,7 +213,7 @@ impl Parser {
             TokenKind::Ident(word) if word == "in" => {
                 self.advance();
             }
-            other => return self.err(format!("expected `in` after `for {var}`, found `{other:?}`")),
+            other => return self.err(format!("expected `in` after `for {var}`, found {other}")),
         }
         let start = self.parse_expr()?;
         self.consume(&TokenKind::DotDot, "`..` in `for` range")?;
@@ -256,7 +241,7 @@ impl Parser {
                 }
                 other => {
                     return self.err(format!(
-                        "expected `case <pattern>` or `else` in `match`, found `{other:?}`"
+                        "expected `case <pattern>` or `else` in `match`, found {other}"
                     ));
                 }
             };
@@ -310,40 +295,8 @@ impl Parser {
         }
     }
 
-        /// Expand once into a private move binding and ordinary field projections.
-    /// The private names cannot be spelled by a SAL program.
-    fn parse_record_take(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), ParseError> {
-        let span = self.advance().span;
-        let temp = format!("$take{}", self.pos);
-        let (record, _) = self.expect_ident("record name")?;
-        self.consume(&TokenKind::LParen, "`(`")?;
-        let mut fields = Vec::new();
-        while !matches!(self.peek_kind(), TokenKind::RParen) {
-            let (field, _) = self.expect_ident("record field")?;
-            let mut name = if matches!(self.peek_kind(), TokenKind::Colon) {
-                self.advance();
-                self.expect_ident("field binding")?.0
-            } else {
-                field.clone()
-            };
-            if name == "_" { name = format!("$ignore{}", self.pos); }
-            let base = Box::new(Expr::Var(temp.clone(), span));
-            let value = Expr::FieldAccess { base, field, span };
-            fields.push(Stmt::Let { mutable: false, name, ty: None, value, span });
-            if !matches!(self.peek_kind(), TokenKind::Comma) { break; }
-            self.advance();
-        }
-        self.consume(&TokenKind::RParen, "`)`")?;
-        self.consume(&TokenKind::Eq, "`=`")?;
-        self.consume(&TokenKind::Take, "`take`")?;
-        let (source, at) = self.expect_ident("record variable")?;
-        stmts.push(Stmt::Let { mutable: false, name: temp, ty: Some(TypeExpr::named(record)),
-            value: Expr::Var(source, at), span });
-        stmts.extend(fields);
-        Ok(())
-    }
-
-    // @sace-calls parse_record_take
+    // @sace-calls parse_destructuring_take
+    // @sace-calls at_destructuring_take
     pub fn parse_block(&mut self, terminators: &[TokenKind]) -> Result<Vec<Stmt>, ParseError> {
         self.enter_depth()?;
         let mut stmts = Vec::new();
@@ -353,10 +306,8 @@ impl Parser {
         {
             if self.at_defer_stmt() {
                 stmts.push(self.parse_defer()?);
-            } else if matches!(self.peek_kind(), TokenKind::Let)
-                && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::LParen))
-            {
-                self.parse_record_take(&mut stmts)?;
+            } else if self.at_destructuring_take() {
+                self.parse_destructuring_take(&mut stmts)?;
             } else {
                 stmts.push(self.parse_stmt()?);
             }
@@ -380,15 +331,14 @@ impl Parser {
                 }
             })
     }
-    // @sace-calls parse_record_take
+    // @sace-calls parse_destructuring_take
+    // @sace-calls at_destructuring_take
     // @sace-calls parse_stmt
     fn parse_defer(&mut self) -> Result<Stmt, ParseError> {
         let span = self.advance().span;
         let mut body = Vec::new();
-        if matches!(self.peek_kind(), TokenKind::Let)
-            && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::LParen))
-        {
-            self.parse_record_take(&mut body)?;
+        if self.at_destructuring_take() {
+            self.parse_destructuring_take(&mut body)?;
         } else {
             body.push(self.parse_stmt()?);
         }

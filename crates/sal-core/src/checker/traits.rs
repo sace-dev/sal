@@ -7,6 +7,7 @@
 //! `Ok < Err`); a float is ordered only as a top-level scalar, since NaN breaks a total
 //! order inside aggregates. `Hash` is `Eq` without any float. Every trait rejects `Secret`
 //! (constant-time boundary), linear `must` values, opaque type parameters and function types.
+//! An `Id<T>` pool handle is an opaque token: it has `Eq` whatever `T` holds.
 
 use super::SymbolTable;
 use crate::ast::TypeExpr;
@@ -107,7 +108,10 @@ impl SymbolTable {
             if seen.len() >= MAX_TRAIT_TYPES {
                 return Some(format!("`{ty}` is too deeply nested for a structural {}", tr.label()));
             }
-            stack.extend(self.contained_types(&cur));
+            // An `Id<T>` is an opaque pool token: it compares by token, never through `T`.
+            if !matches!(&cur, TypeExpr::Generic { name, .. } if name == "Id") {
+                stack.extend(self.contained_types(&cur));
+            }
             seen.insert(cur);
         }
         None

@@ -69,6 +69,7 @@ impl FnEmitter<'_> {
         out
     }
 
+    // @sace-calls ll_dbg_take_blocks
     /// Flush one definition, leaving a fresh entry block for the implementation.
     pub(super) fn finish_definition(&mut self, out: &mut String) {
         out.push_str(&self.allocas);
@@ -76,6 +77,7 @@ impl FnEmitter<'_> {
         for (code, label) in std::mem::take(&mut self.trap_blocks) {
             let _ = writeln!(out, "{label}:\n  call void @.sal.trap(i32 {code}) cold noreturn\n  unreachable");
         }
+        out.push_str(&self.ll_dbg_take_blocks());
         out.push_str("}\n");
         self.allocas.clear();
         self.code.clear();

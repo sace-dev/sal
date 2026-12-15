@@ -4,15 +4,20 @@
 
 #![forbid(unsafe_code)]
 
+pub mod debug_map;
 pub mod facts;
 pub mod fir;
+pub mod lower_abi;
 pub mod mir;
 pub mod mono;
+pub mod rt_manifest;
 pub mod spec;
 pub mod targets;
+pub mod trap;
 
 pub use mir::{MirError, MirModule, lower_module_to_mir};
 pub use mono::{MonoError, monomorphize_module};
+pub use trap::TrapCode;
 pub use targets::{
     EmitTarget, TARGET_SPECS, TargetCapabilities, TargetId, TargetSpec, TargetTier, target_spec,
 };

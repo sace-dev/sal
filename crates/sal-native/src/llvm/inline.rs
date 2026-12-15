@@ -11,6 +11,13 @@
 //!
 //! Only `internal` helpers that cannot reach themselves through calls qualify, so exported
 //! entry points stay callable and recursion never inlines. Inlining never changes behaviour.
+//!
+//! Force-inlining is also capped by *effective* size: a helper's own MIR nodes plus, per call
+//! site, the effective size of every force-inlined callee. Without the cap a chain of loop
+//! helpers that each call the next one up to four times multiplies into `4^depth` copies (a
+//! 50x larger `-O3` object than `-Oz`); with it, `alwaysinline` stays on helpers whose
+//! fully inlined body is at most [`LL_INLINE_EFF_MAX`] nodes and LLVM's own cost model
+//! decides the rest.
 
 use super::LlvmOptLevel;
 use super::range::{Touch, range_visit_stmts};
@@ -28,10 +35,16 @@ const LL_INLINE_MAX_SITES: usize = 4;
 /// `-Oz`: about one field comparison or flag test, which its call sequence outweighs.
 const LL_OZ_INLINE_NODES: usize = 24;
 
+/// Largest effective size (own nodes plus force-inlined callees, per call site) of a
+/// force-inlined helper.
+const LL_INLINE_EFF_MAX: usize = 512;
+
 /// Call sites per callee and the callees of each function, in MIR.
 pub(super) struct LlCallGraph<'m> {
     pub(super) sites: BTreeMap<&'m str, usize>,
     edges: BTreeMap<&'m str, BTreeSet<&'m str>>,
+    /// Call sites per `(caller, callee)` pair.
+    pairs: BTreeMap<(&'m str, &'m str), usize>,
     /// MIR statements plus expression nodes per function.
     pub(super) nodes: BTreeMap<&'m str, usize>,
 }
@@ -41,7 +54,7 @@ pub(super) struct LlCallGraph<'m> {
 /// MIR is already post-elision (including requires-free clones). Count the actual
 /// remaining checks: body certificates suppress traps, not their operands.
 pub(super) fn ll_call_graph(mir: &MirModule) -> LlCallGraph<'_> {
-    let mut graph = LlCallGraph { sites: BTreeMap::new(), edges: BTreeMap::new(), nodes: BTreeMap::new() };
+    let mut graph = LlCallGraph { sites: BTreeMap::new(), edges: BTreeMap::new(), pairs: BTreeMap::new(), nodes: BTreeMap::new() };
     for f in &mir.functions {
         let mut nodes = ll_count_stmts(&f.body);
         range_visit_stmts(&f.body, &mut |t| {
@@ -49,6 +62,7 @@ pub(super) fn ll_call_graph(mir: &MirModule) -> LlCallGraph<'_> {
                 nodes += 1;
                 if let MirExpr { kind: MirExprKind::Call { callee, .. }, .. } = e {
                     *graph.sites.entry(callee.as_str()).or_default() += 1;
+                    *graph.pairs.entry((f.name.as_str(), callee.as_str())).or_default() += 1;
                     graph.edges.entry(f.name.as_str()).or_default().insert(callee.as_str());
                 }
             }
@@ -75,7 +89,7 @@ fn ll_count_stmts(stmts: &[MirStmt]) -> usize {
 
 impl LlCallGraph<'_> {
     /// `root` can call itself through some chain of calls.
-    fn reaches_itself(&self, root: &str) -> bool {
+    pub(super) fn reaches_itself(&self, root: &str) -> bool {
         let (mut seen, mut stack) = (BTreeSet::new(), vec![root]);
         while let Some(at) = stack.pop() {
             for &next in self.edges.get(at).into_iter().flatten() {
@@ -91,6 +105,33 @@ impl LlCallGraph<'_> {
     }
 }
 
+// @sace-calls ll_call_graph
+// @sace-calls reaches_itself
+/// Functions that can call themselves through some chain of calls: the LLVM and Cranelift
+/// backends give each one a stack guard (`llvm/linkage.rs`, `jit/stack_guard.rs`).
+pub(crate) fn mir_recursive_fns(mir: &MirModule) -> BTreeSet<String> {
+    let graph = ll_call_graph(mir);
+    mir.functions.iter().map(|f| f.name.as_str()).filter(|n| graph.reaches_itself(n)).map(str::to_string).collect()
+}
+
+/// Effective size of force-inline candidate `f` (memoized), or `None` when it exceeds
+/// [`LL_INLINE_EFF_MAX`] and is dropped. Candidates never reach themselves, so the walk ends.
+fn ll_inline_eff<'m>(graph: &LlCallGraph<'m>, cands: &BTreeSet<&'m str>, f: &'m str, memo: &mut BTreeMap<&'m str, Option<usize>>) -> Option<usize> {
+    if let Some(&known) = memo.get(f) {
+        return known;
+    }
+    let mut size = graph.nodes.get(f).copied().unwrap_or(usize::MAX);
+    let callees: Vec<(&'m str, usize)> = graph.pairs.range((f, "")..).take_while(|((caller, _), _)| *caller == f).map(|(&(_, callee), &n)| (callee, n)).collect();
+    for (callee, sites) in callees {
+        if cands.contains(callee) && let Some(eff) = ll_inline_eff(graph, cands, callee, memo) {
+            size = size.saturating_add(sites.saturating_mul(eff));
+        }
+    }
+    let kept = (size <= LL_INLINE_EFF_MAX).then_some(size);
+    memo.insert(f, kept);
+    kept
+}
+
 /// `true` if `stmts` contain a `for` or `while` loop at any depth.
 fn ll_has_loop(stmts: &[MirStmt]) -> bool {
     stmts.iter().any(|s| match s {
@@ -103,12 +144,13 @@ fn ll_has_loop(stmts: &[MirStmt]) -> bool {
 
 // @sace-calls ll_has_loop
 // @sace-calls reaches_itself
+// @sace-calls ll_inline_eff
 /// The `alwaysinline` helpers for `opt`, including private bodies behind public wrappers.
-pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: LlvmOptLevel, is_internal_or_body: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+pub(super) fn ll_force_inline<'m>(graph: &LlCallGraph<'m>, mir: &'m MirModule, opt: LlvmOptLevel, is_internal_or_body: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
     const LL_O3_TINY_LEAF_NODES: usize = 64;
     const LL_O3_LEAF_INLINE_NODES: usize = 180;
     const LL_O3_LEAF_MAX_SITES: usize = 8;
-    mir.functions
+    let cands: BTreeSet<&'m str> = mir.functions
         .iter()
         .filter(|f| is_internal_or_body(&f.name))
         .filter(|f| {
@@ -128,6 +170,7 @@ pub(super) fn ll_force_inline(graph: &LlCallGraph<'_>, mir: &MirModule, opt: Llv
         })
         .map(|f| f.name.as_str())
         .filter(|n| !graph.reaches_itself(n))
-        .map(str::to_string)
-        .collect()
+        .collect();
+    let mut memo = BTreeMap::new();
+    cands.iter().filter(|&&n| ll_inline_eff(graph, &cands, n, &mut memo).is_some()).map(|n| (*n).to_string()).collect()
 }

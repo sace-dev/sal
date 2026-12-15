@@ -109,6 +109,23 @@ fn lean_index(cx: &LeanExprCx<'_>, e: &FirExpr, s: &str) -> String {
     }
 }
 
+/// `subSliceOk(s, a, b)`. `SalRt.subSliceOk` takes `Int64` bounds (exact for every narrower
+/// index); a 128-bit bound is compared by its unbounded `SalRt.val*` instead, like
+/// `SliceIndexOk`, so `2^64` is never truncated to an in-bounds `0`.
+// @sace-calls lean_index
+// @sace-calls lean_type_of
+// @sace-calls lean_val
+// @sace-calls lean_arity
+fn lean_sub_slice_ok(cx: &LeanExprCx<'_>, args: &[FirExpr], (s, a, b): (String, String, String)) -> Result<String, EmitError> {
+    let [_, ea, eb] = args else { return Err(lean_arity(FirPrim::SubSliceOk)) };
+    let wide = |e: &FirExpr| matches!(lean_type_of(cx, e), Some(FirType::Int(w)) if w.bit_width() == 128);
+    if !wide(ea) && !wide(eb) {
+        return Ok(format!("SalRt.subSliceOk {s} {} {}", lean_index(cx, ea, &a), lean_index(cx, eb, &b)));
+    }
+    let (va, vb) = (lean_val(cx, ea, &a)?, lean_val(cx, eb, &b)?);
+    Ok(format!("_root_.Decidable.decide (0 ≤ {va} ∧ {va} ≤ {vb} ∧ {vb} ≤ ({s}.size : Int))"))
+}
+
 /// The Lean comparison operator of a `FIR` comparison.
 const fn lean_cmp(c: FirCmp) -> &'static str {
     match c {
@@ -129,6 +146,7 @@ const fn lean_cmp(c: FirCmp) -> &'static str {
 // @sace-calls lean_count
 // @sace-calls lean_index
 // @sace-calls lean_val
+// @sace-calls lean_sub_slice_ok
 pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: &[String]) -> Result<String, EmitError> {
     let one = || match xs {
         [a] => Ok(a.clone()),
@@ -216,7 +234,7 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
             let (s, i) = two()?;
             format!("SalRt.indexOk {s}.size {}", lean_val(cx, last_arg, &i)?)
         }
-        FirPrim::SubSliceOk => three().map(|(s, a, b)| format!("SalRt.subSliceOk {s} {} {}", index(1, &a), index(2, &b)))?,
+        FirPrim::SubSliceOk => lean_sub_slice_ok(cx, args, three()?)?,
         FirPrim::SubSlice => three().map(|(s, a, b)| format!("SalRt.subSliceD {s} {} {}", index(1, &a), index(2, &b)))?,
     })
 }

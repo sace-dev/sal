@@ -1,3 +1,4 @@
+#include <stdlib.h>
 static inline SalDecimal sal_dec_mk_wide(bool neg, SalU256 mag, uint32_t scale) {
     if ((mag.w[0] | mag.w[1] | mag.w[2] | mag.w[3]) == 0ULL) return (SalDecimal){ 0, 0 };
     while (scale > 0U) {
@@ -69,8 +70,17 @@ static inline uint64_t sal_dec_to_u64(SalDecimal d) {
     if (v < 0 || v > (sal_i128)UINT64_MAX) SAL_INT_TRAP(3);
     return (uint64_t)v;
 }
+/* Correctly rounded like the native runtime: `<mantissa>e-<scale>` parsed once by `strtod`
+   (no decimal point, so the locale cannot interfere). */
 static inline double sal_dec_to_f64(SalDecimal d) {
-    double v = (double)d.mantissa;
-    for (uint8_t i = 0; i < d.scale; i++) v /= 10.0;
-    return v;
+    char rev[40], buf[48];
+    int k = 0, n = 0;
+    sal_u128 m = sal_dec_abs(d.mantissa);
+    do { rev[k++] = (char)('0' + (int)(m % 10U)); m /= 10U; } while (m != 0U && k < 39);
+    if (d.mantissa < 0) buf[n++] = '-';
+    while (k > 0) buf[n++] = rev[--k];
+    buf[n++] = 'e'; buf[n++] = '-';
+    buf[n++] = (char)('0' + d.scale / 10U); buf[n++] = (char)('0' + d.scale % 10U);
+    buf[n] = '\0';
+    return strtod(buf, NULL);
 }

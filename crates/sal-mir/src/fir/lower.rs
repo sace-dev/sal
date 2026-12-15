@@ -5,8 +5,9 @@
 use super::expr::{Builder, Env, fir_type};
 use super::{FirBind, FirChoice, FirClause, FirError, FirExpr, FirFn, FirLaw, FirLit, FirParam, FirPattern, FirPrim, FirRecord, FirType, FirVariant, FirVar};
 use crate::mir::sites::{SiteKind, SiteNumbering, SitePart, site_addr};
-use crate::mir::{MirFunction, MirStmt, MirType, TRAP_ASSERT, TRAP_BOUNDS, TRAP_CAST, TRAP_CONTRACT, TRAP_DIV_ZERO};
+use crate::mir::{MirFunction, MirStmt, MirType};
 use crate::spec::{MirLaw, SpecModule};
+use crate::trap::TrapCode;
 use sal_core::ast::ParamMode;
 use std::collections::BTreeMap;
 
@@ -52,7 +53,6 @@ pub(super) fn fir_pack(mut values: Vec<FirExpr>) -> FirExpr {
 }
 
 // @sace-calls site_addr
-// @sace-calls site_kind_of_trap
 // @sace-calls walk_fn
 // @sace-calls ensures_site
 /// Contract-aware site numbering of `name` (see [`super::fn_obligation_sites`]).
@@ -200,25 +200,34 @@ impl FnCx<'_> {
     // @sace-calls fir_join_value
     // @sace-calls fir_ret
     // @sace-calls fir_stmt
+    // @sace-calls wrap
     /// Lower the statement sequence `seq` (current block first, then enclosing continuations).
-    pub(super) fn fir_seq(&mut self, seq: &[&[MirStmt]], env: Env, tail: &Tail<'_>) -> Result<FirExpr, FirError> {
-        let Some(pos) = seq.iter().position(|b| !b.is_empty()) else {
-            return match tail {
-                Tail::Ret if self.spec.mir.function(&self.fn_name).is_some_and(|f| f.ret == MirType::Unit) => {
-                    self.fir_ret(FirExpr::Lit(FirLit::Unit), &env)
-                }
-                Tail::Ret => Err(internal(&self.fn_name, "control falls off the end of a non-`Unit` body")),
-                Tail::Join(names) => self.fir_join_value(names, &env),
-                Tail::Step(names) => Ok(FirExpr::Prim {
-                    op: FirPrim::LoopNext, args: vec![self.fir_join_value(names, &env)?],
-                }),
+    /// Iterative over sequential statements (one shared [`Builder`]), so only real nesting
+    /// recurses: thousands of sequential `if` joins never grow the Rust stack.
+    pub(super) fn fir_seq(&mut self, seq: &[&[MirStmt]], mut env: Env, tail: &Tail<'_>) -> Result<FirExpr, FirError> {
+        let mut b = Builder::default();
+        let mut seq: Vec<&[MirStmt]> = seq.to_vec();
+        loop {
+            let Some(pos) = seq.iter().position(|blk| !blk.is_empty()) else {
+                let end = match tail {
+                    Tail::Ret if self.spec.mir.function(&self.fn_name).is_some_and(|f| f.ret == MirType::Unit) => {
+                        self.fir_ret(FirExpr::Lit(FirLit::Unit), &env)?
+                    }
+                    Tail::Ret => return Err(internal(&self.fn_name, "control falls off the end of a non-`Unit` body")),
+                    Tail::Join(names) => self.fir_join_value(names, &env)?,
+                    Tail::Step(names) => FirExpr::Prim { op: FirPrim::LoopNext, args: vec![self.fir_join_value(names, &env)?] },
+                };
+                return Ok(b.wrap(end));
             };
-        };
-        let (stmt, rest_block) = seq[pos].split_first().ok_or_else(|| internal(&self.fn_name, "empty block"))?;
-        let mut rest: Vec<&[MirStmt]> = Vec::with_capacity(seq.len() - pos);
-        rest.push(rest_block);
-        rest.extend_from_slice(&seq[pos + 1..]);
-        self.fir_stmt(stmt, &rest, env, tail)
+            let (stmt, rest_block) = seq[pos].split_first().ok_or_else(|| internal(&self.fn_name, "empty block"))?;
+            let mut rest: Vec<&[MirStmt]> = Vec::with_capacity(seq.len() - pos);
+            rest.push(rest_block);
+            rest.extend_from_slice(&seq[pos + 1..]);
+            if let Some(done) = self.fir_stmt(stmt, &rest, &mut b, &mut env, tail)? {
+                return Ok(b.wrap(done));
+            }
+            seq = rest;
+        }
     }
 
     fn fir_join_value(&self, names: &[String], env: &Env) -> Result<FirExpr, FirError> {
@@ -238,15 +247,19 @@ impl FnCx<'_> {
     // @sace-calls fir_assign_place
     // @sace-calls fir_branches
     // @sace-calls fir_for
-    // @sace-calls fir_seq
     // @sace-calls fir_ret
     // @sace-calls fresh
     // @sace-calls fir_check
     // @sace-calls fir_read_place
-    // @sace-calls wrap
-    fn fir_stmt(&mut self, stmt: &MirStmt, rest: &[&[MirStmt]], mut env: Env, tail: &Tail<'_>) -> Result<FirExpr, FirError> {
-        let mut b = Builder::default();
-        let out = match stmt {
+    // @sace-calls place_qual
+    // @sace-calls has_secret
+    // @sace-calls from_u8
+    // @sace-calls site_kind
+    /// One statement: its bindings and checks go to `b` and `env`; `None` continues with `rest`
+    /// (the caller loops), `Some` is the whole remainder (an exit, or branches that continue
+    /// with `rest` themselves).
+    fn fir_stmt(&mut self, stmt: &MirStmt, rest: &[&[MirStmt]], b: &mut Builder, env: &mut Env, tail: &Tail<'_>) -> Result<Option<FirExpr>, FirError> {
+        match stmt {
             MirStmt::Let { name, ty, value } => {
                 if name.starts_with("$view")
                     && let crate::mir::MirExprKind::View { op: crate::mir::ViewOp::AsSlice, args } = &value.kind
@@ -254,58 +267,54 @@ impl FnCx<'_> {
                 {
                     self.views.insert(name.clone(), owner.clone());
                 }
-                let v = self.fir_lower_expr(value, &mut b, &mut env)?;
+                let v = self.fir_lower_expr(value, b, env)?;
                 let bind = self.fresh(self.ty(ty)?, name);
                 env.insert(name.clone(), (bind.var, bind.ty.clone()));
-                let body = self.fir_seq(rest, env, tail)?;
-                FirExpr::Let { binds: vec![bind], value: Box::new(v), body: Box::new(body) }
+                b.push_let(vec![bind], v);
             }
             MirStmt::Assign { place, value } => {
-                let v = self.fir_lower_expr(value, &mut b, &mut env)?;
-                self.fir_assign_place(place, v, &mut b, &mut env)?;
-                self.fir_seq(rest, env, tail)?
+                let v = self.fir_lower_expr(value, b, env)?;
+                self.fir_assign_place(place, v, b, env)?;
             }
             MirStmt::Expr(e) => {
-                let v = self.fir_lower_expr(e, &mut b, &mut env)?;
+                let v = self.fir_lower_expr(e, b, env)?;
                 b.push_let(Vec::new(), v);
-                self.fir_seq(rest, env, tail)?
             }
             MirStmt::Return(value) => {
                 let v = match value {
-                    Some(e) => self.fir_lower_expr(e, &mut b, &mut env)?,
+                    Some(e) => self.fir_lower_expr(e, b, env)?,
                     None => FirExpr::Lit(FirLit::Unit),
                 };
-                let result = self.fir_ret(v, &env)?;
-                match tail {
-                    Tail::Ret => result,
-                    Tail::Step(_) => FirExpr::Prim { op: FirPrim::LoopReturn, args: vec![result] },
-                    Tail::Join(_) => return Err(unsupported(&self.fn_name, "return inside a state join")),
-                }
+                let result = self.fir_ret(v, env)?;
+                return match tail {
+                    Tail::Ret => Ok(Some(result)),
+                    Tail::Step(_) => Ok(Some(FirExpr::Prim { op: FirPrim::LoopReturn, args: vec![result] })),
+                    Tail::Join(_) => Err(unsupported(&self.fn_name, "return inside a state join")),
+                };
             }
             MirStmt::TrapIf { cond, code } => {
-                let c = self.fir_lower_expr(cond, &mut b, &mut env)?;
+                let c = self.fir_lower_expr(cond, b, env)?;
                 let not_c = FirExpr::Prim { op: FirPrim::Not, args: vec![c] };
-                self.fir_check(&mut b, site_addr(stmt), site_kind_of_trap(*code), 0, not_c)?;
-                self.fir_seq(rest, env, tail)?
+                self.fir_check(b, site_addr(stmt), TrapCode::from_u8(*code).map_or(SiteKind::Runtime, TrapCode::site_kind), 0, not_c)?;
             }
             MirStmt::If { cond, then_body, else_body } => {
-                let c = self.fir_lower_expr(cond, &mut b, &mut env)?;
+                let c = self.fir_lower_expr(cond, b, env)?;
                 let arms = vec![(FirPattern::Bool(true), then_body.as_slice(), Vec::new()), (FirPattern::Bool(false), else_body.as_slice(), Vec::new())];
-                self.fir_branches(Some(c), None, arms, rest, env, tail)?
+                return self.fir_branches(Some(c), None, arms, rest, b, env, tail);
             }
             MirStmt::Match { scrutinee, arms } => {
-                let s = self.fir_lower_expr(scrutinee, &mut b, &mut env)?;
+                let s = self.fir_lower_expr(scrutinee, b, env)?;
                 let s = b.atom(self, s, self.ty(&scrutinee.ty)?, "$scrut");
                 let arms = self.fir_arm_patterns(&scrutinee.ty, arms)?;
-                self.fir_branches(None, Some(s), arms, rest, env, tail)?
+                return self.fir_branches(None, Some(s), arms, rest, b, env, tail);
             }
-            MirStmt::ForRange { var, ty, start, end, body } => self.fir_for((var, ty), start, end, body, &mut b, rest, env, tail)?,
+            MirStmt::ForRange { var, ty, start, end, body } => self.fir_for((var, ty), start, end, body, b, env, tail)?,
             MirStmt::ArraySet { place, index, value } => {
-                let i = self.fir_lower_expr(index, &mut b, &mut env)?;
+                let i = self.fir_lower_expr(index, b, env)?;
                 let i = b.atom(self, i, self.ty(&index.ty)?, "$idx");
-                let v = self.fir_lower_expr(value, &mut b, &mut env)?;
+                let v = self.fir_lower_expr(value, b, env)?;
                 let v = b.atom(self, v, self.ty(&value.ty)?, "$val");
-                let arr = self.fir_read_place(place, &env)?;
+                let arr = self.fir_read_place(place, env)?;
                 let (kind, op, ok) = match &place.ty {
                     MirType::Array(_, len) => (SiteKind::ArrayBounds, FirPrim::ArraySet,
                         FirExpr::Prim { op: FirPrim::IndexOk(*len), args: vec![i.clone()] }),
@@ -313,21 +322,24 @@ impl FnCx<'_> {
                         FirExpr::Prim { op: FirPrim::SliceIndexOk, args: vec![arr.clone(), i.clone()] }),
                     _ => return Err(internal(&self.fn_name, "store on a non-array place")),
                 };
-                self.fir_check(&mut b, site_addr(stmt), kind, 0, ok)?;
+                self.fir_check(b, site_addr(stmt), kind, 0, ok)?;
                 let updated = FirExpr::Prim { op, args: vec![arr, i, v] };
-                self.fir_assign_place(place, updated, &mut b, &mut env)?;
-                self.fir_seq(rest, env, tail)?
+                self.fir_assign_place(place, updated, b, env)?;
             }
             // @sace-calls fir_while
-            MirStmt::While { body, .. } => self.fir_while(body, rest, env, tail)?,
+            MirStmt::While { body, .. } => self.fir_while(body, b, env, tail)?,
             MirStmt::Break | MirStmt::Continue => {
                 let Tail::Step(names) = tail else { return Err(unsupported(&self.fn_name, "exit outside loop step")) };
                 let op = if matches!(stmt, MirStmt::Break) { FirPrim::LoopBreak } else { FirPrim::LoopNext };
-                FirExpr::Prim { op, args: vec![self.fir_join_value(names, &env)?] }
+                return Ok(Some(FirExpr::Prim { op, args: vec![self.fir_join_value(names, env)?] }));
             }
-            MirStmt::Drop(_) => return Err(unsupported(&self.fn_name, "`Own` boxes")),
-        };
-        Ok(b.wrap(out))
+            // A scrub `Drop` releases `Secret<T>` storage, not an `Own` box: name what FIR lacks.
+            MirStmt::Drop(place) => {
+                let secret = self.spec.mir.scrubs.place_qual(&self.fn_name, &place.local, &place.fields).has_secret();
+                return Err(unsupported(&self.fn_name, if secret { "`Secret<T>` values" } else { "`Own` boxes" }));
+            }
+        }
+        Ok(None)
     }
     /// A mutable whole-array view is a borrow, not an independent SSA copy.
     pub(super) fn write_back_view(&mut self, local: &str, updated: FirVar, b: &mut Builder, env: &mut Env) -> Result<(), FirError> {
@@ -347,18 +359,6 @@ impl FnCx<'_> {
         env.insert(owner, (bind.var, bind.ty.clone()));
         b.push_let(vec![bind], FirExpr::Array(items));
         Ok(())
-    }
-}
-
-/// The site kind of a `TrapIf` (contract-free spec MIR has only `assert` traps).
-const fn site_kind_of_trap(code: u8) -> SiteKind {
-    match code {
-        TRAP_ASSERT => SiteKind::Assert,
-        TRAP_CONTRACT => SiteKind::Contract,
-        TRAP_DIV_ZERO => SiteKind::DivZero,
-        TRAP_CAST => SiteKind::CastOverflow,
-        TRAP_BOUNDS => SiteKind::ArrayBounds,
-        _ => SiteKind::Runtime,
     }
 }
 
@@ -402,4 +402,33 @@ pub(super) fn fir_reachable_types<'f>(
         }
     }
     Ok((records, choices))
+}
+
+// @sace-calls fir_reachable_types
+// @sace-calls as_fn_shell
+/// Attaches to `out` the records / choices each of its functions and laws reaches, checked per
+/// item: one that reaches a type `FIR` cannot represent moves to `skipped` on its own, so an
+/// unrelated record never poisons the rest of the module.
+pub(super) fn fir_partial_types(spec: &SpecModule, out: &mut super::FirModule, skipped: &mut Vec<(String, FirError)>) {
+    let mut attach = |f: &FirFn, out: &mut super::FirModule| match fir_reachable_types(spec, std::iter::once(f)) {
+        Ok((records, choices)) => {
+            out.records.extend(records);
+            out.choices.extend(choices);
+            true
+        }
+        Err(e) => {
+            skipped.push((f.name.clone(), e));
+            false
+        }
+    };
+    for f in std::mem::take(&mut out.functions) {
+        if attach(&f, out) {
+            out.functions.push(f);
+        }
+    }
+    for l in std::mem::take(&mut out.laws) {
+        if attach(&l.as_fn_shell(), out) {
+            out.laws.push(l);
+        }
+    }
 }

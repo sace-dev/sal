@@ -105,9 +105,27 @@ fn bv_cmp(op: FirCmp, signed: bool, a: &str, b: &str) -> String {
     }
 }
 
+// @sace-calls bv_resize
+/// `0 <= i < len` for an index `i` of width `iw` and a slice length `len` (`Int64`), exact on
+/// every value: both are extended (never truncated) to `w = max(width(iw), 64)` bits by their
+/// own signedness, which is the `w + 1`-bit signed comparison folded into `w` bits — a signed
+/// index compares signed, an unsigned one (never negative) unsigned against a non-negative
+/// `len`. So `UInt64::MAX` is out of bounds of every slice and a 128-bit `2^64` is never `0`.
+fn bv_slice_index_ok(len: &str, i: &str, iw: IntWidth) -> String {
+    let w = iw.bit_width().max(64);
+    let (i, len) = (bv_resize(i, iw, w), bv_resize(len, IntWidth::Int64, w));
+    let zero = format!("(_ bv0 {w})");
+    if iw.is_signed() {
+        format!("(and (bvsge {i} {zero}) (bvslt {i} {len}))")
+    } else {
+        format!("(and (bvsge {len} {zero}) (bvult {i} {len}))")
+    }
+}
+
 // @sace-calls smt_and
 // @sace-calls bv_width
 // @sace-calls bv_resize
+// @sace-calls bv_slice_index_ok
 // @sace-calls bv_fits
 // @sace-calls bv_in
 // @sace-calls bv_euclid
@@ -189,11 +207,7 @@ fn bv_prim(op: FirPrim, args: &[Leaf], bugs: EncoderBugs) -> Result<String, Enco
         }
         (FirPrim::CastOk { from, to }, [a]) => bv_in(a, from, to.min_val(), to.max_val()),
         (FirPrim::IndexOk(n), [i]) => bv_in(i, bv_width(&args[0])?, 0, i128::try_from(n).unwrap_or(i128::MAX) - 1),
-        (FirPrim::SliceIndexOk, [len, _]) => {
-            let i = bv_resize(&args[1].term, bv_width(&args[1])?, 64);
-            let nonneg = if bv_width(&args[1])?.is_signed() { format!("(bvsge {i} (_ bv0 64))") } else { "true".into() };
-            super::flatten::smt_and(&[nonneg, format!("(bvslt {i} {len})")])
-        }
+        (FirPrim::SliceIndexOk, [len, i]) => bv_slice_index_ok(len, i, bv_width(&args[1])?),
         _ => return Err(format!("{op:?} is not a bit-vector scalar primitive")),
     })
 }

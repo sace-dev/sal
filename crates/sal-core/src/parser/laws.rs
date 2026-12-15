@@ -91,9 +91,11 @@ impl Parser {
 
 // @sace-calls format_params
 // @sace-calls render_type
-/// Canonical text of `law` (re-parses to the same declaration; `proof auto` is implicit).
+/// Canonical text of `law` (re-parses to the same declaration; `proof auto` is implicit). A
+/// multi-line `if` / `match` continues at its clause's indentation.
 pub(super) fn render_law(law: &LawDecl) -> String {
     let mut out = format!("law {}({})\n", law.name, format_params(&law.params));
+    let render_expr = |e: &crate::ast::Expr| render_expr(e).replace('\n', "\n  ");
     for clause in &law.clauses {
         let _ = match clause {
             LawClause::Requires(e, _) => writeln!(out, "  requires {}", render_expr(e)),

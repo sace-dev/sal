@@ -283,7 +283,7 @@ fn int(v: i128) -> MirExpr {
 }
 
 fn unit_fn(name: &str, body: Vec<MirStmt>) -> MirModule {
-    let f = MirFunction { name: name.to_string(), params: vec![], ret: MirType::Unit, pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: vec![] };
+    let f = MirFunction { name: name.to_string(), params: vec![], ret: MirType::Unit, pure: true, body, dec_frame: MirDecFrame::Skip, keep_decimals: vec![], origin: sal_mir::mir::MirFnOrigin::User, linkage: sal_mir::mir::MirLinkage::Export };
     MirModule { functions: vec![f], ..MirModule::default() }
 }
 
@@ -363,10 +363,10 @@ const DIV_CASES: &[Case] = &[
 
 const RT_FIX_SAL: &str = "\
 extern function sal_rt_live_allocations() returns Int\n\
-function mkDecs(n: Int) returns Array<Decimal, 2>\n  let a: Decimal = (n as Decimal) * 1.5\n  let b: Decimal = a + 0.25\n  return [a + b, b]\nend\n\
+function mkDecs(n: Int) returns Array<Decimal, 2>\n  let a: Decimal = (n as Decimal) * 1.5 + 1000000000000000000.0\n  let b: Decimal = a + 0.25\n  return [a + b, b]\nend\n\
 function scaleDecs(edit xs: Array<Decimal, 2>, k: Int) returns Unit\n  let v = arrayGet(xs, 0) * (k as Decimal)\n  arraySet(edit xs, 0, v)\nend\n\
 function decArr(n: Int) returns Int\n  var xs = mkDecs(n)\n  let live = sal_rt_live_allocations()\n  scaleDecs(edit xs, 2)\n\
-  return live * 1000 + (((arrayGet(xs, 0) + arrayGet(xs, 1)) * 4.0) as Int)\nend\n\
+  return live * 1000 + (((arrayGet(xs, 0) + arrayGet(xs, 1) - 5000000000000000000.0) * 4.0) as Int)\nend\n\
 function decArrOuter(n: Int) returns Int\n  let x = decArr(n)\n  return sal_rt_live_allocations() * 1000 + x\nend\n\
 function bytesEq(a: Int, b: Int) returns Int\n  effects [alloc]\ndo\n  let x: Bytes = bytesNew()\n  let y: Bytes = bytesNew()\n\
   let _ = bytesPush(x, a as UInt8)\n  let _ = bytesPush(y, b as UInt8)\n  assertEq(x, y)\n  return 1\nend\n";
@@ -381,7 +381,8 @@ fn redteam_wave2a1_fixes_execute_through_llvm() {
     let frame = |name: &str| mir.function(name).map(|f| (f.dec_frame, f.keep_decimals.clone()));
     assert_eq!(frame("mkDecs"), Some((MirDecFrame::ReleaseAll, vec![])), "Array<Decimal, N> is inline, not an opaque handle");
     assert_eq!(frame("scaleDecs"), Some((MirDecFrame::ReleaseAll, vec!["xs".to_string()])));
-    // Only the two returned decimals survive `mkDecs`; every caller frame then releases to zero.
+    // Only the two returned (wide, table-backed: small ones are packed words) decimals survive
+    // `mkDecs`; every caller frame then releases to zero.
     let cases: &[Case] = &[("decArr", &[2], Exp::V(2063)), ("decArrOuter", &[2], Exp::V(2063)), ("bytesEq", &[3, 3], Exp::V(1)), ("bytesEq", &[3, 4], Exp::Trap)];
     run_llvm_rt("p111_fixes_rt", &module, None, cases, true);
 }
@@ -400,11 +401,11 @@ fn verifier_rejects_induction_writes_empty_arrays_and_extern_symbol_collisions()
     let mut body = vec![MirStmt::ForRange { var: "j".to_string(), ty: u8_ty.clone(), start: wide(300), end: wide(0), body: vec![] }];
     fold_constants(&mut body);
     assert_eq!(body.len(), 1, "an out-of-range constant bound must not fold the loop away");
-    let clash = "namespace ffi\n  extern function top(x: Int) returns Int\nend\nfunction top(x: Int) returns Int\n  return ffi::top(x)\nend\n";
+    let clash = "namespace ffi\n  extern function top(x: Int) returns Int effects [ffi]\nend\nfunction top(x: Int) returns Int effects [ffi]\n  return ffi::top(x)\nend\n";
     let err = lower_module_to_mir(&check_sal(clash), None).expect_err("bare extern symbol collides");
     assert!(err.to_string().contains("colliding with function `top`"), "{err}");
-    let twins = "namespace a\n  extern function puts(x: Int) returns Int\nend\nnamespace b\n  extern function puts(x: Int) returns Bool\nend\n\
-function f(x: Int) returns Int\n  if b::puts(x)\n    return a::puts(x)\n  end\n  return 0\nend\n";
+    let twins = "namespace a\n  extern function puts(x: Int) returns Int effects [ffi]\nend\nnamespace b\n  extern function puts(x: Int) returns Bool effects [ffi]\nend\n\
+function f(x: Int) returns Int effects [ffi]\n  if b::puts(x)\n    return a::puts(x)\n  end\n  return 0\nend\n";
     let err = lower_module_to_mir(&check_sal(twins), None).expect_err("extern symbol twins disagree");
     assert!(err.to_string().contains("different signatures"), "{err}");
 }

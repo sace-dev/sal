@@ -11,7 +11,7 @@ use super::branch_expr::walk_branch_expr;
 use super::calls::CallAliasTracker;
 use super::closure_rules::{branch_tails, holds_fn, merge_borrow};
 use super::closures::syntactic_captures;
-use crate::ast::{CallArg, Expr, ParamMode, Stmt, TypeExpr};
+use crate::ast::{CallArg, Expr, ParamMode, Span, Stmt, TypeExpr};
 
 /// One argument's access to a variable or dotted field path.
 #[derive(Debug, Clone)]
@@ -132,6 +132,7 @@ pub(super) fn edit_accesses(names: Vec<String>) -> Vec<PlaceAccess> {
 /// passes along (`ho(f, x)` and `two(f, f)` alias `f`'s `edit` captures).
 // @sace-calls direct_accesses
 // @sace-calls live_closure_edits
+// @sace-calls check_edits_unborrowed
 fn arg_accesses(checker: &mut FnChecker<'_>, arg: &CallArg, mode: ParamMode) -> Vec<PlaceAccess> {
     let mut accesses = direct_accesses(checker, arg, mode);
     let edits: Vec<String> = accesses
@@ -139,6 +140,8 @@ fn arg_accesses(checker: &mut FnChecker<'_>, arg: &CallArg, mode: ParamMode) -> 
         .filter_map(|a| a.path.first().and_then(|root| checker.locals.get(root)))
         .flat_map(|b| checker.live_closure_edits(b.id))
         .collect();
+    // The callee may run the closure, mutating its `edit` captures under a live slice.
+    checker.check_edits_unborrowed(&edits, arg.span, "pass a closure that edits");
     accesses.extend(edit_accesses(edits));
     accesses
 }
@@ -374,6 +377,15 @@ impl FnChecker<'_> {
                 merge_borrow(&mut self.closure_edits, id, &name, edits.clone());
             }
         }
+    }
+
+    /// A call through a closure mutates its live `edit` captures `names` before its arguments
+    /// are read: they seed the call's aliasing, and no live slice may borrow them.
+    // @sace-calls check_edits_unborrowed
+    // @sace-calls edit_accesses
+    pub(super) fn seed_closure_call(&mut self, names: Vec<String>, span: Span) {
+        self.check_edits_unborrowed(&names, span, "call a closure that edits");
+        self.call_seed = edit_accesses(names);
     }
 
     /// Names of the still-bound storage the closure local `binding_id` edit-captures (storage

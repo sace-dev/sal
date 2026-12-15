@@ -69,8 +69,10 @@ fn internal_small_aggregates_return_by_ssa_and_exported_abi_is_unchanged() {
         assert!(!ir.contains(packed), "typed lanes, not packed words (`{packed}`):\n{ir}");
     }
     let no_entry = emit_module_llvm_ir(&module, None).expect("emit without --entry");
-    assert!(ssa_define_line(&no_entry, "mkPair").contains("%sret"), "without --entry nothing is internal");
-    assert!(!no_entry.contains("{ i64, i64 }") && !no_entry.contains("insertvalue"), "no SSA aggregate returns without --entry");
+    assert!(ssa_define_line(&no_entry, "mkPair").contains("%sret"), "without --entry every user function is exported");
+    // Only synthesized helpers (`__sal_closure_0`) stay `internal` without --entry (never exported).
+    let ssa: Vec<&str> = no_entry.lines().filter(|l| l.starts_with("define internal {")).collect();
+    assert!(!ssa.is_empty() && ssa.iter().all(|l| l.contains("@\"__sal_")), "no user SSA returns without --entry:\n{no_entry}");
 }
 
 fn ssa_run(exe: &std::path::Path, idx: usize) -> Option<i64> {

@@ -134,7 +134,7 @@ end
 #[test]
 fn extern_bool_uses_i32_abi_in_wasm() {
     let src = r#"
-extern function hostGate(enabled: Bool, level: Int) returns Bool
+extern function hostGate(enabled: Bool, level: Int) returns Bool effects [ffi]
 
 function runGate(enabled: Bool, level: Int) returns Int
   effects [ffi]
@@ -247,7 +247,7 @@ fn es_loader_names_parameters_positionally() {
 /// P2-9: a narrow integer returned by a host import is re-canonicalized to its width.
 #[test]
 fn extern_narrow_int_results_are_masked_in_wasm() {
-    let src = "extern function hostByte(k: Int) returns UInt8\n\
+    let src = "extern function hostByte(k: Int) returns UInt8 effects [ffi]\n\
                function viaHost(k: Int) returns Int\n  effects [ffi]\ndo\n  let b = hostByte(k)\n  return b as Int\nend\n";
     let artifact = compile_module_wasm(&check_sal(src)).expect("compile extern narrow wasm");
     if !node_available() {
@@ -276,7 +276,7 @@ fn extern_narrow_int_results_are_masked_in_wasm() {
 fn standalone_arrays_over_the_wasm_stack_fail_closed() {
     for src in [
         "function big(a: Array<Int, 9000>) returns Int\n  return arrayGet(a, 0)\nend\n",
-        "extern function hostBig(a: Array<Int, 9000>) returns Int\n",
+        "extern function hostBig(a: Array<Int, 9000>) returns Int effects [ffi]\n",
     ] {
         let err = compile_module_wasm(&check_sal(src)).map(|_| ()).expect_err("over-stack array must fail closed").to_string();
         assert!(err.contains("Array<Int64, 9000>") && err.contains("shadow stack"), "{err}");

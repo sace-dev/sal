@@ -6,7 +6,7 @@ use sal_native::runtime::{
     sal_rt_map_drop, sal_rt_map_get, sal_rt_map_has, sal_rt_map_len, sal_rt_map_new,
     sal_rt_map_rc, sal_rt_map_set, sal_rt_pool_alloc, sal_rt_pool_capacity, sal_rt_pool_free,
     sal_rt_pool_get, sal_rt_pool_is_live, sal_rt_pool_len, sal_rt_pool_new,
-    sal_rt_pool_new_bounded, sal_rt_pool_set,
+    sal_rt_pool_new_bounded, sal_rt_pool_set, sal_rt_take_arith_error,
 };
 use sal_native::{compile_module_native, compile_module_object};
 use sal_core::{check_module, parse_module};
@@ -16,6 +16,7 @@ fn runtime_pool_bounded_oom_and_aba_safety() {
     let _guard = common::lock_and_reset();
 
     assert_eq!(sal_rt_pool_new_bounded(-1), 0);
+    assert_ne!(sal_rt_take_arith_error(), 0, "a negative capacity traps");
     assert_eq!(sal_rt_pool_capacity(0), 0);
     assert_eq!(sal_rt_pool_alloc(0, 1), -1);
 
@@ -35,7 +36,7 @@ fn runtime_pool_bounded_oom_and_aba_safety() {
 
     let id0 = sal_rt_pool_alloc(pool, 100);
     let id1 = sal_rt_pool_alloc(pool, 200);
-    assert_eq!((id0, id1), (0, 1));
+    assert!(id0 >= 0 && id1 >= 0 && id0 != id1);
     assert_eq!(sal_rt_pool_len(pool), 2);
     assert_eq!(sal_rt_pool_is_live(pool, id0), 1);
     assert_eq!(sal_rt_pool_is_live(pool, id1), 1);
@@ -56,10 +57,10 @@ fn runtime_pool_bounded_oom_and_aba_safety() {
     assert_eq!(sal_rt_pool_is_live(pool, id1), 1);
     assert_eq!(sal_rt_pool_get(pool, id1), 200);
 
-    // Reallocate recycled slot 0: gets strictly new generational ID (1 << 32) | 0.
+    // Reallocate recycled slot 0: same slot index (low 24 bits), strictly new generation.
     let new_id = sal_rt_pool_alloc(pool, 777);
     assert_ne!(new_id, id0);
-    assert_eq!(new_id, 1_i64 << 32);
+    assert_eq!(new_id & 0xFF_FFFF, id0 & 0xFF_FFFF);
     assert_eq!(sal_rt_pool_len(pool), 2);
     assert_eq!(sal_rt_pool_is_live(pool, new_id), 1);
     assert_eq!(sal_rt_pool_get(pool, new_id), 777);
@@ -76,7 +77,7 @@ fn runtime_pool_bounded_oom_and_aba_safety() {
     // Second recycle advances generation to 2; both prior IDs stay rejected.
     assert_eq!(sal_rt_pool_free(pool, new_id), 1);
     let gen2_id = sal_rt_pool_alloc(pool, 1234);
-    assert_eq!(gen2_id, 2_i64 << 32);
+    assert!(gen2_id != new_id && gen2_id != id0 && gen2_id & 0xFF_FFFF == id0 & 0xFF_FFFF);
     assert_eq!(sal_rt_pool_is_live(pool, id0), 0);
     assert_eq!(sal_rt_pool_is_live(pool, new_id), 0);
     assert_eq!(sal_rt_pool_is_live(pool, gen2_id), 1);
@@ -338,7 +339,7 @@ end
 #[test]
 fn checker_effects_and_aot_object_support_pool_and_cow_builtins() {
     let pure_src = r#"
-function pureInspect(p: Int, id: Int, xs: Int, m: Int) returns Int
+function pureInspect(p: Pool<Int>, id: Id<Int>, xs: List<Int>, m: Map<Int, Int>) returns Int
 do
   let c = poolCapacity(p)
   let live = poolIsLive(p, id)
@@ -350,7 +351,7 @@ do
   return 0
 end
 
-function cowLifecycle(xs: Int, m: Int) returns Int
+function cowLifecycle(xs: List<Int>, m: Map<Int, Int>) returns Int
   effects [alloc]
 do
   let xs2 = listClone(xs)

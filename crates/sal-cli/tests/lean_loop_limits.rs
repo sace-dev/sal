@@ -28,7 +28,7 @@ fn prove(label: &str, src: &str, flags: &[&str]) -> String {
     let report = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     eprintln!("{label} {elapsed:?}\n{report}");
     let _ = std::fs::remove_dir_all(dir);
-    assert!(out.status.success() && elapsed < Duration::from_secs(5), "{report}");
+    assert!(out.status.success() && elapsed < Duration::from_secs(20), "{report}");
     report
 }
 

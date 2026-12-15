@@ -10,7 +10,7 @@
 //! `--prop-seed <0xhex|u64>`, `--exhaustive-limit <n>` (default 4096), `--no-prop-cache`.
 
 use super::{load_and_check, usage};
-use crate::prop_exec::{PropOptions, run_module_laws};
+use crate::prop_exec::{LawSource, PropOptions, run_module_laws};
 use sal_codegen::jit::run_module_tests_native;
 use sal_core::Module;
 use sal_core::ast::{Item, qualify};
@@ -175,7 +175,8 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         (passed, failed) = (p, f);
     }
     if sel.laws > 0 {
-        let Ok(laws) = run_module_laws(&module, &anchor, &req.prop) else { return ExitCode::FAILURE };
+        let src = LawSource { anchor: &anchor, inputs: &req.input };
+        let Ok(laws) = run_module_laws(&module, &src, &req.prop) else { return ExitCode::FAILURE };
         passed += laws.passed + laws.exhausted;
         failed += laws.failed;
         skipped = laws.skipped;

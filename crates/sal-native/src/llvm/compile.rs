@@ -70,22 +70,24 @@ fn io_err(what: &str, path: &Path, e: &std::io::Error) -> LlvmError {
 // @sace-calls compile_mir_llvm_object_for_entries
 /// Emit `mir` as LLVM IR and compile it with `clang` into a native relocatable object.
 pub fn compile_mir_llvm_object(mir: &MirModule, opt: LlvmOptLevel) -> Result<LlvmArtifact, LlvmError> {
-    compile_mir_llvm_object_for_entries(mir, opt, None, ProvedNodes::new())
+    compile_mir_llvm_object_for_entries(mir, opt, None, ProvedNodes::new(), None)
 }
 
 // @sace-calls mangle_symbol
 // @sace-calls emit_ir_proved
 /// Emit `mir` as LLVM IR (internalizing non-entry helpers when `entries` is `Some`, without the
-/// checks of the `proved` nodes) and compile with `clang`.
+/// checks of the `proved` nodes) and compile with `clang` (with `-g` when `dbg` is set).
 pub(super) fn compile_mir_llvm_object_for_entries(
     mir: &MirModule,
     opt: LlvmOptLevel,
     entries: Option<&[&str]>,
     proved: ProvedNodes,
+    dbg: Option<super::debug::LlDebug>,
 ) -> Result<LlvmArtifact, LlvmError> {
     let start = Instant::now();
     let clang = find_clang().ok_or(LlvmError::ClangNotFound)?;
-    let ir = emit_ir_proved(mir, opt, entries, proved)?;
+    let debug = dbg.is_some();
+    let ir = emit_ir_proved(mir, opt, entries, proved, dbg)?;
     let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = env::temp_dir().join(format!("sal_llvm_{}_{seq}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| io_err("create scratch dir", &dir, &e))?;
@@ -98,6 +100,9 @@ pub(super) fn compile_mir_llvm_object_for_entries(
             let mut args: Vec<&OsStr> = base.iter().map(OsStr::new).collect();
             if cfg!(target_os = "linux") {
                 args.push(OsStr::new("-fno-semantic-interposition"));
+            }
+            if debug {
+                args.push(OsStr::new("-g"));
             }
             if opt == LlvmOptLevel::Oz {
                 args.extend([OsStr::new("-ffunction-sections"), OsStr::new("-fdata-sections")]);
@@ -136,7 +141,7 @@ pub(super) fn compile_mir_llvm_object_for_entries(
             .functions
             .iter()
             .map(|f| (f, sal_mir::mir::mangle_symbol(&f.name)))
-            .filter(|(f, sym)| entries.is_none_or(|roots| roots.iter().any(|&r| r == f.name || r == sym.as_str())))
+            .filter(|(f, sym)| f.linkage == sal_mir::mir::MirLinkage::Export && entries.is_none_or(|roots| roots.iter().any(|&r| r == f.name || r == sym.as_str())))
             .map(|(_, sym)| sym)
             .collect(),
         opt,

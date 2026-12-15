@@ -126,7 +126,7 @@ fn closure_body_features_are_attributed_to_the_enclosing_function() {
 }
 
 #[test]
-fn string_equality_inside_a_closure_flags_c11() {
+fn string_equality_inside_a_closure_is_attributed_to_its_user() {
     let s = |name: &str| param(ParamMode::Read, name, ty("String"), S);
     let eq = Expr::Binary { op: BinOp::Eq, lhs: Box::new(var("a", S)), rhs: Box::new(var("b", S)), span: S };
     let lambda = closure(vec![s("a"), s("b")], ty("Bool"), &[], vec![ret(eq, S)], S);
@@ -137,8 +137,9 @@ fn string_equality_inside_a_closure_flags_c11() {
     let user = func("same", vec![], ty("Bool"), vec![], vec![ret(call("check", vec![lambda], S), S)]);
     let report = analyze_module_targets(&Module { items: vec![check, user] });
     let same = &report.functions["same"];
-    assert!(same.reasons(TargetId::C11).contains(&Why::UsesBuiltin("stringEquals".to_string())), "{same}");
-    assert!(same.is_compatible(TargetId::Native) && same.is_compatible(TargetId::Swift), "{same}");
+    assert!(same.reasons(TargetId::Wgsl).contains(&Why::UsesBuiltin("stringEquals".to_string())), "{same}");
+    assert!(same.reasons(TargetId::St).contains(&Why::UsesBuiltin("stringEquals".to_string())), "{same}");
+    assert!(same.is_compatible(TargetId::Native) && same.is_compatible(TargetId::Swift) && same.is_compatible(TargetId::C11), "{same}");
 }
 
 #[test]

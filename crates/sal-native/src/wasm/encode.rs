@@ -9,6 +9,9 @@ pub const STACK_INIT_BYTES: i32 = 65_536;
 /// Global index of the mutable `$sp` stack pointer.
 pub const SP_GLOBAL_IDX: u32 = 0;
 
+/// Global index of the mutable `$top`: incoming `$sp` of the outermost live SAL frame (0 idle).
+pub const TOP_GLOBAL_IDX: u32 = 1;
+
 /// WebAssembly 1.0 value types used by SAL lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValType {
@@ -369,14 +372,16 @@ pub fn encode_wasm_module(
     push_uleb32(&mut sec, 1);
     push_section(&mut out, 5, &sec);
 
-    // Section 6: Global section (mutable i32 $sp = 65536)
+    // Section 6: Global section (mutable i32 $sp = 65536, mutable i32 $top = 0)
     sec.clear();
-    push_uleb32(&mut sec, 1);
-    sec.push(ValType::I32.byte());
-    sec.push(0x01);
-    sec.push(0x41);
-    push_sleb32(&mut sec, STACK_INIT_BYTES);
-    sec.push(0x0B);
+    push_uleb32(&mut sec, 2);
+    for init in [STACK_INIT_BYTES, 0] {
+        sec.push(ValType::I32.byte());
+        sec.push(0x01);
+        sec.push(0x41);
+        push_sleb32(&mut sec, init);
+        sec.push(0x0B);
+    }
     push_section(&mut out, 6, &sec);
 
     // Section 7: Export section

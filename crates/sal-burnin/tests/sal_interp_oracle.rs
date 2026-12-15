@@ -253,7 +253,7 @@ end
         parity(&src, "entry", want);
     }
     let bytes_old_src = r#"
-function grow(b: Bytes) returns Int
+function grow(edit b: Bytes) returns Int
   effects [alloc]
   ensures bytesLength(b) == old(bytesLength(b)) + 1
 do
@@ -263,8 +263,8 @@ end
 function entry() returns Int
   effects [alloc]
 do
-  let b = bytesNew()
-  return grow(b)
+  let mut b = bytesNew()
+  return grow(edit b)
 end
 "#;
     assert_eq!(eval_sal_int_entry(bytes_old_src).expect("bytes old"), EvalOutcome::Value(EvalValue::Int(1)));

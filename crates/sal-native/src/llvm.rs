@@ -9,8 +9,8 @@
 //! `nocapture` / `nonnull` / `dereferenceable` parameter attributes, checked arithmetic
 //! lowers to `llvm.*.with.overflow.*` intrinsics, and every trap branches to one shared
 //! `cold noreturn` `@.sal.trap(i32 code)` stub that calls `abort()`. Namespaced functions are
-//! defined under their bijective plain-ASCII `sal_ns_...` symbol (see
-//! [`sal_mir::mir::mangle_symbol`]); top-level names are emitted unchanged. `Own<T>` boxes,
+//! defined under their bijective plain-ASCII `sal_ns_...` symbol (see [`sal_mir::mir::mangle_symbol`]);
+//! top-level names are unchanged, except reserved C symbols (see [`linkage`]). `Own<T>` boxes,
 //! typed containers and `Slice` / `StrSlice` views run on the `sal_rt_*` runtime with no
 //! heap allocation for views.
 //!
@@ -24,12 +24,16 @@ mod array;
 mod bitwise;
 mod checked;
 mod compile;
+mod container_words;
 mod control;
+mod debug;
 pub mod elide;
 mod elide_body;
 mod expr;
+mod ffi_call;
 mod func;
-mod inline;
+pub(crate) mod inline;
+mod linkage;
 mod own;
 mod range;
 mod range_field;
@@ -40,8 +44,8 @@ mod small_ret;
 mod view;
 
 pub use compile::{compile_mir_llvm_object, find_clang};
-
-use sal_mir::mir::{EntryExports, MirError, MirModule, MirParam, MirType, ScalarRepr, extern_symbol, lower_module_to_mir, mangle_symbol};
+use debug::{ll_finish_module, ll_lower, push_trap_stub};
+use sal_mir::mir::{EntryExports, MirError, MirLinkage, MirModule, MirParam, MirType, ScalarRepr, extern_symbol, lower_module_to_mir, mangle_symbol};
 use sal_core::ast::{Module, ParamMode};
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeMap;
@@ -94,6 +98,8 @@ pub struct LlvmBuildOptions {
     pub proved_facts: Option<sal_mir::facts::ProvedFacts>,
     /// Also elide on two-solver SMT facts (`--elide=smt`), not only certified ones.
     pub elide_smt: bool,
+    /// `-g`: DWARF v5 metadata and located trap messages (source files of the projection).
+    pub debug: Option<sal_mir::debug_map::DebugSources>,
 }
 
 /// A native relocatable object compiled from `SAL-MIR` through LLVM.
@@ -115,25 +121,31 @@ impl LlvmArtifact {
     }
 }
 
-/// Lower a checked module to `SAL-MIR` (tree-shaken to `entries`) and emit LLVM IR text.
+/// Lower a checked module to native `SAL-MIR` (tree-shaken to `entries`) and emit LLVM IR text.
 pub fn emit_module_llvm_ir(module: &Module, entries: Option<&[&str]>) -> Result<String, LlvmError> {
-    let mir = lower_module_to_mir(module, entries)?;
+    let mir = lower_module_to_mir(module, entries).and_then(crate::jit::driver::native_mir)?;
     emit_mir_llvm_ir_for_entries(&mir, LlvmOptLevel::O3, entries)
 }
 
+/// Native `SAL-MIR`, certified nodes, one line per certified fn, and `-g` state (of the module lowered).
+type Lowered = (MirModule, elide_body::ProvedNodes, Vec<String>, Option<debug::LlDebug>);
+
 // @sace-calls elide_proved
 // @sace-calls link_proved
-/// `SAL-MIR` of `module` with the contract clauses `options.proved_facts` prove dropped and the
-/// calls they certify sent to `requires`-free clones, the executable nodes whose body checks
-/// they certify, and one report line per certified function.
-fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<(MirModule, elide_body::ProvedNodes, Vec<String>), LlvmError> {
+// @sace-calls ll_lower
+/// Native `SAL-MIR` of `module` (direct ownership first: certified nodes are keyed by address;
+/// the `requires`-free clones keep CoW) with the clauses `options.proved_facts` prove dropped and
+/// certified calls sent to those clones, and the rest of [`Lowered`] (with `-g`, spans numbered
+/// on exactly this module, clones included).
+fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<Lowered, LlvmError> {
     let Some(facts) = options.proved_facts.as_ref() else {
-        return Ok((lower_module_to_mir(module, entries)?, elide_body::ProvedNodes::new(), Vec::new()));
+        let (mir, dbg) = ll_lower(module, options, entries)?;
+        return Ok((mir, elide_body::ProvedNodes::new(), Vec::new(), dbg));
     };
     let el = elide::elide_proved(module, facts, entries, options.elide_smt);
-    let mut mir = lower_module_to_mir(&el.module, entries)?;
-    let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries)?;
-    Ok((mir, proved, lines))
+    let (mut mir, mut dbg) = ll_lower(&el.module, options, entries)?;
+    let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries, dbg.as_mut())?;
+    Ok((mir, proved, lines, dbg))
 }
 
 /// Lower, emit, and compile a checked module into a native object with `clang` (first dropping
@@ -141,8 +153,8 @@ fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Optio
 // @sace-calls lower_with_proofs
 pub fn compile_module_llvm_object(module: &Module, options: &LlvmBuildOptions) -> Result<LlvmArtifact, LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    let (mir, proved, _) = lower_with_proofs(module, options, entries.as_deref())?;
-    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref(), proved)
+    let (mir, proved, _, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
+    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref(), proved, dbg)
 }
 
 // @sace-calls lower_with_proofs
@@ -159,8 +171,8 @@ pub fn proved_body_report(module: &Module, options: &LlvmBuildOptions) -> Result
 /// certified body checks are elided (`"<fn>: <n> body check(s)"`, or why none are).
 pub fn emit_module_llvm_ir_with(module: &Module, options: &LlvmBuildOptions) -> Result<(String, Vec<String>), LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    let (mir, proved, lines) = lower_with_proofs(module, options, entries.as_deref())?;
-    Ok((emit_ir_proved(&mir, options.opt, entries.as_deref(), proved)?, lines))
+    let (mir, proved, lines, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
+    Ok((emit_ir_proved(&mir, options.opt, entries.as_deref(), proved, dbg)?, lines))
 }
 
 /// Module-wide IR state shared by every function: string constants and declarations.
@@ -181,6 +193,7 @@ pub(crate) struct ModState {
     pub(super) list_slices: bool,
     /// Nodes of the emitted module whose body check is certified (see [`elide_body`]).
     pub(super) proved: elide_body::ProvedNodes,
+    dbg: Option<debug::LlDebug>,
 }
 
 impl ModState {
@@ -199,16 +212,6 @@ impl ModState {
     }
 }
 
-const TRAP_STUB: &str = "\
-define internal void @.sal.trap(i32 %code) cold noreturn nounwind {
-entry:
-  call void @abort() cold noreturn
-  unreachable
-}
-
-declare void @abort() cold noreturn nounwind
-";
-
 /// Quoted LLVM global identifier for a SAL symbol.
 pub(crate) fn global(name: &str) -> String {
     format!("@\"{}\"", escape_bytes(name.as_bytes()))
@@ -216,10 +219,11 @@ pub(crate) fn global(name: &str) -> String {
 
 // @sace-calls mangle_symbol
 // @sace-calls extern_symbol
+// @sace-calls internal_fn_symbol
 /// Native symbol of a callable: externs keep their bare C name, SAL functions are mangled
-/// (`verify_mir` guarantees these never collide).
+/// (`verify_mir` guarantees these never collide); a reserved C name is only ever internal.
 pub(crate) fn callable_symbol(name: &str, is_extern: bool) -> String {
-    if is_extern { extern_symbol(name).to_string() } else { mangle_symbol(name) }
+    if is_extern { extern_symbol(name).to_string() } else { crate::aot::internal_fn_symbol(mangle_symbol(name)) }
 }
 
 pub(super) fn escape_bytes(bytes: &[u8]) -> String {
@@ -349,10 +353,10 @@ pub fn emit_mir_llvm_ir_for_entries(
     opt: LlvmOptLevel,
     entries: Option<&[&str]>,
 ) -> Result<String, LlvmError> {
-    emit_ir_proved(mir, opt, entries, elide_body::ProvedNodes::new())
+    emit_ir_proved(mir, opt, entries, elide_body::ProvedNodes::new(), None)
 }
 
-// @sace-calls callable_symbol
+// @sace-calls ll_declare_extern
 // @sace-calls from_entries
 // @sace-calls fn_is_internal
 // @sace-calls emit_function
@@ -362,19 +366,24 @@ pub fn emit_mir_llvm_ir_for_entries(
 // @sace-calls ll_force_inline
 // @sace-calls ll_call_graph
 // @sace-calls module_slices_lists
+// @sace-calls push_trap_stub
+// @sace-calls ll_finish_module
+// @sace-calls ll_reject_reserved_exports
+// @sace-calls reaches_itself
 /// [`emit_mir_llvm_ir_for_entries`] without the runtime checks of the `proved` nodes of `mir`.
-pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proved: elide_body::ProvedNodes) -> Result<String, LlvmError> {
+pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proved: elide_body::ProvedNodes, dbg: Option<debug::LlDebug>) -> Result<String, LlvmError> {
     let exported = entries.map(|roots| EntryExports::from_entries(roots, mir.functions.iter().map(|f| f.name.as_str())));
     let fn_ranges = range::module_fn_ranges(mir);
     let list_slices = sal_mir::mir::module_slices_lists(mir);
-    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, proved, ..ModState::default() };
+    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, proved, dbg, ..ModState::default() };
     for ext in &mir.externs {
-        let rsig = ret_sig_llvm(&ext.ret, true);
-        st.declare(&callable_symbol(&ext.name, true), &rsig, &param_list(mir, &ext.params, &ext.ret, false, false));
+        ffi_call::ll_declare_extern(mir, &mut st, ext);
     }
-    let is_internal = |name: &str| exported.as_ref().is_some_and(|x| x.fn_is_internal(name));
+    let internal: std::collections::BTreeSet<&str> = mir.functions.iter().filter(|f| f.linkage == MirLinkage::Internal).map(|f| f.name.as_str()).collect();
+    let is_internal = |name: &str| internal.contains(name) || exported.as_ref().is_some_and(|x| x.fn_is_internal(name));
+    linkage::ll_reject_reserved_exports(mir, &is_internal)?;
     for f in mir.functions.iter().filter(|f| is_internal(&f.name)) {
-        if let Some(shape) = small_ret::small_agg_ret(mir, &f.ret) {
+        if let Some(shape) = small_ret::small_agg_ret(mir, &f.ret, mir.scrubs.ret_qual(&f.name)) {
             st.small_ret.insert(f.name.clone(), shape);
         }
     }
@@ -404,13 +413,10 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     for f in &mir.functions {
         let attrs = func::LlFnAttrs {
             internal: is_internal(&f.name),
-            inline: if inline_once.contains(&f.name) {
-                "alwaysinline "
-            } else if opt == LlvmOptLevel::O3 && graph.nodes[f.name.as_str()] <= 128
-                && (is_internal(&f.name) || st.slice_bodies.contains_key(&f.name)) {
-                "inlinehint "
-            } else { "" },
+            inline: if inline_once.contains(&f.name) { "alwaysinline " } else if opt == LlvmOptLevel::O3 && graph.nodes[f.name.as_str()] <= 128
+                && (is_internal(&f.name) || st.slice_bodies.contains_key(&f.name)) { "inlinehint " } else { "" },
             checked: checked.contains(&f.name),
+            recursive: graph.reaches_itself(&f.name),
         };
         bodies.push_str(&func::emit_function(mir, &mut st, f, attrs, &fn_ranges)?);
         bodies.push('\n');
@@ -428,7 +434,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
         out.push('\n');
     }
     out.push('\n');
-    out.push_str(TRAP_STUB);
+    push_trap_stub(&mut out, &st);
     let size_attrs = if opt == LlvmOptLevel::Oz { " optsize minsize" } else { "" };
     let _ = writeln!(out, "\nattributes #0 = {{ nounwind{size_attrs} }}");
     // trap_if always puts the failing edge first. Loop IDs start at one.
@@ -438,8 +444,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
         let (id, count) = (2 * k - 1, 2 * k);
         let _ = write!(out, "\n!{id} = distinct !{{!{id}, !{count}}}\n!{count} = !{{!\"llvm.loop.unroll.count\", i32 4}}");
     }
-    if st.fast_loops > 0 {
-        out.push('\n');
-    }
+    if st.fast_loops > 0 { out.push('\n'); }
+    ll_finish_module(&mut out, &mut st, mir);
     Ok(out)
 }

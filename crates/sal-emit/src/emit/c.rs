@@ -3,8 +3,9 @@
 //! dependency order (over [`topo_type_order`]), `unit` typedefs, extern declarations and
 //! prototypes, and (unless `--header`) every function body; structural-hash helpers are
 //! attached from [`mir_hash_use`]. Namespaced functions and types use the `sal_ns_…` ABI of the
-//! AOT objects; externs keep their bare C names. Every construct C11 cannot lower soundly fails
-//! closed.
+//! AOT objects; externs keep their bare C names, and a foreign extern keeps its exact `--header`
+//! prototype, called through a marshaling `sal_ffi_` shim (`c_ffi`). Every construct C11 cannot
+//! lower soundly fails closed.
 
 #[path = "c_conv.rs"]
 mod c_conv;
@@ -15,6 +16,12 @@ mod c_ctrl;
 #[path = "c_expr.rs"]
 mod c_expr;
 
+#[path = "c_export.rs"]
+mod c_export;
+
+#[path = "c_ffi.rs"]
+mod c_ffi;
+
 #[path = "c_fn.rs"]
 mod c_fn;
 
@@ -24,14 +31,18 @@ mod c_ops;
 #[path = "c_runtime.rs"]
 mod c_runtime;
 
+#[path = "c_secret.rs"]
+mod c_secret;
+
 use super::EmitError;
 use super::mir_common::{MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, topo_type_order};
 use super::order::types_in_dependency_order;
 use super::p111_walk::Node;
 use super::p112::{C_DEC_HASH, DEC_HASH, HashUse, attach_hash_helpers, walk_fn};
 use super::p112_views::require_view_place;
-use sal_mir::mir::{MirFunction, MirModule, MirType, extern_symbol};
+use sal_mir::mir::{MirFunction, MirModule, MirType};
 use c_fn::{emit_fn, param_list};
+use c_secret::c_secret_gate;
 use c_ops::{TARGET, c_decl, c_ident, c_name, c_type};
 use c_runtime::{CUses, emit_c_preamble};
 use sal_core::ast::{Expr, Item, Module};
@@ -42,6 +53,17 @@ use std::fmt::Write as _;
 pub struct CEmitOptions {
     pub emit_header: bool,
     pub fault_flag: bool,
+}
+
+/// The ABI a C translation unit exports, which its `--header` (same flags) always declares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CAbi {
+    /// The native object ABI when the module needs it (foreign externs, `edit` or aggregate
+    /// views), else the standalone C ABI.
+    #[default]
+    Auto,
+    /// `--abi=native`: always the native object ABI, so the header also matches `sal build`.
+    Native,
 }
 
 /// What C11 lowers: 64-bit scalars, `Decimal128`, UTF-8 `String`, payload choices, `match`,
@@ -88,7 +110,20 @@ fn type_order(mir: &MirModule) -> Vec<(&str, bool)> {
     order
 }
 
+/// A record / variant member: an erased `Unit` member is one byte (C11 has no `void` member;
+/// `Result<Unit, E>` / `Option<Unit>` hold one), or the header's `int64_t` slot when choices
+/// follow the native object layout.
+// @sace-calls c_decl
+fn member_decl(ty: &MirType, name: &str, uses: &mut CUses) -> Result<String, EmitError> {
+    match ty {
+        MirType::Unit if uses.native_tags => Ok(format!("int64_t {name}")),
+        MirType::Unit => Ok(format!("uint8_t {name}")),
+        _ => c_decl(ty, name, uses),
+    }
+}
+
 /// `typedef`s of every record and choice in [`type_order`], then the erased `unit` aliases.
+// @sace-calls member_decl
 // @sace-calls type_order
 // @sace-calls c_name
 // @sace-calls c_ident
@@ -103,17 +138,18 @@ fn emit_types(mir: &MirModule, uses: &mut CUses, out: &mut String) -> Result<(),
                 out.push_str("    uint8_t _empty;\n");
             }
             for f in &r.fields {
-                let _ = writeln!(out, "    {};", c_decl(&f.ty, &c_ident(&f.name), uses)?);
+                let _ = writeln!(out, "    {};", member_decl(&f.ty, &c_ident(&f.name), uses)?);
             }
             let _ = writeln!(out, "}} {cname};\n");
             continue;
         }
         let Some(c) = mir.choices.get(name) else { continue };
-        // C enum storage is implementation-defined. Native choices store
-        // exactly the MIR tag width, even inside arrays and nested records.
+        // C enum storage is implementation-defined. Native choices (and every choice of a
+        // module calling foreign externs) store exactly the MIR tag width, even inside arrays
+        // and nested records.
         let payload = c.variants.iter().any(|v| !v.fields.is_empty());
         let suffix = if payload { "_Tag" } else { "" };
-        if uses.native_header {
+        if uses.native_tags {
             let _ = writeln!(out, "typedef uint{}_t {cname}{suffix};\nenum {{", c.tag_bytes * 8);
         } else {
             out.push_str("typedef enum {\n");
@@ -126,7 +162,7 @@ fn emit_types(mir: &MirModule, uses: &mut CUses, out: &mut String) -> Result<(),
                 let _ = writeln!(out, "    {cname}_{variant},");
             }
         }
-        if uses.native_header {
+        if uses.native_tags {
             out.push_str("};\n");
         } else {
             let _ = writeln!(out, "}} {cname}{suffix};");
@@ -139,7 +175,7 @@ fn emit_types(mir: &MirModule, uses: &mut CUses, out: &mut String) -> Result<(),
         for v in c.variants.iter().filter(|v| !v.fields.is_empty()) {
             out.push_str("        struct {\n");
             for f in &v.fields {
-                let _ = writeln!(out, "            {};", c_decl(&f.ty, &c_ident(&f.name), uses)?);
+                let _ = writeln!(out, "            {};", member_decl(&f.ty, &c_ident(&f.name), uses)?);
             }
             let _ = writeln!(out, "        }} {};", c_name(v.name.rsplit("::").next().unwrap_or(&v.name)));
         }
@@ -167,7 +203,9 @@ fn header(body: &str, types_end: usize, uses: &CUses, opts: CEmitOptions) -> Str
     let (types, prototypes) = body.split_at(types_end);
     hdr.push_str(types);
     if uses.native_header {
-        hdr.push_str("/* Native ABI: pass views by address; set list = 0 for array storage. */\n");
+        hdr.push_str("/* Native ABI (`sal build` objects and `sal emit c` with the same flags): pass views by address; set list = 0 for array storage. */\n");
+    } else {
+        hdr.push_str("/* C ABI of `sal emit c` (emit with `--abi=native` to link `sal build` objects). */\n");
     }
     for typedef in &uses.slice_typedefs {
         hdr.push_str(typedef);
@@ -183,28 +221,27 @@ fn header(body: &str, types_end: usize, uses: &CUses, opts: CEmitOptions) -> Str
 /// The C11 source (or header) of a gated `SAL-MIR` module.
 // @sace-calls emit_types
 // @sace-calls mir_hash_use
-// @sace-calls extern_symbol
-// @sace-calls c_ident
 // @sace-calls signature
 // @sace-calls c_name
 // @sace-calls header
 // @sace-calls emit_fn
 // @sace-calls emit_c_preamble
-fn emit_mir(mir: &MirModule, opts: CEmitOptions) -> Result<String, EmitError> {
-    // A header that needs mutable or aggregate views targets the native object, not
-    // standalone C. Keep one calling convention across all its prototypes.
-    let mut native_header = opts.emit_header && mir.functions.iter().flat_map(|f| &f.params)
-        .chain(mir.externs.iter().flat_map(|e| &e.params))
-        .any(|p| matches!(&p.ty, MirType::Slice(elem) if p.mode == sal_core::ast::ParamMode::Edit || elem.is_aggregate()));
-    if opts.emit_header && !native_header {
-        // A temporary asEditSlice can be written without a slice parameter.
-        use super::mir_common::{MirNode, walk_module};
-        walk_module(mir, &mut |node| {
-            native_header |= matches!(node, MirNode::Stmt(sal_mir::mir::MirStmt::ArraySet { place, .. })
-                if matches!(place.ty, MirType::Slice(_)));
-        });
-    }
-    let mut uses = CUses { native_header, fault_flag: opts.fault_flag, ..CUses::default() };
+// @sace-calls needs_native_header
+// @sace-calls emit_extern_prototypes
+// @sace-calls is_shimmed
+// @sace-calls c_secret_gate
+// @sace-calls check_export
+// @sace-calls is_internal
+// @sace-calls needs_wrapper
+// @sace-calls emit_wrapper
+// @sace-calls fn_storage
+// @sace-calls fn_symbol
+fn emit_mir(mir: &MirModule, opts: CEmitOptions, abi: CAbi) -> Result<String, EmitError> {
+    // One ABI for the header and the body it describes, never chosen differently per output.
+    let native = abi == CAbi::Native || c_ffi::needs_native_header(mir);
+    let native_header = opts.emit_header && native;
+    let native_tags = native || mir.externs.iter().any(|e| c_ffi::is_shimmed(&e.name));
+    let mut uses = CUses { native_header, native_tags, fault_flag: opts.fault_flag, ..CUses::default() };
     let mut body = String::new();
     emit_types(mir, &mut uses, &mut body)?;
     let types_end = body.len();
@@ -213,24 +250,31 @@ fn emit_mir(mir: &MirModule, opts: CEmitOptions) -> Result<String, EmitError> {
         uses.uses_decimal = true;
         body.push_str(C_DEC_HASH);
     }
-    let mut externs: Vec<_> = mir.externs.iter().filter(|e| !HASH_EXTERNS.contains(&e.name.as_str())).collect();
-    externs.sort_by(|a, b| a.name.cmp(&b.name));
-    for e in externs {
-        let (ret, params) = signature(&e.params, &e.ret, true, &mut uses)?;
-        let _ = writeln!(body, "extern {ret} {}({params});\n", c_ident(extern_symbol(&e.name)));
-    }
+    c_ffi::emit_extern_prototypes(mir, &mut uses, &mut body)?;
     let mut fns: Vec<&MirFunction> = mir.functions.iter().collect();
     fns.sort_by(|a, b| a.name.cmp(&b.name));
     for f in &fns {
+        c_secret_gate(mir, f)?;
+        c_export::check_export(f)?;
+        if opts.emit_header && c_export::is_internal(f) {
+            continue;
+        }
+        if !opts.emit_header && c_export::needs_wrapper(f, native) {
+            uses.wrapped.insert(f.name.clone());
+        }
         let (ret, params) = signature(&f.params, &f.ret, false, &mut uses)?;
-        let _ = writeln!(body, "{ret} {}({params});", c_name(&f.name));
+        let _ = writeln!(body, "{}{ret} {}({params});", uses.fn_storage(f), uses.fn_symbol(&f.name));
     }
     if opts.emit_header {
         return Ok(header(&body, types_end, &uses, opts));
     }
     body.push('\n');
-    for f in fns {
+    for f in &fns {
         emit_fn(mir, f, &mut uses, &mut body)?;
+    }
+    let wrapped: Vec<&MirFunction> = fns.into_iter().filter(|f| uses.wrapped.contains(&f.name)).collect();
+    for f in wrapped {
+        c_export::emit_wrapper(f, native, &mut uses, &mut body)?;
     }
     let mut out = String::with_capacity(body.len() + 512);
     emit_c_preamble(&mut out, &uses);
@@ -270,6 +314,15 @@ fn heap_note(e: EmitError) -> EmitError {
 }
 
 /// Emit `module` as C11 (`emit::emit_c_with_options` / `emit::emit_module` dispatch here).
+// @sace-calls emit_c_with_abi
+pub fn emit_c_from_module(module: &Module, opts: CEmitOptions) -> Result<String, EmitError> {
+    emit_c_with_abi(module, opts, CAbi::Auto)
+}
+
+/// Emit `module` as C11 source (or its `--header`) exporting `abi` (`sal emit c --abi=native`).
+///
+/// # Errors
+/// [`EmitError::Unsupported`] when the module uses a construct C11 cannot soundly lower.
 // @sace-calls check_view_places
 // @sace-calls lower_for_emit
 // @sace-calls types_in_dependency_order
@@ -278,7 +331,7 @@ fn heap_note(e: EmitError) -> EmitError {
 // @sace-calls emit_mir
 // @sace-calls mir_hash_use
 // @sace-calls attach_hash_helpers
-pub fn emit_c_from_module(module: &Module, opts: CEmitOptions) -> Result<String, EmitError> {
+pub fn emit_c_with_abi(module: &Module, opts: CEmitOptions, abi: CAbi) -> Result<String, EmitError> {
     check_view_places(module)?;
     // Cyclic by-value types fail closed as `cyclic type`; recursion through `Own<T>` or a
     // container reaches the heap-runtime diagnostic of the gate first.
@@ -290,7 +343,7 @@ pub fn emit_c_from_module(module: &Module, opts: CEmitOptions) -> Result<String,
     let features = MirTargetFeatures { allow_slice_agg: opts.emit_header, ..C_FEATURES };
     gate_mir(&mir, TARGET, &features).map_err(heap_note)?;
     types_in_dependency_order(&items, TARGET)?;
-    let code = emit_mir(&mir, opts).map_err(heap_note)?;
+    let code = emit_mir(&mir, opts, abi).map_err(heap_note)?;
     let hash = mir_hash_use(&mir);
     Ok(attach_hash_helpers(TARGET, code, HashUse { mix: hash.mix && !opts.emit_header, ..hash }))
 }

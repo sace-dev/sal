@@ -11,6 +11,7 @@ use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirStmt, MirType, TRAP_CONTRACT};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 /// The direct sub-expressions of `e`.
 pub fn children(e: &MirExpr) -> Vec<&MirExpr> {
@@ -96,29 +97,103 @@ pub struct StFrame {
     pub locals: Vec<(String, String)>,
 }
 
-/// A source name: rejects the emitter's reserved names, then registers it case-insensitively.
-/// A name with `__` (IEC forbids it), such as the monomorphizer's `__sal_k1_0` capture
-/// parameter, is sanitized first; a clash with the sanitized spelling is still rejected.
-// @sace-calls st_reserved
-// @sace-calls st_register_unique
-fn source_name(seen: &mut BTreeSet<String>, raw: &str, kind: &str) -> Result<String, EmitError> {
-    let name = if raw.contains("__") { st_sanitize(raw) } else { raw.to_string() };
-    if st_reserved(raw) || st_reserved(&name) {
-        return Err(unsupported(TARGET, format!("reserved ST name `{raw}`")));
-    }
-    st_register_unique(seen, &name, kind)
+/// `true` for a valid IEC identifier spelling: no `__` and no trailing `_`.
+fn st_valid_spelling(raw: &str) -> bool {
+    !raw.contains("__") && !raw.ends_with('_')
 }
 
-/// A fresh name for a synthetic local: its sanitized spelling, suffixed until unused.
+/// A record field's ST name: its sanitized spelling (when not a valid IEC identifier), escaped.
+// @sace-calls st_valid_spelling
+// @sace-calls st_sanitize
+// @sace-calls st_ident
+pub fn st_field(raw: &str) -> String {
+    if st_valid_spelling(raw) { st_ident(raw) } else { st_ident(&st_sanitize(raw)) }
+}
+
+/// `true` (upper-cased `name`) for a MatIEC standard-library POU a variable may not be named
+/// after: its function blocks and the typed / conversion standard functions (`ADD_LINT`,
+/// `INT_TO_DINT`); the generic ones are IEC keywords already escaped by `st_ident`.
+fn st_matiec_pou(upper: &str) -> bool {
+    const FBS: &[&str] = &[
+        "CTD_DINT", "CTD_LINT", "CTD_UDINT", "CTD_ULINT", "CTUD_DINT", "CTUD_LINT", "CTUD_UDINT", "CTUD_ULINT", "CTU_DINT",
+        "CTU_LINT", "CTU_UDINT", "CTU_ULINT", "DERIVATIVE", "DIVTIME", "HYSTERESIS", "INTEGRAL", "MULTIME", "PID", "RAMP", "RTC", "SEMA",
+    ];
+    const OPS: &[&str] = &[
+        "ABS", "ACOS", "ADD", "AND", "ASIN", "ATAN", "COS", "DIV", "DIVTIME", "EQ", "EXP", "GE", "GT", "LE", "LIMIT", "LN",
+        "LOG", "LT", "MAX", "MIN", "MOD", "MOVE", "MUL", "MULTIME", "MUX", "NE", "NOT", "OR", "SEL", "SIN", "SQRT", "SUB", "TAN", "XOR",
+    ];
+    const SEGS: &[&str] = &[
+        "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "REAL",
+        "LREAL", "TIME", "DATE", "TOD", "DT", "STRING", "BCD", "TO", "AND", "OF", "DAY",
+    ];
+    let segs: Vec<&str> = upper.split('_').collect();
+    let typed = segs.len() > 1 && segs[1..].iter().all(|s| SEGS.contains(s));
+    FBS.contains(&upper) || (typed && (OPS.contains(&segs[0]) || (SEGS.contains(&segs[0]) && segs.contains(&"TO"))))
+}
+
+impl StGlobals {
+    /// The enumerator of `choice`'s variant `tag`.
+    pub fn variant_name(&self, choice: &str, tag: i64) -> Result<&str, EmitError> {
+        let found = self.variants.get(choice).and_then(|v| v.get(&tag));
+        found.map(String::as_str).ok_or_else(|| unsupported(TARGET, format!("variant {tag} of `{choice}`")))
+    }
+
+    /// `true` when a variable named `name` would clash (case-insensitively) with a module-scope
+    /// ST name or a MatIEC library POU: IEC variables share one namespace with them, so such a
+    /// local silently captures an enumerator or makes `iec2c` reject the declaration.
+    // @sace-calls st_matiec_pou
+    pub fn is_taken(&self, name: &str) -> bool {
+        let upper = name.to_ascii_uppercase();
+        self.taken.contains(&upper) || st_matiec_pou(&upper)
+    }
+
+    /// The named `ARRAY[0..size-1] OF elem` type (`SAL_ARR_<size>_<elem>`), declared once: IEC
+    /// 61131-3 (and MatIEC) only pass arrays between POUs, store them in a `STRUCT`, or nest them
+    /// through a named data type.
+    pub fn array_type(&self, elem: &str, size: usize) -> String {
+        let name = format!("SAL_ARR_{size}_{elem}");
+        let (mut names, mut pending) = self.arrays.take();
+        if names.insert(name.clone()) {
+            let _ = writeln!(pending, "TYPE {name} : ARRAY[0..{}] OF {elem};\nEND_TYPE\n", size.saturating_sub(1));
+        }
+        self.arrays.set((names, pending));
+        name
+    }
+
+    /// The array `TYPE` declarations registered since the last call.
+    pub fn take_array_decls(&self) -> String {
+        let (names, pending) = self.arrays.take();
+        self.arrays.set((names, String::new()));
+        pending
+    }
+}
+
+/// A source name's ST spelling when it can be kept (an IEC keyword is escaped as `sal_<name>`),
+/// or `None` when it must be renamed: an invalid IEC spelling (`x_`, `a__b`) or a clash with a
+/// module-scope name ([`StGlobals::is_taken`]). The emitter's reserved names are rejected.
+// @sace-calls st_reserved
+// @sace-calls st_valid_spelling
+// @sace-calls is_taken
+fn kept_name(raw: &str, g: &StGlobals) -> Result<Option<String>, EmitError> {
+    if st_reserved(raw) || st_reserved(&st_sanitize(raw)) {
+        return Err(unsupported(TARGET, format!("reserved ST name `{raw}`")));
+    }
+    let name = st_ident(raw);
+    Ok((st_valid_spelling(raw) && !g.is_taken(&name)).then_some(name))
+}
+
+/// A fresh name for a synthetic or renamed local: its sanitized spelling, suffixed until it is
+/// unused in the frame and clashes with no module-scope name.
 // @sace-calls st_ident
 // @sace-calls st_sanitize
 // @sace-calls st_reserved
-fn fresh_name(seen: &mut BTreeSet<String>, raw: &str) -> String {
+// @sace-calls is_taken
+fn fresh_name(seen: &mut BTreeSet<String>, raw: &str, g: &StGlobals) -> String {
     let base = st_ident(&st_sanitize(&raw.replace('$', "sal_")));
     let mut n = 0u32;
     loop {
         let name = if n == 0 { base.clone() } else { format!("{base}_{n}") };
-        if !st_reserved(&name) && seen.insert(name.to_ascii_uppercase()) {
+        if !st_reserved(&name) && !g.is_taken(&name) && seen.insert(name.to_ascii_uppercase()) {
             return name;
         }
         n += 1;
@@ -126,26 +201,23 @@ fn fresh_name(seen: &mut BTreeSet<String>, raw: &str) -> String {
 }
 
 impl StFrame {
-    /// Names and declares `f`'s parameters and locals (source names first, so a synthetic
-    /// name can never take a source name's spelling).
+    /// Names and declares `f`'s parameters and locals: kept source names first (two of them
+    /// clashing case-insensitively is rejected), then renamed source names, then synthetic ones,
+    /// so a generated name never takes a kept name's spelling. By-value `Array` parameters are
+    /// `VAR_IN_OUT` (MatIEC miscompiles array `VAR_INPUT`s); callers pass a fresh copy.
     // @sace-calls each_block
     // @sace-calls result_locals
-    // @sace-calls source_name
+    // @sace-calls kept_name
     // @sace-calls fresh_name
     // @sace-calls st_type
     // @sace-calls st_reserved
+    // @sace-calls st_register_unique
     pub fn frame(f: &MirFunction, fn_var: &str, g: &StGlobals) -> Result<Self, EmitError> {
         if st_reserved(&f.name) {
             return Err(unsupported(TARGET, format!("reserved ST name `{}`", f.name)));
         }
         let mut seen = BTreeSet::from([fn_var.to_ascii_uppercase()]);
         let mut frame = Self { names: BTreeMap::new(), inputs: Vec::new(), inouts: Vec::new(), locals: Vec::new() };
-        for p in &f.params {
-            let name = source_name(&mut seen, &p.name, "parameter")?;
-            let decl = (name.clone(), st_type(&p.ty, g)?);
-            if p.mode == ParamMode::Edit { frame.inouts.push(decl) } else { frame.inputs.push(decl) }
-            frame.names.insert(p.name.clone(), name);
-        }
         let mut decls: Vec<(&str, &MirType)> = Vec::new();
         each_block(&f.body, &mut |b| {
             for s in b {
@@ -161,10 +233,27 @@ impl StFrame {
         let is_old = |name: &str| contract && (name == "old" || name.strip_prefix("old.").is_some_and(|n| n.parse::<u32>().is_ok()));
         let top: BTreeSet<&str> = f.body.iter().filter_map(|s| if let MirStmt::Let { name, .. } = s { Some(name.as_str()) } else { None }).collect();
         let synthetic = |name: &str| name.contains(['.', '$']) || results.contains(name) || (is_old(name) && top.contains(name));
-        for &(name, ty) in decls.iter().filter(|(n, _)| !synthetic(n)) {
-            let st = source_name(&mut seen, name, "local")?;
-            frame.locals.push((st.clone(), st_type(ty, g)?));
-            frame.names.insert(name.to_string(), st);
+        let params = f.params.iter().map(|p| (p.name.as_str(), &p.ty));
+        let sources: Vec<(&str, &MirType)> = params.chain(decls.iter().copied().filter(|(n, _)| !synthetic(n))).collect();
+        let mut renamed = Vec::new();
+        for &(raw, _) in &sources {
+            match kept_name(raw, g)? {
+                Some(name) => {
+                    let kind = if f.params.iter().any(|p| p.name == raw) { "parameter" } else { "local" };
+                    frame.names.insert(raw.to_string(), st_register_unique(&mut seen, &name, kind)?);
+                }
+                None => renamed.push(raw),
+            }
+        }
+        for raw in renamed {
+            frame.names.insert(raw.to_string(), fresh_name(&mut seen, raw, g));
+        }
+        for p in &f.params {
+            let decl = (frame.names.get(&p.name).cloned().unwrap_or_default(), st_type(&p.ty, g)?);
+            if p.mode == ParamMode::Edit || matches!(p.ty, MirType::Array(..)) { frame.inouts.push(decl) } else { frame.inputs.push(decl) }
+        }
+        for &(name, ty) in &sources[f.params.len()..] {
+            frame.locals.push((frame.names.get(name).cloned().unwrap_or_default(), st_type(ty, g)?));
         }
         let mut olds = 0;
         for &(name, ty) in decls.iter().filter(|(n, _)| synthetic(n)) {
@@ -174,7 +263,7 @@ impl StFrame {
                 olds += 1;
                 format!("SAL_OLD_{}", olds - 1)
             } else {
-                fresh_name(&mut seen, name)
+                fresh_name(&mut seen, name, g)
             };
             if !frame.locals.iter().any(|(n, _)| *n == st) {
                 frame.locals.push((st.clone(), st_type(ty, g)?));

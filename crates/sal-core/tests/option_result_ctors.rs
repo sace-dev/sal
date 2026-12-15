@@ -8,7 +8,7 @@ must record PipeLease
   quota: Int
 end
 
-extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io]
+extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io, ffi]
 
 function pipeParsePositive(raw: Int) returns Result<Int, Int>
   effects none
@@ -59,7 +59,7 @@ do
 end
 
 function pipeCommitWithLease(take lease: PipeLease, raw: Int) returns Result<Int, Int>
-  effects [io]
+  effects [io, ffi]
 do
   let consumed: Int = try pipeConsumeLease(take lease)
   let checked: Int = try pipeParsePositive(raw)
@@ -105,7 +105,7 @@ must record PipeLease
   quota: Int
 end
 
-extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io]
+extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io, ffi]
 
 function wrapLeaseOption(take lease: PipeLease) returns Option<PipeLease>
   effects none
@@ -114,7 +114,7 @@ do
 end
 
 function wrapLeaseResult(take lease: PipeLease, ok: Bool) returns Result<PipeLease, Int>
-  effects [io]
+  effects [io, ffi]
 do
   if ok
     return Ok(take lease)
@@ -251,7 +251,7 @@ must record PipeLease
   quota: Int
 end
 
-extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io]
+extern function pipeConsumeLease(take lease: PipeLease) returns Result<Int, Int> effects [io, ffi]
 
 function pipeParsePositive(raw: Int) returns Result<Int, Int>
   effects none
@@ -265,7 +265,7 @@ end
     for (label, fn_src, expected_msg) in [
         (
             "leak_must_across_try",
-            "function bad(take lease: PipeLease, raw: Int) returns Result<Int, Int> effects [io] do\n  let checked: Int = try pipeParsePositive(raw)\n  let consumed: Int = try pipeConsumeLease(take lease)\n  return Ok(checked + consumed)\nend",
+            "function bad(take lease: PipeLease, raw: Int) returns Result<Int, Int> effects [io, ffi] do\n  let checked: Int = try pipeParsePositive(raw)\n  let consumed: Int = try pipeConsumeLease(take lease)\n  return Ok(checked + consumed)\nend",
             "was not consumed before scope exit",
         ),
         (
@@ -280,7 +280,7 @@ end
         ),
         (
             "double_take_after_some",
-            "function bad(take lease: PipeLease) returns Result<Int, Int> effects [io] do\n  let wrapped: Option<PipeLease> = Some(take lease)\n  match wrapped\n    case Some(l)\n      let _ = try pipeConsumeLease(take l)\n    case None\n  end\n  return pipeConsumeLease(take lease)\nend",
+            "function bad(take lease: PipeLease) returns Result<Int, Int> effects [io, ffi] do\n  let wrapped: Option<PipeLease> = Some(take lease)\n  match wrapped\n    case Some(l)\n      let _ = try pipeConsumeLease(take l)\n    case None\n  end\n  return pipeConsumeLease(take lease)\nend",
             "use of moved value `lease`",
         ),
         (

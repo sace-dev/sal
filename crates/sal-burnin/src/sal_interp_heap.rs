@@ -4,9 +4,13 @@ mod pool;
 #[path = "sal_interp_ordered.rs"]
 mod ordered;
 
+#[path = "sal_interp_slots.rs"]
+mod slots;
+
 use super::{Eval, SalFault, Value, runtime};
 use pool::Pool;
-use sal_core::TypeExpr;
+use sal_core::{Module, TypeExpr};
+use slots::{Family, Shapes};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
@@ -26,9 +30,17 @@ pub(super) struct Heap {
     /// Type arguments of typed containers (`List<Int32>` -> `[Int32]`). Legacy `Int`-handle
     /// containers have none and keep storing plain `Int` words.
     types: BTreeMap<i64, Vec<TypeExpr>>,
+    /// Record / choice layouts that locate the child handles an aggregate slot owns.
+    shapes: Rc<Shapes>,
 }
 
 impl Heap {
+    // @sace-calls new
+    /// A heap that knows `module`'s record and choice layouts.
+    pub(super) fn new(module: &Module) -> Self {
+        Self { shapes: Rc::new(Shapes::new(module)), ..Self::default() }
+    }
+
     fn handle(&mut self) -> i64 {
         self.next += 1;
         self.next
@@ -70,10 +82,35 @@ impl Heap {
         }
     }
 
+    // @sace-calls lifecycle
+    /// [`Heap::lifecycle`] of `family`'s handle table.
+    fn family_call(&mut self, family: Family, op: &str, args: &[Value]) -> Option<Value> {
+        match family {
+            Family::List => self.lifecycle(|heap| &mut heap.lists, family, op, args),
+            Family::Map => self.lifecycle(|heap| &mut heap.maps, family, op, args),
+            Family::Set => self.lifecycle(|heap| &mut heap.sets, family, op, args),
+            Family::Queue => self.lifecycle(|heap| &mut heap.queues, family, op, args),
+        }
+    }
+
+    /// As in the runtime, any op but `New` on a non-null handle that is not live in `family`'s
+    /// table (dropped, stale or another family's) faults; null `0` keeps the op's no-op result.
+    fn ensure_live(&self, family: Family, op: &str, args: &[Value]) -> Eval<()> {
+        let Some(Value::Int(handle)) = args.first() else { return Ok(()) };
+        let live = match family {
+            Family::List => self.lists.contains_key(handle),
+            Family::Map => self.maps.contains_key(handle),
+            Family::Set => self.sets.contains_key(handle),
+            Family::Queue => self.queues.contains_key(handle),
+        };
+        if op == "New" || *handle == 0 || live { Ok(()) } else { Err(SalFault::StaleHandle) }
+    }
+
     // @sace-calls handle
+    // @sace-calls release
     /// `New` / `Clone` / `Drop` / `RefCount` of one copy-on-write container family; a clone
-    /// is an O(1) alias that keeps the element types.
-    fn lifecycle<T: Default>(&mut self, table: Table<T>, op: &str, args: &[Value]) -> Option<Value> {
+    /// is an O(1) alias that keeps the element types, a drop releases one alias (`rc - 1`).
+    fn lifecycle<T: Default>(&mut self, table: Table<T>, family: Family, op: &str, args: &[Value]) -> Option<Value> {
         Some(match (op, args) {
             ("New", []) => {
                 let handle = self.handle();
@@ -91,10 +128,7 @@ impl Heap {
                 }
                 Value::Int(alias)
             }
-            ("Drop", [Value::Int(handle)]) => {
-                self.types.remove(handle);
-                Value::Bool(table(self).remove(handle).is_some())
-            }
+            ("Drop", [Value::Int(handle)]) => Value::Bool(self.release(family, *handle)),
             ("RefCount", [Value::Int(handle)]) => {
                 length(table(self).get(handle).map_or(0, Rc::strong_count))
             }
@@ -160,19 +194,26 @@ impl Heap {
                         true
                     }),
             ),
-            ("sal_rt_bytes_drop", [Value::BytesHandle(handle)]) => {
-                Value::Int(i64::from(self.bytes.remove(handle).is_some()))
+            // Like `sal_rt_bytes_drop`, an already-dropped buffer is a no-op `false` / `0`.
+            ("bytesDrop" | "sal_rt_bytes_drop", [Value::BytesHandle(handle)]) => {
+                let live = self.bytes.remove(handle).is_some();
+                if name == "bytesDrop" { Value::Bool(live) } else { Value::Int(i64::from(live)) }
             }
             _ => return Err(runtime(format!("unbound bytes operation {name}"))),
         };
         Ok(value)
     }
 
-    // @sace-calls lifecycle
+    // @sace-calls ensure_live
+    // @sace-calls family_call
     // @sace-calls store
+    // @sace-calls retain_slot
+    // @sace-calls release_slot
+    // @sace-calls split
     fn list_call(&mut self, name: &str, args: &[Value]) -> Eval {
         let op = name.strip_prefix("list").unwrap_or_default();
-        if let Some(value) = self.lifecycle(|heap| &mut heap.lists, op, args) {
+        self.ensure_live(Family::List, op, args)?;
+        if let Some(value) = self.family_call(Family::List, op, args) {
             return Ok(value);
         }
         let value = match (op, args) {
@@ -181,10 +222,16 @@ impl Heap {
             }
             ("Get", [Value::Int(handle), Value::Int(index)]) => {
                 let list = self.lists.get(handle).ok_or(SalFault::StaleHandle)?;
-                list.get(as_index(*index)).ok_or(SalFault::Bounds)?.clone()
+                let read = list.get(as_index(*index)).ok_or(SalFault::Bounds)?.clone();
+                self.retain_slot(*handle, read)?
             }
             ("Push", [Value::Int(handle), value]) => {
                 let input = self.store(*handle, value)?;
+                if !self.lists.contains_key(handle) {
+                    return Ok(Value::Int(0));
+                }
+                let input = self.retain_slot(*handle, input)?;
+                self.split(Family::List, *handle)?;
                 let Some(list) = self.lists.get_mut(handle) else {
                     return Ok(Value::Int(0));
                 };
@@ -193,6 +240,9 @@ impl Heap {
                 length(list.len())
             }
             ("Pop", [Value::Int(handle)]) => {
+                if self.lists.get(handle).is_some_and(|list| !list.is_empty()) {
+                    self.split(Family::List, *handle)?;
+                }
                 let value = self
                     .lists
                     .get_mut(handle)
@@ -203,11 +253,16 @@ impl Heap {
             ("Set", [Value::Int(handle), Value::Int(index), value]) => {
                 let input = self.store(*handle, value)?;
                 let index = as_index(*index);
-                let Some(list) = self.lists.get_mut(handle).filter(|list| index < list.len())
-                else {
+                if self.lists.get(handle).is_none_or(|list| index >= list.len()) {
+                    return Ok(Value::Bool(false));
+                }
+                let input = self.retain_slot(*handle, input)?;
+                self.split(Family::List, *handle)?;
+                let Some(slot) = self.lists.get_mut(handle).and_then(|list| Rc::make_mut(list).get_mut(index)) else {
                     return Ok(Value::Bool(false));
                 };
-                Rc::make_mut(list)[index] = input;
+                let old = std::mem::replace(slot, input);
+                self.release_slot(*handle, old);
                 Value::Bool(true)
             }
             _ => return Err(runtime(format!("unbound list operation {name}"))),
@@ -215,6 +270,9 @@ impl Heap {
         Ok(value)
     }
 
+    // @sace-calls retain_slot
+    // @sace-calls release_slot
+    // @sace-calls into_values
     fn pool_call(&mut self, name: &str, args: &[Value]) -> Eval {
         // @sace-calls handle
         // @sace-calls store
@@ -222,11 +280,21 @@ impl Heap {
         // @sace-calls capacity
         // @sace-calls live_count
         // @sace-calls update
+        // As in the runtime, a non-null pool handle that is not live (dropped, stale or another
+        // family's) faults; null `0` keeps the op's no-op result.
+        if let [Value::Int(handle), ..] = args
+            && !name.starts_with("poolNew")
+            && *handle != 0
+            && !self.pools.contains_key(handle)
+        {
+            return Err(SalFault::StaleHandle);
+        }
         let value = match (name, args) {
             ("poolNew" | "poolNewBounded", _) => {
                 let capacity = if let [Value::Int(capacity)] = args {
+                    // `sal_rt_pool_new_bounded` traps on a negative capacity.
                     let Ok(capacity) = usize::try_from(*capacity) else {
-                        return Ok(Value::Int(0));
+                        return Err(SalFault::Bounds);
                     };
                     Some(capacity)
                 } else {
@@ -238,6 +306,10 @@ impl Heap {
             }
             ("poolAlloc", [Value::Int(handle), value]) => {
                 let value = self.store(*handle, value)?;
+                if !self.pools.contains_key(handle) {
+                    return Ok(Value::Int(-1));
+                }
+                let value = self.retain_slot(*handle, value)?;
                 return self
                     .pools
                     .get_mut(handle)
@@ -245,21 +317,32 @@ impl Heap {
             }
             ("poolGet", [Value::Int(handle), id]) => {
                 let pool = self.pools.get(handle).ok_or(SalFault::StaleHandle)?;
-                pool.get(*handle, id)?.ok_or(SalFault::StaleHandle)?.clone()
+                let read = pool.get(*handle, id)?.ok_or(SalFault::StaleHandle)?.clone();
+                self.retain_slot(*handle, read)?
             }
             ("poolIsLive", [Value::Int(handle), id]) => Value::Bool(
                 self.pools
                     .get(handle)
                     .is_some_and(|pool| pool.get(*handle, id).is_ok_and(|val| val.is_some())),
             ),
+            // Like the runtime, a stale, freed or foreign `Id` is a no-op `false`.
             ("poolSet", [Value::Int(handle), id, value]) => {
                 let value = self.store(*handle, value)?;
+                if !self.pools.get(handle).is_some_and(|pool| pool.get(*handle, id).is_ok_and(|v| v.is_some())) {
+                    return Ok(Value::Bool(false));
+                }
+                let value = self.retain_slot(*handle, value)?;
                 let pool = self.pools.get_mut(handle).ok_or(SalFault::StaleHandle)?;
-                Value::Bool(pool.update(*handle, id, Some(value))?)
+                let old = pool.update(*handle, id, Some(value))?;
+                self.release_slot(*handle, old.unwrap_or(Value::Unit));
+                Value::Bool(true)
             }
+            // Like the runtime, a stale, already-freed or foreign `Id` is `false`.
             ("poolFree", [Value::Int(handle), id]) => {
-                let pool = self.pools.get_mut(handle).ok_or(SalFault::StaleHandle)?;
-                Value::Bool(pool.update(*handle, id, None)?)
+                let freed = self.pools.get_mut(handle).and_then(|pool| pool.update(*handle, id, None).ok().flatten());
+                let live = freed.is_some();
+                self.release_slot(*handle, freed.unwrap_or(Value::Unit));
+                Value::Bool(live)
             }
             ("poolLength", [Value::Int(handle)]) => {
                 length(self.pools.get(handle).map_or(0, Pool::live_count))
@@ -270,9 +353,14 @@ impl Heap {
             // The generated linearity check consumes a Token through this host
             // function. An aggregate argument cannot name a runtime pool.
             ("sal_rt_pool_capacity", [Value::Record(..)]) => Value::Int(0),
-            ("sal_rt_pool_drop", [Value::Int(handle)]) => {
+            ("poolDrop" | "sal_rt_pool_drop", [Value::Int(handle)]) => {
+                let pool = self.pools.remove(handle);
+                let live = pool.is_some();
+                for value in pool.into_iter().flat_map(Pool::into_values) {
+                    self.release_slot(*handle, value);
+                }
                 self.types.remove(handle);
-                Value::Int(i64::from(self.pools.remove(handle).is_some()))
+                if name == "poolDrop" { Value::Bool(live) } else { Value::Int(i64::from(live)) }
             }
             _ => return Err(runtime(format!("unbound pool operation {name}"))),
         };

@@ -19,6 +19,7 @@ use sal_native::runtime::{
     sal_rt_str_len, sal_rt_str_slice, sal_rt_take_arith_error, sal_rt_hash_init, sal_rt_hash_mix,
 };
 use sal_core::numeric::{ArithError, Decimal128};
+use sal_mir::rt_manifest::{RT_MANIFEST, rt_symbol};
 use std::collections::BTreeSet;
 
 fn alloc_str(s: &str) -> i64 {
@@ -62,9 +63,9 @@ fn string_ops_and_bounds_safety() {
     let _ = sal_rt_take_arith_error();
     let live_before = sal_rt_live_allocations();
     assert_eq!(sal_rt_str_slice(h1, -10, 99), 0);
-    assert_eq!(sal_rt_take_arith_error(), 1);
+    assert_eq!(sal_rt_take_arith_error(), 5, "an out-of-range slice traps Bounds");
     assert_eq!(sal_rt_str_slice(h1, 4, 2), 0);
-    assert_eq!(sal_rt_take_arith_error(), 1);
+    assert_eq!(sal_rt_take_arith_error(), 5);
     assert_eq!(sal_rt_str_slice(9999, 0, 2), 0);
     assert_eq!(sal_rt_take_arith_error(), 1);
     assert_eq!(sal_rt_live_allocations(), live_before);
@@ -115,7 +116,8 @@ fn pool_arena_ops_and_bounds_safety() {
     let id0 = sal_rt_pool_alloc(pool, 100);
     let id1 = sal_rt_pool_alloc(pool, 200);
     let id2 = sal_rt_pool_alloc(pool, 300);
-    assert_eq!((id0, id1, id2), (0, 1, 2));
+    // Ids carry the slot index in their low 24 bits and a process-unique generation above.
+    assert_eq!([id0, id1, id2].map(|id| id & 0xFF_FFFF), [0, 1, 2]);
     assert_eq!(sal_rt_pool_len(pool), 3);
 
     assert_eq!(sal_rt_pool_get(pool, id0), 100);
@@ -177,48 +179,30 @@ fn io_shims_and_reset_isolation() {
     reset_runtime_state();
     assert_eq!(sal_rt_str_len(msg), 0);
     assert_eq!(sal_rt_str_byte_at(msg, 0), -1);
-    assert_eq!(sal_rt_list_new(), 1);
+    // Handles keep the thread tag (bits 40..) across a reset; the counter restarts at 1.
+    assert_eq!(sal_rt_list_new() & 0xFF_FFFF_FFFF, 1);
 }
 
+// @sace-calls runtime_symbols
+// @sace-calls rt_symbol
+/// The registered runtime table and `RT_MANIFEST` match 1-to-1: no missing, extra, duplicate,
+/// reordered, or null entry.
 #[test]
 fn runtime_symbols_are_complete_and_unique() {
     let symbols = runtime_symbols();
-    let expected = [
-        "sal_rt_str_from_utf8", "sal_rt_str_len", "sal_rt_str_byte_at", "sal_rt_str_slice",
-        "sal_rt_str_concat", "sal_rt_str_eq", "sal_rt_list_new", "sal_rt_list_clone",
-        "sal_rt_list_drop", "sal_rt_list_rc", "sal_rt_list_push", "sal_rt_list_len",
-        "sal_rt_list_get", "sal_rt_list_set", "sal_rt_pool_new", "sal_rt_pool_new_bounded",
-        "sal_rt_pool_drop", "sal_rt_pool_alloc", "sal_rt_pool_get", "sal_rt_pool_set",
-        "sal_rt_pool_free", "sal_rt_pool_is_live", "sal_rt_pool_len", "sal_rt_pool_capacity",
-        "sal_rt_map_new", "sal_rt_map_clone", "sal_rt_map_drop", "sal_rt_map_rc",
-        "sal_rt_map_set", "sal_rt_map_get", "sal_rt_map_has", "sal_rt_map_len",
-        "sal_rt_map_remove", "sal_rt_map_key_at", "sal_rt_map_val_at", "sal_rt_set_new",
-        "sal_rt_set_clone", "sal_rt_set_drop", "sal_rt_set_rc", "sal_rt_set_insert",
-        "sal_rt_set_contains", "sal_rt_set_remove", "sal_rt_set_len", "sal_rt_set_get_at",
-        "sal_rt_queue_new", "sal_rt_queue_clone", "sal_rt_queue_drop", "sal_rt_queue_rc",
-        "sal_rt_queue_push", "sal_rt_queue_pop", "sal_rt_queue_peek", "sal_rt_queue_len",
-        "sal_rt_own_new", "sal_rt_own_mark_child", "sal_rt_own_get_word", "sal_rt_own_set_word",
-        "sal_rt_own_take_child", "sal_rt_own_clone", "sal_rt_own_drop", "sal_rt_hash_init",
-        "sal_rt_hash_mix",
-        "sal_rt_live_allocations", "sal_rt_io_print_i64", "sal_rt_io_print_str",
-        "sal_rt_has_arith_error", "sal_rt_set_arith_error", "sal_rt_set_trap", "sal_rt_take_arith_error",
-        "sal_rt_dec_from_int",
-        "sal_rt_dec_from_u64", "sal_rt_dec_from_scaled", "sal_rt_dec_from_str",
-        "sal_rt_dec_from_f64", "sal_rt_dec_add", "sal_rt_dec_sub", "sal_rt_dec_mul",
-        "sal_rt_dec_neg", "sal_rt_dec_eq", "sal_rt_dec_lt", "sal_rt_dec_cmp", "sal_rt_dec_hash",
-        "sal_rt_dec_mantissa", "sal_rt_dec_scale", "sal_rt_dec_to_int", "sal_rt_dec_to_u64",
-        "sal_rt_dec_to_f64", "sal_rt_dec_drop", "sal_rt_dec_mark", "sal_rt_dec_keep",
-        "sal_rt_dec_release_from", "sal_rt_bytes_new", "sal_rt_bytes_drop",
-        "sal_rt_bytes_len", "sal_rt_bytes_push", "sal_rt_bytes_get", "sal_rt_bytes_set",
-    ];
-    let seen: BTreeSet<&str> = symbols.iter().map(|(name, _)| *name).collect();
-    assert_eq!(symbols.len(), expected.len());
-    assert_eq!(seen.len(), expected.len());
-    for name in expected {
-        assert!(seen.contains(name), "missing runtime symbol {name}");
-    }
+    let registered: Vec<&str> = symbols.iter().map(|(name, _)| *name).collect();
+    let manifest: Vec<&str> = RT_MANIFEST.iter().map(|spec| spec.name).collect();
+    let seen: BTreeSet<&str> = registered.iter().copied().collect();
+    let declared: BTreeSet<&str> = manifest.iter().copied().collect();
+    assert_eq!(seen.len(), registered.len(), "duplicate registered runtime symbol");
+    assert_eq!(declared.len(), manifest.len(), "duplicate RT_MANIFEST symbol");
+    let missing: Vec<&str> = declared.difference(&seen).copied().collect();
+    let extra: Vec<&str> = seen.difference(&declared).copied().collect();
+    assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
+    assert_eq!(registered, manifest, "runtime_symbols order differs from RT_MANIFEST");
     for (name, ptr) in &symbols {
         assert!(!ptr.is_null(), "null function pointer for {name}");
+        assert!(rt_symbol(name).is_some(), "{name} is not in RT_MANIFEST");
     }
 }
 
@@ -259,23 +243,23 @@ fn decimal_u64_sticky_error_and_parse_trailing_zeros() {
 
     // Out-of-range casts, mantissa overflow, decimal add overflow, bad f64/scaled set sticky flag.
     assert_eq!(sal_rt_dec_to_int(h_umax), 0);
-    assert_eq!(sal_rt_has_arith_error(), 1);
-    assert_eq!(sal_rt_take_arith_error(), 1);
+    assert_eq!(sal_rt_has_arith_error(), 3, "an out-of-range conversion traps Cast");
+    assert_eq!(sal_rt_take_arith_error(), 3);
     assert_eq!(sal_rt_has_arith_error(), 0);
 
     assert_eq!(sal_rt_dec_mantissa(h_umax), 0);
     assert_eq!(sal_rt_take_arith_error(), 1);
     assert_eq!(sal_rt_dec_to_u64(h_neg1), 0);
-    assert_eq!(sal_rt_take_arith_error(), 1);
+    assert_eq!(sal_rt_take_arith_error(), 3);
 
     let h_max = alloc_dec_str("9999999999999999999999999999999999");
     let h_one = sal_rt_dec_from_int(1);
     assert_eq!(sal_rt_dec_add(h_max, h_one), 0);
     assert_eq!(sal_rt_take_arith_error(), 1);
     assert_eq!(sal_rt_dec_from_f64(f64::NAN), 0);
-    assert_eq!(sal_rt_take_arith_error(), 1);
+    assert_eq!(sal_rt_take_arith_error(), 3);
     assert_eq!(sal_rt_dec_from_scaled(1, 29), 0);
-    assert_eq!(sal_rt_has_arith_error(), 1);
+    assert_eq!(sal_rt_has_arith_error(), 3);
     reset_runtime_state();
     assert_eq!(sal_rt_has_arith_error(), 0);
 }
@@ -285,7 +269,7 @@ fn pool_dec_bytes_drop_and_utf8_str_slice() {
     let _guard = common::lock_and_reset();
 
     let pool = sal_rt_pool_new();
-    let dec = sal_rt_dec_from_int(7);
+    let dec = sal_rt_dec_from_u64(u64::MAX.cast_signed()); // wide: table-backed, not a packed word
     let buf = sal_rt_bytes_new();
     assert_eq!(live_decimal_bytes_allocations(), 2);
     assert_eq!(sal_rt_live_allocations(), 3);
@@ -309,7 +293,7 @@ fn pool_dec_bytes_drop_and_utf8_str_slice() {
     let _ = sal_rt_take_arith_error();
     for (lo, hi) in [(-5, 99), (0, 4), (4, 5), (5, 7)] {
         assert_eq!(sal_rt_str_slice(s, lo, hi), 0);
-        assert_eq!(sal_rt_take_arith_error(), 1);
+        assert_eq!(sal_rt_take_arith_error(), 5);
     }
     assert_eq!(alloc_str("ok"), crab + 1);
     assert_eq!(sal_rt_live_allocations(), 0);
@@ -402,7 +386,7 @@ fn decimal_frame_release_is_thread_isolated() {
 
     let other = std::thread::spawn(move || {
         let mark = sal_rt_dec_mark();
-        let h_other = sal_rt_dec_from_int(777);
+        let h_other = sal_rt_dec_from_scaled(7_770_000_000_000_000_000, 16); // 777, table-backed
         tb1.wait();
         tb2.wait();
         // Main thread already released its own frame; our handle MUST still be live!
@@ -411,8 +395,8 @@ fn decimal_frame_release_is_thread_isolated() {
     });
 
     let mark_main = sal_rt_dec_mark();
-    let h_temp = sal_rt_dec_from_int(111);
-    let h_kept = sal_rt_dec_from_int(222);
+    let h_temp = sal_rt_dec_from_scaled(1_110_000_000_000_000_000, 16);
+    let h_kept = sal_rt_dec_from_scaled(2_220_000_000_000_000_000, 16);
     b1.wait();
     // Release main thread's frame while keeping h_kept; must NOT disturb `other` thread's 777.
     assert_eq!(sal_rt_dec_keep(h_kept), 0);

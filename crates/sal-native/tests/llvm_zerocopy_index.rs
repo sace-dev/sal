@@ -22,8 +22,8 @@ function put(edit store: Store, p: Int, slot: Int, val: Int)\n  arraySet(edit st
 function putOld(edit store: Store, p: Int, slot: Int, val: Int)\n  var row = arrayGet(store.pageEntries, p)\n  arraySet(edit row, slot, val)\n  arraySet(edit store.pageEntries, p, row)\nend\n\
 function putTag(edit ps: Array<P, 16>, i: Int, j: Int)\n  arraySet(edit ps[i].tag, j, 9)\nend\n\
 function put3(edit a: Array<Array<Array<Int, 4>, 8>, 8>, i: Int, j: Int, k: Int)\n  arraySet(edit a[i][j], k, 7)\nend\n\
-function putOrdered(edit a: Array<Array<Int, 32>, 72>, i: Int, j: Int)\n  arraySet(edit a[i], c_note(j), 12345)\nend\n\
-extern function c_note(k: Int) returns Int\n\
+function putOrdered(edit a: Array<Array<Int, 32>, 72>, i: Int, j: Int) effects [ffi]\n  arraySet(edit a[i], c_note(j), 12345)\nend\n\
+extern function c_note(k: Int) returns Int effects [ffi]\n\
 function sumP(p: P) returns Int\n  return p.x + p.y + arrayGet(p.tag, 3)\nend\n\
 function rowSum(r: Array<Int, 32>) returns Int\n  return arrayGet(r, 0) + arrayGet(r, 31)\nend\n\
 function get2(a: Array<Array<Int, 32>, 72>, i: Int, j: Int) returns Int\n  return arrayGet(arrayGet(a, i), j)\nend\n\
@@ -36,7 +36,7 @@ function holderGet(h: Holder, i: Int, j: Int) returns Int\n  return arrayGet(arr
 function selfIdx(a: Array<Int, 8>, b: Array<Int, 8>, i: Int) returns Int\n  return arrayGet(a, arrayGet(b, i))\nend\n\
 function bump(edit c: Int) returns Int\n  c = c + 1\n  return c\nend\n\
 function sideIdx(a: Array<Array<Int, 32>, 72>, i: Int) returns Int\n  var c = i\n  return arrayGet(arrayGet(a, bump(edit c)), bump(edit c))\nend\n\
-function ordered(a: Array<Array<Int, 32>, 72>, i: Int, j: Int) returns Int\n  return arrayGet(arrayGet(a, i), c_note(j))\nend\n";
+function ordered(a: Array<Array<Int, 32>, 72>, i: Int, j: Int) returns Int effects [ffi]\n  return arrayGet(arrayGet(a, i), c_note(j))\nend\n";
 
 /// Read paths that must not copy anything.
 const ZERO_COPY: [&str; 8] = ["get2", "get3", "fieldOf", "tagOf", "passElem", "passRow", "holderGet", "selfIdx"];

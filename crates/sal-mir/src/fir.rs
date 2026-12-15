@@ -33,7 +33,7 @@ mod print;
 pub use crate::mir::sites::{ObligationSite, SiteId, SiteKind, SitePart};
 pub use print::{print_fir_fn, print_fir_module};
 
-use crate::mir::{MirError, TRAP_ASSERT, TRAP_BOUNDS, TRAP_CAST, TRAP_CONTRACT, TRAP_DIV_ZERO, TRAP_OVERFLOW};
+use crate::{mir::MirError, trap::TrapCode};
 use crate::spec::{MirLaw, SpecModule, is_spec_predicate, lower_module_to_spec_mir};
 use sal_core::ast::{LawProof, Module};
 use sal_core::numeric::IntWidth;
@@ -79,17 +79,19 @@ impl FaultKind {
         }
     }
 
-    /// The `TRAP_*` code of this fault.
+    // @sace-calls code
+    /// The `TRAP_*` code of this fault (its [`TrapCode`]).
     #[must_use]
     pub const fn trap_code(self) -> u8 {
         match self {
-            Self::Overflow => TRAP_OVERFLOW,
-            Self::DivZero => TRAP_DIV_ZERO,
-            Self::Cast => TRAP_CAST,
-            Self::Bounds => TRAP_BOUNDS,
-            Self::Contract => TRAP_CONTRACT,
-            Self::Assert => TRAP_ASSERT,
+            Self::Overflow => TrapCode::Overflow,
+            Self::DivZero => TrapCode::DivZero,
+            Self::Cast => TrapCode::Cast,
+            Self::Bounds => TrapCode::Bounds,
+            Self::Contract => TrapCode::Contract,
+            Self::Assert => TrapCode::Assert,
         }
+        .code()
     }
 }
 
@@ -384,10 +386,10 @@ pub fn lower_spec_to_fir(spec: &SpecModule) -> Result<FirModule, FirError> {
 
 // @sace-calls lower_fir_fn
 // @sace-calls lower_fir_law
-// @sace-calls as_fn_shell
-// @sace-calls fir_reachable_types
+// @sace-calls fir_partial_types
 /// [`lower_spec_to_fir`] that skips what cannot be lowered: every function and law that
-/// lowers, plus the name and error of each one that does not.
+/// lowers, plus the name and error of each one that does not. Types are checked per item:
+/// only an item that itself reaches a type `FIR` cannot represent is skipped.
 #[must_use]
 pub fn lower_spec_to_fir_partial(spec: &SpecModule) -> (FirModule, Vec<(String, FirError)>) {
     let mut out = FirModule::default();
@@ -404,17 +406,7 @@ pub fn lower_spec_to_fir_partial(spec: &SpecModule) -> (FirModule, Vec<(String, 
             Err(e) => skipped.push((law.name.clone(), e)),
         }
     }
-    let shells: Vec<FirFn> = out.laws.iter().map(FirLaw::as_fn_shell).collect();
-    match lower::fir_reachable_types(spec, out.functions.iter().chain(&shells)) {
-        Ok((records, choices)) => {
-            out.records = records;
-            out.choices = choices;
-        }
-        Err(e) => {
-            let names = out.functions.drain(..).map(|f| f.name).chain(out.laws.drain(..).map(|l| l.name));
-            skipped.extend(names.map(|n| (n, e.clone())));
-        }
-    }
+    lower::fir_partial_types(spec, &mut out, &mut skipped);
     (out, skipped)
 }
 

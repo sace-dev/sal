@@ -5,11 +5,15 @@
 //! environment as a theorem depending on no axiom outside `propext`, `Classical.choice` and
 //! `Quot.sound` (`native` mode also admits the compiler-trust axioms of `native_decide`).
 //! `-o` receives the extraction itself; Lean checks a copy in a private scratch directory.
+//! `--allow-unproved` leaves out (and names) what cannot be extracted, and with `--prove` it
+//! demotes only the theorems Lean rejects to unproved obligations, keeping every proved one.
 
 use crate::lean_check::lean_check_run;
 use crate::load_and_check;
-use sal_codegen::emit::{LeanEmitOptions, LeanEmitted, emit_lean_from_module};
+use sal_codegen::emit::{LeanEmitOptions, LeanEmitted, emit_lean, emit_lean_from_module};
 use sal_core::Module;
+use sal_mir::fir::{FirModule, lower_spec_to_fir_partial};
+use sal_mir::spec::lower_module_to_spec_mir;
 use sal_core::ast::{Item, qualify};
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -120,15 +124,73 @@ pub(crate) fn lean_skipped_laws(module: &Module, entries: &[String]) -> Vec<Stri
 }
 
 /// Kernel-checks `emitted` (see [`lean_check_run`]); the elapsed milliseconds and the axioms used.
-fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode) -> Result<(u128, BTreeSet<String>), String> {
+/// With `demote`, the theorems to retry as unproved obligations instead of an error (see
+/// [`lean_prove_demoting`]): those Lean rejected outright, else every one rejected.
+fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode, demote: Option<&BTreeSet<String>>) -> Result<LeanVerdict, String> {
     let native: &[&str] = if mode == LeanProveMode::Native { &LEAN_NATIVE_AXIOMS } else { &[] };
     let allowed: Vec<&str> = LEAN_STD_AXIOMS.iter().chain(native).copied().collect();
     let run = lean_check_run(emitted, "emit-lean", &allowed, None)?;
-    if !run.clean || !run.rejected.is_empty() {
-        let why: Vec<String> = run.rejected.iter().map(|(t, w)| format!("theorem `{t}`: {w}")).chain(run.errors.iter().cloned()).take(40).collect();
-        return Err(format!("lean rejected the extraction:\n{}", why.join("\n")));
+    if run.clean && run.rejected.is_empty() {
+        return Ok(LeanVerdict::Proved(run.ms, run.accepted.into_values().flatten().collect()));
     }
-    Ok((run.ms, run.accepted.into_values().flatten().collect()))
+    if let Some(done) = demote {
+        let fresh = |hard: bool| run.rejected.iter().filter(|(t, w)| !done.contains(*t) && (!hard || !w.contains("sorryAx"))).map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        let failed = Some(fresh(true)).filter(|f| !f.is_empty()).unwrap_or_else(|| fresh(false));
+        if !failed.is_empty() {
+            return Ok(LeanVerdict::Demote(run.ms, failed));
+        }
+    }
+    let why: Vec<String> = run.rejected.iter().map(|(t, w)| format!("theorem `{t}`: {w}")).chain(run.errors.iter().cloned()).take(40).collect();
+    Err(format!("lean rejected the extraction:\n{}", why.join("\n")))
+}
+
+/// What one [`lean_prove`] run concluded (milliseconds first).
+enum LeanVerdict {
+    /// Every theorem proved, with the axioms used.
+    Proved(u128, BTreeSet<String>),
+    /// These theorems failed: retry with them as unproved obligations.
+    Demote(u128, Vec<String>),
+}
+
+/// Lean runs `--prove --allow-unproved` may spend demoting rejected theorems.
+const LEAN_DEMOTE_ROUNDS: usize = 4;
+
+// @sace-calls lean_prove
+// @sace-calls emit_lean
+/// `--prove --allow-unproved`: kernel-checks the extraction of `fir`, demotes each theorem Lean
+/// rejects (and nothing else) to an unproved obligation and checks again, so one unprovable
+/// obligation never discards the theorems that do prove.
+fn lean_prove_demoting(fir: &FirModule, opts: &LeanEmitOptions, mode: LeanProveMode) -> Result<(LeanEmitted, u128, BTreeSet<String>), String> {
+    let mut opts = LeanEmitOptions { allow_unproved: false, ..opts.clone() };
+    let mut total = 0;
+    for _ in 0..LEAN_DEMOTE_ROUNDS {
+        let emitted = emit_lean(fir, &opts).map_err(|e| e.to_string())?;
+        match lean_prove(&emitted, mode, Some(&opts.unproved))? {
+            LeanVerdict::Proved(ms, axioms) => return Ok((emitted, total + ms, axioms)),
+            LeanVerdict::Demote(ms, failed) => {
+                total += ms;
+                opts.unproved.extend(failed);
+            }
+        }
+    }
+    Err(format!("lean still rejects the extraction after {LEAN_DEMOTE_ROUNDS} rounds of demoting rejected theorems"))
+}
+
+// @sace-calls lean_prune_unsupported
+// @sace-calls lower_spec_to_fir_partial
+/// `--allow-unproved`: the module's `FIR` without the functions and laws `FIR` or the Lean
+/// extraction cannot handle (named on stderr), instead of failing the whole module.
+fn lean_partial_fir(module: &Module, entries: Option<&[&str]>, opts: &LeanEmitOptions) -> Result<FirModule, String> {
+    let spec = lower_module_to_spec_mir(module, entries).map_err(|e| e.to_string())?;
+    let (fir, skipped) = lower_spec_to_fir_partial(&spec);
+    let (kept, _) = crate::prove_lean::lean_prune_unsupported(&fir, opts);
+    let has = |n: &String| kept.function(n).is_some() || kept.law(n).is_some();
+    let names = fir.functions.iter().map(|f| &f.name).chain(fir.laws.iter().map(|l| &l.name));
+    let left: Vec<String> = skipped.iter().map(|(n, e)| format!("{n} ({e})")).chain(names.filter(|n| !has(n)).map(|n| format!("{n} (not extractable)"))).collect();
+    if !left.is_empty() {
+        eprintln!("note: --allow-unproved left {} item(s) out of the extraction: {}", left.len(), left.join(", "));
+    }
+    Ok(kept)
 }
 
 /// Writes `source` to `out`, or prints it.
@@ -146,11 +208,21 @@ fn lean_write_or_print(out: Option<&str>, source: &str) -> ExitCode {
     }
 }
 
+/// Writes `source` to `out` (creating its directory) before a prove run, if `-o` was given.
+fn lean_write_out(out: Option<&str>, source: &str) -> Result<(), String> {
+    let Some(out) = out else { return Ok(()) };
+    let dir = Path::new(out).parent().filter(|p| !p.as_os_str().is_empty());
+    dir.map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(out, source)).map_err(|e| format!("cannot write {out}: {e}"))
+}
+
 /// `sal emit lean ...` (arguments after `lean`).
 // @sace-calls lean_namespace
 // @sace-calls lean_prove
 // @sace-calls lean_skipped_laws
 // @sace-calls lean_write_or_print
+// @sace-calls lean_partial_fir
+// @sace-calls lean_prove_demoting
+// @sace-calls lean_write_out
 pub(crate) fn cmd_emit_lean(args: &[String]) -> ExitCode {
     let Ok(req) = lean_flags(args) else { return ExitCode::FAILURE };
     let Ok(crate::source::Loaded { module, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
@@ -165,7 +237,15 @@ pub(crate) fn cmd_emit_lean(args: &[String]) -> ExitCode {
         eprintln!("note: skipped {} law(s) not named by --entry (not extracted or proved): {}", skipped.len(), skipped.join(", "));
     }
     let entries: Vec<&str> = req.entries.iter().map(String::as_str).collect();
-    let emitted = match emit_lean_from_module(&module, (!entries.is_empty()).then_some(entries.as_slice()), &opts) {
+    let entries = (!entries.is_empty()).then_some(entries.as_slice());
+    // `--allow-unproved` extracts what it can: unsupported items are left out, not fatal.
+    let partial = if req.allow_unproved { lean_partial_fir(&module, entries, &opts).map(Some) } else { Ok(None) };
+    let emitted = match &partial {
+        Ok(Some(fir)) => emit_lean(fir, &opts).map_err(|e| e.to_string()),
+        Ok(None) => emit_lean_from_module(&module, entries, &opts).map_err(|e| e.to_string()),
+        Err(e) => Err(e.clone()),
+    };
+    let emitted = match emitted {
         Ok(e) => e,
         Err(e) => {
             eprintln!("emit error: {e}");
@@ -175,15 +255,15 @@ pub(crate) fn cmd_emit_lean(args: &[String]) -> ExitCode {
     if req.prove == LeanProveMode::Off {
         return lean_write_or_print(req.out.as_deref(), &emitted.source);
     }
-    if let Some(out) = &req.out {
-        let written = Path::new(out).parent().filter(|p| !p.as_os_str().is_empty()).map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(out, &emitted.source));
-        if let Err(e) = written {
-            eprintln!("cannot write {out}: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
-    match lean_prove(&emitted, req.prove) {
-        Ok((ms, axioms)) => {
+    let proved = match &partial {
+        Ok(Some(fir)) => lean_prove_demoting(fir, &opts, req.prove).and_then(|p| lean_write_out(req.out.as_deref(), &p.0.source).map(|()| p)),
+        _ => lean_write_out(req.out.as_deref(), &emitted.source).and_then(|()| lean_prove(&emitted, req.prove, None)).and_then(|v| match v {
+            LeanVerdict::Proved(ms, axioms) => Ok((emitted, ms, axioms)),
+            LeanVerdict::Demote(..) => Err("lean rejected the extraction".to_string()),
+        }),
+    };
+    match proved {
+        Ok((emitted, ms, axioms)) => {
             let mode = if req.prove == LeanProveMode::Native { "native" } else { "kernel" };
             crate::output::line!("proved {} theorem(s) with lean ({mode} mode) in {ms} ms", emitted.theorems.len());
             crate::output::line!("axioms: {}", axioms.into_iter().collect::<Vec<_>>().join(", "));

@@ -3,6 +3,12 @@ mod common;
 use common::{check_sal, lock_and_reset};
 use sal_native::{JitError, compile_module_native};
 
+/// Parse `src` without the checker: `sal check` rejects the reserved `sal_rt_*` extern names
+/// these backend-hardening fixtures declare on purpose.
+fn raw_runtime_sal(src: &str) -> sal_core::ast::Module {
+    sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"))
+}
+
 #[test]
 fn executes_f64_layout_math_units_and_casts() {
     let src = r#"
@@ -252,7 +258,8 @@ do
   return -1
 end
 "#;
-    let module = check_sal(src);
+    // `sal check` reserves `sal_rt_*` extern names; the backends must still lower raw ones.
+    let module = raw_runtime_sal(src);
     let compiled = compile_module_native(&module).expect("compile extern function module");
 
     assert_eq!(compiled.call_i64("externDemo", &[]).unwrap(), 43);
@@ -391,7 +398,7 @@ extern function sal_rt_list_get(h: Int, idx: Int) returns Int\n\
 extern function sal_rt_str_slice(h: Int, lo: Int, hi: Int) returns Int\n\
 function directExternOobList() returns Int\n  effects [alloc]\ndo\n  let h = sal_rt_list_new()\n  return sal_rt_list_get(h, 99)\nend\n\
 function directExternBadSlice() returns Int\n  effects [alloc]\ndo\n  return sal_rt_str_slice(9999, 0, 1)\nend\n";
-    let module = check_sal(sal);
+    let module = raw_runtime_sal(sal);
     let artifact = sal_native::compile_module_object(&module).expect("compile AOT direct extern");
     let tmp = common::TempDir::new("aot_direct_extern_trap");
     let obj_path = tmp.path().join("ext.o");

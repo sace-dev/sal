@@ -7,7 +7,7 @@
 //! any `take` capture is single-use (`FnOnce`), and calling it consumes it (`invoke`).
 //! The body is checked in a child scope holding only its captures and parameters.
 
-use super::alias::edit_accesses;
+use super::handles::is_handle_mutator;
 use super::fn_types::{fn_value_sig, is_once};
 use super::resolve::Resolver;
 use super::slices::SliceBorrow;
@@ -115,12 +115,17 @@ impl CaptureScan {
         self.expr(&arg.expr);
     }
 
+    // @sace-calls is_handle_mutator
     // @sace-calls mark, arg, scoped, arms
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Var(name, _) => self.mark(name, ParamMode::Read),
             Expr::Call { callee, args, .. } => {
                 self.mark(callee, ParamMode::Read);
+                // A container mutator (`listPush(xs, ..)`) changes its handle operand in place.
+                if let Some(root) = args.first().filter(|_| is_handle_mutator(callee)).and_then(|a| a.expr.root_var()) {
+                    self.mark(root, ParamMode::Edit);
+                }
                 args.iter().for_each(|a| self.arg(a));
             }
             Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
@@ -243,6 +248,7 @@ impl FnChecker<'_> {
     // @sace-calls infer_captures, claim_captures, check_sig, link_handle_params, check_stmts
     // @sace-calls check_no_unconsumed_must
     // @sace-calls closure_borrows
+    // @sace-calls seed_read_only
     pub(super) fn check_closure(
         &mut self,
         params: &[Param],
@@ -301,19 +307,21 @@ impl FnChecker<'_> {
             moved_ids: BTreeSet::new(),
             next_binding_id: next_id,
             diags: &mut *self.diags,
-            in_ensures: false,
-            in_contract: false,
-            spec: None,
-            depth: self.depth,
-            loop_stack: Vec::new(),
-            diverged_expr: false,
+            in_ensures: false, in_contract: false, spec: None, depth: self.depth,
+            loop_stack: Vec::new(), diverged_expr: false,
             slice_borrows: BTreeMap::new(),
             handle_aliases: BTreeMap::new(),
             temp_borrows: Vec::new(),
             closure_edits: BTreeMap::new(),
-            call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![super::defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false,
+            call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![super::defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false, legacy_handles: BTreeMap::new(), read_only: BTreeSet::new(),
         };
         child.link_handle_params();
+        child.seed_read_only(captures.iter().filter(|c| c.mode == ParamMode::Read).map(|c| c.name.as_str()));
+        for Capture { name, binding, .. } in &captures {
+            if let (Some(family), Some(id)) = (self.legacy_handles.get(&binding.id), child.locals.get(name).map(|b| b.id)) {
+                child.legacy_handles.insert(id, family);
+            }
+        }
         for name in borrowed {
             if let Some(id) = child.locals.get(&name).map(|b| b.id) {
                 child.slice_borrows.insert(id, SliceBorrow { name, origins: Vec::new() });
@@ -346,6 +354,8 @@ impl FnChecker<'_> {
     // @sace-calls check_call_against_sig
     // @sace-calls fn_value_sig
     // @sace-calls is_once
+    // @sace-calls seed_closure_call
+    // @sace-calls live_closure_edits
     fn call_fn_binding(&mut self, name: &str, binding: &LocalBinding, args: &[CallArg], span: Span) -> Option<TypeExpr> {
         if self.moved_ids.contains(&binding.id) {
             self.push(span, format!("use of moved value `{name}` (a single-use `FnOnce` is consumed by its first call)"), None);
@@ -362,9 +372,7 @@ impl FnChecker<'_> {
         }
         let sig = fn_value_sig(name, &binding.ty, span)?;
         // The closure mutates its `edit` captures during the call: no argument may alias them.
-        // @sace-calls live_closure_edits
-        // @sace-calls edit_accesses
-        self.call_seed = edit_accesses(self.live_closure_edits(binding.id));
+        self.seed_closure_call(self.live_closure_edits(binding.id), span);
         let ret = self.check_call_against_sig(&sig, args, span, None);
         if once && !self.in_contract {
             self.mark_must_moved(name, binding.id, span);
@@ -419,6 +427,7 @@ impl FnChecker<'_> {
     /// rejected, since calling it would consume it in place.
     // @sace-calls check_call_against_sig, closure_edit_origins
     // @sace-calls fn_value_sig
+    // @sace-calls seed_closure_call
     // @sace-calls is_once
     pub(super) fn call_fn_value(&mut self, callee: &Expr, ty: &TypeExpr, args: &[CallArg], span: Span) -> Option<TypeExpr> {
         let Some(sig) = fn_value_sig("closure value", ty, span) else {
@@ -432,7 +441,7 @@ impl FnChecker<'_> {
                 Some("move the closure into a local binding and call that".to_string()),
             );
         }
-        self.call_seed = edit_accesses(self.closure_edit_origins(callee).into_iter().map(|(name, _)| name).collect());
+        self.seed_closure_call(self.closure_edit_origins(callee).into_iter().map(|(name, _)| name).collect(), span);
         self.check_call_against_sig(&sig, args, span, None)
     }
 }

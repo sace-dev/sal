@@ -4,6 +4,7 @@ mod closure_rules;
 mod closure_taint;
 mod closures;
 mod const_eval;
+mod contracts;
 mod ctors;
 mod fn_types;
 mod decls;
@@ -16,6 +17,7 @@ mod traits;
 mod typeprops;
 mod wellformed;
 mod exprs;
+mod ffi;
 mod match_stmt;
 mod stmts;
 mod table;
@@ -33,7 +35,7 @@ pub use generic_calls::{POLY_BUILTINS, poly_builtin_sig};
 pub use resolve::{NameIndex, resolve_module};
 pub use table::SymbolTable;
 
-use crate::ast::{ContractClause, EffectSet, FnDecl, FnSig, Item, LawDecl, Module, ParamMode, Span, TypeExpr, qualify};
+use crate::ast::{EffectSet, FnDecl, FnSig, Item, LawDecl, Module, ParamMode, Span, TypeExpr, qualify};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -88,9 +90,11 @@ fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckErr
 
 /// Check a single symbol strictly locally against the declared contracts in `table`.
 // @sace-calls resolve_item
+// @sace-calls reject_builtin_type_name
 pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), CheckError> {
     let (resolved, mut diags) = resolve::resolve_item(item, &table.index);
     let item: &Item = &resolved;
+    decls::reject_builtin_type_name(item, &mut diags);
     match item {
         Item::Unit(u) => {
             if !table.is_valid_type(&u.base) {
@@ -123,9 +127,11 @@ pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), Chec
             check_fn(false, f, table, &mut diags);
         }
         // @sace-calls reject_generic_sig
+        // @sace-calls check_extern_ffi
         Item::ExternFn(sig) => {
             reject_generic_sig(&sig.name, sig, "`extern` functions", &mut diags);
             check_sig(&sig.name, sig, table, &mut diags);
+            ffi::check_extern_ffi(sig, table, &mut diags);
         }
         // A test is checked as a parameterless function returning `Unit`.
         // @sace-calls as_fn
@@ -256,6 +262,12 @@ pub(super) struct FnChecker<'a> {
     pub(super) defer_frames: Vec<defer::DeferFrame>,
     pub(super) defer_pending_mutated: BTreeSet<u64>,
     pub(super) in_defer: bool,
+    /// Immutable `Int` bindings made directly by an untyped container constructor
+    /// (`let xs = listNew()`), by binding id, with their container family.
+    pub(super) legacy_handles: BTreeMap<u64, &'static str>,
+    /// Handle-holding bindings that may share a caller's `read` argument (or a closure's `read`
+    /// capture): `read` parameters and their copies. Never mutated, `edit`-passed or moved.
+    pub(super) read_only: BTreeSet<u64>,
 }
 
 impl<'a> FnChecker<'a> {
@@ -265,6 +277,7 @@ impl<'a> FnChecker<'a> {
 }
 
 // @sace-calls scoped_for_sig
+// @sace-calls check_contracts
 fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     check_sig(&f.sig.name, &f.sig, table, diags);
     // Opaque type parameters are in scope (and possibly linear) throughout a generic body.
@@ -310,55 +323,12 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
         handle_aliases: BTreeMap::new(),
         temp_borrows: Vec::new(),
         closure_edits: BTreeMap::new(),
-        call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false,
+        call_seed: Vec::new(), deferred_must_ids: BTreeSet::new(), defer_frames: vec![defer::DeferFrame::default()], defer_pending_mutated: BTreeSet::new(), in_defer: false, legacy_handles: BTreeMap::new(), read_only: BTreeSet::new(),
     };
     // @sace-calls link_handle_params
     checker.link_handle_params();
 
-    // Check contracts (`requires` / `ensures`) on an immutable snapshot of locals
-    checker.in_contract = true;
-    let contract_locals = checker.locals.clone();
-    for clause in &f.contracts {
-        checker.locals = contract_locals.clone();
-        checker.moved_ids.clear();
-        match clause {
-            ContractClause::Requires(expr, span) => {
-                checker.in_ensures = false;
-                if let Some(ty) = checker.check_expr(expr) && ty != TypeExpr::named("Bool") {
-                    checker.push(*span, format!("`requires` clause must evaluate to `Bool`, got `{ty}`"), None);
-                }
-            }
-            ContractClause::Ensures(expr, span) => {
-                checker.in_ensures = true;
-                let res_id = checker.next_binding_id;
-                checker.next_binding_id += 1;
-                checker.locals.insert(
-                    "result".to_string(),
-                    LocalBinding {
-                        id: res_id,
-                        ty: f.sig.ret.clone(),
-                        mutable: false,
-                        is_must: false,
-                        span: *span,
-                        scope: 0,
-                    },
-                );
-                if let Some(ty) = checker.check_expr(expr)
-                    && ty != TypeExpr::named("Bool")
-                {
-                    checker.push(
-                        *span,
-                        format!("`ensures` clause must evaluate to `Bool`, got `{ty}`"),
-                        None,
-                    );
-                }
-                checker.in_ensures = false;
-            }
-        }
-    }
-    checker.locals = contract_locals;
-    checker.moved_ids.clear();
-    checker.in_contract = false;
+    contracts::check_contracts(&mut checker, f);
 
     // Check body statements
     let returned = checker.check_stmts(&f.body);
@@ -415,6 +385,16 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
             p.span,
             format!("law parameter `{}` must be read-only (`{}` given)", p.name, if p.mode == ParamMode::Edit { "edit" } else { "take" }),
             Some("drop the mode: a law only reads its inputs".to_string()),
+        ));
+    }
+    // P2-14 / P2-17h: `sal test` generates every law input, and no generator produces a closure.
+    // @sace-calls holds_fn
+    for p in law.params.iter().filter(|p| closure_rules::holds_fn(table, &p.ty)) {
+        diags.push(diag(
+            &name,
+            p.span,
+            format!("law parameter `{}: {}` holds a function value, which `sal test` cannot generate", p.name, p.ty),
+            Some("state the law over a concrete function instead (call it in the body), or test the property with a `test` block".to_string()),
         ));
     }
     if table.functions.contains_key(&name) {

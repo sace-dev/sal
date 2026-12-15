@@ -15,6 +15,8 @@ use crate::ast::{
     ContractClause, Expr, FnSig, Item, MatchArm, Module, Pattern, Span, Stmt, TypeExpr, Visibility, qualify,
 };
 use crate::builtins::lookup_builtin;
+use crate::builtins::poly::POLY_BUILTINS;
+use crate::builtins::types::{self, is_builtin_type_name};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,23 +75,17 @@ impl NameIndex {
 }
 
 /// Builtin functions, variants and types never need a namespace hint.
+// @sace-calls is_builtin_type_name
 fn is_builtin_name(name: &str) -> bool {
     lookup_builtin(name).is_some()
         || SymbolTable::default().is_valid_type(&TypeExpr::named(name))
-        || is_builtin_generic(name)
+        || is_builtin_type_name(name)
+        || POLY_BUILTINS.contains(&name)
         || matches!(
             name,
-            "Some" | "None" | "Ok" | "Err" | "Own" | "Slice" | "StrSlice"
+            "Some" | "None" | "Ok" | "Err" | "unwrapOrResult"
                 | "arrayGet" | "arraySet" | "arrayLength" | "rotateLeft" | "rotateRight" | "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul" | "popCount" | "leadingZeros" | "trailingZeros" | "assert" | "assertEq"
         )
-}
-
-/// Built-in generic type constructors; never rewritten into a user namespace.
-fn is_builtin_generic(name: &str) -> bool {
-    matches!(
-        name,
-        "Option" | "Result" | "List" | "Map" | "Set" | "Queue" | "Pool" | "Id" | "Secret" | "Array" | "Bytes"
-    )
 }
 
 /// The qualified name of a declaration; already-qualified names are kept, so
@@ -156,7 +152,7 @@ impl Resolver<'_> {
             TypeExpr::Named(name) if crate::ast::is_type_param_name(name) => {}
             TypeExpr::Named(name) => self.name(name, self.span, Lookup::Type),
             TypeExpr::Generic { name, args } => {
-                if !is_builtin_generic(name) {
+                if !types::is_builtin_generic(name) {
                     self.name(name, self.span, Lookup::Type);
                 }
                 args.iter_mut().for_each(|arg| self.ty(arg));

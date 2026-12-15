@@ -2,12 +2,13 @@
 //! views: well-formed types, element / key restrictions, and the typing of `own` / `unbox` /
 //! deep clones / view operations.
 //!
-//! Native containers store one 64-bit word per element, so `SAL-MIR` *fails closed* on any
-//! element that does not fit one word losslessly (multi-word records / choices / arrays are
-//! not auto-boxed), on frame-scoped `Decimal` handles, and on `Own` boxes (which would escape
-//! scope-based drops). Map keys and set elements must be integers or `Bool`, because the
-//! runtime compares raw words: a `String` or `Float` key would compare by handle / bit pattern
-//! and diverge from the interpreter.
+//! Container slots follow the `SAL-7` contract in [`super::container_layout`]: one-word
+//! scalars and handles, plus multi-word `Int128` / `UInt128`, records, choices and arrays whose
+//! leaves are storable. `SAL-MIR` *fails closed* on frame-scoped `Decimal` handles, `Own` boxes
+//! (which would escape scope-based drops), views, and `Bytes` / `Pool` / opaque handles inside a
+//! multi-word value. Map keys and set elements compare canonical words, so every leaf must be an
+//! integer or `Bool`: a `String` or `Float` key would compare by handle / bit pattern and
+//! diverge from the interpreter.
 //!
 //! `Own<T>` boxes are word-copied, cloned and freed by the native box runtime, so `T` may not
 //! hold (at any depth) a container, `Bytes`, an opaque handle, a view or a `Decimal`.
@@ -17,34 +18,22 @@
 //! temporary) and the view may not be stored into a local, or returned, beyond that local's scope.
 
 use super::refs::expr_children;
+use super::container_layout::elem_slot_layout;
 use super::verify::{FnCtx, verify_type, verr};
 use super::verify_expr::verify_expr;
 use super::{MirError, MirExpr, MirExprKind, MirModule, MirType, ViewOp};
+use sal_core::builtins::slot_rules::slot_is_key;
+use sal_core::builtins::{ContainerFamily, types};
 
-/// Why `ty` cannot be one container value word (`None` if it can).
-pub(super) fn word_problem(ty: &MirType) -> Option<String> {
-    match ty {
-        MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => Some(format!(
-            "{ty:?} is 128 bits and does not fit in a single 64-bit container word (SAL-MIR fails closed instead of auto-boxing multi-word elements; store an `Int` index or a `Bytes`/container handle instead)"
+/// Why `ty` cannot fill a container slot, or (`key`) be a map key / set element: the `SAL-7`
+/// contract of [`elem_slot_layout`] and its `can_be_map_key` (`None` if it can).
+pub(super) fn slot_problem(module: &MirModule, ty: &MirType, key: bool) -> Option<String> {
+    match elem_slot_layout(module, ty) {
+        Err(why) => Some(why),
+        Ok(layout) if key && !layout.can_be_map_key => Some(format!(
+            "map keys and set elements must be integers, `Bool`, or records / choices / arrays of only integers and `Bool` (the runtime compares canonical words, so {ty:?} would compare by handle or bit pattern)"
         )),
-        MirType::Int(_) | MirType::Bool | MirType::Float32 | MirType::Float64 | MirType::String | MirType::Bytes
-        | MirType::Handle | MirType::Unit | MirType::Container(..) => None,
-        MirType::Decimal => Some("`Decimal` handles are frame-scoped and would dangle inside a container".to_string()),
-        MirType::Own(_) => Some("`Own` boxes inside a container would escape scope-based drops".to_string()),
-        other => Some(format!(
-            "{other:?} is not a single 64-bit word (SAL-MIR fails closed instead of auto-boxing multi-word elements; store an `Int` index or a container handle instead)"
-        )),
-    }
-}
-
-/// Why `ty` cannot be a map key / set element (`None` if it can).
-fn key_problem(ty: &MirType) -> Option<String> {
-    match ty {
-        MirType::Int(w) if !matches!(w, sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => None,
-        MirType::Bool => None,
-        other => Some(format!(
-            "map keys and set elements must be 64-bit-or-narrower integers or `Bool` (the runtime compares raw 64-bit words, so {other:?} would truncate or compare by handle/bit pattern)"
-        )),
+        Ok(_) => None,
     }
 }
 
@@ -80,8 +69,7 @@ fn unboxable<'m>(module: &'m MirModule, ty: &'m MirType, seen: &mut Vec<&'m str>
     }
 }
 
-// @sace-calls word_problem
-// @sace-calls key_problem
+// @sace-calls slot_problem
 // @sace-calls verr
 // @sace-calls verify_type
 // @sace-calls unboxable
@@ -110,11 +98,10 @@ pub(super) fn verify_special_type(module: &MirModule, ty: &MirType, scope: &str)
             for a in args {
                 verify_type(module, a, scope)?;
             }
-            let problem = match (family.as_str(), args.as_slice()) {
-                ("List" | "Queue" | "Pool" | "Id", [elem]) => word_problem(elem),
-                ("Set", [elem]) => key_problem(elem),
-                ("Map", [key, value]) => key_problem(key).or_else(|| word_problem(value)),
-                _ => Some(format!("malformed container type `{family}` with {} type argument(s)", args.len())),
+            let shape = ContainerFamily::from_name(family).filter(|_| types::generic_arity(family) == Some(Some(args.len())));
+            let problem = match shape {
+                Some(f) => args.iter().enumerate().find_map(|(i, a)| slot_problem(module, a, slot_is_key(f, i) == Some(true))),
+                None => Some(format!("malformed container type `{family}` with {} type argument(s)", args.len())),
             };
             match problem {
                 Some(p) => Err(verr(scope, format!("`{family}<{args:?}>`: {p}"))),
@@ -164,7 +151,7 @@ pub(super) fn verify_own_expr(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), Mir
                 return Err(verr(scope, "`asSlice` of an array must borrow a named local place, not a temporary its view could outlive"));
             }
             let tys: Vec<MirType> = args.iter().map(|a| a.ty.clone()).collect();
-            if op.result_type(&tys).as_ref() != Some(&expr.ty) {
+            if op.result_type(&tys).is_none_or(|ty| ty != expr.ty) {
                 return Err(verr(scope, format!("view `{op:?}` over {tys:?} annotated as {:?}", expr.ty)));
             }
         }

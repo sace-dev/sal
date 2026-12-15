@@ -5,7 +5,8 @@
 //!   (an `Option<OrderKey>` result) instead of unfolding them again.
 //! - SAL-1: `bloomBitExact.«$total»` and the finite-domain law `bloomSingleBit` prove; a
 //!   planted off-by-one in `bloomHasBit` does not.
-//! - SAL-7: multi-word container elements are rejected by `sal check` itself.
+//! - SAL-7: `sal check` accepts multi-word container elements (records, choices, `UInt128`,
+//!   arrays) and still rejects `Decimal`, `Own`-holding elements and non-integer keys.
 
 mod backend_parity;
 
@@ -271,40 +272,41 @@ fn sal1_bloom_off_by_one_does_not_prove() {
 }
 
 #[test]
-fn sal7_multiword_container_elements_are_rejected_by_sal_check() {
+fn sal7_sal_check_accepts_multiword_elements_and_rejects_unstorable_ones() {
     let dir = backend_parity::temp_dir("sal7-check");
-    let node = "record Node\n  a: UInt64\n  b: UInt64\nend\n";
+    let node = "record Node\n  a: UInt64\n  b: UInt64\nend\nrecord WithOwn\n  b: Own<Node>\nend\n";
     let f = |body: &str| format!("{node}function f() returns Int effects [alloc]\n{body}end\n");
     let rejected = [
-        ("pool_record", f("  let p = poolNew<Node>()\n  return poolLength(p)\n"), "is not a single 64-bit word"),
-        ("list_annotated", f("  let xs: List<Node> = listNew()\n  return listLength(xs)\n"), "is not a single 64-bit word"),
-        ("queue_option", f("  let q: Queue<Option<Int>> = queueNew()\n  return queueLength(q)\n"), "is not a single 64-bit word"),
-        ("map_value_array", f("  let m: Map<Int, Array<Int, 2>> = mapNew()\n  return mapLength(m)\n"), "is not a single 64-bit word"),
-        ("list_u128", f("  let xs = listNew<UInt128>()\n  return listLength(xs)\n"), "128 bits"),
+        ("list_decimal", f("  let xs: List<Decimal> = listNew()\n  return listLength(xs)\n"), "frame-scoped"),
         ("queue_decimal", f("  let q: Queue<Decimal> = queueNew()\n  return queueLength(q)\n"), "frame-scoped"),
+        ("map_string_key", f("  let m: Map<String, Int> = mapNew()\n  return mapLength(m)\n"), "map keys and set elements"),
+        ("set_float", f("  let s: Set<Float64> = setNew()\n  return setLength(s)\n"), "map keys and set elements"),
         ("set_string", f("  let s: Set<String> = setNew()\n  return setLength(s)\n"), "map keys and set elements"),
-        ("field", format!("{node}record Holder\n  xs: List<Node>\nend\n"), "is not a single 64-bit word"),
-        ("param", format!("{node}function f(xs: List<Node>) returns Int\n  return listLength(xs)\nend\n"), "is not a single 64-bit word"),
+        ("list_record_own", f("  let xs: List<WithOwn> = listNew()\n  return listLength(xs)\n"), "escape scope-based drops"),
+        ("field", format!("{node}record Holder\n  xs: List<Decimal>\nend\n"), "frame-scoped"),
+        ("param", format!("{node}function f(xs: Set<Float64>) returns Int\n  return setLength(xs)\nend\n"), "map keys and set elements"),
     ];
     for (tag, src, needle) in &rejected {
         std::fs::write(dir.join(format!("{tag}.sal")), src).expect("write");
         let out = sal(&dir, &["check", &format!("{tag}.sal")]);
         assert!(!out.status.success(), "{tag}: `sal check` must reject:\n{src}");
         assert!(text(&out).contains(needle), "{tag}: expected `{needle}` in {}", text(&out));
-        if *needle == "is not a single 64-bit word" {
-            assert!(text(&out).contains("1.1.4"), "{tag}: diagnostic must name the 1.1.4 plan: {}", text(&out));
-        }
     }
-    let ok = "unit Meters: Int\nfunction g<a>(x: a) returns List<a> effects [alloc]\n  let xs: List<a> = listNew()\n  listPush(xs, x)\n  return xs\nend\n\
+    let ok = format!("{node}unit Meters: Int\nrecord Holder\n  xs: List<Node>\nend\nchoice Mode\n  Off\n  On(level: UInt128)\nend\n\
+function g<a>(x: a) returns List<a> effects [alloc]\n  let xs: List<a> = listNew()\n  listPush(xs, x)\n  return xs\nend\n\
+function h(xs: List<Node>) returns Int\n  return listLength(xs)\nend\n\
 function f() returns Int effects [alloc]\n  let xs: List<Meters> = listNew()\n  let m: Map<UInt32, String> = mapNew()\n  let s: Set<Bool> = setNew()\n\
-  let q = queueNew<Secret<UInt64>>()\n  return listLength(xs) + mapLength(m) + setLength(s) + queueLength(q) + listLength(g<Int32>(1))\nend\n";
-    std::fs::write(dir.join("ok.sal"), ok).expect("write ok");
+  let q = queueNew<Secret<UInt64>>()\n  let p = poolNew<Node>()\n  let ns: List<Node> = listNew()\n  let qo: Queue<Option<Int>> = queueNew()\n\
+  let ma: Map<Int, Array<Int, 2>> = mapNew()\n  let wide = setNew<UInt128>()\n  let mn: Map<UInt128, Node> = mapNew()\n  let qm: Queue<Mode> = queueNew()\n\
+  return listLength(xs) + mapLength(m) + setLength(s) + queueLength(q) + listLength(g<Int32>(1)) + poolLength(p) + h(ns) \
++ queueLength(qo) + mapLength(ma) + setLength(wide) + mapLength(mn) + queueLength(qm)\nend\n");
+    std::fs::write(dir.join("ok.sal"), &ok).expect("write ok");
     let out = sal(&dir, &["check", "ok.sal"]);
     assert!(out.status.success(), "{}", text(&out));
     // The reference interpreter's checker stays permissive; the native entry point does not.
     let module = sal_core::parse_module(&rejected[0].1).expect("parse");
-    assert!(sal_core::check_module(&module).is_ok(), "interpreter checker must keep accepting `Pool<Node>`");
-    let err = sal_core::check_module_native(&module).expect_err("native checker must reject `Pool<Node>`");
-    assert!(format!("{err:?}").contains("is not a single 64-bit word"), "{err:?}");
+    assert!(sal_core::check_module(&module).is_ok(), "interpreter checker must keep accepting `List<Decimal>`");
+    let err = sal_core::check_module_native(&module).expect_err("native checker must reject `List<Decimal>`");
+    assert!(format!("{err:?}").contains("frame-scoped"), "{err:?}");
     let _ = std::fs::remove_dir_all(dir);
 }

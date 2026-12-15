@@ -2,8 +2,9 @@
 //!
 //! Widening integer casts sign- / zero-extend; narrowing (and sign-changing) casts go through
 //! `i64` and trap (`TRAP_CAST`) when the value is outside the target range. Float-to-integer
-//! casts trap on NaN, infinities, and out-of-range values using the exact bounds below (shared
-//! with the LLVM backend), then convert with a saturating instruction that can no longer
+//! casts trap on NaN, infinities, and out-of-range values using the exact bounds of
+//! [`sal_core::numeric::float_to_int_bounds_f32`] / `_f64` (shared with the LLVM backend and the
+//! reference interpreter), then convert with a saturating instruction that can no longer
 //! saturate. `Decimal128` conversions call the runtime and check its sticky error flag.
 
 use super::JitError;
@@ -13,42 +14,7 @@ use sal_mir::mir::{MirType, TRAP_CAST};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, Value, types};
 use cranelift_module::Module as ClifModule;
-use sal_core::numeric::IntWidth;
-
-/// `(lower-bound comparison, exclusive-ish lower bound, exclusive upper bound)` of a checked
-/// `Float32` -> `dw` conversion: valid iff `v <cc> lo && v < hi`.
-#[must_use]
-pub fn float_to_int_bounds_f32(dw: IntWidth) -> (FloatCC, f32, f32) {
-    match dw {
-        IntWidth::Int8 => (FloatCC::GreaterThan, -129.0, 128.0),
-        IntWidth::Int16 => (FloatCC::GreaterThan, -32_769.0, 32_768.0),
-        IntWidth::Int32 => (FloatCC::GreaterThanOrEqual, -2_147_483_648.0, 2_147_483_648.0),
-        IntWidth::Int64 => (FloatCC::GreaterThanOrEqual, -9_223_372_036_854_775_808.0, 9_223_372_036_854_775_808.0),
-        IntWidth::UInt8 => (FloatCC::GreaterThan, -1.0, 256.0),
-        IntWidth::UInt16 => (FloatCC::GreaterThan, -1.0, 65_536.0),
-        IntWidth::UInt32 => (FloatCC::GreaterThan, -1.0, 4_294_967_296.0),
-        IntWidth::Int128 => (FloatCC::GreaterThanOrEqual, -2_f32.powi(127), 2_f32.powi(127)),
-        IntWidth::UInt128 => (FloatCC::GreaterThan, -1.0, f32::INFINITY),
-        IntWidth::UInt64 => (FloatCC::GreaterThan, -1.0, 18_446_744_073_709_551_616.0),
-    }
-}
-
-/// [`float_to_int_bounds_f32`] for `Float64` sources.
-#[must_use]
-pub fn float_to_int_bounds_f64(dw: IntWidth) -> (FloatCC, f64, f64) {
-    match dw {
-        IntWidth::Int8 => (FloatCC::GreaterThan, -129.0, 128.0),
-        IntWidth::Int16 => (FloatCC::GreaterThan, -32_769.0, 32_768.0),
-        IntWidth::Int32 => (FloatCC::GreaterThan, -2_147_483_649.0, 2_147_483_648.0),
-        IntWidth::Int64 => (FloatCC::GreaterThanOrEqual, -9_223_372_036_854_775_808.0, 9_223_372_036_854_775_808.0),
-        IntWidth::UInt8 => (FloatCC::GreaterThan, -1.0, 256.0),
-        IntWidth::UInt16 => (FloatCC::GreaterThan, -1.0, 65_536.0),
-        IntWidth::UInt32 => (FloatCC::GreaterThan, -1.0, 4_294_967_296.0),
-        IntWidth::Int128 => (FloatCC::GreaterThanOrEqual, -2_f64.powi(127), 2_f64.powi(127)),
-        IntWidth::UInt128 => (FloatCC::GreaterThan, -1.0, 2_f64.powi(128)),
-        IntWidth::UInt64 => (FloatCC::GreaterThan, -1.0, 18_446_744_073_709_551_616.0),
-    }
-}
+use sal_core::numeric::{IntWidth, float_to_int_bounds_f32, float_to_int_bounds_f64};
 
 impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls int_cast
@@ -156,14 +122,17 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         if sw.is_signed() { self.b.ins().fcvt_from_sint(ft, wide) } else { self.b.ins().fcvt_from_uint(ft, wide) }
     }
 
+    // @sace-calls float_to_int_bounds_f32
+    // @sace-calls float_to_int_bounds_f64
     fn float_to_int(&mut self, v: Value, src: &MirType, dw: IntWidth) -> Value {
-        let (cc, lo, hi) = if *src == MirType::Float32 {
-            let (cc, lo, hi) = float_to_int_bounds_f32(dw);
-            (cc, self.b.ins().f32const(lo), self.b.ins().f32const(hi))
+        let (lo_inclusive, lo, hi) = if *src == MirType::Float32 {
+            let bounds = float_to_int_bounds_f32(dw);
+            (bounds.lo_inclusive, self.b.ins().f32const(bounds.lo), self.b.ins().f32const(bounds.hi))
         } else {
-            let (cc, lo, hi) = float_to_int_bounds_f64(dw);
-            (cc, self.b.ins().f64const(lo), self.b.ins().f64const(hi))
+            let bounds = float_to_int_bounds_f64(dw);
+            (bounds.lo_inclusive, self.b.ins().f64const(bounds.lo), self.b.ins().f64const(bounds.hi))
         };
+        let cc = if lo_inclusive { FloatCC::GreaterThanOrEqual } else { FloatCC::GreaterThan };
         let lo_ok = self.b.ins().fcmp(cc, v, lo);
         let hi_ok = self.b.ins().fcmp(FloatCC::LessThan, v, hi);
         let ok = self.b.ins().band(lo_ok, hi_ok);

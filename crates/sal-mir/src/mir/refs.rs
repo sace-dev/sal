@@ -110,19 +110,28 @@ pub(super) struct TypeRefs {
     types: BTreeSet<String>,
 }
 
-fn aggregate_name(ty: &MirType) -> Option<&str> {
+/// Every record / choice named anywhere inside `ty`, including the type arguments of
+/// containers (`Queue<Order>`, `Map<K, Own<R>>`, ...), so tree-shaking keeps them.
+// @sace-calls aggregate_names
+fn aggregate_names<'t>(ty: &'t MirType, out: &mut Vec<&'t str>) {
     match ty {
-        MirType::Record(n) | MirType::Choice(n) => Some(n),
-        MirType::Array(elem, _) | MirType::Own(elem) | MirType::Slice(elem) => aggregate_name(elem),
-        _ => None,
+        MirType::Record(n) | MirType::Choice(n) => out.push(n),
+        MirType::Array(elem, _) | MirType::Own(elem) | MirType::Slice(elem) => aggregate_names(elem, out),
+        MirType::Container(_, args) => {
+            for arg in args {
+                aggregate_names(arg, out);
+            }
+        }
+        _ => {}
     }
 }
 
 impl TypeRefs {
+    // @sace-calls aggregate_names
     fn ty(&mut self, ty: &MirType) {
-        if let Some(n) = aggregate_name(ty) {
-            self.types.insert(n.to_string());
-        }
+        let mut names = Vec::new();
+        aggregate_names(ty, &mut names);
+        self.types.extend(names.into_iter().map(str::to_string));
     }
 
     // @sace-calls stmts
@@ -173,6 +182,7 @@ impl TypeRefs {
         expr_children(e).into_iter().for_each(|c| self.expr(c));
     }
 
+    // @sace-calls aggregate_names
     /// Referenced aggregate names closed transitively over record / variant field types.
     pub fn aggregate_closure(&self, m: &MirModule) -> BTreeSet<String> {
         let mut keep = BTreeSet::new();
@@ -183,7 +193,9 @@ impl TypeRefs {
             }
             let record_fields = m.records.get(name).into_iter().flat_map(|r| &r.fields);
             let variant_fields = m.choices.get(name).into_iter().flat_map(|c| &c.variants).flat_map(|v| &v.fields);
-            work.extend(record_fields.chain(variant_fields).filter_map(|f| aggregate_name(&f.ty)));
+            for f in record_fields.chain(variant_fields) {
+                aggregate_names(&f.ty, &mut work);
+            }
         }
         keep
     }

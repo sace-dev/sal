@@ -209,7 +209,7 @@ end
 
 #[test]
 fn lexes_extern_and_try_keywords_and_preserves_hints() {
-    let tokens = tokenize("extern function f() returns Int\ntry x").expect("tokenize");
+    let tokens = tokenize("extern function f() returns Int effects [ffi]\ntry x").expect("tokenize");
     let kinds: Vec<TokenKind> = tokens.into_iter().map(|t| t.kind).collect();
     assert!(kinds.contains(&TokenKind::Extern));
     assert!(kinds.contains(&TokenKind::Function));
@@ -232,7 +232,7 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
         name: "c_abs".to_string(),
         params: vec![Param { mode: ParamMode::Read, name: "x".to_string(), ty: TypeExpr::named("Int"), span: sp }],
         ret: TypeExpr::named("Int"),
-        effects: EffectSet::none(),
+        effects: EffectSet { effects: ["ffi".to_string()].into_iter().collect() },
         span: sp,
     };
     let ext = Item::ExternFn(sig);
@@ -240,8 +240,8 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
     assert_eq!(ext.kind_name(), "extern_fn");
     assert_eq!(ext.namespace(), "value");
     assert_eq!(ext.span(), sp);
-    assert_eq!(pretty_print_item(&ext), "extern function c_abs(x: Int) returns Int effects none\n");
-    assert_eq!(extract_contract(&ext).surface, "extern function c_abs(x: Int) returns Int effects none");
+    assert_eq!(pretty_print_item(&ext), "extern function c_abs(x: Int) returns Int effects [ffi]\n");
+    assert_eq!(extract_contract(&ext).surface, "extern function c_abs(x: Int) returns Int effects [ffi]");
 
     let caller = Item::Fn(FnDecl {
         sig: FnSig {
@@ -251,7 +251,7 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
             name: "useAbs".to_string(),
             params: vec![],
             ret: TypeExpr::named("Int"),
-            effects: EffectSet::none(),
+            effects: EffectSet { effects: ["ffi".to_string()].into_iter().collect() },
             span: sp,
         },
         contracts: vec![],

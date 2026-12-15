@@ -50,13 +50,61 @@ pub enum TargetTier {
     Device,
 }
 
-/// Static capability flags aligned with `sal_core::analyze_module_targets` and backend lowering.
+impl TargetTier {
+    /// The tier of the `core` capability-matrix row.
+    #[must_use]
+    pub const fn of(core: CoreTarget) -> Self {
+        let p = core.profile();
+        if p.device {
+            Self::Device
+        } else if p.host {
+            Self::Host
+        } else {
+            Self::Tier1
+        }
+    }
+}
+
+use sal_core::targets::TargetId as CoreTarget;
+
+impl TargetId {
+    /// The `sal_core::targets` capability-matrix row this target compiles under (the JIT and
+    /// AOT objects are both `Native`).
+    #[must_use]
+    pub const fn core(self) -> CoreTarget {
+        match self {
+            Self::Jit | Self::Aot => CoreTarget::Native,
+            Self::Wasm => CoreTarget::Wasm,
+            Self::C => CoreTarget::C11,
+            Self::Rust => CoreTarget::Rust,
+            Self::Swift => CoreTarget::Swift,
+            Self::Kotlin => CoreTarget::Kotlin,
+            Self::Js => CoreTarget::Js,
+            Self::St => CoreTarget::St,
+            Self::Wgsl => CoreTarget::Wgsl,
+        }
+    }
+}
+
+/// Static capability flags, read off the `sal_core::targets` capability matrix (the same rows
+/// `sal_core::analyze_module_targets` rejects by), never declared separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetCapabilities {
+    /// `Own<T>`, typed containers and the other heap-runtime types (only Native links it).
     pub supports_heap: bool,
     pub supports_decimal: bool,
     pub supports_f64: bool,
+    /// `extern function` declarations.
     pub supports_ffi: bool,
+}
+
+impl TargetCapabilities {
+    /// The capability flags of the `core` matrix row.
+    #[must_use]
+    pub const fn of(core: CoreTarget) -> Self {
+        let p = core.profile();
+        Self { supports_heap: p.heap, supports_decimal: p.decimal, supports_f64: p.scalar64, supports_ffi: p.ffi }
+    }
 }
 
 /// Declarative metadata for one SAL compilation target.
@@ -71,86 +119,35 @@ pub struct TargetSpec {
     pub caps: TargetCapabilities,
 }
 
-const FULL_CAPS: TargetCapabilities = TargetCapabilities {
-    supports_heap: true,
-    supports_decimal: true,
-    supports_f64: true,
-    supports_ffi: true,
-};
-
-const NO_FFI_CAPS: TargetCapabilities = TargetCapabilities {
-    supports_heap: true,
-    supports_decimal: true,
-    supports_f64: true,
-    supports_ffi: false,
-};
-
-/// WASM lowers aggregates in linear memory and imports `extern` functions, but rejects heap types.
-const WASM_CAPS: TargetCapabilities = TargetCapabilities {
-    supports_heap: false,
-    supports_decimal: true,
-    supports_f64: true,
-    supports_ffi: true,
-};
-
-const ST_CAPS: TargetCapabilities = TargetCapabilities {
-    supports_heap: false,
-    supports_decimal: false,
-    supports_f64: true,
-    supports_ffi: false,
-};
-
-const WGSL_CAPS: TargetCapabilities = TargetCapabilities {
-    supports_heap: false,
-    supports_decimal: false,
-    supports_f64: false,
-    supports_ffi: false,
-};
+// @sace-calls core
+// @sace-calls of
+/// A spec whose tier and capabilities come from `id`'s capability-matrix row.
+const fn spec(
+    id: TargetId,
+    name: &'static str,
+    aliases: &'static [&'static str],
+    extension: &'static str,
+    emit_target: Option<EmitTarget>,
+) -> TargetSpec {
+    let core = id.core();
+    TargetSpec { id, name, aliases, extension, tier: TargetTier::of(core), emit_target, caps: TargetCapabilities::of(core) }
+}
 
 /// All 10 SAL targets in canonical order.
 pub const TARGET_SPECS: &[TargetSpec] = &[
-    TargetSpec {
-        id: TargetId::Jit, name: "jit", aliases: &["jit"], extension: "",
-        tier: TargetTier::Tier1, emit_target: None, caps: FULL_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Aot, name: "native", aliases: &["native", "aot"], extension: "o",
-        tier: TargetTier::Tier1, emit_target: None, caps: FULL_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Wasm, name: "wasm", aliases: &["wasm", "wasm32"], extension: "wasm",
-        tier: TargetTier::Tier1, emit_target: None, caps: WASM_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::C, name: "c", aliases: &["c", "c11"], extension: "c",
-        tier: TargetTier::Tier1, emit_target: Some(EmitTarget::C), caps: FULL_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Rust, name: "rust", aliases: &["rs", "rust"], extension: "rs",
-        tier: TargetTier::Tier1, emit_target: Some(EmitTarget::Rust), caps: NO_FFI_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Swift, name: "swift", aliases: &["swift"], extension: "swift",
-        tier: TargetTier::Host, emit_target: Some(EmitTarget::Swift), caps: FULL_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Kotlin, name: "kotlin", aliases: &["kt", "kotlin"], extension: "kt",
-        tier: TargetTier::Host, emit_target: Some(EmitTarget::Kotlin), caps: FULL_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Js, name: "js", aliases: &["js", "ts", "javascript"], extension: "mjs",
-        tier: TargetTier::Host, emit_target: Some(EmitTarget::Js), caps: NO_FFI_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::St, name: "st", aliases: &["st", "plc", "iec"], extension: "st",
-        tier: TargetTier::Device, emit_target: Some(EmitTarget::St), caps: ST_CAPS,
-    },
-    TargetSpec {
-        id: TargetId::Wgsl, name: "wgsl", aliases: &["wgsl"], extension: "wgsl",
-        tier: TargetTier::Device, emit_target: Some(EmitTarget::Wgsl), caps: WGSL_CAPS,
-    },
+    spec(TargetId::Jit, "jit", &["jit"], "", None),
+    spec(TargetId::Aot, "native", &["native", "aot"], "o", None),
+    spec(TargetId::Wasm, "wasm", &["wasm", "wasm32"], "wasm", None),
+    spec(TargetId::C, "c", &["c", "c11"], "c", Some(EmitTarget::C)),
+    spec(TargetId::Rust, "rust", &["rs", "rust"], "rs", Some(EmitTarget::Rust)),
+    spec(TargetId::Swift, "swift", &["swift"], "swift", Some(EmitTarget::Swift)),
+    spec(TargetId::Kotlin, "kotlin", &["kt", "kotlin"], "kt", Some(EmitTarget::Kotlin)),
+    spec(TargetId::Js, "js", &["js", "ts", "javascript"], "mjs", Some(EmitTarget::Js)),
+    spec(TargetId::St, "st", &["st", "plc", "iec"], "st", Some(EmitTarget::St)),
+    spec(TargetId::Wgsl, "wgsl", &["wgsl"], "wgsl", Some(EmitTarget::Wgsl)),
 ];
 
+// @sace-calls spec
 /// Look up a source-emission target by canonical name or CLI alias.
 #[must_use]
 pub fn parse_emit_target(raw: &str) -> Option<EmitTarget> {
@@ -161,6 +158,7 @@ pub fn parse_emit_target(raw: &str) -> Option<EmitTarget> {
         .and_then(|spec| spec.emit_target)
 }
 
+// @sace-calls spec
 /// Look up target metadata by [`TargetId`].
 #[must_use]
 pub fn target_spec(id: TargetId) -> Option<&'static TargetSpec> {
@@ -189,19 +187,30 @@ mod tests {
         assert_eq!(TARGET_SPECS.len(), 10);
     }
 
+    /// Every spec is its `sal_core::targets` row, every core row has a spec, and source emitters
+    /// are exactly the rows the matrix marks `emitted`.
     #[test]
-    fn target_capabilities_match_backend_lowering() {
-        let caps_of = |id| target_spec(id).map(|spec| spec.caps);
-        assert_eq!(caps_of(TargetId::Wasm), Some(WASM_CAPS));
-        assert_eq!(
-            caps_of(TargetId::Wasm).map(|c| (c.supports_heap, c.supports_ffi)),
-            Some((false, true))
-        );
-        assert_eq!(caps_of(TargetId::Rust), Some(NO_FFI_CAPS));
-        assert_eq!(caps_of(TargetId::Js), Some(NO_FFI_CAPS));
-        assert_eq!(caps_of(TargetId::Swift), Some(FULL_CAPS));
-        assert_eq!(caps_of(TargetId::Kotlin), Some(FULL_CAPS));
-        assert_eq!(caps_of(TargetId::St), Some(ST_CAPS));
-        assert_eq!(caps_of(TargetId::Wgsl), Some(WGSL_CAPS));
+    fn target_specs_match_the_core_capability_matrix() {
+        let mut covered = BTreeSet::new();
+        for spec in TARGET_SPECS {
+            let profile = spec.id.core().profile();
+            covered.insert(spec.id.core());
+            assert_eq!(spec.caps, TargetCapabilities::of(spec.id.core()), "{}", spec.name);
+            assert_eq!((spec.tier == TargetTier::Device, spec.tier == TargetTier::Host), (profile.device, profile.host), "{}", spec.name);
+            assert_eq!(spec.emit_target.is_some(), profile.emitted, "{}", spec.name);
+            assert_eq!((spec.caps.supports_heap, spec.caps.supports_ffi), (profile.heap, profile.ffi));
+        }
+        assert_eq!(covered.into_iter().collect::<Vec<_>>(), CoreTarget::ALL);
+    }
+
+    #[test]
+    fn only_native_objects_link_the_heap_runtime() {
+        let with = |f: fn(&TargetCapabilities) -> bool| -> Vec<TargetId> {
+            TARGET_SPECS.iter().filter(|s| f(&s.caps)).map(|s| s.id).collect()
+        };
+        assert_eq!(with(|c| c.supports_heap), [TargetId::Jit, TargetId::Aot]);
+        assert_eq!(with(|c| !c.supports_ffi), [TargetId::Rust, TargetId::St, TargetId::Wgsl]);
+        assert_eq!(with(|c| !c.supports_decimal), [TargetId::St, TargetId::Wgsl]);
+        assert_eq!(with(|c| !c.supports_f64), [TargetId::Wgsl]);
     }
 }

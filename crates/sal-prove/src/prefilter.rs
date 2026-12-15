@@ -10,7 +10,7 @@ use crate::interp::FirVal;
 use crate::obligation::{Obligation, ObligationVerdict, OwnerKind};
 use crate::replay::replay_fir;
 use sal_mir::fir::{FaultKind, FirModule, SiteKind, SitePart};
-use sal_prop::{CaseExecutor, Counterexample, ExecOutcome, PrefilterOutcome, PropLaw, PropShape, PropValue, format_sal_literal};
+use sal_prop::{CaseExecutor, Counterexample, ExecOutcome, PrefilterOutcome, PropLaw, PropShape, format_sal_literal};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ pub enum PrefilterFinding {
     Clean { cases: u64, exhausted: bool },
     /// A shrunk counterexample.
     Failed(Box<Counterexample>),
+    /// The law harness could not run (nothing learned; reported as a note).
+    Unavailable(String),
 }
 
 /// Counterexample text: `a = 1, b = Rights(builtin: 0, custom: 0)`.
@@ -51,6 +53,7 @@ pub fn run_prefilter_laws(exec: &mut dyn CaseExecutor, laws: &[PrefilterLaw], ca
         let finding = match sal_prop::run_prefilter(exec, &prop, cases, budget) {
             PrefilterOutcome::Counterexample(cx) => PrefilterFinding::Failed(cx),
             PrefilterOutcome::NoCounterexample { cases, exhausted, .. } => PrefilterFinding::Clean { cases, exhausted },
+            PrefilterOutcome::HarnessError(e) => PrefilterFinding::Unavailable(e),
         };
         out.insert(law.name.clone(), finding);
     }
@@ -62,18 +65,6 @@ fn prefilter_fault(code: u8) -> Option<FaultKind> {
     [FaultKind::Overflow, FaultKind::DivZero, FaultKind::Cast, FaultKind::Bounds, FaultKind::Contract, FaultKind::Assert]
         .into_iter()
         .find(|f| f.trap_code() == code)
-}
-
-/// The `FIR` value of a counterexample value (fields in declaration order).
-fn prefilter_fir_val(v: &PropValue) -> FirVal {
-    match v {
-        PropValue::Unit => FirVal::Unit,
-        PropValue::Bool(b) => FirVal::Bool(*b),
-        PropValue::Int(x, w) => FirVal::Int(*x, *w),
-        PropValue::Record(n, fs) => FirVal::Rec(n.clone(), fs.iter().map(|(_, v)| prefilter_fir_val(v)).collect()),
-        PropValue::Choice(n, _, tag, fs) => FirVal::Choice(n.clone(), *tag, fs.iter().map(|(_, v)| prefilter_fir_val(v)).collect()),
-        PropValue::Array(vs) | PropValue::Slice(vs) => FirVal::Array(vs.iter().map(prefilter_fir_val).collect()),
-    }
 }
 
 // @sace-calls prefilter_cx_text
@@ -94,7 +85,7 @@ pub fn prefilter_failure_text(cx: &Counterexample) -> String {
 
 // @sace-calls prefilter_cx_text
 // @sace-calls prefilter_fault
-// @sace-calls prefilter_fir_val
+// @sace-calls from_prop_value
 // @sace-calls replay_fir
 /// Verdicts the pre-filter findings imply for `obligations` (by obligation id): a false
 /// `ensures` clause refutes that clause's obligation; a trap refutes only the law site of that
@@ -108,8 +99,8 @@ pub fn prefilter_verdicts(fir: &FirModule, obligations: &[Obligation], findings:
         let PrefilterFinding::Failed(cx) = finding else { continue };
         let mine = obligations.iter().filter(|o| o.kind == OwnerKind::Law && &o.owner == law);
         let refuted = ObligationVerdict::Refuted { counterexample: prefilter_cx_text(cx), replay_verified: true };
-        let ExecOutcome::Fail { trap_code, site_id } = cx.outcome else { continue };
-        match (trap_code.and_then(prefilter_fault), site_id) {
+        let ExecOutcome::Fail { trap_code, site_id } = &cx.outcome else { continue };
+        match (trap_code.and_then(prefilter_fault), *site_id) {
             (Some(FaultKind::Contract), Some(i)) => {
                 let ens: Vec<&Obligation> = mine.filter(|o| o.site.kind == SiteKind::Ensures && o.site.part == SitePart::Ensures(i)).collect();
                 if let [one] = ens.as_slice() {
@@ -117,7 +108,7 @@ pub fn prefilter_verdicts(fir: &FirModule, obligations: &[Obligation], findings:
                 }
             }
             (Some(f), None) => {
-                let args: Vec<FirVal> = cx.values.iter().map(|(_, v)| prefilter_fir_val(v)).collect();
+                let args: Vec<FirVal> = cx.values.iter().map(|(_, v)| crate::smt::model::from_prop_value(v)).collect();
                 for o in mine.filter(|o| o.site.kind != SiteKind::Ensures && o.fault() == f) {
                     if replay_fir(fir, law, &o.site, &args) == Some(true) {
                         out.insert(o.id(), refuted.clone());

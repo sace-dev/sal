@@ -13,9 +13,9 @@ use super::kotlin_p111::array_parts;
 use super::{TARGET, kt_ident, kt_name, kt_type};
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{
-    MirArm, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType, TRAP_ASSERT, TRAP_BOUNDS,
-    TRAP_CAST, TRAP_CONTRACT, TRAP_DIV_ZERO, TRAP_OVERFLOW,
+    MirArm, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType,
 };
+use sal_mir::trap::TrapCode;
 use sal_core::ast::ParamMode;
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeSet;
@@ -32,17 +32,18 @@ pub struct FnCx<'m> {
     loops: usize,
 }
 
-/// The exception a `TrapIf` with `code` throws.
-fn trap_exception(code: u8) -> Result<&'static str, EmitError> {
-    Ok(match code {
-        TRAP_OVERFLOW => "ArithmeticException(\"SAL integer overflow\")",
-        TRAP_DIV_ZERO => "ArithmeticException(\"SAL division by zero\")",
-        TRAP_CAST => "ArithmeticException(\"SAL cast out of range\")",
-        TRAP_CONTRACT => "IllegalStateException(\"SAL contract violation\")",
-        TRAP_BOUNDS => "IndexOutOfBoundsException(\"SAL index out of bounds\")",
-        TRAP_ASSERT => "AssertionError(\"SAL assertion failed\")",
-        _ => return Err(unsupported(TARGET, format!("trap code {code}"))),
-    })
+// @sace-calls from_u8
+// @sace-calls message
+/// The exception a `TrapIf` with `code` throws (`SAL <TrapCode::message>`).
+fn trap_exception(code: u8) -> Result<String, EmitError> {
+    let trap = TrapCode::from_u8(code).ok_or_else(|| unsupported(TARGET, format!("trap code {code}")))?;
+    let class = match trap {
+        TrapCode::Overflow | TrapCode::DivZero | TrapCode::Cast => "ArithmeticException",
+        TrapCode::Contract => "IllegalStateException",
+        TrapCode::Bounds => "IndexOutOfBoundsException",
+        TrapCode::Assert => "AssertionError",
+    };
+    Ok(format!("{class}(\"SAL {}\")", trap.message()))
 }
 
 // @sace-calls for_fn

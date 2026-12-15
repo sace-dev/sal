@@ -3,7 +3,8 @@
 
 use super::func::FnEmitter;
 use super::{LlvmError, by_pointer, callable_symbol, global, llvm_ty, ret_llvm, ret_sig_llvm, scalar_llvm, scalar_param_llvm};
-use sal_mir::mir::{MirArg, MirChoice, MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, SiteKind, TRAP_OVERFLOW, ViewOp};
+use sal_mir::mir::{MirArg, MirChoice, MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, SiteKind, ViewOp};
+use sal_mir::trap::TrapCode;
 
 /// Integer constant text for `n` in the storage width of `ty` (two's-complement wrapped).
 #[allow(clippy::cast_possible_truncation)]
@@ -39,6 +40,7 @@ impl FnEmitter<'_> {
     // @sace-calls own_scalar
     // @sace-calls view_scalar
     // @sace-calls ll_proved
+    // @sace-calls words_runtime
     /// Emit a scalar expression and return its SSA operand (without the checks the proofs
     /// certify for this node, see [`super::elide_body`]).
     pub // @sace-calls ll_wrapping
@@ -51,7 +53,7 @@ impl FnEmitter<'_> {
             MirExprKind::Str(s) => Ok(self.bytes_literal("sal_rt_str_from_utf8", s.as_bytes())),
             MirExprKind::DecLit(raw) => {
                 let handle = match raw.parse::<i64>() {
-                    Ok(v) => self.rt_call("i64", "sal_rt_dec_from_int", &[("i64", v.to_string())]),
+                    Ok(v) => self.rt("sal_rt_dec_from_int", &[v.to_string()]),
                     Err(_) => self.bytes_literal("sal_rt_dec_from_str", raw.as_bytes()),
                 };
                 self.check_rt_error();
@@ -87,13 +89,17 @@ impl FnEmitter<'_> {
             }
             MirExprKind::Call { callee, args } => self.call(callee, args, None),
             MirExprKind::Runtime { symbol, args, check_error } => {
+                if let Some(v) = self.words_runtime(e, None)? {
+                    return Ok(v);
+                }
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     let v = self.scalar(a)?;
-                    vals.push(("i64", self.widen_i64(&v, &a.ty)));
+                    vals.push(self.widen_i64(&v, &a.ty));
                 }
-                let raw = self.rt_call("i64", symbol, &vals);
-                if *check_error {
+                let raw = self.rt(symbol, &vals);
+                // A direct-ownership entry point (`*_unique` / `*_drop_direct`) traps on `rc != 1`.
+                if *check_error || sal_mir::rt_manifest::rt_symbol(symbol).is_some_and(|s| s.group == sal_mir::rt_manifest::RtGroup::DirectOwn) {
                     self.check_rt_error();
                 }
                 Ok(self.narrow_i64(&raw, &e.ty))
@@ -112,11 +118,26 @@ impl FnEmitter<'_> {
         Ok(self.assign(&format!("icmp ne {} {v}, 0", llvm_ty(&e.ty))))
     }
 
-    /// Trap with code 1 if the runtime's sticky arithmetic / bounds error flag is set.
+    // @sace-calls rt
+    // @sace-calls label
+    // @sace-calls start_block
+    // @sace-calls code
+    /// Trap if the runtime's sticky error flag is set, with the exact [`TrapCode`] it recorded:
+    /// one hot `icmp` + branch, then a cold dispatch to the `Bounds` / `Cast` trap (an index or
+    /// conversion builtin) or else `Overflow` (arithmetic, stale handle, exhaustion).
     pub fn check_rt_error(&mut self) {
-        let flag = self.rt_call("i64", "sal_rt_take_arith_error", &[]);
-        let c = self.assign(&format!("icmp ne i64 {flag}, 0"));
-        self.trap_if(&c, TRAP_OVERFLOW);
+        let flag = self.rt("sal_rt_take_arith_error", &[]);
+        let failed = self.assign(&format!("icmp ne i64 {flag}, 0"));
+        let (dispatch, ok) = (self.label("rt_err"), self.label("ok"));
+        self.emit(&format!("br i1 {failed}, label %{dispatch}, label %{ok}, !prof !0"));
+        self.start_block(&dispatch);
+        for trap in [TrapCode::Bounds, TrapCode::Cast] {
+            let hit = self.assign(&format!("icmp eq i64 {flag}, {}", trap.code()));
+            self.trap_if(&hit, trap.code());
+        }
+        self.trap_if("true", TrapCode::Overflow.code());
+        self.emit(&format!("br label %{ok}"));
+        self.start_block(&ok);
     }
 
     /// A scalar of type `ty` as one 64-bit runtime word: integers are sign- / zero-extended,
@@ -153,7 +174,7 @@ impl FnEmitter<'_> {
 
     fn bytes_literal(&mut self, symbol: &str, bytes: &[u8]) -> String {
         let ptr = if bytes.is_empty() { "null".to_string() } else { self.st.string_const(bytes) };
-        self.rt_call("i64", symbol, &[("ptr", ptr), ("i64", bytes.len().to_string())])
+        self.rt(symbol, &[ptr, bytes.len().to_string()])
     }
 
     pub fn gep(&mut self, base: &str, offset: u32) -> String {
@@ -271,6 +292,8 @@ impl FnEmitter<'_> {
     // @sace-calls own_agg_into
     // @sace-calls view_agg_into
     // @sace-calls ll_store_tag
+    // @sace-calls words_runtime
+    // @sace-calls ll_tag_repr
     /// Materialize aggregate expression `e` into the memory at `dst`.
     pub fn agg_into(&mut self, e: &MirExpr, dst: &str) -> Result<(), LlvmError> {
         let mir = self.mir;
@@ -288,6 +311,7 @@ impl FnEmitter<'_> {
                 Ok(())
             }
             MirExprKind::Variant { choice, tag, fields } => {
+                if mir.size_of(&e.ty) > self.ll_tag_repr(&e.ty).bytes() && sal_mir::mir::secret_scrub::type_holds_secret(mir, &e.ty) { self.zero_into(dst, &e.ty); } // short secret variants never copy dead stack (Neon C P1-1)
                 self.ll_store_tag(&e.ty, *tag, dst);
                 let variant = mir.choices.get(choice).and_then(|c| c.variants.iter().find(|v| v.tag == *tag));
                 for (fname, value) in fields {
@@ -325,6 +349,8 @@ impl FnEmitter<'_> {
                 Ok(())
             }
             MirExprKind::View { .. } => self.view_agg_into(e, dst),
+            // `SAL-7`: an aggregate element / key read from a multi-word container slot.
+            MirExprKind::Runtime { .. } if self.words_runtime(e, Some(dst))?.is_some() => Ok(()),
             _ => self.err(format!("expression does not produce aggregate {:?}", e.ty)),
         }
     }
@@ -335,11 +361,16 @@ impl FnEmitter<'_> {
     /// either by the callee or, for an `internal` small-aggregate helper, by storing each lane
     /// of its SSA result at its offset in the destination (see `small_ret`).
     // @sace-calls check_view_arg
+    // @sace-calls ll_ffi_call
+    // @sace-calls is_foreign_extern
     pub fn call(&mut self, callee: &str, args: &[MirArg], sret: Option<&str>) -> Result<String, LlvmError> {
         let mir = self.mir;
         let (params, ret, is_extern) = if let Some(f) = mir.function(callee) {
             (&f.params, &f.ret, false)
         } else if let Some(x) = mir.extern_fn(callee) {
+            if sal_mir::mir::ffi_abi::is_foreign_extern(callee) {
+                return self.ll_ffi_call(x, args, sret);
+            }
             (&x.params, &x.ret, true)
         } else {
             return self.err(format!("call to unknown function `{callee}`"));
@@ -407,23 +438,8 @@ impl FnEmitter<'_> {
         } else {
             self.assign(&call)
         };
-        if is_extern
-            && (callee.starts_with("sal_rt_dec_")
-                || matches!(
-                    callee,
-                    "sal_rt_bytes_get"
-                        | "sal_rt_list_get"
-                        | "sal_rt_map_get"
-                        | "sal_rt_pool_get"
-                        | "sal_rt_str_byte_at"
-                        | "sal_rt_str_slice"
-                        | "sal_rt_map_key_at"
-                        | "sal_rt_map_val_at"
-                        | "sal_rt_set_get_at"
-                        | "sal_rt_queue_pop"
-                        | "sal_rt_queue_peek"
-                ))
-        {
+        // A direct `extern` of a trapping runtime symbol (its `RT_MANIFEST` trap) is checked.
+        if is_extern && sal_mir::rt_manifest::rt_symbol(sal_mir::mir::extern_symbol(callee)).is_some_and(|s| s.trap.is_some()) {
             self.check_rt_error();
         }
         Ok(result)

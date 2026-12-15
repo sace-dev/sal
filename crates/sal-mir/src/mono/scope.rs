@@ -43,13 +43,23 @@ impl FnCx<'_> {
         }
     }
 
+    /// True when a statically known closure in scope passes the local emitted as `emitted`
+    /// to its lifted function at each call (`closures_let`).
+    fn pinned(&self, emitted: &str) -> bool {
+        self.scopes.iter().flat_map(BTreeMap::values).any(|s| matches!(s, Slot::Known(b) if b.args.iter().any(|a| a == emitted)))
+    }
+
     /// Binds a `let`/`for`/pattern local, alpha-renaming it if an enclosing `defer` is live
-    /// so later `defer` splicing never resolves an outer name to the shadowing binding.
+    /// so later `defer` splicing never resolves an outer name to the shadowing binding, or if
+    /// it shadows a local a known closure captures (its static calls keep naming the outer one).
     // @sace-calls has_any_defer
+    // @sace-calls local_binding
+    // @sace-calls pinned
     // @sace-calls slot
     // @sace-calls fresh
     pub(crate) fn bind_local(&mut self, name: &str, ty: TypeExpr) -> String {
-        let emitted = if self.has_any_defer() && self.slot(name).is_some() { self.fresh() } else { name.to_string() };
+        let pinned = self.local_binding(name).is_some_and(|(e, _)| self.pinned(&e));
+        let emitted = if pinned || (self.has_any_defer() && self.slot(name).is_some()) { self.fresh() } else { name.to_string() };
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), Slot::Local { ty, emitted: emitted.clone() });
         }

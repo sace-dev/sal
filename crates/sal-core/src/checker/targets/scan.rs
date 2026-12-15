@@ -1,10 +1,6 @@
 //! Direct (non-transitive) facts for one symbol, plus its outgoing dependency edges.
 
-use super::lowering::is_view_scalar;
-use super::{
-    CapabilityTier, DEVICE, EMITTED, SymbolTargetReport, TargetCompat, TargetId,
-    TargetIncompatibilityReason as Why,
-};
+use super::{CapabilityTier, SymbolTargetReport, TargetCompat, TargetId, TargetIncompatibilityReason as Why};
 use crate::ast::{ChoiceDecl, Expr, FnSig, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
 use crate::checker::SymbolTable;
 use crate::checker::closures::syntactic_captures;
@@ -26,6 +22,8 @@ pub(super) struct Node {
     pub(super) fn_locals: BTreeMap<String, Option<TypeExpr>>,
     /// Evident types of the locals in scope (parameters, typed or constructor `let`s).
     pub(super) local_types: BTreeMap<String, TypeExpr>,
+    /// Every `T` of a `Secret<T>` written or created here, for [`Node::check_stack_secrets`].
+    pub(super) secret_args: Vec<TypeExpr>,
 }
 
 impl Node {
@@ -43,20 +41,20 @@ impl Node {
     // @sace-calls use_value_generic
     // @sace-calls builtin_generic_arity
     // @sace-calls use_fn_parts
-    // @sace-calls reject
+    // @sace-calls reject_unless
     pub(super) fn use_type(&mut self, ty: &TypeExpr) {
         match ty {
             TypeExpr::Named(name) => self.use_named_type(name),
             // A function value held as data (a return value, field, element or type argument)
             // lowers to a defunctionalized payload `choice`, which the device subsets reject.
             TypeExpr::Fn { params, ret, effects, .. } => {
-                self.reject(DEVICE, &Why::UsesPayloadChoice);
+                self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
                 self.use_fn_parts(params, ret, effects);
             }
             TypeExpr::Array { elem, size } => {
                 // WGSL has no zero-length `array<T, 0>`.
                 if *size == 0 {
-                    self.reject(&[TargetId::Wgsl], &Why::UsesFixedArray);
+                    self.reject_unless(|p| p.zero_array, &Why::UsesFixedArray);
                 }
                 self.use_type(elem);
             }
@@ -69,9 +67,7 @@ impl Node {
                 // Typed containers and `Own` boxes need the heap runtime only Native links.
                 if matches!(name.as_str(), "List" | "Map" | "Set" | "Queue" | "Pool" | "Own") {
                     self.raise(CapabilityTier::Alloc);
-                    let reason = Why::UsesHeapType(name.clone());
-                    self.reject(EMITTED, &reason);
-                    self.reject(&[TargetId::Wasm], &reason);
+                    self.reject_unless(|p| p.heap, &Why::UsesHeapType(name.clone()));
                 } else {
                     self.use_value_generic(name, args);
                 }
@@ -80,82 +76,28 @@ impl Node {
                 }
             }
         }
-    }// @sace-calls is_view_scalar
-    // @sace-calls reject
-    /// Heap-free built-in generics. Monomorphization lowers `Option` / `Result` to payload
-    /// choices, which WGSL and ST reject; `Slice<T>` is a borrowed view that costs exactly what
-    /// its element costs, lowered everywhere but WGSL / ST, and over scalar elements only on C11
-    /// and WASM. No source emitter lowers `Secret<T>` or `Id<T>`; WASM peels `Secret<T>` to `T`.
-    fn use_value_generic(&mut self, name: &str, args: &[TypeExpr]) {
-        let reason = Why::UsesGenericType(name.to_string());
-        match name {
-            "Option" | "Result" => self.reject(DEVICE, &reason),
-            "Slice" => {
-                self.reject(DEVICE, &reason);
-                if !args.iter().all(is_view_scalar) {
-                    self.reject(&[TargetId::Wasm, TargetId::C11], &reason);
-                }
-            }
-            _ => {
-                self.reject(EMITTED, &reason);
-                if name != "Secret" {
-                    self.reject(&[TargetId::Wasm], &reason);
-                }
-            }
-        }
-    }// @sace-calls raise
-    // @sace-calls reject
-    pub(super) fn use_named_type(&mut self, name: &str) {
-        use TargetId::{C11, Js, St, Wasm, Wgsl};
-        match name {
-            "Bool" | "Unit" | "Float32" | "Int32" | "UInt32" => {}
-            "Int8" | "Int16" | "UInt8" | "UInt16" => self.reject(&[Wgsl], &Why::UsesNarrowScalar(name.to_string())),
-            "Int" | "Int64" | "UInt64" | "Float" | "Float64" => {
-                self.raise(CapabilityTier::Core64);
-                self.reject(&[Wgsl], &Why::Uses64BitScalar(name.to_string()));
-            }
-            "Int128" | "UInt128" => {
-                self.raise(CapabilityTier::Core64);
-                self.reject(&[Wasm, Wgsl, St, Js, TargetId::Swift, TargetId::Kotlin], &Why::Uses128BitScalar(name.to_string()));
-            }
-            "Decimal" => {
-                self.facts.uses_decimal = true;
-                self.raise(CapabilityTier::Core64);
-                self.reject(DEVICE, &Why::UsesDecimal);
-            }
-            "String" => {
-                self.raise(CapabilityTier::Alloc);
-                self.reject(&[Wasm, Wgsl, St], &Why::UsesHeapType(name.to_string()));
-            }
-            "StrSlice" => {
-                self.reject(EMITTED, &Why::UsesGenericType(name.to_string()));
-                self.reject(&[Wasm], &Why::UsesGenericType(name.to_string()));
-            }
-            "Bytes" => {
-                self.raise(CapabilityTier::Alloc);
-                self.reject(&[Wasm, C11, Js, Wgsl, St], &Why::UsesHeapType(name.to_string()));
-            }
-            param if crate::ast::is_type_param_name(param) => {}
-            user => {
-                self.types.insert(user.to_string());
-            }
-        }
-    }// @sace-calls raise
-    // @sace-calls reject
+    }
+
+    // @sace-calls raise
+    // @sace-calls reject_unless
     pub(super) fn use_effect(&mut self, effect: &str) {
         let hosted = matches!(effect, "alloc" | "io" | "net" | "log");
         if hosted {
             self.raise(CapabilityTier::Alloc);
         }
-        let targets = if hosted || effect == "ffi" { DEVICE } else { &[TargetId::Wgsl][..] };
-        self.reject(targets, &Why::UsesEffect(effect.to_string()));
+        let reason = Why::UsesEffect(effect.to_string());
+        if hosted || effect == "ffi" {
+            self.reject_unless(|p| p.hosted_effects, &reason);
+        } else {
+            self.reject_unless(|p| p.effects, &reason);
+        }
         self.facts.may_alloc |= effect == "alloc";
         self.facts.may_suspend |= matches!(effect, "io" | "net");
         self.facts.uses_ffi |= effect == "ffi";
     }// @sace-calls use_type
     // @sace-calls use_effect
     // @sace-calls use_param
-    // @sace-calls reject
+    // @sace-calls reject_unless
     pub(super) fn use_sig(&mut self, sig: &FnSig, table: &SymbolTable) {
         for effect in &sig.effects.effects {
             self.use_effect(effect);
@@ -166,30 +108,16 @@ impl Node {
         }
         self.use_type(&sig.ret);
         if matches!(sig.ret, TypeExpr::Array { .. }) {
-            self.reject(&[TargetId::C11], &Why::UsesFixedArray);
+            self.reject_unless(|p| p.array_return, &Why::UsesFixedArray);
         }
     }
 
-    // @sace-calls reject
-    /// Kotlin passes only records by reference; JS also passes choices.
-    pub(super) fn use_edit_param(&mut self, ty: &TypeExpr, table: &SymbolTable) {
-        let name = match ty {
-            TypeExpr::Named(name) => name.as_str(),
-            TypeExpr::Generic { .. } | TypeExpr::Array { .. } | TypeExpr::Fn { .. } => "",
-        };
-        if table.records.contains_key(name) {
-            return;
-        }
-        self.reject(&[TargetId::Kotlin], &Why::UsesScalarEdit);
-        if !table.choices.contains_key(name) {
-            self.reject(&[TargetId::Js], &Why::UsesScalarEdit);
-        }
-    }// @sace-calls use_type
-    // @sace-calls reject
+    // @sace-calls use_type
+    // @sace-calls reject_unless
     pub(super) fn use_choice(&mut self, choice: &ChoiceDecl) {
-        self.reject(&[TargetId::Wgsl], &Why::UsesChoiceOrMatch);
+        self.reject_unless(|p| p.match_, &Why::UsesChoiceOrMatch);
         if choice.variants.iter().any(|v| !v.fields.is_empty()) {
-            self.reject(DEVICE, &Why::UsesPayloadChoice);
+            self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
         }
         for field in choice.variants.iter().flat_map(|v| &v.fields) {
             self.use_type(&field.ty);
@@ -257,6 +185,8 @@ impl Node {
     // @sace-calls use_value
     // @sace-calls is_static_fn
     // @sace-calls use_edit_captures
+    // @sace-calls reject_unless
+    // @sace-calls use_secret_call
     pub(super) fn use_expr(&mut self, expr: &Expr, table: &SymbolTable) {
         match expr {
             Expr::IntLit(n, _) if !(i128::from(i32::MIN)..=i128::from(u32::MAX)).contains(n) => {
@@ -288,7 +218,7 @@ impl Node {
             | Expr::FieldAccess { base: expr, .. } => self.use_expr(expr, table),
             Expr::Try { expr, .. } => {
                 // A `match` over a payload choice once monomorphized.
-                self.reject(DEVICE, &Why::UsesGenericType("Result".to_string()));
+                self.reject_unless(|p| p.payload_choice, &Why::UsesGenericType("Result".to_string()));
                 self.use_expr(expr, table);
             }
             Expr::Binary { lhs, rhs, .. } => {
@@ -301,6 +231,9 @@ impl Node {
                 if !self.fn_locals.contains_key(callee) || table.functions.contains_key(callee) {
                     self.use_call(callee, table);
                 }
+                if callee == "secret" && !table.functions.contains_key(callee) {
+                    self.use_secret_call(args.first().map(|arg| &arg.expr), table);
+                }
                 args.iter().for_each(|arg| self.use_edit_captures(&arg.expr, table));
                 self.use_call_args(callee, args, table);
             }
@@ -308,7 +241,7 @@ impl Node {
                 // `h.cb(x)` through a record's `Fn` field lowers like `(h.cb)(x)`: a run-time value.
                 let field_fn = |ty: &TypeExpr| table.record_instance(ty).is_some_and(|(_, fields)| fields.iter().any(|f| f.name == *method && matches!(f.ty, TypeExpr::Fn { .. })));
                 if let Expr::Var(name, _) = receiver.as_ref() && self.local_types.get(name).is_some_and(field_fn) {
-                    self.reject(DEVICE, &Why::UsesPayloadChoice);
+                    self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
                 } else {
                     self.reject(&TargetId::ALL, &Why::UsesInterface);
                 }
@@ -328,7 +261,7 @@ impl Node {
             Expr::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
             // Anywhere but a direct call operand a closure is a first-class value.
             Expr::Closure { params, ret_type, effects, body, .. } => {
-                self.reject(DEVICE, &Why::UsesPayloadChoice);
+                self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
                 self.use_edit_captures(expr, table);
                 self.use_closure(params, ret_type, effects, body, table);
             }
@@ -336,7 +269,7 @@ impl Node {
             // (`sal-mir` lowers `(f)(x)` as `f(x)`); any other callee is a run-time function value.
             Expr::CallExpr { callee, args, .. } => {
                 if !self.is_static_fn(callee) {
-                    self.reject(DEVICE, &Why::UsesPayloadChoice);
+                    self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
                 }
                 self.use_edit_captures(callee, table);
                 self.use_operand(callee, table);
@@ -345,17 +278,22 @@ impl Node {
         }
     }
 
-    /// Records the evident type of a `let`: its annotation, else a record or choice constructor,
-    /// a declared function's result, a cast, or the typed local it copies.
-    fn bind_type(&mut self, name: &str, ty: Option<&TypeExpr>, value: &Expr, table: &SymbolTable) {
-        let evident = ty.cloned().or_else(|| match value {
+    /// The evident type of `value`: a record or choice constructor, a declared function's
+    /// result, a cast, or the typed local it copies.
+    pub(super) fn evident_type(&self, value: &Expr, table: &SymbolTable) -> Option<TypeExpr> {
+        match value {
             Expr::Var(other, _) => self.local_types.get(other).cloned(),
             Expr::Call { callee, .. } if table.records.contains_key(callee) => Some(TypeExpr::named(callee)),
             Expr::Call { callee, .. } => table.variants_to_choice.get(callee).map(TypeExpr::named).or_else(|| table.functions.get(callee).map(|f| f.ret.clone())),
             Expr::Cast { ty, .. } => Some(ty.clone()),
             _ => None,
-        });
-        match evident {
+        }
+    }
+
+    // @sace-calls evident_type
+    /// Records the evident type of a `let`: its annotation, else [`Node::evident_type`].
+    fn bind_type(&mut self, name: &str, ty: Option<&TypeExpr>, value: &Expr, table: &SymbolTable) {
+        match ty.cloned().or_else(|| self.evident_type(value, table)) {
             Some(ty) => self.local_types.insert(name.to_string(), ty),
             None => self.local_types.remove(name),
         };
@@ -364,7 +302,8 @@ impl Node {
     // @sace-calls syntactic_captures, use_edit_param
     /// Mode A lowers a closure literal's `edit` captures to leading `edit` parameters of its lifted
     /// `__sal_closure_K` / `__sal_ho_N` helper, so each needs what an `edit` parameter of its type
-    /// needs (Kotlin and JS reject scalars); a capture of no evident type counts as scalar.
+    /// needs (Kotlin and JS reject scalars, per `crate::targets::EditSupport`); a capture of no
+    /// evident type counts as scalar.
     fn use_edit_captures(&mut self, expr: &Expr, table: &SymbolTable) {
         let Expr::Closure { params, body, .. } = expr else { return };
         for (name, mode) in syntactic_captures(params, body) {
@@ -375,14 +314,14 @@ impl Node {
         }
     }
 
-    // @sace-calls reject
+    // @sace-calls reject_unless
     // @sace-calls use_expr
     // @sace-calls use_variant
     // @sace-calls use_stmts
     // @sace-calls in_scope
     /// Statement and expression `match`: WGSL lowers neither.
     fn use_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], table: &SymbolTable) {
-        self.reject(&[TargetId::Wgsl], &Why::UsesChoiceOrMatch);
+        self.reject_unless(|p| p.match_, &Why::UsesChoiceOrMatch);
         self.use_expr(scrutinee, table);
         for arm in arms {
             // Payload bindings are plain values within their arm.

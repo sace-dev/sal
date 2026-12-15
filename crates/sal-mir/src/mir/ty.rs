@@ -80,13 +80,21 @@ impl ViewOp {
 impl MirType {
     /// `true` for by-reference `Record` / `Choice` / `Array` aggregates and the views.
     #[must_use]
-    pub const fn is_aggregate(&self) -> bool {
+    pub fn is_aggregate(&self) -> bool {
         matches!(self, Self::Record(_) | Self::Choice(_) | Self::Array(..) | Self::Slice(_) | Self::StrSlice)
+    }
+
+    /// `true` if a value of this type travels as one 64-bit runtime word (an `Own` payload
+    /// word, `widen_i64` / `narrow_i64`): every scalar except `Int128` / `UInt128` (two words,
+    /// low then high), never an aggregate.
+    #[must_use]
+    pub fn fits_word64(&self) -> bool {
+        !self.is_aggregate() && !matches!(self, Self::Int(IntWidth::Int128 | IntWidth::UInt128))
     }
 
     /// Fixed-width integer width, if this is an `Int8`..`UInt64` type.
     #[must_use]
-    pub const fn int_width(&self) -> Option<IntWidth> {
+    pub fn int_width(&self) -> Option<IntWidth> {
         match self {
             Self::Int(w) => Some(*w),
             _ => None,
@@ -95,7 +103,7 @@ impl MirType {
 
     /// Register storage class (`None` for aggregates). Bools and handles are 64-bit words.
     #[must_use]
-    pub const fn scalar_repr(&self) -> Option<ScalarRepr> {
+    pub fn scalar_repr(&self) -> Option<ScalarRepr> {
         match self {
             Self::Int(IntWidth::Int8 | IntWidth::UInt8) => Some(ScalarRepr::I8),
             Self::Int(IntWidth::Int16 | IntWidth::UInt16) => Some(ScalarRepr::I16),
@@ -108,10 +116,11 @@ impl MirType {
         }
     }
 
+    // @sace-calls scalar_repr
     /// In-memory storage class (`None` for aggregates): a `Bool` is one byte in memory but an
     /// `i64` value in registers; every other scalar is stored in its [`Self::scalar_repr`].
     #[must_use]
-    pub const fn mem_repr(&self) -> Option<ScalarRepr> {
+    pub fn mem_repr(&self) -> Option<ScalarRepr> {
         match self {
             Self::Bool => Some(ScalarRepr::I8),
             _ => self.scalar_repr(),
@@ -147,7 +156,7 @@ impl ScalarRepr {
 /// other scalar takes its natural [`MirType::mem_repr`] width (C11 / Rust sizes: `Bool`,
 /// `Int8`, `UInt8` one byte; `Int16`, `UInt16` two; `Int32`, `UInt32`, `Float32` four;
 /// 64-bit numbers, `Decimal` and runtime handles one 8-byte slot).
-pub(super) const fn scalar_layout(ty: &MirType) -> (u32, u32) {
+pub(super) fn scalar_layout(ty: &MirType) -> (u32, u32) {
     match (ty, ty.mem_repr()) {
         (MirType::Slice(_) | MirType::StrSlice, _) => (VIEW_BYTES, 8),
         (_, Some(repr)) => (repr.bytes(), repr.bytes()),
@@ -192,11 +201,12 @@ impl MirModule {
         }
     }
 
-    /// Number of 64-bit words a value of `ty` occupies inside an `Own` box (its size rounded
-    /// up to whole words).
+    // @sace-calls size_of
+    /// Number of 64-bit words a value of `ty` occupies inside an `Own` box: its in-memory size
+    /// rounded up to whole words, at least one (an `Int128` / `UInt128` takes two).
     #[must_use]
     pub fn word_count(&self, ty: &MirType) -> u32 {
-        if ty.is_aggregate() { self.size_of(ty).div_ceil(8) } else { 1 }
+        self.size_of(ty).div_ceil(8).max(1)
     }
 
     /// Record field lookup for `ty.field`.

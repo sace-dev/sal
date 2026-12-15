@@ -4,9 +4,9 @@
 
 #![forbid(unsafe_code)]
 
-use super::st_checked::{TARGET, st_ident};
+use super::st_checked::TARGET;
 use super::st_expr::StFn;
-use super::st_frame::children;
+use super::st_frame::{children, st_field};
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
 use std::fmt::Write as _;
@@ -28,12 +28,12 @@ const fn is_aggregate_lit(e: &MirExpr) -> bool {
 impl StFn<'_> {
     /// Stores `e` into the ST place `dst`, a record / array literal field by field.
     // @sace-calls expr
-    // @sace-calls st_ident
+    // @sace-calls st_field
     pub fn init_into(&mut self, out: &mut String, ind: usize, dst: &str, e: &MirExpr) -> Result<(), EmitError> {
         match &e.kind {
             MirExprKind::Record { fields, .. } => {
                 for (field, value) in fields {
-                    self.init_into(out, ind, &format!("{dst}.{}", st_ident(field)), value)?;
+                    self.init_into(out, ind, &format!("{dst}.{}", st_field(field)), value)?;
                 }
             }
             MirExprKind::ArrayLit(items) => {
@@ -75,11 +75,13 @@ impl StFn<'_> {
         Ok(())
     }
 
-    /// `CASE` over an integer or tag-only choice (a wildcard arm becomes `ELSE`; without one,
-    /// `ELSE` faults), or `IF` / `ELSE` over a `BOOL` (no PLC `CASE` takes a `BOOL` selector).
+    /// `CASE` over an integer or tag-only choice (the first wildcard arm becomes `ELSE` and ends
+    /// the arms; without one, `ELSE` faults; with no labelled arm before it, its body runs bare,
+    /// as IEC forbids a `CASE` without elements), or `IF` / `ELSE` over a `BOOL` (no PLC `CASE`
+    /// takes a `BOOL` selector).
     // @sace-calls expr
     // @sace-calls block
-    // @sace-calls st_ident
+    // @sace-calls variant
     // @sace-calls arm_or_fault
     fn case(&mut self, out: &mut String, ind: usize, scrutinee: &MirExpr, arms: &[MirArm]) -> Result<(), EmitError> {
         if !matches!(scrutinee.ty, MirType::Int(_) | MirType::Bool | MirType::Choice(_)) {
@@ -96,18 +98,18 @@ impl StFn<'_> {
             let _ = writeln!(out, "{pad}END_IF;");
             return Ok(());
         }
+        let split = arms.iter().position(|a| matches!(a.pattern, MirPattern::Wildcard));
+        let (labelled, wildcard) = split.map_or((arms, None), |i| (&arms[..i], arms.get(i)));
+        if labelled.is_empty() {
+            return self.arm_or_fault(out, ind, wildcard);
+        }
         let _ = writeln!(out, "{pad}CASE {scr} OF");
-        let mut wildcard = None;
-        for arm in arms {
-            let label = match &arm.pattern {
-                MirPattern::Wildcard => {
-                    wildcard = Some(arm);
-                    continue;
-                }
-                MirPattern::Int(n) => n.to_string(),
-                MirPattern::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-                MirPattern::Variant { name, bindings, .. } if bindings.is_empty() => st_ident(name),
-                MirPattern::Variant { name, .. } => return Err(unsupported(TARGET, format!("choice variant `{name}` with payload bindings"))),
+        for arm in labelled {
+            let label = match (&arm.pattern, &scrutinee.ty) {
+                (MirPattern::Int(n), _) => n.to_string(),
+                (MirPattern::Variant { tag, bindings, .. }, MirType::Choice(choice)) if bindings.is_empty() => self.variant(choice, *tag)?,
+                (MirPattern::Variant { name, .. }, _) => return Err(unsupported(TARGET, format!("choice variant `{name}` with payload bindings"))),
+                (other, _) => return Err(unsupported(TARGET, format!("pattern `{other:?}` in a CASE"))),
             };
             let _ = writeln!(out, "{pad}    {label}:");
             self.block(out, ind + 8, &arm.body)?;

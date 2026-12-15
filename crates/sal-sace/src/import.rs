@@ -124,6 +124,24 @@ pub fn load_symbol_contracts(
     Ok(ids.into_iter().zip(contracts).collect())
 }
 
+/// A `.sal` file's text through the one shared reader ([`sal_core::lexer::read_regular_source`]:
+/// regular files of at most 16 MiB, never a link, FIFO or device); this crate supplies only the
+/// two file-system calls, since `sal-core` does no file I/O.
+// @sace-calls read_regular_source
+fn read_sal_file(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("read `{}`: {e}", path.display()))?;
+    sal_core::lexer::read_regular_source(meta.is_file(), meta.len(), || {
+        let file = fs::File::open(path)?;
+        let is_file = file.metadata().is_ok_and(|opened| opened.is_file());
+        Ok((file, is_file))
+    })
+    .map_err(|e| format!("read `{}`: {e}", path.display()))
+}
+
+/// Walks `dir` without following links (a linked directory could loop or leave the repository);
+/// every `.sal` entry goes through the shared bounded, regular-file-only reader, so a linked,
+/// special or oversized `.sal` entry is an error, never followed, blocked on or read unbounded.
+// @sace-calls read_sal_file
 fn collect_sal_files(
     root: &Path,
     dir: &Path,
@@ -133,20 +151,18 @@ fn collect_sal_files(
     for entry in entries {
         let entry = entry.map_err(|e| format!("dir entry: {e}"))?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|e| format!("dir entry `{}`: {e}", path.display()))?;
+        if kind.is_dir() {
             if let Some(name) = path.file_name().and_then(|n| n.to_str())
                 && SKIP_DIRS.contains(&name)
             {
                 continue;
             }
             collect_sal_files(root, &path, out)?;
-        } else if path.is_file()
-            && let Ok(rel) = path.strip_prefix(root)
-        {
+        } else if let Ok(rel) = path.strip_prefix(root) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if SalAdapter::is_sal_path(&rel_str) {
-                let text = fs::read_to_string(&path)
-                    .map_err(|e| format!("read `{}`: {e}", path.display()))?;
+                let text = read_sal_file(&path)?;
                 out.insert(rel_str, text);
             }
         }
@@ -161,6 +177,7 @@ pub fn load_repo_snapshot(repo_root: &str) -> Result<Snapshot, String> {
     load_map_snapshot(&files)
 }
 
+// @sace-calls read_sal_file
 pub fn load_files_snapshot(repo_root: &str, rel_paths: &[String]) -> Result<Snapshot, String> {
     let root = Path::new(repo_root);
     let mut files = BTreeMap::new();
@@ -169,13 +186,13 @@ pub fn load_files_snapshot(repo_root: &str, rel_paths: &[String]) -> Result<Snap
             continue;
         }
         let full = root.join(rel);
-        let text =
-            fs::read_to_string(&full).map_err(|e| format!("read `{}`: {e}", full.display()))?;
+        let text = read_sal_file(&full)?;
         files.insert(rel.replace('\\', "/"), text);
     }
     load_map_snapshot(&files)
 }
 
+// @sace-calls count_lines
 pub fn render_container_projection(
     snapshot: &Snapshot,
     container_id: &ContainerId,
@@ -197,7 +214,7 @@ pub fn render_container_projection(
         }
         if !text.is_empty() {
             text.push('\n');
-            line_offset += 1;
+            line_offset = line_offset.saturating_add(1);
         }
         let start_byte = text.len();
         text.push_str(&sv.body);
@@ -205,14 +222,16 @@ pub fn render_container_projection(
             text.push('\n');
         }
         let end_byte = text.len();
-        let sym_lines = sv.body.lines().count() as u32;
+        // Lines counted exactly as the lexer counts them (`str::lines` misses a lone `\r`).
+        let sym_lines = sal_core::lexer::count_lines(text.get(start_byte..).unwrap_or_default());
+        let sym_lines = u32::try_from(sym_lines).map_err(|_| "too many lines".to_owned())?;
         entries.push(SymbolMapEntry {
             start_byte,
             end_byte,
             symbol_id: Some(sym_id.clone()),
             line_offset,
         });
-        line_offset += sym_lines;
+        line_offset = line_offset.saturating_add(sym_lines);
     }
 
     let mut files = BTreeMap::new();
@@ -220,4 +239,73 @@ pub fn render_container_projection(
     let mut maps = BTreeMap::new();
     maps.insert(ctr.path_meta.clone(), entries);
     Ok(ProjectedContainer { files, maps })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_files_snapshot, load_repo_snapshot, load_source_snapshot, render_container_projection};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const ONE: &str = "function one() returns Int\n  return 1\nend\n";
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Result<Scratch, String> {
+        let dir = std::env::temp_dir().join(format!("sal_sace_import_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).map_err(|e| e.to_string())?;
+        Ok(Scratch(dir))
+    }
+
+    /// `load_repo_snapshot` and `load_files_snapshot(["x.sal"])` must both refuse `x.sal`.
+    fn refused(root: &Path, root_str: &str, name: &str, want: &str) -> Result<(), String> {
+        let repo = load_repo_snapshot(root_str).err().ok_or(format!("{name}: repo import accepted it"))?;
+        let files = load_files_snapshot(root_str, &[name.to_owned()]).err().ok_or(format!("{name}: file import accepted it"))?;
+        assert!(repo.contains(want) && files.contains(want), "{name}: want `{want}` in `{repo}` / `{files}`");
+        fs::remove_file(root.join(name)).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn imports_refuse_links_special_and_oversized_files() -> Result<(), String> {
+        let dir = scratch("special")?;
+        let root = &dir.0;
+        let root_str = root.to_str().ok_or("non-UTF-8 temp dir")?;
+        fs::write(root.join("sub/a.sal"), format!("\u{FEFF}{ONE}")).map_err(|e| e.to_string())?;
+        // A linked directory is never walked (it used to be, importing `one` twice).
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("sub"), root.join("alias")).map_err(|e| e.to_string())?;
+        let snap = load_repo_snapshot(root_str)?;
+        assert!(snap.containers.contains_key("ctr:sub/a.sal") && snap.containers.len() == 1, "{:?}", snap.containers.keys());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("sub/a.sal"), root.join("link.sal")).map_err(|e| e.to_string())?;
+            refused(root, root_str, "link.sal", "expected a regular .sal file")?;
+            let fifo = root.join("pipe.sal");
+            if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+                refused(root, root_str, "pipe.sal", "expected a regular .sal file")?;
+            }
+        }
+        let big = usize::try_from(sal_core::lexer::MAX_SOURCE_BYTES).map_err(|e| e.to_string())? + 1;
+        fs::write(root.join("big.sal"), "\n".repeat(big)).map_err(|e| e.to_string())?;
+        refused(root, root_str, "big.sal", "larger than")
+    }
+
+    #[test]
+    fn projection_line_offsets_count_lone_carriage_returns() -> Result<(), String> {
+        let two = "function a() returns Int\n  return 1\nend\nfunction b() returns Int\n  return 2\nend\n";
+        let mut snap = load_source_snapshot("m.sal", two)?;
+        let a = snap.symbols.get_mut("sal:value:a").ok_or("symbol `a`")?;
+        "function a() returns Int\r  return 1\rend".clone_into(&mut a.body);
+        let projected = render_container_projection(&snap, &"ctr:m.sal".to_owned())?;
+        let offsets: Vec<u32> = projected.maps.get("m.sal").ok_or("map")?.iter().map(|e| e.line_offset).collect();
+        assert_eq!(offsets, [0, 4], "`b` starts after `a`'s three lexer lines and the blank separator");
+        Ok(())
+    }
 }

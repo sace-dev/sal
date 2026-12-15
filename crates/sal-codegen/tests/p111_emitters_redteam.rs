@@ -399,10 +399,10 @@ fn redteam_st_executes() {
 }
 
 const FFI: &str = "namespace ffi
-  extern function hostTwice(x: Int) returns Int
+  extern function hostTwice(x: Int) returns Int effects [ffi]
 end
 namespace bank
-  function open(x: Int) returns Int
+  function open(x: Int) returns Int effects [ffi]
     return ffi::hostTwice(x) + 1
   end
 end

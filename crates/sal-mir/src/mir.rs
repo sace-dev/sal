@@ -31,18 +31,24 @@ use thiserror::Error;
 mod array_get;
 mod ast_helpers;
 mod branch;
+pub mod container_layout;
 mod contracts;
 mod expr;
+pub mod ffi_abi;
 mod intrinsics;
 mod layout;
 mod lower;
 mod opt;
+pub mod origin;
+pub mod own_pass;
+pub mod own_state;
 mod poly;
 pub mod prop_shape;
 pub mod props;
 mod reach;
 mod refs;
 mod scope;
+pub mod secret_scrub;
 mod specs;
 pub mod sites;
 mod stmt;
@@ -55,7 +61,9 @@ pub use refs::{body_slices_arrays, module_slices_lists, redirect_calls};
 pub use sites::{ObligationSite, SiteId, SiteKind, SiteNode, SitePart, obligation_site_nodes, obligation_sites};
 pub use reach::{EntryExports, NS_PREFIX, demangle_symbol, extern_symbol, mangle_symbol, retain_reachable_items};
 pub use ty::ViewOp;
-pub use verify::verify_mir;
+pub use origin::{MirChoiceOrigin, MirFnOrigin, MirLinkage};
+pub(crate) use lower::lower_module_to_mir_spanned;
+pub use verify::{MirVerifyStage, mir_match_exhaustive, verify_mir, verify_mir_at, verify_mir_native};
 
 use sal_core::ast::{BinOp, Item, Module, ParamMode, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -267,11 +275,7 @@ pub struct MirParam {
 
 /// Frame-scoped `Decimal128` handle release policy (matches the Cranelift backends).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MirDecFrame {
-    Skip,
-    ReleaseAll,
-    KeepReturn,
-}
+pub enum MirDecFrame { Skip, ReleaseAll, KeepReturn }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MirFunction {
@@ -284,6 +288,9 @@ pub struct MirFunction {
     pub dec_frame: MirDecFrame,
     /// `edit` parameters whose decimals must survive this frame's release.
     pub keep_decimals: Vec<String>,
+    /// Who made it, and whether its object symbol is exported (see [`origin`]).
+    pub origin: MirFnOrigin,
+    pub linkage: MirLinkage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +333,8 @@ pub struct MirChoice {
     pub align: u32,
     /// Width of the in-memory tag (1, 2, 4 or 8); tag values zero-extend to `i64` on load.
     pub tag_bytes: u32,
+    /// Declared by the program, or a built-in `Option` / `Result` / closure family.
+    pub origin: MirChoiceOrigin,
 }
 
 impl MirChoice {
@@ -349,11 +358,12 @@ pub struct MirModule {
     pub choices: BTreeMap<String, MirChoice>,
     pub externs: Vec<MirExtern>,
     pub functions: Vec<MirFunction>,
+    /// `Secret<T>` qualifiers recorded by lowering (`Secret<T>` is represented as `T`; empty
+    /// without secrets): what each scrub `Drop` zeroes, see [`secret_scrub::drop_scrub`].
+    pub scrubs: secret_scrub::ScrubTable,
 }
 
-// @sace-calls lower_module
-// @sace-calls verify_mir
-// @sace-calls optimize_mir
+// @sace-calls lower_module_to_mir_spanned
 /// Lower a checked SAL module into `SAL-MIR`, verifying before and after optimization.
 ///
 /// The module is namespace-resolved and then monomorphized ([`crate::monomorphize_module`])
@@ -362,6 +372,8 @@ pub struct MirModule {
 /// With `entry_filter = Some(entries)`, only functions transitively reachable from `entries`
 /// (through bodies and contracts), the externs they call, and the records/choices they
 /// mention are kept.
+/// Every function and choice records its typed origin, and every function its export linkage
+/// (see [`origin`]).
 ///
 /// # Errors
 /// Returns [`MirError`] if lowering, tree-shaking, or structural verification fails.
@@ -369,10 +381,7 @@ pub fn lower_module_to_mir(
     module: &Module,
     entry_filter: Option<&[&str]>,
 ) -> Result<MirModule, MirError> {
-    let mut mir = lower::lower_module(module, entry_filter)?;
-    verify_mir(&mir)?;
-    opt::optimize_mir(&mut mir)?;
-    Ok(mir)
+    lower::lower_module_to_mir_spanned(module, entry_filter, None)
 }
 
 /// Name prefix of the synthetic `SAL-MIR` function lowered for the `i`-th `test` item.

@@ -14,6 +14,19 @@ pub(super) fn integer_width(ty: &TypeExpr) -> Option<IntWidth> {
     }
 }
 
+/// Integer width of the base of `unit` type `ty` (following `unit` chains); `None` otherwise.
+fn unit_int_base(checker: &FnChecker<'_>, ty: &TypeExpr) -> Option<IntWidth> {
+    let mut cur = ty;
+    for _ in 0..16 {
+        let TypeExpr::Named(name) = cur else { return None };
+        cur = &checker.table.units.get(name)?.base;
+        if let Some(width) = integer_width(cur) {
+            return Some(width);
+        }
+    }
+    None
+}
+
 /// Constant value of a count expression (`5`, `30 + 5`, `0 - 1`, `8 as UInt32`).
 // @sace-calls fold_const_int
 fn const_count(count: &Expr) -> Option<i128> {
@@ -116,6 +129,7 @@ pub(super) fn check_rotate_builtin_call(
     expected: Option<&TypeExpr>,
 ) -> Option<Option<TypeExpr>> {
     // @sace-calls integer_width, check_const_count, count_type_ok
+    // @sace-calls unit_int_base
     if !matches!(callee, "rotateLeft" | "rotateRight" | "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
         return None;
     }
@@ -130,13 +144,22 @@ pub(super) fn check_rotate_builtin_call(
     }
     let hint = expected.filter(|t| integer_width(t).is_some());
     if matches!(callee, "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
+        // P2-18a: `min` / `max` also order two values of one `unit` over an integer (`Millis`).
+        let extremum = matches!(callee, "min" | "max");
         return Some(check_binary_operands(checker, &args[0].expr, &args[1].expr, hint).and_then(|(l, r)| {
-            if integer_width(&l).is_some() && checker.table.types_equal(&l, &r) {
-                Some(l)
-            } else {
-                checker.push(span, format!("`{callee}` requires identical integer types, got `{l}` and `{r}`"), None);
-                None
+            let same = checker.table.types_equal(&l, &r);
+            let int = integer_width(&l).is_some() || (extremum && unit_int_base(checker, &l).is_some());
+            if int && same {
+                return Some(l);
             }
+            let message = if same {
+                let allowed = if extremum { "an integer type or a `unit` over one" } else { "an integer type" };
+                format!("`{callee}` requires {allowed}, got `{l}`")
+            } else {
+                format!("`{callee}` requires identical integer types, got `{l}` and `{r}`")
+            };
+            checker.push(span, message, None);
+            None
         }));
     }
     let Some(value_ty) = checker.check_expr_expected(&args[0].expr, hint) else {

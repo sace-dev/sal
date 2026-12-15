@@ -34,8 +34,8 @@ pub use lean_names::{LEAN_PROOF_NS, lean_proof_name};
 use lean_types::{LEAN_CORE_TYPES, lean_type};
 pub use lean_thm::lean_goal::{LeanGoal, LeanGoalPlan, LeanGoalSet, LeanLoopCandidates};
 use sal_core::ast::Module;
-use sal_mir::fir::{FirBind, FirClause, FirExpr, FirFn, FirLaw, FirModule, FirType, lower_module_to_fir};
-use std::collections::BTreeSet;
+use sal_mir::fir::{FirBind, FirClause, FirExpr, FirFn, FirLaw, FirModule, FirType, SitePart, lower_module_to_fir};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Target name in diagnostics.
@@ -50,6 +50,9 @@ pub struct LeanEmitOptions {
     pub source: String,
     /// Emit every automatic obligation as an unproved `def .._obligation : Prop`.
     pub allow_unproved: bool,
+    /// Theorems (relative to the namespace) to emit as unproved obligations instead, e.g. the
+    /// ones a previous Lean run rejected (`--prove --allow-unproved` keeps the rest proved).
+    pub unproved: BTreeSet<String>,
     /// Append `#print axioms` for every theorem (what `sal emit lean --prove` checks).
     pub axiom_check: bool,
     /// Unique token `#print`ed right before the `#print axioms` block, so `--prove` reads only
@@ -70,23 +73,66 @@ pub struct LeanEmitted {
     pub namespace: String,
     /// Unproved obligation definitions (relative to the namespace).
     pub obligations: Vec<String>,
+    /// The obligation sites each whole-function or law theorem of `theorems` discharges, by
+    /// theorem; helper lemmas (rules, slice lengths, per-site goals) discharge nothing here.
+    pub targets: BTreeMap<String, LeanTheoremTarget>,
 }
 
-/// The `SalRt` prelude parts (byte-identical copies of `proofs/SAL/Extract/Rt/*.lean`, enforced
-/// by `tests/lean_rt_embed.rs`), in import (inlining) order.
+/// What a theorem of [`LeanEmitted::theorems`] discharges, decided where the emitter makes it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeanTheoremTarget {
+    /// `f.«$total»` of a function with annotated loops: every body and `ensures` site of `f`.
+    FnTotal(String),
+    /// `f.noFault`: every body site of `f`.
+    FnNoFault(String),
+    /// `f.ensures_<i>_holds`: every site of `ensures` clause `i` of `f`.
+    FnEnsures(String, u32),
+    /// A law theorem (`L`, or `L.holds_<i>`): every site of the law's `ensures` clause `i`.
+    LawEnsures(String, u32),
+}
+
+impl LeanTheoremTarget {
+    /// The function or law whose sites the theorem discharges.
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        match self {
+            Self::FnTotal(o) | Self::FnNoFault(o) | Self::FnEnsures(o, _) | Self::LawEnsures(o, _) => o,
+        }
+    }
+
+    /// Whether the theorem discharges the owner's sites in `part`.
+    #[must_use]
+    pub fn covers(&self, part: SitePart) -> bool {
+        match self {
+            Self::FnTotal(_) => matches!(part, SitePart::Body | SitePart::Ensures(_)),
+            Self::FnNoFault(_) => part == SitePart::Body,
+            Self::FnEnsures(_, i) | Self::LawEnsures(_, i) => part == SitePart::Ensures(*i),
+        }
+    }
+}
+
+/// The `SalRt` prelude parts in import (inlining) order, read straight from the proved sources
+/// `proofs/SAL/Extract/Rt/*.lean` (built and axiom-audited by `lake`): the single source of
+/// truth, never a copy (`tests/lean_rt_embed.rs` checks the order against `Rt.lean`).
 const LEAN_RT_PARTS: [&str; 11] = [
-    include_str!("rt/lean_rt_core.lean"),
-    include_str!("rt/lean_rt_seq.lean"),
-    include_str!("rt/lean_rt_slice.lean"),
-    include_str!("rt/lean_rt_signed.lean"),
-    include_str!("rt/lean_rt_unsigned.lean"),
-    include_str!("rt/lean_rt_wide.lean"),
-    include_str!("rt/lean_rt_cast_wide.lean"),
-    include_str!("rt/lean_rt_cast_signed.lean"),
-    include_str!("rt/lean_rt_cast_unsigned.lean"),
-    include_str!("rt/lean_rt_leading_width.lean"),
-    include_str!("rt/lean_rt_tactic.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Core.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Seq.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Slice.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Signed.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Unsigned.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Wide.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/CastWide.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/CastSigned.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/CastUnsigned.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/LeadingWidth.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Tactic.lean"),
 ];
+
+/// The quantifier rules (`«$SalProof».«$vc».bounded` ..) an extraction inlines when it uses them.
+const LEAN_QUANT_RULES: &str = include_str!("lean_quant.lean");
+
+/// The loop rules (`«$SalProof».«$vc».wp` ..) an extraction inlines when it uses them.
+const LEAN_LOOP_RULES: &str = include_str!("lean_loop.lean");
 
 /// Appends the inlined prelude (`import` lines dropped, so the file checks with bare `lean`).
 fn lean_rt_prelude(out: &mut String) {
@@ -100,11 +146,14 @@ fn lean_rt_prelude(out: &mut String) {
 }
 
 // @sace-calls lean_rt_prelude
-/// The inlined `SalRt` prelude every extraction starts with (the proof cache binds its hash).
+/// Everything fixed an extraction may inline: the `SalRt` prelude every file starts with, then
+/// the quantifier and loop rule files (`lean_quant.lean`, `lean_loop.lean`). The proof cache
+/// binds its hash, so an edit to any of them invalidates every cached `kernel` verdict.
 #[must_use]
 pub fn lean_rt_prelude_text() -> String {
     let mut out = String::new();
     lean_rt_prelude(&mut out);
+    out.push_str(&[LEAN_QUANT_RULES, LEAN_LOOP_RULES].join("\n"));
     out
 }
 
@@ -179,10 +228,10 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     }
     let mut emitted = LeanEmitted { namespace: ns.clone(), ..LeanEmitted::default() };
     if defs.contains("«$SalProof».«$vc».quant") {
-        lean_rules(include_str!("lean_quant.lean"), &mut out, &mut emitted);
+        lean_rules(LEAN_QUANT_RULES, &mut out, &mut emitted);
     }
     if defs.contains("«$SalProof».«$vc».loop") || defs.contains("SalRt.exitLoop") {
-        lean_rules(include_str!("lean_loop.lean"), &mut out, &mut emitted);
+        lean_rules(LEAN_LOOP_RULES, &mut out, &mut emitted);
     }
     out.push_str(&defs);
     // A retry is a fresh Lean file. Re-emit topologically ordered contracts
@@ -190,7 +239,7 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     if plan.is_none_or(|p| p.standard || fns.iter().any(|f| !f.ensures.is_empty())) {
         let empty = BTreeSet::new();
         let skip = plan.map_or(&empty, |p| &p.skip_theorems);
-        lean_thm::lean_obligations(fir, &fns, opts.allow_unproved, plan.is_some(), skip, &mut out, &mut emitted)?;
+        lean_thm::lean_obligations(fir, &fns, opts, plan.is_some(), skip, &mut out, &mut emitted)?;
     }
     let goals = match plan {
         Some(p) => lean_thm::lean_goal::lean_goal_items(fir, &fns, p, &mut out, &mut emitted)?,
@@ -231,12 +280,15 @@ fn lean_fn_order(fir: &FirModule) -> Result<Vec<&FirFn>, EmitError> {
         if done.contains(&f.name) {
             return Ok(());
         }
-        if !active.insert(f.name.clone()) {
-            return Err(lean_unsupported(format!("recursive function `{}`", f.name)));
-        }
         let mut deps = BTreeSet::new();
         lean_callees(&f.body, &mut deps);
-        f.requires.iter().chain(&f.ensures).for_each(|c| lean_callees(&c.body, &mut deps));
+        f.requires.iter().for_each(|c| lean_callees(&c.body, &mut deps));
+        // The body and `requires` precede `def f`'s end, and a `def` cannot name itself (no
+        // `partial` / termination proof): fail closed instead of emitting `Unknown identifier`.
+        if !active.insert(f.name.clone()) || deps.contains(&f.name) {
+            return Err(lean_unsupported(format!("recursive function `{}`", f.name)));
+        }
+        f.ensures.iter().for_each(|c| lean_callees(&c.body, &mut deps));
         for d in deps.iter().filter(|d| **d != f.name) {
             let g = fir.function(d).ok_or_else(|| lean_unsupported(format!("call to unknown function `{d}`")))?;
             visit(fir, g, active, done, order)?;

@@ -102,4 +102,17 @@ run_bug sal_check_elision_export_bug.qnt 0x22 InvElidedRequiresHold
 run_bug sal_solver_desync_bug.qnt 0x22 InvNoDesyncedVerdict
 run_bug sal_cache_forgery_bug.qnt 0x22 InvNoForgedProof
 
-printf '\nAll 10 Quint models and 26 nondeterministic planted negative bugs verified.\n'
+printf '\n=== 11. SAL-7 Multi-Word Container Slot Ownership Model ===\n'
+quint test sal_container_slots.qnt --seed=0x5a1
+quint run sal_container_slots.qnt --invariant=InvAll --max-samples=2000 --max-steps=40 \
+  --seed=0x5a1 --n-threads=1 --verbosity=1
+run_bug sal_container_slots_bug.qnt 0x22 InvRefcountConservation
+
+printf '\n=== 12. Direct Ownership & Uniqueness Model ===\n'
+quint test sal_direct_own.qnt --seed=0x5a1
+quint run sal_direct_own.qnt --invariant=InvAll --max-samples=2000 --max-steps=40 \
+  --seed=0x5a1 --n-threads=1 --verbosity=1
+run_bug sal_direct_own_bug.qnt 0x22 InvExclusiveUnique
+run_bug sal_direct_own_noop_bug.qnt 0x22 InvExclusiveUnique
+
+printf '\nAll 12 Quint models and 29 nondeterministic planted negative bugs verified.\n'

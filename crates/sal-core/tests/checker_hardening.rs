@@ -9,8 +9,8 @@ fn match_tracks_linear_must_across_arms() {
 must record Ticket
   id: Int
 end
-extern function finish(take t: Ticket) returns Int
-function okMatch(flag: Bool) returns Int
+extern function finish(take t: Ticket) returns Int effects [ffi]
+function okMatch(flag: Bool) returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   match flag
@@ -29,8 +29,8 @@ end
 must record Ticket
   id: Int
 end
-extern function finish(take t: Ticket) returns Int
-function badDouble(flag: Bool) returns Int
+extern function finish(take t: Ticket) returns Int effects [ffi]
+function badDouble(flag: Bool) returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   match flag
@@ -50,8 +50,8 @@ end
 must record Ticket
   id: Int
 end
-extern function finish(take t: Ticket) returns Int
-function badPartial(flag: Bool) returns Int
+extern function finish(take t: Ticket) returns Int effects [ffi]
+function badPartial(flag: Bool) returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   match flag
@@ -101,8 +101,8 @@ choice MaybeTicket
   Empty
   Full(t: Ticket)
 end
-extern function finish(take t: Ticket) returns Int
-function okPayload(take m: MaybeTicket) returns Int
+extern function finish(take t: Ticket) returns Int effects [ffi]
+function okPayload(take m: MaybeTicket) returns Int effects [ffi]
 do
   match m
     case Empty
@@ -153,27 +153,27 @@ fn if_while_short_circuit_nested_calls_and_contracts_enforce_linear_must() {
         ),
         (
             "while_outer_move",
-            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction bad(flag: Bool) returns Int do\n  let t = Ticket(id: 1)\n  while flag\n    let _ = finish(take t)\n  end\n  return finish(take t)\nend",
+            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction bad(flag: Bool) returns Int effects [ffi] do\n  let t = Ticket(id: 1)\n  while flag\n    let _ = finish(take t)\n  end\n  return finish(take t)\nend",
             "inside a `while` loop",
         ),
         (
             "short_circuit_and",
-            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool\nfunction bad() returns Bool do\n  let t = Ticket(id: 1)\n  return false and finish(take t)\nend",
+            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool effects [ffi]\nfunction bad() returns Bool effects [ffi] do\n  let t = Ticket(id: 1)\n  return false and finish(take t)\nend",
             "short-circuit `and`",
         ),
         (
             "short_circuit_or",
-            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool\nfunction bad() returns Bool do\n  let t = Ticket(id: 1)\n  return true or finish(take t)\nend",
+            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool effects [ffi]\nfunction bad() returns Bool effects [ffi] do\n  let t = Ticket(id: 1)\n  return true or finish(take t)\nend",
             "short-circuit `or`",
         ),
         (
             "nested_call_double_take",
-            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nextern function finishBoth(take t: Ticket, code: Int) returns Int\nfunction bad() returns Int do\n  let t = Ticket(id: 1)\n  return finishBoth(take t, finish(take t))\nend",
+            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nextern function finishBoth(take t: Ticket, code: Int) returns Int effects [ffi]\nfunction bad() returns Int effects [ffi] do\n  let t = Ticket(id: 1)\n  return finishBoth(take t, finish(take t))\nend",
             "use of moved value `t`",
         ),
         (
             "requires_take_cheat",
-            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool\nfunction bad(take ticket: Ticket) returns Int\n  requires finish(take ticket)\ndo\n  return 0\nend",
+            "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Bool effects [ffi]\nfunction bad(take ticket: Ticket) returns Int effects [ffi]\n  requires finish(take ticket)\ndo\n  return 0\nend",
             "contract clause",
         ),
     ] {
@@ -247,17 +247,17 @@ fn recursive_secret_and_must_rules_and_unit_numeric_base() {
         ),
         (
             "secret_in_record_sink",
-            "record BoxS\n  s: Secret<Int>\nend\nextern function sink(b: BoxS) returns Unit effects [log]\nfunction leak(b: BoxS) returns Unit effects [log] do\n  sink(b)\n  return\nend",
+            "record BoxS\n  s: Secret<Int>\nend\nextern function sink(b: BoxS) returns Unit effects [log, ffi]\nfunction leak(b: BoxS) returns Unit effects [log, ffi] do\n  sink(b)\n  return\nend",
             "information-flow violation",
         ),
         (
             "secret_in_option_sink",
-            "extern function sink(o: Option<Secret<Int>>) returns Unit effects [net]\nfunction leak(o: Option<Secret<Int>>) returns Unit effects [net] do\n  sink(o)\n  return\nend",
+            "extern function sink(o: Option<Secret<Int>>) returns Unit effects [net, ffi]\nfunction leak(o: Option<Secret<Int>>) returns Unit effects [net, ffi] do\n  sink(o)\n  return\nend",
             "information-flow violation",
         ),
         (
             "secret_in_array_sink",
-            "extern function sink(a: Array<Secret<Int>, 4>) returns Unit effects [io]\nfunction leak(a: Array<Secret<Int>, 4>) returns Unit effects [io] do\n  sink(a)\n  return\nend",
+            "extern function sink(a: Array<Secret<Int>, 4>) returns Unit effects [io, ffi]\nfunction leak(a: Array<Secret<Int>, 4>) returns Unit effects [io, ffi] do\n  sink(a)\n  return\nend",
             "information-flow violation",
         ),
         (
@@ -372,12 +372,12 @@ fn constructor_duplicates_const_folding_try_return_and_checker_depth() {
 #[test]
 fn try_early_exit_enforces_linear_must() {
     for (label, src) in [
-        ("try_leaks_take_param", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction g(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> do\n  let v = try r\n  let _ = finish(take t)\n  return r\nend"),
-        ("try_leaks_local", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction g(r: Result<Int, Int>) returns Result<Int, Int> do\n  let t = Ticket(id: 1)\n  let v = try r\n  let _ = finish(take t)\n  return r\nend"),
-        ("try_in_if_leaks", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction g(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> do\n  if try r > 0\n    let _ = finish(take t)\n    return r\n  end\n  let _ = finish(take t)\n  return r\nend"),
+        ("try_leaks_take_param", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction g(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  let v = try r\n  let _ = finish(take t)\n  return r\nend"),
+        ("try_leaks_local", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction g(r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  let t = Ticket(id: 1)\n  let v = try r\n  let _ = finish(take t)\n  return r\nend"),
+        ("try_in_if_leaks", "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction g(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  if try r > 0\n    let _ = finish(take t)\n    return r\n  end\n  let _ = finish(take t)\n  return r\nend"),
     ] {
         let err = check_module(&parse_module(src).expect(label)).expect_err(label);
         assert!(err.diagnostics.iter().any(|d| d.message.contains("linear `must` value `t: Ticket`")), "{label}: {:?}", err.diagnostics);
     }
-    check_module(&parse_module("must record Ticket\n  id: Int\nend\nextern function consumeAndReturnResult(take t: Ticket) returns Result<Int, Int>\nextern function okInt(v: Int) returns Result<Int, Int>\nfunction g(take t: Ticket) returns Result<Int, Int> do\n  let v = try consumeAndReturnResult(take t)\n  return okInt(v)\nend").expect("parse ok")).expect("consuming `t` inside `try` operand must succeed");
+    check_module(&parse_module("must record Ticket\n  id: Int\nend\nextern function consumeAndReturnResult(take t: Ticket) returns Result<Int, Int> effects [ffi]\nextern function okInt(v: Int) returns Result<Int, Int> effects [ffi]\nfunction g(take t: Ticket) returns Result<Int, Int> effects [ffi] do\n  let v = try consumeAndReturnResult(take t)\n  return okInt(v)\nend").expect("parse ok")).expect("consuming `t` inside `try` operand must succeed");
 }

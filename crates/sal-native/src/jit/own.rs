@@ -2,7 +2,7 @@
 //! box word by word, peeking / consuming `unbox`, deep clones, and `Drop`.
 //!
 //! A `T` occupies `word_count(T)` 64-bit words (its in-memory layout zero-padded to whole
-//! words; scalars are one extended / bit-cast word). Aggregates are staged through a zeroed
+//! words; scalars are one extended / bit-cast word, `Int128` / `UInt128` two: low, high). Aggregates are staged through a zeroed
 //! padded slot, so a box never reads or writes past the value's exact `size_of(T)` bytes. Every inline `Own` slot of a value is visited by
 //! [`FnLowerer::walk_own`] — records field by field, arrays element by element, and choices
 //! only through the *active* variant — so a box marks exactly the slots holding child handles
@@ -105,10 +105,24 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         Ok(())
     }
 
-    // @sace-calls walk_own
-    /// `Drop(place)`: free every box the value at `place` owns, zeroing each slot.
+    // @sace-calls place_ref
+    // @sace-calls drop_scrub
+    // @sace-calls clif_scrub
+    // @sace-calls clif_release
+    /// `Drop(place)`: free every box the value at `place` owns (zeroing each slot); a secret
+    /// place runs its `sal-mir` scrub steps around that release instead (`super::secret_scrub`).
     pub fn emit_drop(&mut self, place: &MirPlace) -> Result<(), JitError> {
-        match self.place_ref(place)? {
+        let (pref, ty) = self.place_ref(place)?;
+        match sal_mir::mir::secret_scrub::drop_scrub(self.mir(), &self.f.name, place) {
+            Some(plan) => self.clif_scrub(&plan, pref, &ty),
+            None => self.clif_release(pref, &ty),
+        }
+    }
+
+    // @sace-calls walk_own
+    /// The ordinary `Own` release of the value of type `ty` at `pref` (every slot zeroed).
+    pub(super) fn clif_release(&mut self, pref: PlaceRef, ty: &MirType) -> Result<(), JitError> {
+        match (pref, ty) {
             (PlaceRef::Var(var), MirType::Own(_)) => {
                 let h = self.b.use_var(var);
                 self.rt("sal_rt_own_drop", &[h])?;
@@ -118,7 +132,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             (PlaceRef::Var(_), _) => {}
             (PlaceRef::Mem(addr), ty) => {
                 let zero = self.b.ins().iconst(types::I64, 0);
-                self.walk_own(&ty, addr, zero, OwnVisit::Drop)?;
+                self.walk_own(ty, addr, zero, OwnVisit::Drop)?;
             }
         }
         Ok(())
@@ -137,7 +151,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls for_each_index
     // @sace-calls walk_own
     // @sace-calls clif_word_buffer
-    /// `own(v)`: evaluate `v`, allocate a `word_count` box, store every word, mark children.
+    // @sace-calls secret_box_payload
+    // @sace-calls clif_scrub_call
+    // @sace-calls mir_expr_qual
+    // @sace-calls clif_staging_scrub
+    /// `own(v)`: evaluate `v`, allocate a `word_count` box (marked secret before any word is
+    /// written when `v` holds secret storage), store every word (an `Int128` / `UInt128` as its
+    /// low and high words), mark children; a secret's staging buffer is zeroed once the box
+    /// holds it.
     fn own_new(&mut self, inner: &MirExpr) -> Result<Value, JitError> {
         let ty = &inner.ty;
         let words = i64::from(self.mir().word_count(ty));
@@ -153,6 +174,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let h = self.rt("sal_rt_own_new", &[n])?;
         let failed = self.b.ins().icmp_imm_s(IntCC::Equal, h, 0);
         self.trap_if(failed, TRAP_OVERFLOW);
+        if sal_mir::mir::secret_scrub::secret_box_payload(self.mir(), &self.f.name, inner) {
+            self.clif_scrub_call("sal_rt_own_scrub", h)?;
+        }
         let zero = self.b.ins().iconst(types::I64, 0);
         if ty.is_aggregate() {
             self.for_each_index(n, |l, i| {
@@ -161,6 +185,13 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 l.rt("sal_rt_own_set_word", &[h, i, w]).map(drop)
             })?;
             self.walk_own(ty, staged, zero, OwnVisit::Mark(h))?;
+            let qual = sal_mir::mir::secret_scrub::mir_expr_qual(self.mir(), &self.f.name, inner);
+            self.clif_staging_scrub(staged, ty, &qual)?;
+        } else if !ty.fits_word64() {
+            let (lo, hi) = self.b.ins().isplit(staged);
+            let one = self.b.ins().iconst(types::I64, 1);
+            self.rt("sal_rt_own_set_word", &[h, zero, lo])?;
+            self.rt("sal_rt_own_set_word", &[h, one, hi])?;
         } else {
             self.rt("sal_rt_own_set_word", &[h, zero, staged])?;
             if matches!(ty, MirType::Own(_)) {
@@ -174,9 +205,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls for_each_index
     // @sace-calls walk_own
     // @sace-calls clif_word_buffer
-    /// `unbox(b)` into `dst` (aggregate `T`): copy every word (through a padded slot unless `T`
+    // @sace-calls clif_take_box
+    // @sace-calls mir_expr_qual
+    // @sace-calls project_elem
+    // @sace-calls clif_staging_scrub
+    /// `unbox(b)` into `dst` (aggregate `T`): copy every word (through a padded slot, zeroed
+    /// after the copy when it held a secret, unless `T`
     /// is whole 8-aligned words); a consumed box (`take`) hands its children over to `dst` and
-    /// is freed.
+    /// is freed (scrubbed first when it holds a secret).
     fn unbox_into(&mut self, boxed: &MirExpr, take: bool, ty: &MirType, dst: Value) -> Result<(), JitError> {
         let h = self.scalar(boxed)?;
         let mir = self.mir();
@@ -193,17 +229,31 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         self.check_rt_error()?;
         if !direct {
             self.copy_bytes(buf, dst, size);
+            let qual = sal_mir::mir::secret_scrub::mir_expr_qual(mir, &self.f.name, boxed).project_elem(0);
+            self.clif_staging_scrub(buf, ty, &qual)?;
         }
         if take {
             let zero = self.b.ins().iconst(types::I64, 0);
             self.walk_own(ty, dst, zero, OwnVisit::Detach(h))?;
             self.check_rt_error()?;
-            self.rt("sal_rt_own_drop", &[h])?;
+            self.clif_take_box(boxed, h)?;
         }
         Ok(())
     }
 
+    // @sace-calls secret_own_box
+    // @sace-calls clif_scrub_call
+    /// Free the consumed box `h` of `unbox(take boxed)` once its value was copied out; a box
+    /// holding a secret is `sal_rt_own_scrub`bed first, so its payload words are zeroed.
+    fn clif_take_box(&mut self, boxed: &MirExpr, h: Value) -> Result<(), JitError> {
+        if sal_mir::mir::secret_scrub::secret_own_box(self.mir(), &self.f.name, boxed) {
+            self.clif_scrub_call("sal_rt_own_scrub", h)?;
+        }
+        self.rt("sal_rt_own_drop", &[h]).map(drop)
+    }
+
     // @sace-calls own_new
+    // @sace-calls clif_take_box
     /// Scalar `own` / `unbox` / deep clone (of an `Own<..>` handle).
     pub fn own_scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         match &e.kind {
@@ -213,9 +263,16 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let zero = self.b.ins().iconst(types::I64, 0);
                 let symbol = if *take && matches!(e.ty, MirType::Own(_)) { "sal_rt_own_take_child" } else { "sal_rt_own_get_word" };
                 let w = self.rt(symbol, &[h, zero])?;
+                let w = if e.ty.fits_word64() {
+                    w
+                } else {
+                    let one = self.b.ins().iconst(types::I64, 1);
+                    let hi = self.rt("sal_rt_own_get_word", &[h, one])?;
+                    self.b.ins().iconcat(w, hi)
+                };
                 self.check_rt_error()?;
                 if *take {
-                    self.rt("sal_rt_own_drop", &[h])?;
+                    self.clif_take_box(boxed, h)?;
                 }
                 Ok(self.narrow_i64(w, &e.ty))
             }

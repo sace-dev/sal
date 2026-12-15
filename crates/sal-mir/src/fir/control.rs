@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 
 impl FnCx<'_> {
     // @sace-calls fresh
-    /// `(pattern, body, MIR binding locals)` for each arm; a match that may not be exhaustive
-    /// (no wildcard over an integer) gets an empty fall-through wildcard arm.
+    // @sace-calls mir_match_exhaustive
+    /// `(pattern, body, MIR binding locals)` for each arm; a match that is not exhaustive
+    /// ([`crate::mir::mir_match_exhaustive`]) gets an empty fall-through wildcard arm.
     #[allow(clippy::type_complexity)]
     pub(super) fn fir_arm_patterns<'m>(&mut self, scrut: &MirType, arms: &'m [crate::mir::MirArm]) -> Result<Vec<(FirPattern, &'m [MirStmt], Vec<(String, FirBind)>)>, FirError> {
         let mut out = Vec::new();
@@ -32,8 +33,7 @@ impl FnCx<'_> {
             };
             out.push((pattern, arm.body.as_slice(), locals));
         }
-        let exhaustive = matches!(scrut, MirType::Choice(_) | MirType::Bool) || out.iter().any(|(p, _, _)| *p == FirPattern::Wildcard);
-        if !exhaustive {
+        if !crate::mir::mir_match_exhaustive(&self.spec.mir, scrut, arms) {
             out.push((FirPattern::Wildcard, &[], Vec::new()));
         }
         Ok(out)
@@ -45,17 +45,18 @@ impl FnCx<'_> {
     // @sace-calls fresh
     /// An `if` (`cond`) or `match` (`scrutinee`) statement. Without an exit inside, assigned
     /// outer locals join through one multi-binding `Let`; with one, each arm continues with the
-    /// rest of the function (continuation passing).
-    #[allow(clippy::type_complexity)]
+    /// rest of the function (continuation passing, `Some`). A join goes to `b` / `env` (`None`).
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     pub(super) fn fir_branches(
         &mut self,
         cond: Option<FirExpr>,
         scrutinee: Option<FirExpr>,
         arms: Vec<(FirPattern, &[MirStmt], Vec<(String, FirBind)>)>,
         rest: &[&[MirStmt]],
-        env: Env,
+        b: &mut Builder,
+        env: &mut Env,
         tail: &Tail<'_>,
-    ) -> Result<FirExpr, FirError> {
+    ) -> Result<Option<FirExpr>, FirError> {
         let exits = arms.iter().any(|(_, body, _)| fir_has_exit(body));
         let joined: Vec<String> = if exits { Vec::new() } else { fir_assigned_outer(arms.iter().map(|(_, b, _)| *b)) };
         let mut lowered = Vec::new();
@@ -84,11 +85,12 @@ impl FnCx<'_> {
             (None, None) => return Err(internal(&self.fn_name, "branch without condition")),
         };
         if exits {
-            return Ok(value);
+            return Ok(Some(value));
         }
-        let (binds, env) = self.fir_rebind(&joined, env)?;
-        let body = self.fir_seq(rest, env, tail)?;
-        Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(body) })
+        let (binds, joined_env) = self.fir_rebind(&joined, std::mem::take(env))?;
+        *env = joined_env;
+        b.push_let(binds, value);
+        Ok(None)
     }
 
     // @sace-calls unsupported
@@ -115,6 +117,8 @@ impl FnCx<'_> {
     // @sace-calls fir_seq
     // @sace-calls fresh
     // @sace-calls atom
+    // @sace-calls push_let
+    /// A `for` loop: its fold (or bounded quantifier) joins into `b` / `env`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fir_for(
         &mut self,
@@ -123,14 +127,13 @@ impl FnCx<'_> {
         end: &MirExpr,
         body: &[MirStmt],
         b: &mut Builder,
-        rest: &[&[MirStmt]],
-        mut env: Env,
+        env: &mut Env,
         tail: &Tail<'_>,
-    ) -> Result<FirExpr, FirError> {
+    ) -> Result<(), FirError> {
         let var_ty = self.ty(ty)?;
-        let s = self.fir_lower_expr(start, b, &mut env)?;
+        let s = self.fir_lower_expr(start, b, env)?;
         let s = b.atom(self, s, var_ty.clone(), "$start");
-        let e = self.fir_lower_expr(end, b, &mut env)?;
+        let e = self.fir_lower_expr(end, b, env)?;
         let e = b.atom(self, e, var_ty.clone(), "$end");
         // The only short-circuit range with a reserved result is a bounded predicate.
         if let [prefix @ .., MirStmt::Assign { place, .. }, MirStmt::If { then_body, else_body, .. }] = body
@@ -148,9 +151,10 @@ impl FnCx<'_> {
             } else {
                 FirExpr::Exists { var: iv, lo, hi, body }
             };
-            let (binds, env) = self.fir_rebind(names, env)?;
-            let after = self.fir_seq(rest, env, tail)?;
-            return Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) });
+            let (binds, joined_env) = self.fir_rebind(names, std::mem::take(env))?;
+            *env = joined_env;
+            b.push_let(binds, value);
+            return Ok(());
         }
         let (clauses, body) = split_clauses(body)?;
         let exits = fir_has_exit(body);
@@ -176,9 +180,10 @@ impl FnCx<'_> {
         let step = if exits { Tail::Step(&state_names) } else { Tail::Join(&state_names) };
         let body_e = self.fir_seq(&[body], body_env, &step)?;
         let fold = FirExpr::ForRange { var: iv, invariants, clause_sites, start: Box::new(s), end: Box::new(e), state, init, body: Box::new(body_e) };
-        let (outs, env) = self.fir_rebind(&state_names, env)?;
-        let after = self.fir_seq(rest, env, tail)?;
-        Ok(FirExpr::Let { binds: outs, value: Box::new(fold), body: Box::new(after) })
+        let (outs, joined_env) = self.fir_rebind(&state_names, std::mem::take(env))?;
+        *env = joined_env;
+        b.push_let(outs, fold);
+        Ok(())
     }
 }
 
@@ -311,7 +316,9 @@ impl FnCx<'_> {
         }).collect()
     }
 
-    pub(super) fn fir_while(&mut self, stmts: &[MirStmt], rest: &[&[MirStmt]], env: Env, tail: &Tail<'_>) -> Result<FirExpr, FirError> {
+    // @sace-calls push_let
+    /// A specified `while` loop: its state joins into `b` / `env`.
+    pub(super) fn fir_while(&mut self, stmts: &[MirStmt], b: &mut Builder, env: &mut Env, tail: &Tail<'_>) -> Result<(), FirError> {
         let (clauses, guarded) = split_clauses(stmts)?;
         let Some((i, guard)) = guarded.iter().enumerate().find_map(|(i, s)| match s {
             MirStmt::Let { name, .. } if name.starts_with("$guard") => Some((i, name)),
@@ -340,8 +347,9 @@ impl FnCx<'_> {
         let step = if exits { Tail::Step(&names) } else { Tail::Join(&names) };
         let body = self.fir_seq(&[body], inner, &step)?;
         let value = FirExpr::While { cond: Box::new(cond), invariants, clause_sites, decreases, body: Box::new(body), state, init };
-        let (binds, env) = self.fir_rebind(&names, env)?;
-        let after = self.fir_seq(rest, env, tail)?;
-        Ok(FirExpr::Let { binds, value: Box::new(value), body: Box::new(after) })
+        let (binds, joined_env) = self.fir_rebind(&names, std::mem::take(env))?;
+        *env = joined_env;
+        b.push_let(binds, value);
+        Ok(())
     }
 }

@@ -48,15 +48,15 @@ must record Pair
   b: Int
 end
 
-extern function usePair(take t: Ticket, x: Int) returns Int
-extern function makeTicket() returns Result<Ticket, Int>
+extern function usePair(take t: Ticket, x: Int) returns Int effects [ffi]
+extern function makeTicket() returns Result<Ticket, Int> effects [ffi]
 "#;
     for (label, fn_src) in [
         ("ctor_take_must_with_try_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Pair, Int> do\n  return Ok(Pair(a: take t, b: try r))\nend"),
         ("ctor_fresh_must_rvalue_with_try_sibling", "function bad(r: Result<Int, Int>) returns Result<Pair, Int> do\n  return Ok(Pair(a: Ticket(id: 1), b: try r))\nend"),
-        ("call_take_must_with_try_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> do\n  return Ok(usePair(take t, try r))\nend"),
-        ("call_nested_try_with_must_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> do\n  return Ok(usePair(take t, 1 + try r))\nend"),
-        ("ctor_try_must_with_try_sibling", "function bad(r: Result<Int, Int>) returns Result<Pair, Int> do\n  return Ok(Pair(a: try makeTicket(), b: try r))\nend"),
+        ("call_take_must_with_try_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  return Ok(usePair(take t, try r))\nend"),
+        ("call_nested_try_with_must_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  return Ok(usePair(take t, 1 + try r))\nend"),
+        ("ctor_try_must_with_try_sibling", "function bad(r: Result<Int, Int>) returns Result<Pair, Int> effects [ffi] do\n  return Ok(Pair(a: try makeTicket(), b: try r))\nend"),
     ] {
         assert_rejects(
             label,
@@ -71,7 +71,7 @@ extern function makeTicket() returns Result<Ticket, Int>
     );
     assert_accepts(
         "single_arg_ok_of_try_must",
-        &format!("{base}\nfunction good() returns Result<Ticket, Int> do\n  return Ok(try makeTicket())\nend\n"),
+        &format!("{base}\nfunction good() returns Result<Ticket, Int> effects [ffi] do\n  return Ok(try makeTicket())\nend\n"),
     );
 }
 
@@ -92,12 +92,12 @@ record Plain
   b: Int
 end
 
-extern function makePair() returns Pair
+extern function makePair() returns Pair effects [ffi]
 "#;
     for (label, fn_src) in [
         ("pair_ctor_rvalue_field_projection", "function bad(take t: Ticket) returns Int do\n  return Pair(t: take t, tag: 42).tag\nend"),
         ("ticket_ctor_rvalue_field_projection", "function bad() returns Int do\n  return Ticket(id: 7).id\nend"),
-        ("call_result_must_field_projection", "function bad() returns Int do\n  return makePair().tag\nend"),
+        ("call_result_must_field_projection", "function bad() returns Int effects [ffi] do\n  return makePair().tag\nend"),
     ] {
         assert_rejects(
             label,
@@ -261,19 +261,21 @@ record LocalTx
   id: Int
 end
 
-extern function peek(t: Ticket) returns Int
-extern function consume(take t: Ticket) returns Int
-extern function makeTicket() returns Result<Ticket, Int>
-extern function makeMaybe() returns MaybeTicket
-extern function makeTickets() returns Array<Ticket, 2>
+extern function peek(t: Ticket) returns Int effects [ffi]
+extern function consume(take t: Ticket) returns Int effects [ffi]
+extern function makeTicket() returns Result<Ticket, Int> effects [ffi]
+function makeMaybe() returns MaybeTicket
+  return Empty
+end
+extern function makeTickets() returns Array<Ticket, 2> effects [ffi]
 "#;
     for (label, fn_src) in [
-        ("read_param_drops_fresh_must_rvalue", "function bad() returns Int do\n  return peek(Ticket(id: 1))\nend"),
-        ("read_param_drops_try_must_rvalue", "function bad() returns Result<Int, Int> do\n  return Ok(peek(try makeTicket()))\nend"),
-        ("field_access_drops_try_must_rvalue", "function bad() returns Result<Int, Int> do\n  return Ok((try makeTicket()).id)\nend"),
+        ("read_param_drops_fresh_must_rvalue", "function bad() returns Int effects [ffi] do\n  return peek(Ticket(id: 1))\nend"),
+        ("read_param_drops_try_must_rvalue", "function bad() returns Result<Int, Int> effects [ffi] do\n  return Ok(peek(try makeTicket()))\nend"),
+        ("field_access_drops_try_must_rvalue", "function bad() returns Result<Int, Int> effects [ffi] do\n  return Ok((try makeTicket()).id)\nend"),
         ("bare_expr_stmt_drops_must_rvalue", "function bad() returns Int do\n  Ticket(id: 1)\n  return 0\nend"),
         ("choice_unit_variant_eq_drops_must_type", "function bad() returns Bool do\n  return Empty == Empty\nend"),
-        ("array_builtin_drops_must_array_rvalue", "function bad() returns Int do\n  return arrayLength(makeTickets())\nend"),
+        ("array_builtin_drops_must_array_rvalue", "function bad() returns Int effects [ffi] do\n  return arrayLength(makeTickets())\nend"),
     ] {
         assert_rejects(
             label,
@@ -288,7 +290,7 @@ function bump(edit tx: LocalTx) returns Int do\n\
   tx.id = tx.id + 1\n\
   return tx.id\n\
 end\n\
-function goodSinks() returns Result<Int, Int> do\n\
+function goodSinks() returns Result<Int, Int> effects [ffi] do\n\
   let mut tx = LocalTx(id: 10)\n\
   let a = tx.id + bump(edit tx)\n\
   let b = consume(take Ticket(id: 1))\n\

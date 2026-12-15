@@ -80,6 +80,10 @@ pub(super) fn check_binary_expr(
                 checker.push(span, format!("operator `{op}` is not supported on exact `Decimal` without explicit rounding"), None);
                 return None;
             }
+            if matches!(op, BinOp::Rem) && checker.table.contains_float(&lt) {
+                checker.push(span, format!("operator `%` is not supported on floating-point `{lt}`: no target implements a float remainder"), None);
+                return None;
+            }
             if !check_const_int_for_type(checker, full_expr, &lt, span) {
                 return None;
             }

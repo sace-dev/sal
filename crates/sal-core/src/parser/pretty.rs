@@ -1,27 +1,34 @@
 use super::exprs::{POSTFIX_PRECEDENCE, UNARY_PRECEDENCE, binary_precedence};
-use crate::ast::{
-    BinOp, CallArg, ContractClause, Expr, FnSig, Item, MatchArm, Module, ParamMode, Pattern, Stmt,
-    TypeExpr, UnaryOp, Visibility,
-};
+use crate::ast::{BinOp, CallArg, ContractClause, Expr, FnSig, Item, Module, ParamMode};
+use crate::ast::{TypeExpr, UnaryOp, Visibility};
+use blocks::{format_block, render_branch_expr};
 use std::fmt::Write as _;
 
+mod blocks;
+
 fn format_call_args(args: &[CallArg]) -> String {
-    args.iter()
-        .map(|a| {
-            let mode = match a.mode {
-                ParamMode::Read => "",
-                ParamMode::Edit => "edit ",
-                ParamMode::Take => "take ",
-            };
-            let label = a
-                .name
-                .as_ref()
-                .map(|n| format!("{n}: "))
-                .unwrap_or_default();
-            format!("{label}{mode}{}", render_expr(&a.expr))
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    args.iter().map(|a| {
+        let mode = match a.mode { ParamMode::Read => "", ParamMode::Edit => "edit ", ParamMode::Take => "take " };
+        let label = a.name.as_ref().map(|n| format!("{n}: ")).unwrap_or_default();
+        format!("{label}{mode}{}", render_expr(&a.expr))
+    }).collect::<Vec<_>>().join(", ")
+}
+
+/// A SAL string literal for `s`: escapes only what the lexer decodes (`\n`, `\t`, `\r`, `\"`, `\\`)
+/// and keeps every other character verbatim (`{:?}` would print `\u{..}`, a lex error).
+fn format_sal_string(s: &str) -> String {
+    let mut out = String::from('"');
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '"' | '\\' => out.extend(['\\', c]),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 pub fn render_expr(expr: &Expr) -> String {
@@ -42,9 +49,10 @@ fn needs_grouping_after_minus(expr: &Expr) -> bool {
     }
 }
 
+// @sace-calls format_sal_string
+// @sace-calls needs_grouping_after_minus
+// @sace-calls render_branch_expr
 fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
-    // @sace-calls needs_grouping_after_minus
-    // @sace-calls render_branch_expr
     if let Expr::Call { callee, args, .. } = expr
         && let Some(word) = callee.strip_prefix("$spec.")
     {
@@ -79,7 +87,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::IntLit(n, _) => n.to_string(),
         Expr::FloatLit(_, raw, _) => raw.clone(),
         Expr::BoolLit(b, _) => b.to_string(),
-        Expr::StrLit(s, _) => format!("{s:?}"),
+        Expr::StrLit(s, _) => format_sal_string(s),
         Expr::Var(v, _) => v.clone(),
         Expr::UnitWrap { expr, unit, .. } => format!("{} {unit}", postfix_base(expr)),
         Expr::Cast { expr, ty, .. } => format!("{} as {}", postfix_base(expr), render_type(ty, false)),
@@ -102,15 +110,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
             let type_args: Vec<String> = type_args.iter().map(|t| render_type(t, false)).collect();
             format!("{callee}{}({a})", type_list(&type_args))
         }
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => {
-            let a = format_call_args(args);
-            format!("{}.{method}({a})", postfix_base(receiver))
-        }
+        Expr::MethodCall { receiver, method, args, .. } => format!("{}.{method}({})", postfix_base(receiver), format_call_args(args)),
         Expr::CallExpr { callee, args, .. } => format!("{}({})", render_callee(callee), format_call_args(args)),
         Expr::Old { expr, .. } => format!("old({})", render_expr(expr)),
         Expr::Try { expr, .. } => format!("try {}", unary_operand(expr)),
@@ -139,141 +139,6 @@ fn ends_in_bare_name(ty: &TypeExpr) -> bool {
         TypeExpr::Named(_) => true,
         TypeExpr::Fn { ret, effects, .. } => effects.is_pure() && ends_in_bare_name(ret),
         TypeExpr::Generic { .. } | TypeExpr::Array { .. } => false,
-    }
-}
-
-/// Renders a block-shaped expression (`if`, `match`, or a closure) with indentation
-/// relative to column 0. Callers re-indent continuation lines to their own depth, so
-/// nested closures indent correctly at any statement level.
-// @sace-calls format_match_arms
-fn render_branch_expr(expr: &Expr) -> String {
-    let mut out = String::new();
-    match expr {
-        Expr::If { cond, then_body, else_body, .. } => {
-            let _ = writeln!(out, "if {}", render_expr(cond));
-            format_if_tail(&mut out, then_body, else_body, 0);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            let _ = writeln!(out, "match {}", render_expr(scrutinee));
-            format_match_arms(&mut out, arms, 0);
-        }
-        Expr::Closure { params, ret_type, effects, body, .. } => {
-            // A pure closure omits `effects none`; the parser defaults an absent clause to pure.
-            let effects = if effects.is_pure() { String::new() } else { format!(" effects {effects}") };
-            let ret = render_type(ret_type, !effects.is_empty());
-            let _ = writeln!(out, "function({}) returns {ret}{effects} do", format_params(params));
-            format_block(&mut out, body, 2);
-        }
-        _ => return render_expr(expr),
-    }
-    out.push_str("end");
-    out
-}
-
-// @sace-calls format_block
-fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize) {
-    let pad = " ".repeat(indent);
-    for arm in arms {
-        if matches!(arm.pattern, Pattern::Wildcard) {
-            let _ = writeln!(out, "{pad}  else");
-        } else {
-            let _ = writeln!(out, "{pad}  case {}", format_pattern(&arm.pattern));
-        }
-        format_block(out, &arm.body, indent + 4);
-    }
-}
-
-fn format_pattern(pattern: &Pattern) -> String {
-    match pattern {
-        Pattern::Wildcard => "_".to_string(),
-        Pattern::Variant { name, bindings } if bindings.is_empty() => name.clone(),
-        Pattern::Variant { name, bindings } => format!("{name}({})", bindings.join(", ")),
-        Pattern::Int(n) => n.to_string(),
-        Pattern::UInt128(n) => n.to_string(),
-        Pattern::Bool(b) => b.to_string(),
-    }
-}
-
-pub fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], indent: usize) {
-    let pad = " ".repeat(indent);
-    format_block(out, then_body, indent + 2);
-    if let [Stmt::If { cond: elif_cond, then_body: elif_then, else_body: elif_else, .. }] = else_body {
-        let _ = writeln!(out, "{pad}else if {}", render_expr(elif_cond));
-        format_if_tail(out, elif_then, elif_else, indent);
-    } else if !else_body.is_empty() {
-        let _ = writeln!(out, "{pad}else");
-        format_block(out, else_body, indent + 2);
-    }
-}
-
-// @sace-calls format_record_take_line
-// @sace-calls format_stmt
-fn format_block(out: &mut String, body: &[Stmt], indent: usize) {
-    let pad = " ".repeat(indent);
-    let mut idx = 0;
-    while idx < body.len() {
-        if let Stmt::Let { name, ty: Some(record), value, .. } = &body[idx] && name.starts_with("$take") {
-            idx += 1 + format_record_take_line(out, &pad, "", name, record, value, &body[idx + 1..]);
-        } else {
-            format_stmt(out, &body[idx], indent);
-            idx += 1;
-        }
-    }
-}
-
-// @sace-calls format_record_take_line
-fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
-    // @sace-calls format_match_arms
-    let pad = " ".repeat(indent);
-    // Multi-line `if`/`match` expressions continue at the statement's indentation.
-    let render_expr = |e: &Expr| render_expr(e).replace('\n', &format!("\n{pad}"));
-    match stmt {
-        Stmt::Let { mutable, name, ty, value, .. } => {
-            let m = if *mutable { "mut " } else { "" };
-            let t = ty.as_ref().map(|t| format!(": {}", render_type(t, false))).unwrap_or_default();
-            let _ = writeln!(out, "{pad}let {m}{name}{t} = {}", render_expr(value));
-        }
-        Stmt::Assign { target, value, .. } => {
-            let _ = writeln!(out, "{pad}{} = {}", render_expr(target), render_expr(value));
-        }
-        Stmt::If { cond, then_body, else_body, .. } => {
-            let _ = writeln!(out, "{pad}if {}", render_expr(cond));
-            format_if_tail(out, then_body, else_body, indent);
-            let _ = writeln!(out, "{pad}end");
-        }
-        Stmt::While { cond, body, .. } => {
-            let _ = writeln!(out, "{pad}while {}", render_expr(cond));
-            format_block(out, body, indent + 2);
-            let _ = writeln!(out, "{pad}end");
-        }
-        Stmt::ForRange { var, start, end, body, .. } => {
-            let _ = writeln!(out, "{pad}for {var} in {}..{}", render_expr(start), render_expr(end));
-            format_block(out, body, indent + 2);
-            let _ = writeln!(out, "{pad}end");
-        }
-        Stmt::Defer { body, .. } => {
-            if let Some((Stmt::Let { name, ty: Some(record), value, .. }, rest)) = body.split_first()
-                && name.starts_with("$take")
-            {
-                format_record_take_line(out, &pad, "defer ", name, record, value, rest);
-            } else if let [inner] = body.as_slice() {
-                let mut text = String::new();
-                format_stmt(&mut text, inner, 0);
-                let _ = writeln!(out, "{pad}defer {}", text.trim_end().replace('\n', &format!("\n{pad}")));
-            } else {
-                for inner in body { format_stmt(out, inner, indent); }
-            }
-        }
-        Stmt::Break(_) => { let _ = writeln!(out, "{pad}break"); }
-        Stmt::Continue(_) => { let _ = writeln!(out, "{pad}continue"); }
-        Stmt::Match { scrutinee, arms, .. } => {
-            let _ = writeln!(out, "{pad}match {}", render_expr(scrutinee));
-            format_match_arms(out, arms, indent);
-            let _ = writeln!(out, "{pad}end");
-        }
-        Stmt::Return { value: Some(e), .. } => { let _ = writeln!(out, "{pad}return {}", render_expr(e)); }
-        Stmt::Return { value: None, .. } => { let _ = writeln!(out, "{pad}return"); }
-        Stmt::Expr { expr, .. } => { let _ = writeln!(out, "{pad}{}", render_expr(expr)); }
     }
 }
 
@@ -356,6 +221,8 @@ pub fn render_item(item: &Item) -> String {
 }
 
 // @sace-calls type_list
+// @sace-calls format_sal_string
+// @sace-calls format_block
 fn render_item_body(item: &Item) -> String {
     let mut out = String::new();
     match item {
@@ -397,11 +264,12 @@ fn render_item_body(item: &Item) -> String {
             let _ = writeln!(out, "{}", render_signature(&f.sig));
             for c in &f.contracts {
                 match c {
+                    // A multi-line `if` / `match` continues at the clause's indentation.
                     ContractClause::Requires(e, _) => {
-                        let _ = writeln!(out, "  requires {}", render_expr(e));
+                        let _ = writeln!(out, "  requires {}", render_expr(e).replace('\n', "\n  "));
                     }
                     ContractClause::Ensures(e, _) => {
-                        let _ = writeln!(out, "  ensures {}", render_expr(e));
+                        let _ = writeln!(out, "  ensures {}", render_expr(e).replace('\n', "\n  "));
                     }
                 }
             }
@@ -413,7 +281,7 @@ fn render_item_body(item: &Item) -> String {
         // @sace-calls render_law
         Item::Law(law) => out.push_str(&super::laws::render_law(law)),
         Item::Test(t) => {
-            let _ = writeln!(out, "test {:?} effects {}", t.name, t.effects);
+            let _ = writeln!(out, "test {} effects {}", format_sal_string(&t.name), t.effects);
             out.push_str("do\n");
             format_block(&mut out, &t.body, 2);
             out.push_str("end\n");
@@ -431,20 +299,4 @@ pub fn render_module(module: &Module) -> String {
         out.push_str(&render_item(item));
     }
     out
-}
-
-fn format_record_take_line(
-    out: &mut String, pad: &str, prefix: &str, name: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt],
-) -> usize {
-    let mut fields = Vec::new();
-    let mut count = 0;
-    for stmt in rest {
-        let Stmt::Let { name: binding, value: Expr::FieldAccess { base, field, .. }, .. } = stmt else { break };
-        if !matches!(base.as_ref(), Expr::Var(n, _) if n == name) { break; }
-        let dest = if binding.starts_with("$ignore") { "_" } else { binding };
-        fields.push(if dest == field { field.clone() } else { format!("{field}: {dest}") });
-        count += 1;
-    }
-    let _ = writeln!(out, "{pad}{prefix}let {record}({}) = take {}", fields.join(", "), render_expr(value));
-    count
 }

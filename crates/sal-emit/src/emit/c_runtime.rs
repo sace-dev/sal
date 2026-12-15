@@ -14,11 +14,31 @@ pub struct CUses {
     /// Aggregate views have no standalone C implementation. Their headers
     /// describe the native object ABI, including compact in-memory tags.
     pub native_header: bool,
+    /// Choices store their exact MIR tag width (a native header, or standalone C calling foreign
+    /// externs, whose records must share the header's layout).
+    pub native_tags: bool,
     pub fault_flag: bool,
     /// Phase 1.1.1 shift / rotate / index / assert helpers, emitted verbatim.
     pub p111_helpers: BTreeSet<String>,
     /// `Slice<T>` view typedefs, which the `--header` output needs as well.
     pub slice_typedefs: BTreeSet<String>,
+    /// SAL functions defined `static` as `sal_impl_<name>` and exported through a wrapper.
+    pub wrapped: BTreeSet<String>,
+}
+
+impl CUses {
+    // @sace-calls c_name
+    /// The C symbol a definition of, or call to, SAL function `name` uses.
+    pub fn fn_symbol(&self, name: &str) -> String {
+        let cname = super::c_ops::c_name(name);
+        if self.wrapped.contains(name) { format!("sal_impl_{cname}") } else { cname }
+    }
+
+    // @sace-calls is_internal
+    /// `"static "` for a wrapped implementation or a compiler-synthesized helper, else `""`.
+    pub fn fn_storage(&self, f: &sal_mir::mir::MirFunction) -> &'static str {
+        if self.wrapped.contains(&f.name) || super::c_export::is_internal(f) { "static " } else { "" }
+    }
 }
 
 fn c_needs_stdlib(uses: &CUses) -> bool {
@@ -252,7 +272,12 @@ pub fn emit_c_preamble(out: &mut String, uses: &CUses) {
     }
     out.push('\n');
     if uses.fault_flag {
-        out.push_str("int sal_fault = 0;\nint sal_fault_code = 0;\n\n");
+        // One flag pair per program: each emitted translation unit defines it weakly, so several
+        // of them link together and a caller reads it through the header's `extern` declarations.
+        out.push_str(
+            "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak)) int sal_fault = 0;\n__attribute__((weak)) int sal_fault_code = 0;\n\
+             #else\nint sal_fault = 0;\nint sal_fault_code = 0;\n#endif\n\n",
+        );
     }
     for &w in &uses.arith_widths {
         emit_c_arith_width(out, w, uses.fault_flag);

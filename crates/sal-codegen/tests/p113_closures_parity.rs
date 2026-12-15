@@ -364,8 +364,8 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
     ("edit capture of a let binding", "function g() returns Int\n  let n = 1\n  let f = function() returns Unit do\n    n = n + 1\n  end\n  f()\n  return n\nend\n", &["cannot capture immutable binding `n` by `edit`"]),
     ("edit capture aliased by `edit x`", "function poke(edit v: Int, f: Fn() returns Unit) returns Unit\n  f()\n  v = v + 1\nend\nfunction g() returns Int\n  var x = 0\n  poke(edit x, function() returns Unit do\n    x = x + 1\n  end)\n  return x\nend\n", &["MVS aliasing violation"]),
     ("edit capture aliased by `read x`", "function peek(v: Int, f: Fn() returns Unit) returns Int\n  f()\n  return v\nend\nfunction g() returns Int\n  var x = 0\n  return peek(x, function() returns Unit do\n    x = x + 1\n  end)\nend\n", &["MVS aliasing violation"]),
-    ("effectful closure into a pure caller", "extern function ping() returns Int effects [io]\nfunction ho(cb: Fn(Int) returns Int) returns Int\n  return cb(1)\nend\nfunction outer() returns Int\n  return ho(function(x: Int) returns Int effects [io] do\n    return x + ping()\n  end)\nend\n", &["higher-order effect violation", "may suspend"]),
-    ("Secret sink inside a closure", "extern function emit(v: Secret<Int>) returns Unit effects [log]\nfunction leak(s: Secret<Int>) returns Int effects [log]\n  let f = function() returns Unit effects [log] do\n    emit(s)\n  end\n  f()\n  return 0\nend\n", &["closure passes secret `s` into sink `emit`"]),
+    ("effectful closure into a pure caller", "extern function ping() returns Int effects [io, ffi]\nfunction ho(cb: Fn(Int) returns Int) returns Int\n  return cb(1)\nend\nfunction outer() returns Int effects [ffi]\n  return ho(function(x: Int) returns Int effects [io] do\n    return x + ping()\n  end)\nend\n", &["higher-order effect violation", "may suspend"]),
+    ("Secret sink inside a closure", "extern function emit(v: Secret<Int>) returns Unit effects [log, ffi]\nfunction leak(s: Secret<Int>) returns Int effects [log, ffi]\n  let f = function() returns Unit effects [log] do\n    emit(s)\n  end\n  f()\n  return 0\nend\n", &["closure passes secret `s` into sink `emit`"]),
 ];
 
 #[test]

@@ -149,9 +149,9 @@ fn wasm_decimal_exactness_traps_and_zero_leaks() {
         &artifact.bytes,
         &artifact.js_loader,
         false,
-        "if (loaded.decPointOnePlusTwo() !== 1n) throw new Error('es 0.1+0.2');\n\
-         if (loaded.decFromIntEq() !== 1n) throw new Error('es fromInt');\n\
-         if (loaded.decWide128Lit() !== 1n) throw new Error('es 128-bit');\n\
+        "if (loaded.decPointOnePlusTwo() !== true) throw new Error('es 0.1+0.2');\n\
+         if (loaded.decFromIntEq() !== true) throw new Error('es fromInt');\n\
+         if (loaded.decWide128Lit() !== true) throw new Error('es 128-bit');\n\
          if (BigInt.asUintN(64, loaded.u64DecRoundtrip(1n << 63n)) !== (1n << 63n)) throw new Error('es u64');\n\
          mustTrap('es overflow', () => loaded.decMulOverflow());\n\
          mustTrap('es 300->i8', () => loaded.dec300ToI8());\n\

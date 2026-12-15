@@ -297,8 +297,21 @@ fn an_unrelated_binding_of_a_captured_name_keeps_the_closure_static() {
     assert_eq!(bump, Some(("x", ParamMode::Edit)), "`bump` takes the caller's `x` by `edit`");
 }
 
-/// The programs below are not all accepted by the checker; monomorphization must never make
-/// `get` static on them, since a static call would read the shadowing `x`.
+/// The programs below are not all accepted by the checker. `get` stays a static call, and a
+/// static call must still pass the captured `x`: a later `let` / loop / pattern binding that
+/// shadows it is emitted under a fresh `__sal_v<n>` name (`renamed`), and a later closure's
+/// parameter `x` lives in another function that receives the captured `x` as a capture.
+fn get_stays_static_on_the_captured_x(src: &str, renamed: bool) {
+    let out = sal_mir::monomorphize_module(&parsed(src)).unwrap_or_else(|e| panic!("mono: {e}\n{src}"));
+    let text = format!("{out:?}");
+    assert!(!text.contains("\"__sal_apply_F0_TInt_R\""), "`get` must stay a static call: {out:#?}");
+    assert_eq!(text.contains("\"__sal_v"), renamed, "shadowing binding renamed: {out:#?}");
+    if check_module(&parsed(src)).is_ok() {
+        lower(&parsed(src));
+    }
+}
+
+/// Monomorphization must make `get` a first-class value (it cannot be a static call).
 fn get_is_first_class(src: &str) {
     let out = sal_mir::monomorphize_module(&parsed(src)).unwrap_or_else(|e| panic!("mono: {e}\n{src}"));
     assert!(format!("{out:?}").contains("\"__sal_apply_F0_TInt_R\""), "`get` must be a first-class value: {out:#?}");
@@ -308,18 +321,18 @@ fn get_is_first_class(src: &str) {
 }
 
 #[test]
-fn a_closure_mentioned_where_its_capture_is_shadowed_is_first_class() {
+fn a_closure_mentioned_where_its_capture_is_shadowed_stays_static() {
     let head = "function entry(c: Bool) returns Int\n  let x = 1\n  let get = function() returns Int do\n    return x\n  end\n";
     // Inside a later closure whose parameter shadows `x`.
-    get_is_first_class(&format!("{head}  let h = function(x: Int) returns Int do\n    return get() + x\n  end\n  return h(5)\nend\n"));
+    get_stays_static_on_the_captured_x(&format!("{head}  let h = function(x: Int) returns Int do\n    return get() + x\n  end\n  return h(5)\nend\n"), false);
     // After a rebinding of `x` in the same block.
-    get_is_first_class(&format!("{head}  let x = 2\n  return get() + x\nend\n"));
+    get_stays_static_on_the_captured_x(&format!("{head}  let x = 2\n  return get() + x\nend\n"), true);
     // A rebinding in the block's statements, the mention in its value (the block tail).
     let tail = "function entry(c: Bool) returns Int\n  let x = 1\n  let r = if c\n    let get = function() returns Int do\n      return x\n    end\n    let x = 2\n    get() + x\n  else\n    0\n  end\n  return r\nend\n";
-    get_is_first_class(tail);
+    get_stays_static_on_the_captured_x(tail, true);
     // Inside a loop whose variable shadows `x`, and inside a `match` arm binding `x`.
-    get_is_first_class(&format!("{head}  var t = 0\n  for x in 0..3\n    t = t + get()\n  end\n  return t\nend\n"));
-    get_is_first_class(&format!("{head}  let o: Option<Int> = Some(3)\n  let m = match o\n    case Some(x)\n      get() + x\n    case None\n      0\n  end\n  return m\nend\n"));
+    get_stays_static_on_the_captured_x(&format!("{head}  var t = 0\n  for x in 0..3\n    t = t + get()\n  end\n  return t\nend\n"), true);
+    get_stays_static_on_the_captured_x(&format!("{head}  let o: Option<Int> = Some(3)\n  let m = match o\n    case Some(x)\n      get() + x\n    case None\n      0\n  end\n  return m\nend\n"), true);
 }
 
 /// P1-3 for `read` / `Slice` captures: assigning a local that shadows a capture (an inner

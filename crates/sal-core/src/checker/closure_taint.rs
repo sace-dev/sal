@@ -18,11 +18,9 @@
 use super::closure_rules::{expr_parts, stmt_parts};
 use super::exprs::collect_expr_root_vars;
 use super::{FnChecker, SymbolTable, builtin_fn_sig};
+use crate::builtins::effects::SECRET_SINK_EFFECTS;
 use crate::ast::{CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Pattern, Span, Stmt, TypeExpr, qualify};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Effects that release data to the outside world (`Secret<T>` sinks).
-const SINK_EFFECTS: [&str; 5] = ["io", "log", "net", "ffi", "hw"];
 
 /// First name in `tainted` that `expr` mentions.
 // @sace-calls collect_expr_root_vars
@@ -102,7 +100,7 @@ impl Taint<'_> {
     // @sace-calls expr
     // @sace-calls block
     // @sace-calls bind
-    // @sace-calls tainted_root
+    // @sace-calls leaked
     // @sace-calls closure_type
     fn stmts(&mut self, ret: &TypeExpr, stmts: &[Stmt]) {
         for stmt in stmts {
@@ -110,7 +108,7 @@ impl Taint<'_> {
             match stmt {
                 Stmt::Let { name, ty, value, .. } => {
                     let declared = ty.as_ref().is_some_and(|t| self.table.contains_secret(t));
-                    let tainted = declared || tainted_root(value, &self.scope.names).is_some();
+                    let tainted = declared || self.leaked(value).is_some();
                     let ty = ty.clone().or_else(|| match value {
                         Expr::Closure { params, ret_type, effects, .. } => Some(closure_type(params, ret_type, effects)),
                         _ => None,
@@ -118,11 +116,13 @@ impl Taint<'_> {
                     self.bind(name, tainted, ty);
                 }
                 Stmt::Assign { target, value, span } => {
-                    if let (Some(root), Some(secret)) = (target.root_var(), tainted_root(value, &self.scope.names)) {
+                    if let (Some(root), Some(secret)) = (target.root_var(), self.leaked(value)) {
                         if self.scope.edit_sinks.contains(root) {
                             self.leaks.push((*span, format!("information-flow violation: closure writes secret `{secret}` into captured outer binding `{root}`; it must stay wrapped in `Secret<T>`")));
                         }
+                        // Written secret data may sit in any field now: taint the whole binding.
                         self.scope.names.insert(root.to_string());
+                        self.scope.typed.remove(root);
                     }
                 }
                 Stmt::If { then_body, else_body, .. } => {
@@ -132,7 +132,7 @@ impl Taint<'_> {
                 Stmt::While { body, .. } => self.block(ret, &[], false, body),
                 Stmt::ForRange { var, body, .. } => self.block(ret, std::slice::from_ref(var), false, body),
                 Stmt::Match { scrutinee, arms, .. } => {
-                    let tainted = tainted_root(scrutinee, &self.scope.names).is_some();
+                    let tainted = self.leaked(scrutinee).is_some();
                     for arm in arms {
                         let binds = match &arm.pattern {
                             Pattern::Variant { bindings, .. } => bindings.clone(),
@@ -142,7 +142,7 @@ impl Taint<'_> {
                     }
                 }
                 Stmt::Return { value: Some(value), span } => {
-                    if let Some(name) = tainted_root(value, &self.scope.names)
+                    if let Some(name) = self.leaked(value)
                         && !self.table.contains_secret(ret)
                     {
                         self.leaks.push((*span, format!("closure exposes secret `{name}` through its `{ret}` result; it must stay wrapped in `Secret<T>`")));
@@ -150,6 +150,31 @@ impl Taint<'_> {
                 }
                 Stmt::Defer { body, .. } => self.block(ret, &[], false, body),
                 Stmt::Expr { .. } | Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+            }
+        }
+    }
+
+    /// The first tainted name whose secret `expr` reads. Field-sensitive for a name tainted only
+    /// by its own `Secret`-carrying type (P2-17b): a field path whose type carries no secret
+    /// (`a.id` of `record Acct { id: Int, key: Secret<Int> }`) reads nothing secret, and neither
+    /// does a call that only receives such fields. Block-shaped expressions stay conservative.
+    // @sace-calls tainted_root
+    // @sace-calls place_type
+    // @sace-calls expr_parts
+    fn leaked(&self, expr: &Expr) -> Option<String> {
+        let names = &self.scope.names;
+        match expr {
+            Expr::FieldAccess { .. } => {
+                let root = expr.root_var().filter(|r| self.scope.typed.contains(*r));
+                match root.and_then(|_| self.place_type(expr)) {
+                    Some(ty) if !self.table.contains_secret(&ty) => None,
+                    _ => tainted_root(expr, names),
+                }
+            }
+            Expr::Var(..) | Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } => tainted_root(expr, names),
+            _ => {
+                let (exprs, blocks) = expr_parts(expr);
+                if blocks.is_empty() { exprs.into_iter().find_map(|e| self.leaked(e)) } else { tainted_root(expr, names) }
             }
         }
     }
@@ -198,16 +223,15 @@ impl Taint<'_> {
 
     /// One call: a secret argument of a sink, or a secret passed alongside an `edit` outer
     /// binding, leaks (at most one report per call).
-    // @sace-calls tainted_root
+    // @sace-calls leaked
     fn call(&mut self, label: &str, effects: Option<EffectSet>, args: &[CallArg], span: Span) {
-        let names = &self.scope.names;
-        if let Some(effects) = effects.filter(|e| e.contains_any(&SINK_EFFECTS))
-            && let Some(name) = args.iter().find_map(|a| tainted_root(&a.expr, names))
+        if let Some(effects) = effects.filter(|e| e.contains_any(&SECRET_SINK_EFFECTS))
+            && let Some(name) = args.iter().find_map(|a| self.leaked(&a.expr))
         {
             self.leaks.push((span, format!("information-flow violation: closure passes secret `{name}` into sink `{label}` with effects {effects}")));
             return;
         }
-        let secret = args.iter().filter(|a| a.mode != ParamMode::Edit).find_map(|a| tainted_root(&a.expr, names));
+        let secret = args.iter().filter(|a| a.mode != ParamMode::Edit).find_map(|a| self.leaked(&a.expr));
         let sinks = &self.scope.edit_sinks;
         let out = args.iter().filter(|a| a.mode == ParamMode::Edit).find_map(|a| a.expr.root_var().filter(|r| sinks.contains(*r)));
         if let (Some(name), Some(out)) = (secret, out) {

@@ -111,10 +111,10 @@ record R
 end
 
 extern function g() returns R
-  effects none
+  effects [ffi]
 
 function f() returns Int
-  effects none
+  effects [ffi]
 do
   return g().a
 end
@@ -169,10 +169,10 @@ record C
 end
 
 extern function b() returns C
-  effects none
+  effects [ffi]
 
 function a() returns Int
-  effects none
+  effects [ffi]
 do
   return b().d.value
 end
@@ -264,7 +264,7 @@ end
     );
     cross_file_fn.insert(
         "b.sal".to_string(),
-        "extern function h() returns Int\n  effects none\n".to_string(),
+        "extern function h() returns Int\n  effects [ffi]\n".to_string(),
     );
     let err_map_fn = SalAdapter::import_map(&cross_file_fn)
         .expect_err("duplicate function across files must be rejected");

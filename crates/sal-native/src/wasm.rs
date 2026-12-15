@@ -10,6 +10,7 @@ mod bits;
 mod checked;
 mod decimal;
 mod encode;
+mod entry;
 mod es_bridge;
 mod expr;
 mod host;
@@ -19,10 +20,10 @@ mod lower_ctrl;
 mod numeric;
 mod p112;
 
-use sal_mir::mir::{MirError, MirFunction, MirModule, MirParam};
+use sal_mir::mir::{MirError, MirFunction, MirLinkage, MirModule, MirParam, MirType};
 use decimal::rt_import_signature;
-use encode::{CallTarget, ExportKind, FuncBody, FuncType, ImportFunc, RawFuncBody, ValType, encode_wasm_module, intern_func_type};
-use es_bridge::ExportSig;
+use encode::{CallTarget, ExportKind, FuncBody, FuncType, ImportFunc, RawFuncBody, encode_wasm_module, intern_func_type};
+use es_bridge::{ExportRet, ExportSig};
 pub use host::run_wasm_with_runtime;
 use layout::RetShape;
 use lower::lower_wasm_function;
@@ -70,6 +71,8 @@ pub(crate) struct ModCtx<'m> {
     pub(crate) mir: &'m MirModule,
     pub(crate) fns: BTreeMap<String, FnDesc<'m>>,
     pub(crate) externs: BTreeMap<String, ExternDesc<'m>>,
+    /// Defined index of the first frame helper (`entry::SP_GET`), right after the SAL functions.
+    pub(crate) helper_base: u32,
 }
 
 fn mir_error(e: MirError) -> WasmError {
@@ -88,17 +91,6 @@ const SP_GET_EXPORT: &str = "__sal_sp_get";
 /// cannot export a mutable global).
 const SP_SET_EXPORT: &str = "__sal_sp_set";
 
-// @sace-calls intern_func_type
-/// Type indices and bodies of the `__sal_sp_get` / `__sal_sp_set` helpers (`$sp` is global 0).
-fn sp_helpers(types: &mut Vec<FuncType>) -> [(u32, FuncBody); 2] {
-    let get = intern_func_type(types, FuncType { params: Vec::new(), results: vec![ValType::I32] });
-    let set = intern_func_type(types, FuncType { params: vec![ValType::I32], results: Vec::new() });
-    // `global.get 0` / `local.get 0; global.set 0`.
-    let get_body = FuncBody { locals: Vec::new(), code: vec![0x23, 0x00] };
-    let set_body = FuncBody { locals: Vec::new(), code: vec![0x20, 0x00, 0x24, 0x00] };
-    [(get, get_body), (set, set_body)]
-}
-
 fn reserved(function: &str, message: String) -> WasmError {
     WasmError::Lower { function: function.to_string(), message }
 }
@@ -107,7 +99,8 @@ fn reserved(function: &str, message: String) -> WasmError {
 // @sace-calls reserved
 /// Call targets plus the interned function type index of every defined function.
 fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
-    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new() };
+    let helper_base = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
+    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base };
     for ext in &mir.externs {
         // Externs WebAssembly 1.0 cannot express stay unbound (calling one fails closed).
         if let Ok((func_type, ret)) = layout::func_type(mir, &ext.name, &ext.params, &ext.ret, true) {
@@ -118,10 +111,11 @@ fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Ve
     let mut seen: BTreeSet<&str> = BTreeSet::from(["memory", SP_GET_EXPORT, SP_SET_EXPORT]);
     for (idx, f) in (0u32..).zip(ordered) {
         let name = f.name.as_str();
-        if name == "memory" {
+        let export = f.linkage == MirLinkage::Export;
+        if export && name == "memory" {
             return Err(reserved(name, "WASM export name `memory` is reserved for linear memory".to_string()));
         }
-        if !seen.insert(name) {
+        if export && !seen.insert(name) {
             return Err(reserved(name, format!("duplicate WASM export name `{name}`")));
         }
         let (ft, ret) = layout::func_type(mir, name, &f.params, &f.ret, false)?;
@@ -149,6 +143,21 @@ fn resolve_imports(ctx: &ModCtx<'_>, used: &BTreeSet<String>, types: &mut Vec<Fu
     Ok((imports, indices))
 }
 
+/// How the loader converts the result of `f` (unsigned / `Bool` scalars, `sret` buffers).
+fn export_ret(mir: &MirModule, f: &MirFunction, shape: Option<&RetShape>) -> ExportRet {
+    use sal_core::numeric::IntWidth;
+    match (shape, &f.ret) {
+        (Some(RetShape::Sret), MirType::Int(IntWidth::Int128)) => ExportRet::Wide { signed: true },
+        (Some(RetShape::Sret), MirType::Int(IntWidth::UInt128)) => ExportRet::Wide { signed: false },
+        (Some(RetShape::Sret), ty) => ExportRet::Sret(mir.size_of(ty)),
+        (_, MirType::Int(IntWidth::UInt64)) => ExportRet::U64,
+        (_, MirType::Int(IntWidth::UInt32)) => ExportRet::U32,
+        (_, MirType::Bool) => ExportRet::Bool,
+        _ => ExportRet::Plain,
+    }
+}
+
+// @sace-calls export_ret
 /// Loader signatures of the exported functions.
 fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<ExportSig<'m>>, WasmError> {
     let mut sigs = Vec::with_capacity(ordered.len());
@@ -157,10 +166,35 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
         for p in &f.params {
             params.push((p.name.as_str(), layout::classify_param(ctx.mir, &f.name, &p.ty, p.mode)?));
         }
-        let sret = ctx.fns.get(&f.name).is_some_and(|d| d.ret == RetShape::Sret);
-        sigs.push(ExportSig { name: f.name.as_str(), params, sret });
+        let ret = export_ret(ctx.mir, f, ctx.fns.get(&f.name).map(|d| &d.ret));
+        sigs.push(ExportSig { name: f.name.as_str(), params, ret });
     }
     Ok(sigs)
+}
+
+// @sace-calls frame_helpers
+// @sace-calls needs_entry_checks
+// @sace-calls entry_wrapper
+/// Appends the frame helpers and one checked wrapper per hostile-view export (LLVM's
+/// `slice_entry` rule) after the SAL bodies; returns the defined index each export binds to. Only
+/// a [`MirLinkage::Export`] function is exported (never a synthesized helper or non-entry function).
+fn add_entry_code(ctx: &ModCtx<'_>, ordered: &[&MirFunction], types: &mut Vec<FuncType>, type_indices: &mut Vec<u32>, raw: &mut Vec<RawFuncBody>) -> Vec<u32> {
+    for (type_idx, body) in entry::frame_helpers(types, ctx.helper_base) {
+        type_indices.push(type_idx);
+        raw.push(body);
+    }
+    let mut targets = Vec::with_capacity(ordered.len());
+    for (idx, f) in (0u32..).zip(ordered) {
+        let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
+        if f.linkage == MirLinkage::Internal || !entry::needs_entry_checks(f, &ret) {
+            targets.push(idx);
+            continue;
+        }
+        targets.push(u32::try_from(raw.len()).unwrap_or(u32::MAX));
+        type_indices.push(type_indices.get(idx as usize).copied().unwrap_or_default());
+        raw.push(entry::entry_wrapper(ctx.mir, f, idx, &ret));
+    }
+    targets
 }
 
 // @sace-calls compile_module_wasm_for_entries
@@ -182,13 +216,14 @@ mod wide;
 // @sace-calls resolve_imports
 // @sace-calls export_sigs
 // @sace-calls render_es_bridge
-// @sace-calls sp_helpers
+// @sace-calls add_entry_code
 /// Compile a type-checked SAL [`Module`] to WebAssembly 1.0, optionally pruning to `entries`.
 ///
 /// # Errors
 /// Returns [`WasmError::Lower`] or [`WasmError::Module`] on lowering or link failure.
 pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>) -> Result<WasmArtifact, WasmError> {
     let start = Instant::now();
+    // `Secret<T>` lowers to `T`; each scrub `Drop` zeroes its linear-memory bytes or fails closed.
     let mir = sal_mir::mir::lower_module_to_mir(module, entries).map_err(mir_error)?;
     layout::validate_layouts(&mir)?;
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
@@ -203,6 +238,7 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
         used_imports.extend(fn_imports);
         raw_bodies.push(raw_body);
     }
+    let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies);
     let (imports, import_indices) = resolve_imports(&ctx, &used_imports, &mut types)?;
     let import_count = u32::try_from(imports.len()).unwrap_or(u32::MAX);
     let mut bodies: Vec<FuncBody> = Vec::with_capacity(raw_bodies.len());
@@ -217,18 +253,16 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
         bodies.push(FuncBody { locals: raw.locals, code });
     }
     let mut wasm_exports: Vec<(&str, ExportKind, u32)> = vec![("memory", ExportKind::Memory, 0)];
-    for (idx, f) in (0u32..).zip(&ordered) {
-        wasm_exports.push((f.name.as_str(), ExportKind::Func, import_count + idx));
+    let exported: Vec<&MirFunction> = ordered.iter().copied().filter(|f| f.linkage == MirLinkage::Export).collect();
+    for (f, target) in ordered.iter().zip(targets).filter(|(f, _)| f.linkage == MirLinkage::Export) {
+        wasm_exports.push((f.name.as_str(), ExportKind::Func, import_count + target));
     }
-    for (name, (type_idx, body)) in [SP_GET_EXPORT, SP_SET_EXPORT].into_iter().zip(sp_helpers(&mut types)) {
-        let idx = import_count + u32::try_from(bodies.len()).unwrap_or(u32::MAX);
-        wasm_exports.push((name, ExportKind::Func, idx));
-        func_type_indices.push(type_idx);
-        bodies.push(body);
+    for (name, helper) in [(SP_GET_EXPORT, entry::SP_GET), (SP_SET_EXPORT, entry::SP_SET)] {
+        wasm_exports.push((name, ExportKind::Func, import_count + ctx.helper_base + helper));
     }
     let bytes = encode_wasm_module(&types, &imports, &func_type_indices, &wasm_exports, &bodies);
-    let js_loader = es_bridge::render_es_bridge(&export_sigs(&ctx, &ordered)?, !imports.is_empty());
-    let exports = ordered.iter().map(|f| f.name.clone()).collect();
+    let js_loader = es_bridge::render_es_bridge(&export_sigs(&ctx, &exported)?, !imports.is_empty());
+    let exports = exported.iter().map(|f| f.name.clone()).collect();
     Ok(WasmArtifact { bytes, js_loader, compile_micros: start.elapsed().as_micros(), exports })
 }
 

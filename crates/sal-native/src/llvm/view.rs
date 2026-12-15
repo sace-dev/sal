@@ -6,17 +6,20 @@
 //! `-O3` alias analysis); over a `List` handle `base` is the first list index. A string view is
 //! `{string handle, start, len}`. `subSlice` / `strSubSlice` trap unless
 //! `0 <= start <= stop <= len` (checked before the new length is computed); element reads trap
-//! unless `0 <= i < len` (one unsigned compare of the widened index), all with `TRAP_OVERFLOW`
+//! unless `0 <= i < len` (one unsigned compare of the widened index), all with `TRAP_BOUNDS`
 //! like array bounds.
 //!
 //! When no function of the module slices a `List` (`ModState::list_slices` is false), every
 //! view the module builds is array-backed: `sliceGet` reads the element directly and a foreign
 //! list-backed view (a C caller's `list != 0`) traps in place, so the object references neither
-//! `sal_rt_list_get` nor `sal_rt_take_arith_error` and links without `libsal_rt.a`.
+//! `sal_rt_list_get` nor `sal_rt_take_arith_error` and links without `libsal_rt.a`. A list-backed
+//! view of a multi-word (`SAL-7` `InlineWords`) element is sized by `sal_rt_words_len` and read
+//! through `sal_rt_list_get_words` (the list's `*_words` twins).
 
 use super::LlvmError;
 use super::func::FnEmitter;
-use sal_mir::mir::{MirExpr, MirExprKind, MirType, SiteKind, TRAP_OVERFLOW, ViewOp};
+use sal_mir::lower_abi::words_op_plan;
+use sal_mir::mir::{MirExpr, MirExprKind, MirType, SiteKind, TRAP_BOUNDS, ViewOp};
 use sal_core::numeric::IntWidth;
 
 const I64: MirType = MirType::Int(IntWidth::Int64);
@@ -41,7 +44,7 @@ impl FnEmitter<'_> {
         if proved {
             if !self.slices.contains_key(addr) {
                 let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
-                self.trap_if(&neg, TRAP_OVERFLOW);
+                self.trap_if(&neg, TRAP_BOUNDS);
             }
             return;
         }
@@ -50,7 +53,7 @@ impl FnEmitter<'_> {
         let past = self.assign(&format!("icmp sgt i64 {stop}, {len}"));
         let bad = self.assign(&format!("or i1 {neg}, {rev}"));
         let bad = self.assign(&format!("or i1 {bad}, {past}"));
-        self.trap_if(&bad, TRAP_OVERFLOW);
+        self.trap_if(&bad, TRAP_BOUNDS);
     }
 
     /// `true` when an enclosing `for i in 0..len(s)` proves `0 <= i < len(s)` for `sliceGet(s, i)`.
@@ -66,7 +69,7 @@ impl FnEmitter<'_> {
         if self.slices.contains_key(addr) {
             if !proved {
                 let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
-                self.trap_if(&oob, TRAP_OVERFLOW);
+                self.trap_if(&oob, TRAP_BOUNDS);
             }
             return;
         }
@@ -77,7 +80,7 @@ impl FnEmitter<'_> {
             let oob = self.assign(&format!("icmp uge i64 {idx}, {len}"));
             self.assign(&format!("or i1 {oob}, {neg}"))
         };
-        self.trap_if(&bad, TRAP_OVERFLOW);
+        self.trap_if(&bad, TRAP_BOUNDS);
     }
 
     // @sace-calls check_view_index
@@ -97,7 +100,7 @@ impl FnEmitter<'_> {
         }
         let list = self.slice_word(addr, 2);
         let listed = self.assign(&format!("icmp ne i64 {list}, 0"));
-        self.trap_if(&listed, TRAP_OVERFLOW);
+        self.trap_if(&listed, TRAP_BOUNDS);
         self.assign(&format!("load ptr, ptr {addr}, align 8"))
     }
 
@@ -106,29 +109,62 @@ impl FnEmitter<'_> {
         let base = self.view_base_ptr(addr);
         if !self.slices.contains_key(addr) {
             let null = self.assign(&format!("icmp eq ptr {base}, null"));
-            self.trap_if(&null, TRAP_OVERFLOW);
+            self.trap_if(&null, TRAP_BOUNDS);
         }
         let stride = self.mir.size_of(elem);
         if stride > 1 && !self.slices.contains_key(addr) {
             let limit = i64::MAX.unsigned_abs() / u64::from(stride);
             let overflow = self.assign(&format!("icmp ugt i64 {idx}, {limit}"));
-            self.trap_if(&overflow, TRAP_OVERFLOW);
+            self.trap_if(&overflow, TRAP_BOUNDS);
         }
         let off = self.assign(&format!("mul nsw i64 {idx}, {stride}"));
         self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {off}"))
     }
 
     // @sace-calls view_index
-    // @sace-calls view_base_ptr
-    // @sace-calls slice_elem_ptr
-    /// Address of an aggregate `sliceGet` element (only array-backed slices hold aggregates).
+    // @sace-calls slice_elem_at
+    /// Address of an aggregate `sliceGet` element.
     pub(super) fn slice_get_addr(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         let MirExprKind::View { op: ViewOp::SliceGet, args } = &e.kind else {
             return self.err("expected `sliceGet`");
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
         let (addr, idx) = self.view_index(s, i, 1, self.ll_proved(e, SiteKind::SliceBounds))?;
-        Ok(self.slice_elem_ptr(&addr, &idx, &e.ty))
+        Ok(self.slice_elem_at(e, &addr, &idx))
+    }
+
+    // @sace-calls slice_elem_ptr
+    // @sace-calls ll_list_words_get
+    /// Address of the checked element `idx` of the view at `addr`: the array element itself, or,
+    /// when the module slices lists and the view is list-backed, a slot holding the list read
+    /// (through the `*_words` reader for a multi-word element).
+    fn slice_elem_at(&mut self, e: &MirExpr, addr: &str, idx: &str) -> String {
+        if !self.st.list_slices {
+            return self.slice_elem_ptr(addr, idx, &e.ty);
+        }
+        let (cell, list) = (self.ll_byte_slot(8), self.slice_word(addr, 2));
+        let array = self.assign(&format!("icmp eq i64 {list}, 0"));
+        let (arr_l, list_l, done) = (self.label("slice_arr"), self.label("slice_list"), self.label("slice_done"));
+        self.emit(&format!("br i1 {array}, label %{arr_l}, label %{list_l}"));
+        self.start_block(&arr_l);
+        let p = self.slice_elem_ptr(addr, idx, &e.ty);
+        self.emit(&format!("store ptr {p}, ptr {cell}, align 8"));
+        self.emit(&format!("br label %{done}"));
+        self.start_block(&list_l);
+        let first = self.slice_word(addr, 0);
+        let k = self.assign(&format!("add nsw i64 {first}, {idx}"));
+        let at = self.ll_list_words_get(e, &list, &k).unwrap_or_else(|| {
+            let w = self.rt("sal_rt_list_get", &[list.clone(), k.clone()]);
+            self.check_rt_error();
+            let v = self.narrow_i64(&w, &e.ty);
+            let slot = self.alloca(&e.ty);
+            self.store(&e.ty, &v, &slot);
+            slot
+        });
+        self.emit(&format!("store ptr {at}, ptr {cell}, align 8"));
+        self.emit(&format!("br label %{done}"));
+        self.start_block(&done);
+        self.assign(&format!("load ptr, ptr {cell}, align 8"))
     }
 
     // @sace-calls gep
@@ -155,13 +191,13 @@ impl FnEmitter<'_> {
             if stride > 1 {
                 let limit = i64::MAX.unsigned_abs() / u64::from(stride);
                 let overflow = self.assign(&format!("icmp ugt i64 {start}, {limit}"));
-                self.trap_if(&overflow, TRAP_OVERFLOW);
+                self.trap_if(&overflow, TRAP_BOUNDS);
             }
             // Check the original descriptor before an offset can hide a null base.
             let nonempty = self.assign(&format!("icmp sgt i64 {n}, 0"));
             let null = self.assign(&format!("icmp eq ptr {base}, null"));
             let invalid = self.assign(&format!("and i1 {nonempty}, {null}"));
-            self.trap_if(&invalid, TRAP_OVERFLOW);
+            self.trap_if(&invalid, TRAP_BOUNDS);
         }
         let bytes = self.assign(&format!("mul nsw i64 {start}, {}", self.mir.size_of(elem)));
         let shifted = self.assign(&format!("getelementptr inbounds i8, ptr {base}, i64 {bytes}"));
@@ -186,6 +222,7 @@ impl FnEmitter<'_> {
     // @sace-calls check_range
     // @sace-calls sub_slice_into
     // @sace-calls slice_get_addr
+    // @sace-calls words_op_plan
     /// Materialize a view-valued operation (or an aggregate slice element) into `dst`.
     pub(super) fn view_agg_into(&mut self, e: &MirExpr, dst: &str) -> Result<(), LlvmError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
@@ -200,7 +237,9 @@ impl FnEmitter<'_> {
                     self.store(&I64, "0", &list_at);
                 } else {
                     let h = self.scalar(src)?;
-                    let n = self.rt_call("i64", "sal_rt_list_len", &[("i64", h.clone())]);
+                    let len = words_op_plan(self.mir, "sal_rt_list_len", &[&src.ty], &I64).map_or_else(|| "sal_rt_list_len".to_string(), |p| p.target);
+                    let n = self.rt(&len, std::slice::from_ref(&h));
+                    self.check_rt_error();
                     self.store_view(dst, ["0", &n, &h]);
                 }
             }
@@ -225,7 +264,7 @@ impl FnEmitter<'_> {
             }
             (ViewOp::AsStrSlice, [text]) => {
                 let h = self.scalar(text)?;
-                let n = self.rt_call("i64", "sal_rt_str_len", &[("i64", h.clone())]);
+                let n = self.rt("sal_rt_str_len", std::slice::from_ref(&h));
                 self.store_view(dst, [&h, "0", &n]);
             }
             (ViewOp::SliceGet, _) => {
@@ -239,8 +278,7 @@ impl FnEmitter<'_> {
 
     // @sace-calls view_index
     // @sace-calls view_words
-    // @sace-calls view_base_ptr
-    // @sace-calls slice_elem_ptr
+    // @sace-calls slice_elem_at
     // @sace-calls str_view_equals
     /// A scalar view operation: lengths, element / byte reads, and `strSliceEquals`.
     pub(super) fn view_scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
@@ -252,7 +290,7 @@ impl FnEmitter<'_> {
                 let len = self.slice_word(&addr, if *op == ViewOp::SliceLength { 1 } else { 2 });
                 if self.slices.contains_key(&addr) { return Ok(len); }
                 let neg = self.assign(&format!("icmp slt i64 {len}, 0"));
-                self.trap_if(&neg, TRAP_OVERFLOW);
+                self.trap_if(&neg, TRAP_BOUNDS);
                 Ok(len)
             }
             (ViewOp::StrByteAt, [v, i]) => {
@@ -263,37 +301,14 @@ impl FnEmitter<'_> {
                 } else {
                     super::checked::checked_integer_op(self, "llvm.sadd.with.overflow.i64", "i64", &start, &idx)
                 };
-                let byte = self.rt_call("i64", "sal_rt_str_byte_at", &[("i64", h), ("i64", k)]);
+                let byte = self.rt("sal_rt_str_byte_at", &[h, k]);
                 self.check_rt_error();
                 Ok(byte)
             }
-            (ViewOp::SliceGet, [s, i]) if !self.st.list_slices || e.ty.int_width().is_some_and(|w| w.bit_width() == 128) => {
-                let (addr, idx) = self.view_index(s, i, 1, proved)?;
-                let p = self.slice_elem_ptr(&addr, &idx, &e.ty);
-                Ok(self.load(&e.ty, &p))
-            }
             (ViewOp::SliceGet, [s, i]) => {
                 let (addr, idx) = self.view_index(s, i, 1, proved)?;
-                let list = self.slice_word(&addr, 2);
-                let slot = self.alloca(&e.ty);
-                let array = self.assign(&format!("icmp eq i64 {list}, 0"));
-                let (arr_l, list_l, done) = (self.label("slice_arr"), self.label("slice_list"), self.label("slice_done"));
-                self.emit(&format!("br i1 {array}, label %{arr_l}, label %{list_l}"));
-                self.start_block(&arr_l);
-                let p = self.slice_elem_ptr(&addr, &idx, &e.ty);
-                let v = self.load(&e.ty, &p);
-                self.store(&e.ty, &v, &slot);
-                self.emit(&format!("br label %{done}"));
-                self.start_block(&list_l);
-                let first = self.slice_word(&addr, 0);
-                let k = self.assign(&format!("add nsw i64 {first}, {idx}"));
-                let w = self.rt_call("i64", "sal_rt_list_get", &[("i64", list), ("i64", k)]);
-                self.check_rt_error();
-                let v = self.narrow_i64(&w, &e.ty);
-                self.store(&e.ty, &v, &slot);
-                self.emit(&format!("br label %{done}"));
-                self.start_block(&done);
-                Ok(self.load(&e.ty, &slot))
+                let p = self.slice_elem_at(e, &addr, &idx);
+                Ok(self.load(&e.ty, &p))
             }
             (ViewOp::StrEquals, [a, b]) => self.str_view_equals(a, b),
             _ => self.err(format!("view `{op:?}` is not a scalar {:?}", e.ty)),
@@ -322,8 +337,8 @@ impl FnEmitter<'_> {
         self.emit(&format!("br i1 {more}, label %{body}, label %{done}"));
         self.start_block(&body);
         let (ka, kb) = (self.assign(&format!("add nsw i64 {sa}, {i}")), self.assign(&format!("add nsw i64 {sb}, {i}")));
-        let x = self.rt_call("i64", "sal_rt_str_byte_at", &[("i64", ha), ("i64", ka)]);
-        let y = self.rt_call("i64", "sal_rt_str_byte_at", &[("i64", hb), ("i64", kb)]);
+        let x = self.rt("sal_rt_str_byte_at", &[ha, ka]);
+        let y = self.rt("sal_rt_str_byte_at", &[hb, kb]);
         let next = self.assign(&format!("add nsw i64 {i}, 1"));
         self.store(&I64, &next, &index);
         let ne = self.assign(&format!("icmp ne i64 {x}, {y}"));

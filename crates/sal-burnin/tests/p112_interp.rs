@@ -84,7 +84,7 @@ end";
     );
 }
 
-const NODE: &str = "record Node\n  v: Int\n  next: Option<Own<Node>>\nend\nfunction total(list: Option<Own<Node>>) returns Int\n  var sum = 0\n  var cur = list\n  var going = true\n  while going\n    match cur\n      case Some(b)\n        let node = unbox(b)\n        sum = sum + node.v\n        cur = node.next\n      case None\n        going = false\n    end\n  end\n  return sum\nend\n";
+const NODE: &str = "record Node\n  v: Int\n  next: Option<Own<Node>>\nend\nfunction total(list: Option<Own<Node>>) returns Int effects [alloc]\n  var sum = 0\n  var cur = list\n  var going = true\n  while going\n    match cur\n      case Some(b)\n        let node = unbox(b)\n        sum = sum + node.v\n        cur = node.next\n      case None\n        going = false\n    end\n  end\n  return sum\nend\n";
 
 #[test]
 fn own_lists_deep_clone_and_drop_without_recursion() {
@@ -338,5 +338,67 @@ fn defer_redteam_outer_param_and_fn_shadow_in_inner_block() {
     for fn_name in ["paramShadow", "localShadow", "fnOverFn", "fnOverInt", "closureInDefer"] {
         let got = eval_sal_source(src, fn_name, 100_000).expect(fn_name);
         assert_eq!(got, EvalOutcome::Value(EvalValue::Int(9910)), "{fn_name}");
+    }
+}
+
+/// Child-handle ownership shared with the native runtime (`sal-native` `p114_sal7_parity`).
+const SLOT_DECLS: &str = "record Holder\n  xs: List<Int>\n  n: Int\nend\nchoice Job\n  Idle\n  Work(id: Int, items: List<Int>)\nend\n";
+
+#[test]
+fn container_child_refcounts_peek_aliases_and_stale_pool_free_match_native() {
+    let src = |body: &str| format!("{SLOT_DECLS}{}", entry("Int", body));
+    // A clone is one more alias of the buffer; dropping it gives the count back.
+    let clone = "  let xs: List<Int> = listNew()\n  let ys = listClone(xs)\n  let r = listRefCount(xs)\n  listDrop(ys)\n  return r * 10 + listRefCount(xs)\n";
+    assert_eq!(value(&src(clone)), EvalValue::Int(21));
+    // Two stored copies retain `inner` (3); the clone's `CoW` split retains both and the
+    // overwrite releases one (4); a borrowed read takes an alias (5); the drops release all
+    // but the caller's own reference (1): native `holderRc` is 345.
+    let holder = "  let inner: List<Int> = listNew()\n  let other: List<Int> = listNew()\n  let hs: List<Holder> = listNew()\n\
+  listPush(hs, Holder(xs: inner, n: 1))\n  listPush(hs, Holder(xs: inner, n: 2))\n  let r1 = listRefCount(inner)\n  let copy = listClone(hs)\n\
+  listSet(copy, 0, Holder(xs: other, n: 3))\n  let r2 = listRefCount(inner)\n  let a = listGet(hs, 0)\n  let r = r1 * 100 + r2 * 10 + listRefCount(inner)\n\
+  listDrop(a.xs)\n  listDrop(copy)\n  listDrop(hs)\n  listDrop(other)\n  return r * 10 + listRefCount(inner)\n";
+    assert_eq!(value(&src(holder)), EvalValue::Int(3451));
+    // The stored `Work` child is an alias, so later pushes to `items` miss it; dropping the
+    // peeked child's alias leaves the stored child live for the pop (3000 + 200 + 20 + 5).
+    let queue = "  let q: Queue<Job> = queueNew()\n  let items: List<Int> = listNew()\n  listPush(items, 4)\n  listPush(items, 5)\n\
+  queuePush(q, Work(id: 3, items: items))\n  listPush(items, 6)\n  var r = 0\n  let p = queuePeek(q)\n  match p\n    case Work(id, xs)\n\
+      r = id * 1000 + listLength(xs) * 100 + listRefCount(xs) * 10\n      listDrop(xs)\n    case Idle\n      r = -1\n  end\n\
+  let j = queuePop(q)\n  match j\n    case Work(id, xs)\n      r = r + listGet(xs, 1)\n      listDrop(xs)\n    case Idle\n      r = -2\n  end\n\
+  queueDrop(q)\n  listDrop(items)\n  return r\n";
+    assert_eq!(value(&src(queue)), EvalValue::Int(3225));
+    // A stale or already-freed `Id` is `false` (`sal_rt_pool_free`), not a fault.
+    let pool = "  let p: Pool<Int> = poolNewBounded(2)\n  let a = poolAlloc(p, 7)\n  var r = 0\n  if poolFree(p, a)\n    r = 10\n  end\n\
+  if poolFree(p, a)\n    r = r + 1\n  end\n  let b = poolAlloc(p, 8)\n  if poolFree(p, a)\n    r = r + 100\n  end\n  return r + poolLength(p) + poolGet(p, b)\n";
+    assert_eq!(value(&src(pool)), EvalValue::Int(19));
+}
+
+/// Native parity of `SAL-7` slots and stale handles: a bare `List` element owns one alias (as
+/// `container_layout.rs` stores it), `bytesDrop` / `poolDrop` return `Bool`, `poolNewBounded(-1)`
+/// traps, a stale or foreign `Id` is `false` for `poolSet` / `poolFree`, and an op on a dropped
+/// non-null handle faults.
+#[test]
+fn nested_containers_drops_and_stale_handles_match_native() {
+    // Push retains (2); the clone's `CoW` split and the push retain twice (4); the two drops
+    // release every child the buffers own (1).
+    let nested = "  let inner: List<Int> = listNew()\n  listPush(inner, 4)\n  let outer: List<List<Int>> = listNew()\n  listPush(outer, inner)\n\
+  let r = listRefCount(inner)\n  let copy = listClone(outer)\n  listPush(copy, inner)\n  let r2 = listRefCount(inner)\n  listDrop(copy)\n  listDrop(outer)\n\
+  return r * 100 + r2 * 10 + listRefCount(inner)\n";
+    assert_eq!(value(&entry("Int", nested)), EvalValue::Int(241));
+    let drops = "  let b = bytesNew()\n  let p: Pool<Int> = poolNew()\n  return bytesDrop(b) and poolDrop(p)\n";
+    assert_eq!(value(&entry("Bool", drops)), EvalValue::Bool(true));
+    let negative = "  let n = 0 - 1\n  let p: Pool<Int> = poolNewBounded(n)\n  return poolCapacity(p)\n";
+    assert_eq!(fault(&entry("Int", negative)), SalFault::Bounds);
+    let pools = "  let p: Pool<Int> = poolNewBounded(2)\n  let q: Pool<Int> = poolNewBounded(2)\n  let a = poolAlloc(p, 7)\n  let f = poolAlloc(q, 8)\n  var r = 0\n\
+  if poolSet(q, a, 9)\n    r = 1\n  end\n  if poolFree(q, a)\n    r = r + 2\n  end\n  if poolFree(p, a)\n    r = r + 10\n  end\n  if poolSet(p, a, 9)\n    r = r + 100\n  end\n\
+  return r * 10 + poolLength(p) + poolLength(q) + poolGet(q, f)\n";
+    assert_eq!(value(&entry("Int", pools)), EvalValue::Int(109));
+    for body in [
+        "  let xs: List<Int> = listNew()\n  listDrop(xs)\n  return listLength(xs)\n",
+        "  let xs: List<Int> = listNew()\n  listDrop(xs)\n  if listDrop(xs)\n    return 1\n  end\n  return 0\n",
+        "  let m: Map<Int, Int> = mapNew()\n  mapDrop(m)\n  return mapLength(m)\n",
+        "  let q: Queue<Int> = queueNew()\n  queueDrop(q)\n  return queuePush(q, 1)\n",
+        "  let p: Pool<Int> = poolNew()\n  poolDrop(p)\n  return poolLength(p)\n",
+    ] {
+        assert_eq!(fault(&entry("Int", body)), SalFault::StaleHandle, "{body}");
     }
 }

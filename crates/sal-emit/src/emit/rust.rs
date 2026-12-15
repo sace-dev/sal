@@ -230,6 +230,7 @@ pub fn emit_rust_from_module(module: &Module) -> Result<String, EmitError> {
 // @sace-calls emit_rs_preamble
 // @sace-calls attach_view_helpers
 // @sace-calls attach_hash_helpers
+// @sace-calls edit_view_lets
 fn emit_mir(module: &Module) -> Result<String, EmitError> {
     let mir = lower_for_emit(module, TARGET)?;
     let scanned: Vec<(BTreeSet<String>, BTreeSet<String>)> = mir.functions.iter().map(|f| {
@@ -238,16 +239,7 @@ fn emit_mir(module: &Module) -> Result<String, EmitError> {
         scan_slice_edits(&f.body, &mut sl);
         for _ in 0..4 {
             let mut extra = Vec::new();
-            for s in &f.body {
-                if let MirStmt::Let { name, value, .. } = s
-                    && sl.contains(name)
-                    && let MirExprKind::View { op: sal_mir::mir::ViewOp::AsSlice | sal_mir::mir::ViewOp::SubSlice, args } = &value.kind
-                    && let Some(arg) = args.first()
-                    && let Some((root, _)) = rust_expr::local_path(arg)
-                {
-                    extra.push((root.to_string(), matches!(arg.ty, MirType::Slice(_))));
-                }
-            }
+            edit_view_lets(&f.body, &sl, &mut extra);
             let before = (set.len(), sl.len());
             for (root, is_slice) in extra {
                 set.insert(root.clone());
@@ -275,6 +267,33 @@ fn emit_mir(module: &Module) -> Result<String, EmitError> {
     out.push_str(&body);
     let out = attach_view_helpers(TARGET, out, mir_uses_views(&mir));
     Ok(attach_hash_helpers(TARGET, out, hash))
+}
+
+/// The local a (possibly nested) `asSlice` / `subSlice` view borrows, and whether that local is
+/// itself a `Slice`.
+// @sace-calls local_path
+fn view_root(e: &MirExpr) -> Option<(String, bool)> {
+    let MirExprKind::View { op: sal_mir::mir::ViewOp::AsSlice | sal_mir::mir::ViewOp::SubSlice, args } = &e.kind else { return None };
+    let arg = args.first()?;
+    view_root(arg).or_else(|| rust_expr::local_path(arg).map(|(root, _)| (root.to_string(), matches!(arg.ty, MirType::Slice(_)))))
+}
+
+/// Roots of the `edit` slice views bound anywhere in `body` (nested `for` / `if` / `match`
+/// blocks included): each must be declared `mut` to lend `&mut`.
+// @sace-calls view_root
+fn edit_view_lets(body: &[MirStmt], sl: &BTreeSet<String>, out: &mut Vec<(String, bool)>) {
+    for s in body {
+        match s {
+            MirStmt::Let { name, value, .. } if sl.contains(name) => out.extend(view_root(value)),
+            MirStmt::If { then_body, else_body, .. } => {
+                edit_view_lets(then_body, sl, out);
+                edit_view_lets(else_body, sl, out);
+            }
+            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => edit_view_lets(body, sl, out),
+            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| edit_view_lets(&a.body, sl, out)),
+            _ => {}
+        }
+    }
 }
 
 /// Collects locals of type `Slice<T>` that are mutated in place (`sliceSet` or passed by `edit`).

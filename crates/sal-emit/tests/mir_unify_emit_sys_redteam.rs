@@ -286,19 +286,24 @@ fn p0_11_st_bool_match_case_else_fault_and_lazy_division() {
 }
 
 /// Types, functions, and enumerators share one case-insensitive ST scope (MatIEC fails on each
-/// collision); emitter-reserved names are rejected too.
+/// collision); emitter-reserved names are rejected too. A variant name two choices share
+/// (`Red` / `RED`) is no collision: each becomes `<Type>_<Variant>`.
 #[test]
 fn p1_7_st_rejects_case_insensitive_module_scope_collisions() {
     let body = "function entry(k: Int32) returns Int32\n  return k\nend\n";
     for (decls, needle) in [
         ("record Alpha\n  x: Int32\nend\nfunction alpha() returns Int32\n  return 1\nend\n", "function `alpha`"),
         ("choice Mode\n  Idle\n  Run\nend\nfunction idle() returns Int32\n  return 1\nend\n", "function `idle`"),
-        ("choice Color\n  Red\n  Green\nend\nchoice Light\n  RED\n  Off\nend\n", "variant `"),
+        ("choice Color\n  Red\n  Green\nend\nchoice Light\n  COLOR\n  Off\nend\n", "variant `COLOR`"),
         ("function sal_res() returns Int32\n  return 1\nend\n", "reserved"),
     ] {
         let err = rejected(&format!("{decls}{body}"), EmitTarget::St);
         assert!(err.contains(needle), "{decls}: {err}");
     }
+    let shared = format!("choice Color\n  Red\n  Green\nend\nchoice Light\n  RED\n  Off\nend\n{body}");
+    let module = parse_module(&shared).unwrap_or_else(|e| panic!("parse: {e}"));
+    let st = emit_module(&module, EmitTarget::St).unwrap_or_else(|e| panic!("emit ST: {e}"));
+    assert!(st.contains("TYPE Color : (Color_Red, Green);") && st.contains("TYPE Light : (Light_RED, Off);"), "{st}");
 }
 
 /// `Bool <-> Int` casts lower to `BOOL_TO_<int>` and `<> 0` (parsed only: `sal-core` rejects

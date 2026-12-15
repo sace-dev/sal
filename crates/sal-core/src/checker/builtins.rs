@@ -82,6 +82,10 @@ fn check_builtin_variant_payload(
         }
         _ => checker.check_expr_for_sink(&arg.expr, expected_inner),
     }?;
+    // @sace-calls check_own_copy
+    if arg.mode == ParamMode::Read {
+        checker.check_own_copy(&arg.expr, &payload, arg.span, false);
+    }
     if !checker.table.type_may_escape(&payload) {
         checker.push(
             arg.span,

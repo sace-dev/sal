@@ -1,5 +1,5 @@
 //! Call classification: which backends lower each runtime, polymorphic and intrinsic builtin,
-//! mirroring the fail-closed rejections in `sal-codegen`, and closure attribution.
+//! read off the [`crate::targets`] capability matrix, and closure attribution.
 //!
 //! Closures follow `sal-mir`: a closure literal passed straight to a call, or a `Fn` parameter,
 //! is statically specialized into a `__sal_closure_N` helper and lowers on every target that
@@ -8,53 +8,33 @@
 //! `Own<Env>` when it owns heap captures), which the WGSL and ST subsets reject.
 
 use super::scan::Node;
-use super::{CapabilityTier, DEVICE, TargetId, TargetIncompatibilityReason as Why};
+use super::{CapabilityTier, TargetId, TargetIncompatibilityReason as Why, TargetProfile};
 use crate::ast::{CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Stmt, TypeExpr};
 use crate::builtins::lookup_builtin;
 use crate::checker::SymbolTable;
 use crate::checker::generic_calls::poly_builtin_sig;
+use crate::targets::{SecretSupport, lowers_builtin};
 
-/// Phase 1.1.1 bit, fixed-array and assertion intrinsics that every backend lowers.
-const INTRINSICS: &[&str] =
-    &["rotateLeft", "rotateRight", "wrappingAdd", "wrappingSub", "wrappingMul", "arrayGet", "arraySet", "arrayLength", "assert", "assertEq"];
-
-/// Every target but Native, the only one that links the SAL heap runtime.
-const NOT_NATIVE: &[TargetId] = &[
-    TargetId::Wasm, TargetId::C11, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js,
-    TargetId::Wgsl, TargetId::St,
+/// Phase 1.1.1 bit, extremum, fixed-array and assertion intrinsics that every backend lowers.
+const INTRINSICS: &[&str] = &[
+    "rotateLeft", "rotateRight", "min", "max", "wrappingAdd", "wrappingSub", "wrappingMul", "popCount", "leadingZeros",
+    "trailingZeros", "arrayGet", "arraySet", "arrayLength", "assert", "assertEq",
 ];
 
-/// Whether a backend lowers a runtime builtin.
-fn lowers_builtin(target: TargetId, name: &str) -> bool {
-    let decimal = name.starts_with("decimal");
-    let text = matches!(
-        name,
-        "stringLength" | "stringEquals" | "stringConcat" | "bytesLength" | "bytesGet"
-    );
-    // UTF-8 text builtins lowered next to the `Slice<T>` views (`emit/p112_views.rs`).
-    let view_text = matches!(name, "stringEquals" | "stringLength" | "stringByteAt");
-    match target {
-        TargetId::Native => true,
-        TargetId::Wasm | TargetId::C11 => decimal,
-        TargetId::Rust => decimal || view_text,
-        TargetId::Swift | TargetId::Kotlin => decimal || text || view_text,
-        TargetId::Js => view_text,
-        TargetId::Wgsl | TargetId::St => false,
-    }
-}
-
-/// Targets that reject a Phase 1.1.2 polymorphic builtin once the module is monomorphized.
+/// The capability a target needs to lower a Phase 1.1.2 polymorphic builtin once the module is
+/// monomorphized.
 ///
 /// The `Option` / `Result` helpers become `match`es over payload choices, structural `hash`
-/// folds 64-bit wrapping words, and `Slice<T>` views need array references: the WGSL and ST
-/// subsets lower none of them. `secret` follows `Secret<T>` (Native and WASM peel it; source
-/// emitters fail closed). `own` / `unbox` and the `StrSlice` builtins need the heap runtime.
-fn poly_builtin_rejects(callee: &str) -> &'static [TargetId] {
+/// folds 64-bit wrapping words, and `Slice<T>` views need array references. `secret` follows
+/// `Secret<T>` (its argument's storage is checked by `Node::use_secret_call`). `own` / `unbox`
+/// and the `StrSlice` builtins need the heap runtime.
+fn poly_builtin_support(callee: &str) -> fn(&TargetProfile) -> bool {
     match callee {
-        "secret" => super::EMITTED,
-        "isSome" | "isNone" | "isOk" | "isErr" | "unwrapOr" | "unwrapOrResult" | "okOr"
-        | "withContext" | "hash" | "asEditSlice" | "subSliceEdit" | "sliceSet" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => DEVICE,
-        _ => NOT_NATIVE,
+        "secret" => |p| p.secret != SecretSupport::None,
+        "isSome" | "isNone" | "isOk" | "isErr" | "unwrapOr" | "unwrapOrResult" | "okOr" | "withContext" => |p| p.payload_choice,
+        "hash" => |p| p.hash,
+        "asEditSlice" | "subSliceEdit" | "sliceSet" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => |p| p.slice,
+        _ => |p| p.heap,
     }
 }
 
@@ -78,7 +58,8 @@ impl Node {
     // @sace-calls use_effect
     // @sace-calls use_named_type
     // @sace-calls poly_builtin_sig
-    // @sace-calls poly_builtin_rejects
+    // @sace-calls poly_builtin_support
+    // @sace-calls reject_unless
     pub(super) fn use_call(&mut self, callee: &str, table: &SymbolTable) {
         if table.records.contains_key(callee) {
             self.types.insert(callee.to_string());
@@ -88,7 +69,7 @@ impl Node {
             self.calls.insert(callee.to_string());
         } else if matches!(callee, "Some" | "None" | "Ok" | "Err") {
             let name = if matches!(callee, "Some" | "None") { "Option" } else { "Result" };
-            self.reject(DEVICE, &Why::UsesGenericType(name.to_string()));
+            self.reject_unless(|p| p.payload_choice, &Why::UsesGenericType(name.to_string()));
         } else if let Some(sig) = poly_builtin_sig(callee) {
             for effect in &sig.effects.effects {
                 self.use_effect(effect);
@@ -97,7 +78,7 @@ impl Node {
             if callee == "hash" {
                 self.use_named_type("UInt64");
             }
-            self.reject(poly_builtin_rejects(callee), &Why::UsesBuiltin(callee.to_string()));
+            self.reject_unless(poly_builtin_support(callee), &Why::UsesBuiltin(callee.to_string()));
         } else if INTRINSICS.contains(&callee) {
             // Lowered by every backend; operand types are checked via their declarations.
         } else if lookup_builtin(callee).is_some() {
@@ -112,6 +93,8 @@ impl Node {
     // @sace-calls use_named_type
     // @sace-calls use_effect
     // @sace-calls lowers_builtin
+    /// A runtime builtin call: its effects and types, and a rejection on every target whose
+    /// capability row (`crate::targets::lowers_builtin`) does not lower it.
     pub(super) fn use_builtin(&mut self, name: &str) {
         if let Some(spec) = lookup_builtin(name) {
             for effect in spec.effects {
@@ -176,7 +159,8 @@ impl Node {
 
     // @sace-calls use_param_type
     // @sace-calls use_edit_param
-    /// A function or closure parameter; a `Fn`-typed one becomes a closure-valued local.
+    /// A function or closure parameter (an `edit` one passed by reference as its target's
+    /// capability row allows); a `Fn`-typed one becomes a closure-valued local.
     pub(super) fn use_param(&mut self, param: &Param, table: &SymbolTable) {
         self.use_param_type(&param.ty);
         if param.mode == ParamMode::Edit {
@@ -211,7 +195,7 @@ impl Node {
     }
 
     // @sace-calls fn_value
-    // @sace-calls reject
+    // @sace-calls reject_unless
     /// Track whether a `let` binds a function value, so a later call through it is indirect. A
     /// function value bound to a local is first-class data: a payload `choice` on WGSL and ST.
     pub(super) fn bind_local(&mut self, name: &str, ty: Option<&TypeExpr>, value: &Expr, table: &SymbolTable) {
@@ -221,7 +205,7 @@ impl Node {
             None => self.fn_value(value, table),
         };
         if let FnValue::Yes(ty) = bound {
-            self.reject(DEVICE, &Why::UsesPayloadChoice);
+            self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
             self.fn_locals.insert(name.to_string(), ty);
         } else {
             self.fn_locals.remove(name);
@@ -272,12 +256,12 @@ impl Node {
     }
 
     // @sace-calls fn_value
-    // @sace-calls reject
+    // @sace-calls reject_unless
     // @sace-calls use_expr
     /// An expression whose value may be stored: a function value there is a payload `choice`.
     pub(super) fn use_value(&mut self, expr: &Expr, table: &SymbolTable) {
         if matches!(self.fn_value(expr, table), FnValue::Yes(_)) {
-            self.reject(DEVICE, &Why::UsesPayloadChoice);
+            self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
         }
         self.use_expr(expr, table);
     }

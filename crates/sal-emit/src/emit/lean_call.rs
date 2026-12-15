@@ -79,6 +79,13 @@ pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, Emit
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
+/// Rules for a `law` over `roots`: only loop callees, whose bodies the direct proof cannot
+/// usefully unfold; the law then cites their proved `«$total»` facts instead.
+// @sace-calls call_rule
+pub(super) fn law_rules(fir: &LeanFir<'_>, roots: &BTreeSet<String>) -> Result<Vec<Rule>, EmitError> {
+    roots.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body)).enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
+}
+
 /// Failure is excluded separately: holds alone is vacuous on an error.
 /// The continuation sees one result, including the complete tuple of edits.
 // @sace-calls edit_slice_specs
@@ -206,6 +213,13 @@ fn holds_rule_proof(r: &Rule, i: usize, prior: &[String], ok_mode: bool) -> Opti
     Some((hname, proof, clause_defs))
 }
 
+/// True when a `SalRt.holds` goal calls a callee whose own theorem is absent from `prior` while
+/// one of its `ensures_<i>_holds` clause theorems is present: prefer [`holds_modular`] then.
+pub(super) fn prefers_holds(o: &LeanObligation, prior: &[String]) -> bool {
+    o.stmt.starts_with("SalRt.holds ")
+        && o.calls.iter().any(|c| !prior.contains(&c.theorem) && c.clause_thms.iter().any(|t| prior.contains(t)))
+}
+
 /// Partial-correctness modular proof for `SalRt.holds` goals when at least one callee lacks
 /// `noFault`/`$total` (cites only `ensures_<i>_holds` and `slice_len_<k>` in `prior`).
 // @sace-calls holds_rule_proof
@@ -299,14 +313,18 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
         let _ = write!(proof, "{}; ", rule_proof(c, prior));
         let _ = write!(apply, " | (with_reducible apply {})", c.name);
     }
+    // A law clause `c args = .ok true` is the exit-WP goal `exitWP (c args) (· = true)`.
+    let law = !o.name.ends_with(".«$total»") && o.stmt.ends_with(" = .ok true") && !o.stmt.starts_with("SalRt.");
     let is_exit = o.stmt.starts_with("SalRt.exitWP ");
-    let start = if is_exit {
+    let start = if law {
+        "rw [← SalRt.true_wp] <;> (try simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc])"
+    } else if is_exit {
         "(first | ((try simp) <;> apply SalRt.exitRule) | (try simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc]))"
     } else if o.name.ends_with(".«$total»") {
         "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
     let loop_rule = if is_exit { " | (with_reducible apply SalRt.exitRule)" } else { "" };
-    let simp_step = if is_exit || !o.stmt.starts_with("SalRt.holds ") { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
+    let simp_step = if is_exit || law || !o.stmt.starts_with("SalRt.holds ") { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
     // Unpack checked conjunctions in hypotheses without exponential case splitting.
     if !o.quantified && !o.hyps.is_empty() {
@@ -365,4 +383,27 @@ pub(super) fn finite_u8_proof(o: &LeanObligation) -> Option<String> {
 fn has_modular_no_fault(f: &FirFn) -> bool {
     !f.name.starts_with(LEAN_PROOF_NS) && !super::lean_is_eq_helper(&f.name)
         && matches!(f.ret, FirType::Int(_) | FirType::Bool | FirType::Record(_) | FirType::Choice(_))
+}
+
+// @sace-calls lean_unsupported
+/// The law obligation `o` (`proof lean thm`) as a real theorem whose proof is exactly the
+/// companion `thm`: the kernel checks that `thm` proves the law's own statement, so a missing
+/// or mismatched companion is a Lean error, never an unchecked `Prop` (`sorry` is refused).
+pub(super) fn companion_theorem(o: &LeanObligation, thm: &str, out: &mut String, emitted: &mut super::LeanEmitted) -> Result<(), EmitError> {
+    let ident = |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !thm.split('.').all(ident) || thm.split('.').any(|s| s == "sorry") {
+        return Err(super::lean_unsupported(format!("companion theorem name `{thm}`")));
+    }
+    let mut sig = format!("theorem {}", o.name);
+    if !o.binders.is_empty() {
+        let _ = write!(sig, " {}", o.binders);
+    }
+    for (i, prop) in o.hyps.iter().enumerate() {
+        let _ = write!(sig, " («$hreq_{i}» : {prop} = .ok true)");
+    }
+    let (start, at) = (out.matches('\n').count() + 1, out.len());
+    let _ = writeln!(out, "{sig} :\n    {} := by\n  first | exact {thm} | (apply {thm} <;> assumption)\n", o.stmt);
+    emitted.theorems.push(o.name.clone());
+    emitted.theorem_lines.push((start, start + out[at..].trim_end().matches('\n').count()));
+    Ok(())
 }

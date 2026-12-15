@@ -8,10 +8,10 @@
 //! * A `for` loop havocs its state and its variable within `start <= i < end` (a sound
 //!   trivial invariant); its result is havocked too.
 
-use super::flatten::{Enc, Encoder, smt_and};
+use super::flatten::{Enc, Encoder, Goal, smt_and};
 use super::{EncodeError, Leaf, LeafSort, layout};
 use sal_core::numeric::IntWidth;
-use sal_mir::fir::{FirBind, FirClause, FirCmp, FirExpr, FirFn, FirPrim, FirType};
+use sal_mir::fir::{FirBind, FirClause, FirCmp, FirExpr, FirFn, FirPrim, FirType, SiteId};
 use std::collections::BTreeMap;
 
 /// Maximum nesting of inlined callees.
@@ -67,7 +67,63 @@ pub fn call_ret_ty(f: &FirFn) -> FirType {
     FirType::Tuple(all)
 }
 
+/// One link of a straight-line chain: the path length before it and its own `ok` conjuncts.
+pub(super) type ChainLink = (usize, Vec<String>);
+
 impl Encoder<'_> {
+    // @sace-calls expr
+    // @sace-calls define
+    // @sace-calls split
+    /// `let binds = value` (its body follows): binds the defined leaves and pushes `value`'s `ok`.
+    pub(super) fn enc_let_link(&mut self, binds: &[FirBind], value: &FirExpr) -> Result<ChainLink, EncodeError> {
+        let v = self.expr(value)?;
+        let mark = self.path.len();
+        self.path.push(v.ok.clone());
+        let leaves: Vec<Leaf> = v.leaves.into_iter().map(|l| self.define(l)).collect();
+        match binds {
+            [] => {}
+            [b] => {
+                self.env.insert(b.var, (leaves, b.ty.clone()));
+            }
+            many => {
+                let tys: Vec<FirType> = many.iter().map(|b| b.ty.clone()).collect();
+                for (b, part) in many.iter().zip(self.split(leaves, &tys)?) {
+                    self.env.insert(b.var, (part, b.ty.clone()));
+                }
+            }
+        }
+        Ok((mark, vec![v.ok]))
+    }
+
+    // @sace-calls expr
+    /// `check cond` (its continuation follows): records the goal at `site` and pushes the
+    /// condition's `ok` and truth onto the path.
+    pub(super) fn enc_check_link(&mut self, site: SiteId, cond: &FirExpr) -> Result<ChainLink, EncodeError> {
+        let c = self.expr(cond)?;
+        let cv = c.leaves.first().map(|l| l.term.clone()).ok_or("check without a condition")?;
+        if self.goal_mode {
+            let mut path = self.path.clone();
+            path.push(c.ok.clone());
+            self.goals.push(Goal { site, path, cond: cv.clone() });
+        }
+        let mark = self.path.len();
+        self.path.push(c.ok.clone());
+        self.path.push(cv.clone());
+        Ok((mark, vec![c.ok, cv]))
+    }
+
+    // @sace-calls smt_and
+    /// Closes `links` innermost-first around the chain's last value `r`: the path drops back to
+    /// each link's mark and `ok` becomes `(and <link oks> <inner ok>)`, as nested encoding would.
+    pub(super) fn enc_unwind(&mut self, links: Vec<ChainLink>, mut r: Enc) -> Enc {
+        for (mark, mut oks) in links.into_iter().rev() {
+            self.path.truncate(mark);
+            oks.push(r.ok);
+            r.ok = smt_and(&oks);
+        }
+        r
+    }
+
     // @sace-calls expr
     /// Evaluates `body` in a fresh scope binding `binds` (callee / clause variables), with
     /// checks assumed instead of recorded as goals.

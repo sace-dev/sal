@@ -24,7 +24,7 @@ fn check_err(src: &str, needle: &str) {
     );
 }
 
-const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int\n";
+const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int effects [ffi]\n";
 const AUTH: &str = "must record AuthToken\n  id: Int\nend\nrecord Never\n  x: Int\nend\n";
 
 #[test]
@@ -50,29 +50,29 @@ fn p0_1_user_type_named_never_cannot_forge_tokens_or_declassify_secrets() {
 #[test]
 fn p0_2_break_and_continue_cannot_follow_consuming_an_outer_must_value() {
     check_err(
-        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int\n  while c\n    if c\n      let _ = redeem(take t)\n      break\n    end\n  end\n  return redeem(take t)\nend\n"),
+        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int effects [ffi]\n  while c\n    if c\n      let _ = redeem(take t)\n      break\n    end\n  end\n  return redeem(take t)\nend\n"),
         "cannot consume outer linear `must` value `t` inside a loop before `break`",
     );
     // Both branches diverge, so the `if` hides the move from the loop's end-of-body check.
     check_err(
-        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int\n  while c\n    if c\n      let _ = redeem(take t)\n      break\n    else\n      let _ = redeem(take t)\n      continue\n    end\n  end\n  return redeem(take t)\nend\n"),
+        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int effects [ffi]\n  while c\n    if c\n      let _ = redeem(take t)\n      break\n    else\n      let _ = redeem(take t)\n      continue\n    end\n  end\n  return redeem(take t)\nend\n"),
         "inside a loop before `continue`",
     );
     check_err(
-        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int\n  for i in 0..3\n    match c\n      case true\n        let _ = redeem(take t)\n        continue\n      case false\n        break\n    end\n  end\n  return redeem(take t)\nend\n"),
+        &format!("{TICKET}function f(take t: Ticket, c: Bool) returns Int effects [ffi]\n  for i in 0..3\n    match c\n      case true\n        let _ = redeem(take t)\n        continue\n      case false\n        break\n    end\n  end\n  return redeem(take t)\nend\n"),
         "cannot consume outer linear `must` value `t` inside a loop before `continue`",
     );
     // Bound in the outer loop, consumed in the inner loop before `break`, consumed again after.
     check_err(
-        &format!("{TICKET}function f(c: Bool) returns Int\n  while c\n    let t = Ticket(id: 1)\n    while c\n      if c\n        let _ = redeem(take t)\n        break\n      end\n    end\n    let _ = redeem(take t)\n  end\n  return 0\nend\n"),
+        &format!("{TICKET}function f(c: Bool) returns Int effects [ffi]\n  while c\n    let t = Ticket(id: 1)\n    while c\n      if c\n        let _ = redeem(take t)\n        break\n      end\n    end\n    let _ = redeem(take t)\n  end\n  return 0\nend\n"),
         "cannot consume outer linear `must` value `t` inside a loop before `break`",
     );
     // `return` leaves the function, so consuming right before it stays sound.
     check_ok(&format!(
-        "{TICKET}function f(take t: Ticket, c: Bool) returns Int\n  while c\n    if c\n      return redeem(take t)\n    end\n  end\n  return redeem(take t)\nend\n"
+        "{TICKET}function f(take t: Ticket, c: Bool) returns Int effects [ffi]\n  while c\n    if c\n      return redeem(take t)\n    end\n  end\n  return redeem(take t)\nend\n"
     ));
     check_ok(&format!(
-        "{TICKET}function f(c: Bool) returns Int\n  while c\n    let t = Ticket(id: 1)\n    let _ = redeem(take t)\n    break\n  end\n  return 0\nend\n"
+        "{TICKET}function f(c: Bool) returns Int effects [ffi]\n  while c\n    let t = Ticket(id: 1)\n    let _ = redeem(take t)\n    break\n  end\n  return 0\nend\n"
     ));
 }
 
@@ -98,7 +98,7 @@ fn p0_3_short_circuit_and_nested_returns_do_not_leak_divergence() {
         "not all control-flow paths return a value",
     );
     check_err(
-        &format!("{TICKET}{GATE}function f(take t: Ticket, c: Bool) returns Int\n  while c or g(if c\n    return redeem(take t)\n  else\n    return redeem(take t)\n  end)\n  end\nend\n"),
+        &format!("{TICKET}{GATE}function f(take t: Ticket, c: Bool) returns Int effects [ffi]\n  while c or g(if c\n    return redeem(take t)\n  else\n    return redeem(take t)\n  end)\n  end\nend\n"),
         "cannot move (`take`) a value inside the right-hand side of short-circuit",
     );
     // An unconditional diverging operand still ends the path.

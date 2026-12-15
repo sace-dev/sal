@@ -82,8 +82,15 @@ fn run_native(exe: &Path, idx: usize) -> Outcome {
     }
 }
 
+/// Parse `src` without the checker: `sal check` rejects the reserved `sal_rt_*` extern names
+/// [`DIRECT_EXTERN_OOB_SAL`] declares on purpose (the backends must still trap on them).
+fn raw_runtime_sal(src: &str) -> sal_core::ast::Module {
+    sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"))
+}
+
+// @sace-calls raw_runtime_sal
 fn assert_all_backends(label: &str, src: &str, cases: &[Case], rt: Option<(&Path, &[String])>) {
-    let module = check_sal(src);
+    let module = if src.contains("extern function sal_rt_") { raw_runtime_sal(src) } else { check_sal(src) };
     let jit = compile_module_native(&module).expect("Cranelift JIT");
     for (name, args, expected) in cases {
         let jit_out = {
@@ -169,14 +176,14 @@ fn p0_1_take_aggregate_params_do_not_clobber_caller_storage() {
 }
 
 const NARROW_ABI_SAL: &str = "\
-extern function c_combine_narrow(a: Int8, b: Int8, c: UInt8, d: Int16, e: UInt16) returns Int\n\
-extern function c_echo_i8(x: Int8) returns Int8\n\
-extern function c_echo_u8(x: UInt8) returns UInt8\n\
-extern function c_echo_i16(x: Int16) returns Int16\n\
-extern function c_echo_u16(x: UInt16) returns UInt16\n\
-function salEchoI8(x: Int8) returns Int8\n  effects none\ndo\n  return c_echo_i8(x)\nend\n\
-function salEchoU16(x: UInt16) returns UInt16\n  effects none\ndo\n  return c_echo_u16(x)\nend\n\
-function entryNarrowAbi() returns Int\n  effects none\ndo\n  let a: Int8 = -1\n  let b: Int8 = -128\n  let c: UInt8 = 255\n  let d: Int16 = -1\n  let e: UInt16 = 65535\n  let combined = c_combine_narrow(a, b, c, d, e)\n  let r1: Int = salEchoI8(a) as Int\n  let r2: Int = c_echo_i8(b) as Int\n  let r3: Int = c_echo_u8(c) as Int\n  let r4: Int = c_echo_i16(d) as Int\n  let r5: Int = salEchoU16(e) as Int\n  return combined + r1 * 10 + r2 * 100 + r3 + r4 + r5\nend\n";
+extern function c_combine_narrow(a: Int8, b: Int8, c: UInt8, d: Int16, e: UInt16) returns Int effects [ffi]\n\
+extern function c_echo_i8(x: Int8) returns Int8 effects [ffi]\n\
+extern function c_echo_u8(x: UInt8) returns UInt8 effects [ffi]\n\
+extern function c_echo_i16(x: Int16) returns Int16 effects [ffi]\n\
+extern function c_echo_u16(x: UInt16) returns UInt16 effects [ffi]\n\
+function salEchoI8(x: Int8) returns Int8\n  effects [ffi]\ndo\n  return c_echo_i8(x)\nend\n\
+function salEchoU16(x: UInt16) returns UInt16\n  effects [ffi]\ndo\n  return c_echo_u16(x)\nend\n\
+function entryNarrowAbi() returns Int\n  effects [ffi]\ndo\n  let a: Int8 = -1\n  let b: Int8 = -128\n  let c: UInt8 = 255\n  let d: Int16 = -1\n  let e: UInt16 = 65535\n  let combined = c_combine_narrow(a, b, c, d, e)\n  let r1: Int = salEchoI8(a) as Int\n  let r2: Int = c_echo_i8(b) as Int\n  let r3: Int = c_echo_u8(c) as Int\n  let r4: Int = c_echo_i16(d) as Int\n  let r5: Int = salEchoU16(e) as Int\n  return combined + r1 * 10 + r2 * 100 + r3 + r4 + r5\nend\n";
 
 const NARROW_ABI_C: &str = "\
 #include <stdint.h>\n#include <stdio.h>\n\
@@ -284,7 +291,7 @@ function testStrSlice(endIdx: Int) returns Int\ndo\n  let sub = sal_rt_str_slice
 
 #[test]
 fn p1_2_direct_extern_oob_getters_trap_in_llvm_and_cranelift() {
-    let ir = emit_module_llvm_ir(&check_sal(DIRECT_EXTERN_OOB_SAL), None)
+    let ir = emit_module_llvm_ir(&raw_runtime_sal(DIRECT_EXTERN_OOB_SAL), None)
         .expect("emit DIRECT_EXTERN_OOB_SAL");
     assert!(
         ir.matches("sal_rt_take_arith_error").count() >= 6,
@@ -353,10 +360,10 @@ fn p2_2_each_fast_loop_gets_distinct_loop_metadata() {
 }
 
 const BOOL_FFI_SAL: &str = "\
-extern function c_raw_bool(x: Int) returns Bool\n\
+extern function c_raw_bool(x: Int) returns Bool effects [ffi]\n\
 function boolMatch(b: Bool) returns Int\n  effects none\ndo\n  match b\n    case true\n      return 7\n    case false\n      return 3\n  end\nend\n\
 function boolAffine(b: Bool) returns Int\n  effects none\ndo\n  var r = 0\n  match b\n    case true\n      r = 10\n    case false\n      r = 4\n  end\n  return r\nend\n\
-function viaExtern(x: Int) returns Int\ndo\n  match c_raw_bool(x)\n    case true\n      return 7\n    case false\n      return 3\n  end\nend\n";
+function viaExtern(x: Int) returns Int effects [ffi]\ndo\n  match c_raw_bool(x)\n    case true\n      return 7\n    case false\n      return 3\n  end\nend\n";
 
 const BOOL_FFI_C: &str = "\
 #include <stdint.h>\n#include <stdio.h>\n\

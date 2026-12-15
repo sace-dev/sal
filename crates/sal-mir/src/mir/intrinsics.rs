@@ -90,6 +90,8 @@ impl FnLower<'_, '_> {
     // @sace-calls owned_value
     // @sace-calls set_owned_elem
     // @sace-calls lower_array_get
+    // @sace-calls target_qual
+    // @sace-calls displaced_drop
     pub(super) fn lower_intrinsic(&mut self, callee: &str, args: &[CallArg], hint: Option<&MirType>) -> Result<Option<MirExpr>, MirError> {
         let value = match (callee, args) {
             ("arrayLength", [a]) => {
@@ -118,15 +120,16 @@ impl FnLower<'_, '_> {
                     return self.err(format!("`arraySet` value expects {elem:?}, got {:?}", value.ty));
                 }
                 let index = self.spill_at(mark, index);
-                if self.owning(&elem) {
+                let elem_qual = self.target_qual(&place).project_elem(0);
+                if self.displaced_drop(&elem, &elem_qual) {
                     if matches!(place.ty, MirType::Slice(_)) {
-                        return self.err("sliceSet of owning elements is unsupported");
+                        return self.err("sliceSet of owning or secret-buffer elements is unsupported");
                     }
-                    self.set_owned_elem(place, index, value)?;
+                    self.set_owned_elem(place, index, value, elem_qual)?;
                 } else {
                     self.pre.push(MirStmt::ArraySet { place, index, value });
-                    self.pre.extend(stores.into_iter().rev());
                 }
+                self.pre.extend(stores.into_iter().rev());
                 unit()
             }
             ("rotateLeft" | "rotateRight", [v, c]) => {
@@ -201,12 +204,15 @@ impl FnLower<'_, '_> {
 
     // @sace-calls spill_value
     // @sace-calls place_value
-    /// `arraySet` of an element holding `Own` boxes (a local or record-field array): index, then value (both bound), then the
-    /// old element is copied out (the bounds check), replaced, and dropped.
-    fn set_owned_elem(&mut self, place: MirPlace, index: MirExpr, value: MirExpr) -> Result<(), MirError> {
+    // @sace-calls secret_bind
+    /// `arraySet` of an element holding `Own` boxes or runtime-held secret buffers (qualified
+    /// `qual`): index, then value (both bound), then the old element is copied out (the bounds
+    /// check) into a `$old` slot qualified `qual`, replaced, and dropped (scrubbed, then freed).
+    fn set_owned_elem(&mut self, place: MirPlace, index: MirExpr, value: MirExpr, qual: super::secret_scrub::SecretQual) -> Result<(), MirError> {
         let (index, value) = (self.spill_value(index), self.spill_value(value));
-        let array = self.place_value(&place)?;
+        let array = if place.fields.is_empty() { MirExpr::new(place.ty.clone(), MirExprKind::Local(place.local.clone())) } else { self.place_value(&place)? };
         let old = self.fresh("$old");
+        self.secret_bind(&old, qual);
         let get = MirExpr::new(value.ty.clone(), MirExprKind::ArrayGet { array: Box::new(array), index: Box::new(index.clone()) });
         let slot = MirPlace { local: old.clone(), fields: Vec::new(), ty: value.ty.clone() };
         self.pre.push(MirStmt::Let { name: old, ty: value.ty.clone(), value: get });

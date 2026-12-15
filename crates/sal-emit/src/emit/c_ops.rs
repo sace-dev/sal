@@ -15,18 +15,10 @@ use std::fmt::Write as _;
 
 pub const TARGET: &str = "c";
 
+// @sace-calls is_c_keyword
+/// `name` with C11 / C23 keywords (`sal_core::symbols::c`) escaped as `sal_<name>`.
 pub fn c_ident(name: &str) -> String {
-    match name {
-        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double"
-        | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int"
-        | "long" | "register" | "restrict" | "return" | "short" | "signed" | "sizeof"
-        | "static" | "struct" | "switch" | "typedef" | "union" | "unsigned" | "void"
-        | "volatile" | "while" | "_Alignas" | "_Alignof" | "_Atomic" | "_Bool" | "_Complex"
-        | "_Generic" | "_Imaginary" | "_Noreturn" | "_Static_assert" | "_Thread_local"
-        | "bool" | "true" | "false" | "alignas" | "alignof" | "constexpr" | "nullptr"
-        | "static_assert" | "thread_local" | "typeof" | "typeof_unqual" => format!("sal_{name}"),
-        _ => name.to_string(),
-    }
+    if sal_core::symbols::c::is_c_keyword(name) { format!("sal_{name}") } else { name.to_string() }
 }
 
 /// C name of a `SAL-MIR` function, record, choice, or variant (`a::b` -> `sal_ns_1a1b`).

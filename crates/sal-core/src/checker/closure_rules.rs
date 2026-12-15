@@ -16,6 +16,7 @@
 //! site (`fn_types::check_arg_assignable`, for every call form).
 
 use super::closures::syntactic_captures;
+use super::fn_types::{erased_closure_type, holds_family};
 use super::slices::SliceBorrow;
 use super::generic_calls::poly_builtin_sig;
 use super::{FnChecker, LocalBinding, SymbolTable, builtin_fn_sig};
@@ -24,16 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Nested record / choice expansions `holds_fn` follows along one path before assuming a
 /// function inside (only an ever-growing polymorphic recursion gets that deep).
-const MAX_FN_HOLDER_DEPTH: usize = 64;
-
-/// Effects that may block or suspend the caller (`ResourceFacts::may_suspend`).
-const SUSPEND_EFFECTS: [&str; 2] = ["io", "net"];
-
-/// Constructors and container / array builtins whose arguments are stored beyond the call.
-const STORING_CALLS: [&str; 14] = ["sliceSet",
-    "Some", "Ok", "Err", "own", "listPush", "listSet", "mapSet", "mapInsert", "setInsert", "queuePush", "poolAlloc",
-    "poolSet", "arraySet",
-];
+pub(super) const MAX_FN_HOLDER_DEPTH: usize = 64;
 
 /// `ty` is or contains a function type (`Fn() returns Int`, `Option<Fn() returns Int>`, a
 /// record or choice with a function-typed field): a value of it may hold a closure and
@@ -139,7 +131,7 @@ impl SymbolTable {
     /// `may_suspend`: an `io` or `net` effect may block or suspend the caller.
     #[must_use]
     pub fn may_suspend(effects: &EffectSet) -> bool {
-        effects.contains_any(&SUSPEND_EFFECTS)
+        effects.contains_any(&crate::builtins::effects::SUSPEND_EFFECTS)
     }
 }
 
@@ -157,18 +149,20 @@ impl FnChecker<'_> {
         binding.scope == 0 && self.sig.params.iter().any(|p| p.name == name)
     }
 
-    /// `name` is one of the checked function's own borrowed (non-`take`) function parameters:
+    /// `name` is one of the checked function's own borrowed (non-`take`, or polymorphic `FnOnce`) callbacks:
     /// it may be a closure of the caller that borrows the caller's storage.
     // @sace-calls is_own_param
     // @sace-calls holds_fn
     fn is_borrowed_fn_param(&self, name: &str, binding: &LocalBinding) -> bool {
         holds_fn(self.table, &binding.ty)
             && self.is_own_param(name, binding)
-            && !self.sig.params.iter().any(|p| p.name == name && p.mode == ParamMode::Take)
+            && !self.sig.params.iter().any(|p| p.name == name && p.mode == ParamMode::Take && !super::fn_types::is_ho_param(p))
     }
 
-    /// Why a closure with `captures` cannot escape (if it cannot), and the storage it borrows.
-    fn capture_borrows(&self, captures: &BTreeMap<String, ParamMode>) -> (Option<String>, Vec<(String, u64)>) {
+    /// Why a closure of erased family `own` with `captures` cannot escape (if it cannot), and
+    /// the storage it borrows.
+    // @sace-calls holds_family
+    fn capture_borrows(&self, captures: &BTreeMap<String, ParamMode>, own: &TypeExpr) -> (Option<String>, Vec<(String, u64)>) {
         let (mut why, mut origins) = (None, Vec::new());
         for (name, mode) in captures {
             let Some(b) = self.locals.get(name) else { continue };
@@ -182,6 +176,9 @@ impl FnChecker<'_> {
             // @sace-calls is_borrowed_fn_param
             } else if self.is_borrowed_fn_param(name, b) {
                 format!("captures borrowed function parameter `{name}` (it may capture its caller's storage)")
+            // A first-class value would be a payload of its own `Fn` family (`P1-19`).
+            } else if holds_family(self.table, &b.ty, own, &mut BTreeSet::new(), 0) {
+                format!("captures `{name}: {}`, which holds a closure of its own type (a self-referential closure is never a first-class value)", b.ty)
             } else {
                 continue;
             };
@@ -200,13 +197,14 @@ impl FnChecker<'_> {
     /// or a call that may hand such an argument back (`id(f)`).
     // @sace-calls captures_of
     // @sace-calls capture_borrows
+    // @sace-calls erased_closure_type
     // @sace-calls is_borrowed_fn_param
     // @sace-calls branch_tails
     // @sace-calls call_result_borrows
     // @sace-calls may_hold_fn
     pub(super) fn closure_borrows(&self, expr: &Expr) -> Option<(String, Vec<(String, u64)>)> {
         match expr {
-            Expr::Closure { params, body, .. } => match self.capture_borrows(&self.captures_of(params, body)) {
+            Expr::Closure { params, ret_type, body, .. } => match self.capture_borrows(&self.captures_of(params, body), &erased_closure_type(params, ret_type)) {
                 (Some(why), origins) => Some((why, origins)),
                 (None, _) => None,
             },
@@ -358,15 +356,19 @@ impl FnChecker<'_> {
     // @sace-calls check_closure_secrets (closure_taint)
     // @sace-calls scan_call_arg
     // @sace-calls opaque_param_sites
+    // @sace-calls check_first_class_edits
     fn scan_closure_sites(&mut self, expr: &Expr, site: Option<&str>) {
         if let Some(site) = site {
             self.check_escaping_value(expr, site);
+        }
+        if matches!(expr, Expr::If { .. } | Expr::Match { .. }) {
+            self.check_first_class_edits(expr, "be an `if` / `match` result (the branch picks a closure at run time)");
         }
         let table = self.table;
         match expr {
             Expr::Closure { params, ret_type, body, .. } => self.check_closure_secrets(params, ret_type, body),
             Expr::Call { callee, args, .. } => {
-                let stores = STORING_CALLS.contains(&callee.as_str())
+                let stores = crate::builtins::poly::stores_args(callee)
                     || table.records.contains_key(callee)
                     || table.variants_to_choice.contains_key(callee);
                 // A result that may be an argument escapes with it: `check_escaping_value` above
@@ -374,14 +376,15 @@ impl FnChecker<'_> {
                 let arg_site = stores.then_some("is stored in a record, choice or container");
                 // A generic callee may store an argument it receives at an opaque type.
                 let opaque = self.opaque_param_sites(callee, args.len());
-                for (arg, generic) in args.iter().zip(opaque) {
-                    self.scan_call_arg(arg, generic.as_deref().or(arg_site));
+                // @sace-calls keeps_take_arg
+                for (i, (arg, generic)) in args.iter().zip(opaque).enumerate() {
+                    self.scan_call_arg(arg, generic.as_deref().or(arg_site), self.keeps_take_arg(callee, i));
                 }
             }
             Expr::MethodCall { receiver: callee, args, .. } | Expr::CallExpr { callee, args, .. } => {
                 self.scan_closure_sites(callee, None);
                 for arg in args {
-                    self.scan_call_arg(arg, None);
+                    self.scan_call_arg(arg, None, true);
                 }
             }
             Expr::ArrayLit { elements, .. } => {
@@ -393,17 +396,32 @@ impl FnChecker<'_> {
         }
     }
 
-    /// One call argument: a `take` argument may be kept by the callee, so it escapes.
+    /// One call argument: a `take` argument the callee `keeps` (may store) escapes.
     // @sace-calls scan_closure_sites
-    fn scan_call_arg(&mut self, arg: &CallArg, site: Option<&str>) {
-        let moved = (arg.mode == ParamMode::Take).then_some("is moved (`take`) into a callee that may keep it");
+    fn scan_call_arg(&mut self, arg: &CallArg, site: Option<&str>, keeps: bool) {
+        let moved = (keeps && arg.mode == ParamMode::Take).then_some("is moved (`take`) into a callee that may keep it");
         self.scan_closure_sites(&arg.expr, moved.or(site));
     }
 
     /// Statement hook: escape safety at `return` and at stores into places that outlive the
     /// current block, plus higher-order effects and `Secret<T>` taint of every closure.
     // @sace-calls scan_closure_sites
+    // @sace-calls check_first_class_edits
     pub(super) fn check_closure_stmt(&mut self, stmt: &Stmt) {
+        // Re-assigning a function local makes it a first-class `Fn` value, before and after.
+        if let Stmt::Assign { target: Expr::Var(root, _), value, .. } = stmt
+            && let Some(id) = self.locals.get(root).filter(|b| holds_fn(self.table, &b.ty)).map(|b| b.id)
+        {
+            let held = self.closure_edits.get(&id).and_then(|e| e.origins.first()).map(|(name, _)| name.clone());
+            match held {
+                Some(name) => self.push(
+                    stmt.span(),
+                    format!("cannot re-assign `{root}`: it holds a closure capturing `{name}` by `edit`, which cannot become a first-class `Fn` value"),
+                    Some(format!("bind each closure with its own `let`, or capture `{name}` by value")),
+                ),
+                None => self.check_first_class_edits(value, "be assigned to a variable (a re-assigned closure is a first-class value)"),
+            }
+        }
         let site = match stmt {
             Stmt::Return { .. } => Some("is returned"),
             Stmt::Assign { target, .. } => {

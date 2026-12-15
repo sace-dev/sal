@@ -6,8 +6,10 @@
 
 use super::st_checked::{
     ST_FAULT_ARGS, ST_FAULT_GUARD, StGlobals, StHelper, StModuleTracker, TARGET, st_helper_name,
-    st_ident, st_int_width, st_min_lit, st_return_type, st_type,
+    st_int_width, st_min_lit, st_return_type, st_type,
 };
+use super::st_frame::st_field;
+use super::st_p111::st_wrapping;
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirPlace, MirType};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
@@ -89,10 +91,11 @@ impl StFn<'_> {
     }
 
     // @sace-calls local
+    // @sace-calls st_field
     pub fn place(&self, p: &MirPlace) -> Result<String, EmitError> {
         let mut path = self.local(&p.local)?;
         for field in &p.fields {
-            let _ = write!(path, ".{}", st_ident(field));
+            let _ = write!(path, ".{}", st_field(field));
         }
         Ok(path)
     }
@@ -224,8 +227,10 @@ impl StFn<'_> {
         Ok(format!("({l} {op_s} {r})"))
     }
 
-    /// A user `FUNCTION` call: inputs, then `edit` places (`VAR_IN_OUT`), then the fault pair.
+    /// A user `FUNCTION` call: inputs, then the `VAR_IN_OUT`s in parameter order (`edit` places,
+    /// and a fresh copy of each by-value `Array`), then the fault pair.
     // @sace-calls call
+    // @sace-calls st_stable
     // @sace-calls place
     // @sace-calls capture
     // @sace-calls st_return_type
@@ -240,6 +245,16 @@ impl StFn<'_> {
         for (param, arg) in f.params.iter().zip(args) {
             match (param.mode == ParamMode::Edit, arg) {
                 (true, MirArg::Place(p)) => edits.push(self.place(p)?),
+                (false, _) if matches!(param.ty, MirType::Array(..)) => {
+                    let value = match arg { MirArg::Place(p) => self.place(p)?, MirArg::Value(v) => self.expr(out, ind, v)? };
+                    if value.starts_with("SAL_TEMP_") && st_stable(&value) {
+                        edits.push(value);
+                    } else {
+                        let temp = self.temp(&self.st_ty(&param.ty)?);
+                        let _ = writeln!(out, "{}{temp} := {value};", " ".repeat(ind));
+                        edits.push(temp);
+                    }
+                }
                 (true, MirArg::Value(v)) => {
                     let value = self.expr(out, ind, v)?;
                     let temp = self.temp(&self.st_ty(&v.ty)?);
@@ -263,11 +278,9 @@ impl StFn<'_> {
     }
 
     /// The ST enumerator of `choice`'s variant `tag`.
-    // @sace-calls st_ident
+    // @sace-calls variant_name
     pub fn variant(&self, choice: &str, tag: i64) -> Result<String, EmitError> {
-        let c = self.mir.choices.get(choice).ok_or_else(|| unsupported(TARGET, format!("choice `{choice}`")))?;
-        let v = c.variants.iter().find(|v| v.tag == tag).ok_or_else(|| unsupported(TARGET, format!("variant {tag} of `{choice}`")))?;
-        Ok(st_ident(&v.name))
+        self.globals.variant_name(choice, tag).map(str::to_string)
     }
 
     /// All-zero bits of `ty`; an aggregate is a fresh (zero-initialised, never written) temp.
@@ -296,6 +309,8 @@ impl StFn<'_> {
     // @sace-calls st_pop_count
     // @sace-calls array_get
     // @sace-calls aggregate_temp
+    // @sace-calls st_wrapping
+    // @sace-calls st_field
     pub fn expr(&mut self, out: &mut String, ind: usize, e: &MirExpr) -> Result<String, EmitError> {
         match &e.kind {
             MirExprKind::Int(n) => st_int_lit(*n),
@@ -303,7 +318,7 @@ impl StFn<'_> {
             MirExprKind::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.to_string()),
             MirExprKind::Zero => self.zero(&e.ty),
             MirExprKind::Local(n) => self.local(n),
-            MirExprKind::Field { base, field } => Ok(format!("{}.{}", self.expr(out, ind, base)?, st_ident(field))),
+            MirExprKind::Field { base, field } => Ok(format!("{}.{}", self.expr(out, ind, base)?, st_field(field))),
             MirExprKind::Unary { op: UnaryOp::Not, operand } => Ok(format!("NOT ({})", self.expr(out, ind, operand)?)),
             MirExprKind::Unary { op: UnaryOp::BitNot, operand } => self.bit_not(out, ind, operand),
             MirExprKind::Unary { op: UnaryOp::Neg, operand } => {
@@ -324,23 +339,9 @@ impl StFn<'_> {
             MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, *left, value, count),
             MirExprKind::BitCount(kind, value) => self.st_pop_count(out, ind, *kind, value),
             MirExprKind::Wrapping { op, lhs, rhs } => {
-                use sal_mir::mir::WrapOp;
                 let MirType::Int(w) = e.ty else { return Err(unsupported(TARGET, "wrapping on non-integer")); };
-                let values = self.operands(out, ind, &[lhs, rhs])?;
-                let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
-                let (l, r) = (&values[0], &values[1]);
-                if !w.is_signed() {
-                    Ok(format!("(({l}) {sym} ({r}))"))
-                } else {
-                    let (t, u, b) = match w {
-                        IntWidth::Int8 => ("SINT", "USINT", "BYTE"),
-                        IntWidth::Int16 => ("INT", "UINT", "WORD"),
-                        IntWidth::Int32 => ("DINT", "UDINT", "DWORD"),
-                        IntWidth::Int64 => ("LINT", "ULINT", "LWORD"),
-                        _ => return Err(unsupported(TARGET, "128-bit wrapping arithmetic")),
-                    };
-                    Ok(format!("{b}_TO_{t}({u}_TO_{b}({b}_TO_{u}({t}_TO_{b}({l})) {sym} {b}_TO_{u}({t}_TO_{b}({r}))))"))
-                }
+                let [l, r] = <[String; 2]>::try_from(self.operands(out, ind, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "wrapping operands"))?;
+                st_wrapping(*op, w, &l, &r)
             }
             MirExprKind::Runtime { symbol, .. } => Err(unsupported(TARGET, format!("runtime builtin `{symbol}`"))),
             _ => Err(unsupported(TARGET, format!("expression of type `{:?}`", e.ty))),

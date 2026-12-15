@@ -8,62 +8,10 @@ use super::infer::{Infer, is_integer};
 use super::mangle::canon;
 use super::MonoResult;
 use sal_core::ast::{CallArg, Expr, FnSig, Span, TypeExpr};
+use sal_core::builtins::ContainerRole::C;
+use sal_core::builtins::types::container_role_type;
+use sal_core::builtins::lookup_builtin;
 use sal_core::checker::{SymbolTable, builtin_fn_sig};
-
-/// Role of one parameter or the result in a typed container signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    C,
-    E,
-    K,
-    I,
-    B,
-    Id,
-}
-
-use Role::{B, C, E, I, Id, K};
-
-/// `(builtin, container family, parameter roles, result role)` (as in the checker).
-const TYPED: &[(&str, &str, &[Role], Role)] = &[
-    ("listNew", "List", &[], C), ("listClone", "List", &[C], C), ("listDrop", "List", &[C], B),
-    ("listRefCount", "List", &[C], I), ("listPush", "List", &[C, E], I), ("listLength", "List", &[C], I),
-    ("listGet", "List", &[C, I], E), ("listSet", "List", &[C, I, E], B),
-    ("mapNew", "Map", &[], C), ("mapClone", "Map", &[C], C), ("mapDrop", "Map", &[C], B),
-    ("mapRefCount", "Map", &[C], I), ("mapSet", "Map", &[C, K, E], I), ("mapGet", "Map", &[C, K], E),
-    ("mapHas", "Map", &[C, K], B), ("mapLength", "Map", &[C], I), ("mapRemove", "Map", &[C, K], B),
-    ("mapKeyAt", "Map", &[C, I], K), ("mapValAt", "Map", &[C, I], E),
-    ("setNew", "Set", &[], C), ("setClone", "Set", &[C], C), ("setDrop", "Set", &[C], B),
-    ("setRefCount", "Set", &[C], I), ("setInsert", "Set", &[C, E], I), ("setContains", "Set", &[C, E], B),
-    ("setRemove", "Set", &[C, E], B), ("setLength", "Set", &[C], I), ("setGetAt", "Set", &[C, I], E),
-    ("queueNew", "Queue", &[], C), ("queueClone", "Queue", &[C], C), ("queueDrop", "Queue", &[C], B),
-    ("queueRefCount", "Queue", &[C], I), ("queuePush", "Queue", &[C, E], I), ("queuePop", "Queue", &[C], E),
-    ("queuePeek", "Queue", &[C], E), ("queueLength", "Queue", &[C], I),
-    ("poolNew", "Pool", &[], C), ("poolNewBounded", "Pool", &[I], C), ("poolAlloc", "Pool", &[C, E], Id),
-    ("poolGet", "Pool", &[C, Id], E), ("poolSet", "Pool", &[C, Id, E], B), ("poolFree", "Pool", &[C, Id], B),
-    ("poolIsLive", "Pool", &[C, Id], B), ("poolLength", "Pool", &[C], I), ("poolCapacity", "Pool", &[C], I),
-];
-
-/// The concrete type a role denotes for container type `container`.
-// @sace-calls named
-fn role_ty(role: Role, container: &TypeExpr) -> TypeExpr {
-    let args = match container {
-        TypeExpr::Generic { args, .. } => args.as_slice(),
-        _ => &[],
-    };
-    let (key, elem) = match args {
-        [k, v] => (k.clone(), v.clone()),
-        [t] => (t.clone(), t.clone()),
-        _ => (TypeExpr::named("Int"), TypeExpr::named("Int")),
-    };
-    match role {
-        C => container.clone(),
-        E => elem,
-        K => key,
-        I => TypeExpr::named("Int"),
-        B => TypeExpr::named("Bool"),
-        Id => TypeExpr::Generic { name: "Id".to_string(), args: vec![elem] },
-    }
-}
 
 /// `arg` with its expression replaced (mode, name and span are kept).
 pub(crate) fn with_expr(arg: &CallArg, expr: Expr) -> CallArg {
@@ -226,17 +174,19 @@ impl FnCx<'_> {
     }
 
     /// Typed (`List<T>` ...) and legacy (`Int` handle) container builtins.
+    // @sace-calls lookup_builtin
     // @sace-calls canon
     // @sace-calls err
     // @sace-calls expr
     // @sace-calls lower_type_args
-    // @sace-calls role_ty
+    // @sace-calls container_role_type
     // @sace-calls sub
     // @sace-calls with_expr
     fn container_call(&mut self, callee: &str, type_args: &[TypeExpr], args: &[CallArg], span: Span, exp: Option<&TypeExpr>) -> MonoResult<Option<Typed>> {
-        let Some(&(_, family, roles, ret)) = TYPED.iter().find(|(n, ..)| *n == callee) else {
+        let Some(op) = lookup_builtin(callee).and_then(|spec| spec.container) else {
             return Ok(None);
         };
+        let (family, roles, ret) = (op.family.name(), op.params, op.ret);
         let Some(sig) = builtin_fn_sig(callee) else {
             return Ok(None);
         };
@@ -255,7 +205,7 @@ impl FnCx<'_> {
             }
         };
         let (params, ret_ty): (Vec<TypeExpr>, TypeExpr) = match &container {
-            Some(c) => (roles.iter().map(|r| role_ty(*r, c)).collect(), role_ty(ret, c)),
+            Some(c) => (roles.iter().map(|r| container_role_type(*r, c)).collect(), container_role_type(ret, c)),
             None => (sig.params.iter().map(|p| p.ty.clone()).collect(), canon(&sig.ret)),
         };
         for (i, arg) in args.iter().enumerate().skip(out.len()) {

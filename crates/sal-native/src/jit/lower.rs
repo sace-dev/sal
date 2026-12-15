@@ -7,7 +7,7 @@
 //! shared block per code: an AOT hardware trap, or (JIT) the runtime's sticky error flag plus
 //! an immediate zero return that every caller propagates.
 
-use super::builtins::BuiltinCache;
+use super::builtins::{BuiltinCache, clif_rt_sig};
 use super::driver::{ClifTargetMode, abi_type, scalar_type};
 use super::JitError;
 use super::arrays::clif_mem_bytes;
@@ -18,7 +18,7 @@ use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Module as ClifModule};
 use sal_core::ast::ParamMode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Module-wide lowering inputs.
 pub(crate) struct LowerEnv<'a> {
@@ -27,6 +27,8 @@ pub(crate) struct LowerEnv<'a> {
     pub ptr_ty: Type,
     pub frontend_config: TargetFrontendConfig,
     pub mode: ClifTargetMode,
+    /// Functions that can reach themselves through calls: each gets a stack guard on entry.
+    pub recursive: &'a BTreeSet<String>,
 }
 
 /// Where a memory-resident value lives.
@@ -83,6 +85,7 @@ const BAIL: u8 = 0;
 // @sace-calls emit_return
 // @sace-calls bind_params
 // @sace-calls finish_traps
+// @sace-calls clif_stack_guard
 /// Lower one `SAL-MIR` function into `func` (whose signature is already set).
 pub(crate) fn lower_function<M: ClifModule>(
     func: &mut Function,
@@ -104,6 +107,9 @@ pub(crate) fn lower_function<M: ClifModule>(
         dec_mark: None, trap_blocks: BTreeMap::new(),
     };
     l.bind_params(&params)?;
+    if env.recursive.contains(&f.name) {
+        l.clif_stack_guard()?;
+    }
     if f.dec_frame != MirDecFrame::Skip {
         l.dec_mark = Some(l.rt("sal_rt_dec_mark", &[])?);
     }
@@ -253,21 +259,14 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
         }
     }
 
-    /// Call an all-`i64` `sal_rt_*` runtime function.
+    // @sace-calls clif_rt_sig
+    // @sace-calls rt_typed
+    /// Call the `sal_rt_*` runtime `symbol` with its `RT_MANIFEST` C signature.
     pub fn rt(&mut self, symbol: &str, args: &[Value]) -> Result<Value, JitError> {
-        let params = vec![types::I64; args.len()];
-        self.rt_typed(symbol, args, &params, types::I64)
-    }
-
-    // @sace-calls import
-    pub fn rt_typed(&mut self, symbol: &str, args: &[Value], params: &[Type], ret: Type) -> Result<Value, JitError> {
-        let id = self.cache.import(self.module, symbol, params, ret).map_err(|m| self.lower_err(m))?;
-        let fref = self.module.declare_func_in_func(id, self.b.func);
-        let call = self.b.ins().call(fref, args);
-        match self.b.inst_results(call).first() {
-            Some(v) => Ok(*v),
-            None => self.err(format!("runtime `{symbol}` returned no value")),
-        }
+        let Some((params, ret)) = clif_rt_sig(symbol, self.env.ptr_ty) else {
+            return self.err(format!("`{symbol}` is not a value-returning RT_MANIFEST runtime symbol"));
+        };
+        self.rt_typed(symbol, args, &params, ret)
     }
 
     pub fn lower_err(&self, message: String) -> JitError {
@@ -292,6 +291,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     // @sace-calls lower_array_set
     // @sace-calls emit_drop
     // @sace-calls assign
+    // @sace-calls clif_bind_scalar
     fn stmt(&mut self, stmt: &MirStmt) -> Result<(), JitError> {
         match stmt {
             MirStmt::Let { name, ty, value } => {
@@ -301,10 +301,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
                     self.write_agg(value, dst)?;
                     Local::Mem(Addr::Slot(slot))
                 } else {
-                    let v = self.scalar(value)?;
-                    let var = self.b.declare_var(scalar_type(ty));
-                    self.b.def_var(var, v);
-                    Local::Var(var)
+                    self.clif_bind_scalar(name, ty, value)?
                 };
                 self.locals.insert(name.clone(), (local, ty.clone()));
             }
@@ -371,6 +368,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     }
 
     // @sace-calls write_place
+    // @sace-calls clif_assign_scrub
     fn assign(&mut self, place: &MirPlace, value: &MirExpr) -> Result<(), JitError> {
         let (pref, ty) = self.place_ref(place)?;
         match pref {
@@ -378,6 +376,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
                 let tmp = self.temp(&ty);
                 self.write_agg(value, tmp)?;
                 self.copy_bytes(tmp, addr, self.mir().size_of(&ty));
+                self.clif_assign_scrub(place, tmp, &ty)?;
             }
             _ => {
                 let v = self.scalar(value)?;
@@ -399,11 +398,13 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     }
 
     // @sace-calls keep_frame_decimals
+    // @sace-calls clif_return_scrub
     pub fn emit_return(&mut self, value: Option<&MirExpr>) -> Result<(), JitError> {
         let f = self.f;
         let ret_val = if f.ret.is_aggregate() {
             if let (Some(v), Some(sret)) = (value, self.sret) {
                 self.write_agg(v, sret)?;
+                self.clif_return_scrub(v)?;
             }
             self.b.ins().iconst(types::I64, 0)
         } else {

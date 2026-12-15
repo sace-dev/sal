@@ -5,7 +5,8 @@
 Ids name obligations, not source bindings: each id is created at most once and must be finished
 (moved out with `take`, or `consume`d) exactly once. Mirrors `sal-core`'s `check_var`
 (`checker/exprs.rs:211-228`): a moved value cannot be touched, and a live `must` value cannot be
-copied or read (`use`, including a field read or an `edit` borrow) without `take` or `return`.
+copied or read-borrowed (`use`: `peek(t)` or an `edit` borrow; field reads such as `t.id` are
+legal since SAL 1.1.3, so the harness never emits them) without `take` or `return`.
 
 Faults for touching an id: unknown `unknownId`, moved `useAfterMove`, consumed `doubleConsume`,
 live-but-copied (`use`) `linearCopy`. Re-creating a live id (an unconsumed shadow,

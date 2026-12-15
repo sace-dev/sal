@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BOOL_SAL: &str = "record RB\n  b: Bool\n  n: Int\nend\n\
-extern function c_fill(edit r: RB, x: Int)\nextern function c_make(x: Int) returns RB\n\
+extern function c_fill(edit r: RB, x: Int) effects [ffi]\nextern function c_make(x: Int) returns RB effects [ffi]\n\
 function eqTrue(r: RB) returns Int\n  if r.b == true\n    return 1\n  end\n  return 0\nend\n\
 function ifTrue(r: RB) returns Int\n  if r.b\n    return 1\n  end\n  return 0\nend\n\
 function notB(r: RB) returns Int\n  if not r.b == false\n    return 1\n  end\n  return 0\nend\n\
@@ -31,11 +31,11 @@ function editEq(edit b: Bool) returns Int\n  if b == true\n    return 1\n  end\n
 function editMatch(edit b: Bool) returns Int\n  match b\n    case true\n      return 1\n    case false\n      return 0\n  end\nend\n\
 function arrEq(a: Array<Bool, 2>) returns Int\n  if arrayGet(a, 1) == true\n    return 1\n  end\n  return 0\nend\n\
 function arrMatch(a: Array<Bool, 2>) returns Int\n  match arrayGet(a, 1)\n    case true\n      return 1\n    case false\n      return 0\n  end\nend\n\
-function fillEq(x: Int) returns Int\n  var r = RB(b: false, n: 0)\n  c_fill(edit r, x)\n  if r.b == true\n    return 1\n  end\n  return 0\nend\n\
-function fillMatch(x: Int) returns Int\n  var r = RB(b: false, n: 0)\n  c_fill(edit r, x)\n  match r.b\n    case true\n      return 1\n    case false\n      return 0\n  end\nend\n\
-function makeEq(x: Int) returns Int\n  let r = c_make(x)\n  if r.b == true\n    return 1\n  end\n  return 0\nend\n\
-function makeRec(x: Int) returns Int\n  let r = c_make(x)\n  if r == RB(b: true, n: 9)\n    return 1\n  end\n  return 0\nend\n\
-function makeNot(x: Int) returns Int\n  let r = c_make(x)\n  if not r.b == false\n    return 1\n  end\n  return 0\nend\n";
+function fillEq(x: Int) returns Int effects [ffi]\n  var r = RB(b: false, n: 0)\n  c_fill(edit r, x)\n  if r.b == true\n    return 1\n  end\n  return 0\nend\n\
+function fillMatch(x: Int) returns Int effects [ffi]\n  var r = RB(b: false, n: 0)\n  c_fill(edit r, x)\n  match r.b\n    case true\n      return 1\n    case false\n      return 0\n  end\nend\n\
+function makeEq(x: Int) returns Int effects [ffi]\n  let r = c_make(x)\n  if r.b == true\n    return 1\n  end\n  return 0\nend\n\
+function makeRec(x: Int) returns Int effects [ffi]\n  let r = c_make(x)\n  if r == RB(b: true, n: 9)\n    return 1\n  end\n  return 0\nend\n\
+function makeNot(x: Int) returns Int effects [ffi]\n  let r = c_make(x)\n  if not r.b == false\n    return 1\n  end\n  return 0\nend\n";
 
 const BOOL_C: &str = r#"#include <stdint.h>
 #include <stdio.h>

@@ -1,6 +1,6 @@
 //! Interpreter semantics for the Phase 1.1.1 frontend features.
 
-use sal_burnin::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_sal_source};
+use sal_burnin::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_checked_module_with_args, eval_sal_source};
 
 fn run(src: &str) -> EvalOutcome {
     eval_sal_source(src, "entry", 100_000).unwrap_or_else(|e| panic!("{e}\n{src}"))
@@ -279,4 +279,50 @@ fn zero_counts_use_the_operand_width() {
         let src = format!("function entry() returns Int\n let x: {ty} = {x}\n return leadingZeros(x) * 100 + trailingZeros(x)\nend\n");
         assert_eq!(value(&src), EvalValue::Int(leading * 100 + trailing));
     }
+}
+
+/// Evaluate `entry` of `src` unchecked: the checker rejects `Float` / `Decimal` <-> 128-bit casts
+/// up front, but on unchecked modules (fuzzers, raw backends) the interpreter must still trap
+/// exactly where the backends do.
+fn unchecked(src: &str) -> EvalOutcome {
+    let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("{e:?}\n{src}"));
+    eval_checked_module_with_args(&module, "entry", &[], 100_000).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+/// `Float` <-> `Int128` / `UInt128` casts share `sal_core::numeric`'s exact bounds with the
+/// backends: no saturation, the full `[2^127, 2^128)` `UInt128` range both ways, and `Decimal`
+/// through the runtime's 64-bit carrier.
+#[test]
+fn wide_float_and_decimal_casts_use_the_shared_bounds() {
+    let ok = |src: String, want: EvalValue| assert_eq!(unchecked(&src), EvalOutcome::Value(want), "{src}");
+    let trap = |src: String| assert_eq!(unchecked(&src), EvalOutcome::Fault(SalFault::CastOverflow), "{src}");
+    let f = |ty: &str, ret: &str, body: &str| {
+        format!("function entry() returns {ret} do\n  let t: {ty} = 9223372036854775808.0\n  let two: {ty} = 2.0\n  let three: {ty} = 3.0\n  let m = -t\n  let z = t - t\n{body}end\n")
+    };
+    for ty in ["Float64", "Float32"] {
+        ok(f(ty, "UInt128", "  return (t * t * three) as UInt128\n"), EvalValue::UInt128(3 << 126));
+        ok(f(ty, "Int128", "  return (m * t * two) as Int128\n"), EvalValue::Int128(i128::MIN));
+        for (ret, body) in [
+            ("Int128", "  return (t * t * two) as Int128\n"),
+            ("Int128", "  return (t * t * t) as Int128\n"),
+            ("Int128", "  return (m * t * t) as Int128\n"),
+            ("Int128", "  return (z / z) as Int128\n"),
+            ("Int128", "  return (t / z) as Int128\n"),
+            ("UInt128", "  return (t * t * t) as UInt128\n"),
+            ("UInt128", "  return m as UInt128\n"),
+            ("UInt128", "  return (z / z) as UInt128\n"),
+        ] {
+            trap(f(ty, ret, body));
+        }
+    }
+    trap(f("Float64", "UInt128", "  return (t * t * two * two) as UInt128\n"));
+    let u = |ret: &str| format!("function entry() returns {ret} do\n  let u: UInt128 = 0xC0000000000000000000000000000000\n  return u as {ret}\nend\n");
+    ok(u("Float64"), EvalValue::Float64(3.0 * 2_f64.powi(126)));
+    ok(u("Float32"), EvalValue::Float32(3.0 * 2_f32.powi(126)));
+    // `u128::MAX` rounds to `2^128`, past the largest `Float32`.
+    let max = "function entry() returns Float32 do\n  let u: UInt128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\n  return u as Float32\nend\n";
+    ok(max.to_owned(), EvalValue::Float32(f32::INFINITY));
+    let dec = |ret: &str| format!("function entry() returns {ret} do\n  let d: Decimal = 10000000000000000000.5\n  return d as {ret}\nend\n");
+    ok(dec("UInt128"), EvalValue::UInt128(10_000_000_000_000_000_000));
+    trap(dec("Int128"));
 }

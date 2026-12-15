@@ -165,7 +165,43 @@ fn temporary_slice_store_selects_native_header() {
         assert!(header.status.success(), "{}", String::from_utf8_lossy(&header.stderr));
         let text = String::from_utf8_lossy(&header.stdout);
         assert_eq!(text.contains("__sal_opt_UInt128 *restrict"), native, "{text}");
-        assert_eq!(emit(&[]).status.success(), !native);
+        assert!(emit(&[]).status.success());
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// V2 App 4 P0: `sal emit c --header --abi=native` declares the `sal build` object ABI for a
+/// module that needs no native views itself, and `sal emit c --abi=native` exports that same
+/// ABI, so one caller links against either; without `--abi` both stay on the standalone C ABI.
+#[test]
+fn abi_native_header_links_release_object_and_emitted_c() {
+    use std::{fs, process::Command};
+    if sal_codegen::llvm::find_clang().is_none() { return; }
+    let dir = temp_dir("abi_native");
+    fs::write(dir.join("abi.sal"), "record Pt\n  x: Int32\n  y: Int64\nend\nchoice Mode\n  Fast\n  Slow\nend\n\
+function mk(x: Int32) returns Pt\n  return Pt(x: x, y: 7)\nend\n\
+function sumv(xs: Slice<Int>) returns Int\n  var t = 0\n  for i in 0..sliceLength(xs)\n    t = t + sliceGet(xs, i)\n  end\n  return t\nend\n\
+function isPos(b: Bool, x: Int) returns Bool\n  return b and x > 0\nend\n\
+function weight(m: Mode, p: Pt) returns Int\n  return match m\n    case Fast\n      p.y\n    case Slow\n      (p.x as Int64) * 2\n  end\nend\n").expect("source");
+    let sal = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(&dir).args(args).output().expect("sal");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let auto = String::from_utf8_lossy(&sal(&["emit", "c", "--header", "abi.sal"])).to_string();
+    assert!(auto.contains("Pt mk(int32_t x);") && auto.contains("/* C ABI of `sal emit c`"), "{auto}");
+    fs::write(dir.join("abi.h"), sal(&["emit", "c", "--header", "--abi=native", "abi.sal"])).expect("header");
+    fs::write(dir.join("abi.c"), sal(&["emit", "c", "--abi=native", "abi.sal"])).expect("emitted C");
+    fs::write(dir.join("caller.c"), "#include \"abi.h\"\nint main(void) {\n    int64_t xs[3] = {1, 2, 3};\n    sal_slice_int64_t v = {xs, 3, 0};\n\
+    Pt p = {0, 0};\n    Mode m = Mode_Slow;\n    mk(5, &p);\n    if (p.x != 5 || p.y != 7) return 1;\n    if (sumv(&v) != 6) return 2;\n\
+    if (isPos(1, 4) != 1 || isPos(0, 4) != 0) return 3;\n    return weight(&m, &p) != 10;\n}\n").expect("caller");
+    sal(&["build", "--release", "abi.sal", "-o", "abi.o"]);
+    for unit in ["abi.o", "abi.c"] {
+        let link = Command::new("cc").current_dir(&dir)
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "caller.c", unit, "-o", "caller"]).output().expect("cc");
+        assert!(link.status.success(), "{unit}: {}", String::from_utf8_lossy(&link.stderr));
+        let status = Command::new(dir.join("caller")).status().expect("caller");
+        assert!(status.success(), "{unit}: {status}");
     }
     let _ = fs::remove_dir_all(dir);
 }

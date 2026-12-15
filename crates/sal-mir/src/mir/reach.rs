@@ -7,7 +7,8 @@
 //! A top-level name that already starts with `sal_ns_` is escaped the same way, which keeps the
 //! mapping bijective ([`demangle_symbol`] inverts it). `--entry` accepts either spelling.
 
-use super::MirError;
+use super::refs::{TypeRefs, block_uses_decimal};
+use super::{MirDecFrame, MirError, MirModule};
 use sal_core::ast::{Item, Module};
 use sal_core::checker::resolve_module;
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,4 +154,32 @@ pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Modul
     }
     let items = module.items.iter().filter(|item| keep.contains(&(item.namespace(), item.name()))).cloned().collect();
     Ok(Module { items })
+}
+
+// @sace-calls aggregate_closure
+// @sace-calls block_uses_decimal
+// @sace-calls contains_decimal
+/// `--entry` tree-shaking of a lowered module whose functions are already the reachable ones
+/// (`refs` saw them all): keep only the records / choices they mention, and drop every frame's
+/// `Decimal128` release when nothing live touches a decimal. Without `entries`, a no-op.
+pub(super) fn shake_aggregates(out: &mut MirModule, refs: &TypeRefs, entries: Option<&[&str]>) {
+    if entries.is_none() {
+        return;
+    }
+    let keep = refs.aggregate_closure(out);
+    out.records.retain(|n, _| keep.contains(n));
+    out.choices.retain(|n, _| keep.contains(n));
+    out.scrubs.fields.retain(|n, _| keep.contains(n));
+    let m = &*out;
+    let live_uses_dec = m.functions.iter().any(|f| {
+        m.contains_decimal(&f.ret) || f.params.iter().any(|p| m.contains_decimal(&p.ty)) || block_uses_decimal(&f.body, m)
+    }) || m.externs.iter().any(|e| {
+        m.contains_decimal(&e.ret) || e.params.iter().any(|p| m.contains_decimal(&p.ty)) || e.name.starts_with("sal_rt_dec_")
+    });
+    if !live_uses_dec {
+        for f in &mut out.functions {
+            f.dec_frame = MirDecFrame::Skip;
+            f.keep_decimals.clear();
+        }
+    }
 }

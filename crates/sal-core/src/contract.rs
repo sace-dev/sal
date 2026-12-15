@@ -1,6 +1,7 @@
 mod canonical;
 
 use crate::ast::{ContractClause, Expr, Item, MatchArm, Module, Pattern, Stmt, TypeExpr, Visibility};
+use crate::builtins::types::is_builtin_type_name;
 use crate::checker::targets::{CapabilityTier, TargetCompat, TargetId, analyze_module_targets};
 use crate::parser::{format_expr, format_fn_sig};
 use serde::{Deserialize, Serialize};
@@ -249,22 +250,13 @@ fn collect_block(stmts: &[Stmt], refs: &mut Refs) {
     collect_scoped(refs, &[], |refs| stmts.iter().for_each(|s| collect_stmt_refs(s, refs)));
 }
 
-fn is_builtin_type(name: &str) -> bool {
-    matches!(
-        name,
-        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int128" | "UInt128"
-            | "Float" | "Float32" | "Float64" | "Decimal" | "Bool" | "Unit" | "String" | "Bytes"
-            | "Secret" | "Option" | "Result" | "Pool" | "Id" | "List" | "Map" | "Array" | "Set"
-            | "Queue" | "Own" | "Slice" | "StrSlice"
-    )
-}
-
+// @sace-calls is_builtin_type_name
 fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<SymbolRef>) {
     match ty {
         // Lowercase opaque type parameters are bound by the declaration, never symbols.
         TypeExpr::Named(_) if ty.is_type_param() => {}
         TypeExpr::Named(n) => {
-            if !is_builtin_type(n) {
+            if !is_builtin_type_name(n) {
                 out.insert(SymbolRef {
                     name: n.clone(),
                     kind: SymbolRefKind::TypeRef,
@@ -276,7 +268,7 @@ fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<SymbolRef>) {
             collect_type_refs(ret, out);
         }
         TypeExpr::Generic { name, args } => {
-            if !is_builtin_type(name) {
+            if !is_builtin_type_name(name) {
                 out.insert(SymbolRef {
                     name: name.clone(),
                     kind: SymbolRefKind::TypeRef,

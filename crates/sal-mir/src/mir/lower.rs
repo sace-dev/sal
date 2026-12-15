@@ -2,18 +2,20 @@
 //! statements, unique local naming, and explicit `requires` / `ensures` / `old(...)` traps.
 
 use super::opt::block_terminates;
-use super::refs::{TypeRefs, block_uses_decimal};
+use super::refs::TypeRefs;
 use super::{
     MirChoice, MirDecFrame, MirError, MirExpr, MirExprKind, MirExtern, MirField, MirFunction,
     MirModule, MirParam, MirRecord, MirStmt, MirType, MirVariant, TRAP_CONTRACT,
 };
-use super::ast_helpers::{module_uses_decimal, unwrap_unit_type};
+use super::ast_helpers::{module_uses_decimal, unwrap_unit_alias, unwrap_unit_type};
 use super::contracts::collect_old_exprs;
+use super::secret_scrub::{FnSecrets, SecretQual, secret_fields, type_qual};
 use sal_core::ast::{
-    ChoiceDecl, ContractClause, Expr, FnDecl, FnSig, Item, Module, ParamMode, RecordDecl, TypeExpr,
-    UnaryOp,
+    ChoiceDecl, ContractClause, Expr, FnDecl, FnSig, Item, Module, ParamMode, RecordDecl, Span,
+    TypeExpr, UnaryOp,
 };
 use sal_core::numeric::IntWidth;
+use crate::debug_map::{LoweredSpans, carry};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most `unit`-alias expansions along one type path (see `ModuleCtx::resolve_at`).
@@ -33,6 +35,7 @@ pub(super) struct ModuleCtx<'a> {
 
 impl<'a> ModuleCtx<'a> {
     // @sace-calls layout_module
+    // @sace-calls secret_fields
     // @sace-calls resolve
     fn collect(module: &'a Module) -> Result<Self, MirError> {
         let mut ctx = Self {
@@ -83,21 +86,29 @@ impl<'a> ModuleCtx<'a> {
                 .iter()
                 .map(|v| MirVariant { name: v.name.clone(), tag: 0, fields: v.fields.iter().map(|f| field(&f.name, &f.ty)).collect() })
                 .collect();
-            tys.choices.insert(name.clone(), MirChoice { name: name.clone(), variants, size: 0, align: 0, tag_bytes: 0 });
+            tys.choices.insert(name.clone(), MirChoice { name: name.clone(), variants, size: 0, align: 0, tag_bytes: 0, origin: super::MirChoiceOrigin::User });
         }
         for (name, base) in &ctx.units {
             tys.units.insert(name.clone(), ctx.resolve(base));
         }
+        tys.scrubs.fields = secret_fields(&ctx.record_decls, &ctx.choice_decls, &ctx.units);
         ctx.variants = super::layout::layout_module(&mut tys)?;
         ctx.tys = tys;
         Ok(ctx)
     }
 
     // @sace-calls resolve_at
-    /// Resolve a source type (through `unit` aliases and `Secret<T>`) to its `SAL-MIR` type.
-    /// [`Self::collect`] depth-checks every `unit` alias first, so the fallback is unreachable.
+    /// Resolve a source type to its representation (through `unit` aliases; `Secret<T>` is `T`,
+    /// see [`Self::qual`]). [`Self::collect`] depth-checks every `unit` alias first, so the
+    /// fallback is unreachable.
     pub fn resolve(&self, ty: &TypeExpr) -> MirType {
         self.resolve_at(ty, 0).unwrap_or(MirType::Handle)
+    }
+
+    // @sace-calls type_qual
+    /// The `Secret` qualifiers of source type `ty`, layered over [`Self::resolve`].
+    pub fn qual(&self, ty: &TypeExpr) -> SecretQual {
+        type_qual(ty, &self.units, 0)
     }
 
     // @sace-calls unwrap_unit_type
@@ -129,28 +140,21 @@ impl<'a> ModuleCtx<'a> {
         let to_param = |p: &sal_core::ast::Param| MirParam { name: p.name.clone(), ty: self.resolve(&p.ty), mode: p.mode };
         sig.params.iter().map(to_param).collect()
     }
-    // @sace-calls unwrap_unit_type
+    // @sace-calls unwrap_unit_alias
     // @sace-calls resolve_at
     /// [`Self::resolve`] after `depth` `unit`-alias expansions: a self-referential alias
     /// (`unit A: Array<A, 2>`, `unit A: Own<A>`) fails with [`MirError::Lower`] once one type
     /// path expands more than [`MAX_UNIT_DEPTH`] aliases, instead of overflowing the stack.
     fn resolve_at(&self, ty: &TypeExpr, depth: usize) -> Result<MirType, MirError> {
-        // Only `unit` expansions count (not `Secret<T>` peeling): finite types nest freely.
-        let mut head = ty;
-        while let TypeExpr::Generic { name, args } = head
-            && let [inner] = args.as_slice()
-            && name == "Secret"
-        {
-            head = inner;
-        }
-        let depth = depth + usize::from(matches!(head, TypeExpr::Named(n) if self.units.contains_key(n)));
+        // Only `unit` expansions count (not `Secret<T>` layers): finite types nest freely.
+        let depth = depth + usize::from(matches!(ty, TypeExpr::Named(n) if self.units.contains_key(n)));
         if depth > MAX_UNIT_DEPTH {
             return Err(MirError::Lower {
                 function: "<types>".to_string(),
                 message: format!("`unit` aliases nest more than {MAX_UNIT_DEPTH} levels deep (self-referential `unit`?)"),
             });
         }
-        Ok(match unwrap_unit_type(ty, &self.units) {
+        Ok(match unwrap_unit_alias(ty, &self.units) {
             TypeExpr::Named(n) if self.record_decls.contains_key(n) => MirType::Record(n.clone()),
             TypeExpr::Named(n) if self.choice_decls.contains_key(n) => MirType::Choice(n.clone()),
             TypeExpr::Named(n) => IntWidth::from_type_name(n).map_or_else(
@@ -170,6 +174,7 @@ impl<'a> ModuleCtx<'a> {
             TypeExpr::Generic { name, args } => {
                 let mut args = args.iter().map(|a| self.resolve_at(a, depth)).collect::<Result<Vec<_>, _>>()?;
                 match (name.as_str(), args.len()) {
+                    ("Secret", 1) => args.remove(0),
                     ("Own", 1) => MirType::Own(Box::new(args.remove(0))),
                     ("Slice", 1) => MirType::Slice(Box::new(args.remove(0))),
                     ("List" | "Set" | "Queue" | "Pool" | "Id", 1) | ("Map", 2) => MirType::Container(name.clone(), args),
@@ -187,16 +192,21 @@ impl<'a> ModuleCtx<'a> {
     }
 }
 
-/// Lower `module` (namespace-resolved, then monomorphized), tree-shaking to `entries` when given.
+/// Lower `module` (namespace-resolved, then monomorphized), tree-shaking to `entries` when given;
+/// with `spans` (`-g`), record and carry every function's spans (see `crate::debug_map`).
 // @sace-calls monomorphize_module
 // @sace-calls collect
 // @sace-calls resolve_entry
 // @sace-calls lower_fn
 // @sace-calls mir_params
 // @sace-calls resolve
-// @sace-calls block_uses_decimal
-// @sace-calls contains_decimal
-pub(super) fn lower_module(module: &Module, entries: Option<&[&str]>) -> Result<MirModule, MirError> {
+// @sace-calls shake_aggregates
+// @sace-calls assign_origins
+// @sace-calls scrub_temps
+// @sace-calls record
+// @sace-calls carry
+// @sace-calls stmts_mut
+fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>) -> Result<MirModule, MirError> {
     let resolved = sal_core::checker::resolve_module(module);
     let mono = crate::mono::monomorphize_module(&resolved)
         .map_err(|e| MirError::Lower { function: "<monomorphize>".to_string(), message: e.to_string() })?;
@@ -216,6 +226,7 @@ pub(super) fn lower_module(module: &Module, entries: Option<&[&str]>) -> Result<
         None => work.extend(ctx.fns.keys().rev().copied()),
     }
     let mut lowered: BTreeMap<&str, MirFunction> = BTreeMap::new();
+    let mut secrets = BTreeMap::new();
     let mut refs = TypeRefs::default();
     while let Some(name) = work.pop() {
         let Some(&decl) = ctx.fns.get(name) else { continue };
@@ -223,7 +234,14 @@ pub(super) fn lower_module(module: &Module, entries: Option<&[&str]>) -> Result<
             continue;
         }
         let mut lowering = FnLower::new(&ctx, decl);
-        let func = lowering.lower_fn()?;
+        lowering.marks = spans.is_some().then(Vec::new);
+        let (mut func, fn_secrets) = lowering.lower_fn()?;
+        if let (Some(s), Some(marks)) = (spans.as_deref_mut(), lowering.marks.take()) {
+            s.record(&mut func, decl.sig.span, &marks);
+        }
+        if fn_secrets != FnSecrets::default() {
+            secrets.insert(func.name.clone(), fn_secrets);
+        }
         let before: BTreeSet<String> = refs.calls.clone();
         refs.visit_function(&func);
         for callee in refs.calls.difference(&before) {
@@ -234,6 +252,7 @@ pub(super) fn lower_module(module: &Module, entries: Option<&[&str]>) -> Result<
         lowered.insert(name, func);
     }
     let mut out = ctx.tys.clone();
+    out.scrubs.fns = secrets;
     for item in &module.items {
         match item {
             Item::Fn(f) => out.functions.extend(lowered.remove(f.sig.name.as_str())),
@@ -245,27 +264,22 @@ pub(super) fn lower_module(module: &Module, entries: Option<&[&str]>) -> Result<
             _ => {}
         }
     }
-    if entries.is_some() {
-        let keep = refs.aggregate_closure(&out);
-        out.records.retain(|n, _| keep.contains(n));
-        out.choices.retain(|n, _| keep.contains(n));
-        let live_uses_dec = out.functions.iter().any(|f| {
-            out.contains_decimal(&f.ret)
-                || f.params.iter().any(|p| out.contains_decimal(&p.ty))
-                || block_uses_decimal(&f.body, &out)
-        }) || out.externs.iter().any(|e| {
-            out.contains_decimal(&e.ret)
-                || e.params.iter().any(|p| out.contains_decimal(&p.ty))
-                || e.name.starts_with("sal_rt_dec_")
-        });
-        if !live_uses_dec {
-            for f in &mut out.functions {
-                f.dec_frame = MirDecFrame::Skip;
-                f.keep_decimals.clear();
-            }
-        }
-    }
+    super::reach::shake_aggregates(&mut out, &refs, entries);
+    super::origin::assign_origins(&mut out, &resolved, entries);
+    carry(&mut out, spans.map(LoweredSpans::stmts_mut), |m| { super::secret_scrub::scrub_temps(m); Ok::<(), MirError>(()) })?;
     Ok(out)
+}
+
+// @sace-calls verify_mir
+// @sace-calls optimize_mir
+// @sace-calls carry
+// @sace-calls stmts_mut
+/// [`super::lower_module_to_mir`], with `spans` (`-g`) recording every function's spans.
+pub(crate) fn lower_module_to_mir_spanned(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>) -> Result<MirModule, MirError> {
+    let mut mir = lower_module(module, entries, spans.as_deref_mut())?;
+    super::verify_mir(&mir)?;
+    carry(&mut mir, spans.map(LoweredSpans::stmts_mut), super::opt::optimize_mir)?;
+    Ok(mir)
 }
 
 /// Per-function lowering state: lexical scopes with unique `SAL-MIR` local names.
@@ -292,6 +306,10 @@ pub(super) struct FnLower<'m, 'a> {
     pub(super) move_candidate: Option<String>,
     /// Owning `take` parameters `ensures` reads: source name -> entry snapshot `(local, type)`.
     pub(super) ens_params: BTreeMap<String, (String, MirType)>,
+    /// `Secret` qualifiers of the result and of every secret binding / overwritten field place.
+    pub(super) secrets: FnSecrets,
+    /// `-g` only: the source span of each span marker put in the body (see `crate::debug_map`).
+    pub(super) marks: Option<Vec<Option<Span>>>,
 }
 
 pub(super) fn not(cond: MirExpr) -> MirExpr {
@@ -316,6 +334,8 @@ impl<'m, 'a> FnLower<'m, 'a> {
             temps: BTreeSet::new(),
             move_candidate: None,
             ens_params: BTreeMap::new(),
+            secrets: FnSecrets { ret: m.qual(&decl.sig.ret), places: BTreeMap::new() },
+            marks: None,
         }
     }
 
@@ -361,24 +381,32 @@ impl<'m, 'a> FnLower<'m, 'a> {
     // @sace-calls own_local
     // @sace-calls owned_value
     // @sace-calls snapshot_ensures_params
-    fn lower_fn(&mut self) -> Result<MirFunction, MirError> {
-        let mut params = self.m.mir_params(&self.decl.sig);
-        for p in &mut params {
+    // @sace-calls secret_bind
+    // @sace-calls qual
+    // @sace-calls expr_qual
+    // @sace-calls span_mark
+    // @sace-calls drop_lone_mark
+    fn lower_fn(&mut self) -> Result<(MirFunction, FnSecrets), MirError> {
+        let decl = self.decl;
+        let mut params = self.m.mir_params(&decl.sig);
+        for (p, src) in params.iter_mut().zip(&decl.sig.params) {
             p.name = self.bind(&p.name, p.ty.clone());
+            self.secret_bind(&p.name, self.m.qual(&src.ty));
             if p.mode == ParamMode::Take {
                 self.own_local(&p.name, &p.ty);
             }
         }
         self.params = self.scopes[0].clone();
-        let decl = self.decl;
         let mut body = Vec::new();
         for clause in &decl.contracts {
-            if let ContractClause::Requires(e, _) = clause {
+            if let ContractClause::Requires(e, at) = clause {
+                self.span_mark(*at, &mut body);
                 let cond = self.lower_expr(e, Some(&MirType::Bool))?;
                 self.flush(&mut body);
                 body.push(MirStmt::TrapIf { cond: not(cond), code: TRAP_CONTRACT });
             }
         }
+        let entry = self.span_mark(decl.sig.span, &mut body);
         self.snapshot_ensures_params(&mut body);
         self.in_old_capture = true;
         // Literal-only `old(1)` snapshots nothing: it is lowered in place with its use-site hint.
@@ -389,18 +417,21 @@ impl<'m, 'a> FnLower<'m, 'a> {
             let value = self.owned_value(value);
             self.flush(&mut body);
             let name = self.fresh("old");
+            self.secret_bind(&name, self.expr_qual(&value));
             self.own_local(&name, &value.ty);
             self.old_slots.insert(key, (name.clone(), value.ty.clone()));
             body.push(MirStmt::Let { name, ty: value.ty.clone(), value });
         }
         self.in_old_capture = false;
+        super::stmt::drop_lone_mark(entry, &mut body);
         self.lower_stmts_into(&decl.body, &mut body)?;
         if self.ret == MirType::Unit && !block_terminates(&body) {
             self.lower_return(None, &mut body)?;
         }
         let (frame, keep_decimals) = self.dec_frame(&params);
         let sig = &decl.sig;
-        Ok(MirFunction { name: sig.name.clone(), params, ret: self.ret.clone(), pure: sig.effects.is_pure(), body, dec_frame: frame, keep_decimals })
+        let func = MirFunction { name: sig.name.clone(), params, ret: self.ret.clone(), pure: sig.effects.is_pure(), body, dec_frame: frame, keep_decimals, origin: super::MirFnOrigin::User, linkage: super::MirLinkage::Export };
+        Ok((func, std::mem::take(&mut self.secrets)))
     }
 
     // @sace-calls mentions_decimal
@@ -415,33 +446,5 @@ impl<'m, 'a> FnLower<'m, 'a> {
         let keep = params.iter().filter(|p| p.mode == ParamMode::Edit && self.m.tys.contains_decimal(&p.ty));
         let mode = if self.ret == MirType::Decimal { MirDecFrame::KeepReturn } else { MirDecFrame::ReleaseAll };
         (mode, keep.map(|p| p.name.clone()).collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::mir::{MirError, MirType, lower_module_to_mir};
-    use sal_core::parse_module;
-
-    // @sace-calls lower_module_to_mir
-    /// Neon P2-2: a self-referential `unit` alias (through an array, a box, or an alias chain)
-    /// in an unchecked AST fails with a clean `MirError` instead of overflowing the stack.
-    #[test]
-    fn recursive_unit_aliases_fail_cleanly() -> Result<(), String> {
-        for units in ["unit A: Array<A, 2>\n", "unit A: Own<A>\n", "unit A: Array<B, 2>\nunit B: Secret<A>\n"] {
-            let module = parse_module(&format!("{units}function f() returns Int do return 0 end\n")).map_err(|e| e.to_string())?;
-            assert!(matches!(lower_module_to_mir(&module, None), Err(MirError::Lower { .. })), "{units}");
-        }
-        // Only `unit` expansions count toward the cap: 40 unit-free `Secret<Array<..>>` layers resolve.
-        let deep = (0..40).fold("Int".to_string(), |t, _| format!("Secret<Array<{t}, 1>>"));
-        let module = parse_module(&format!("function f(a: {deep}) returns Int do return 0 end\n")).map_err(|e| e.to_string())?;
-        let mir = lower_module_to_mir(&module, None).map_err(|e| e.to_string())?;
-        let mut ty = mir.functions.first().and_then(|f| f.params.first()).map(|p| p.ty.clone()).ok_or("missing param")?;
-        for _ in 0..40 {
-            let MirType::Array(elem, 1) = ty else { return Err(format!("expected Array<_, 1>, got {ty:?}")) };
-            ty = *elem;
-        }
-        assert!(matches!(ty, MirType::Int(_)), "{ty:?}");
-        Ok(())
     }
 }

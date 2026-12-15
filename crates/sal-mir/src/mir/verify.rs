@@ -5,14 +5,17 @@
 
 use super::intrinsics::is_index_type;
 use super::layout::checked_type_size;
+use super::secret_scrub::scrub_plan;
 use super::verify_expr::verify_expr;
 use super::verify_own::{verify_special_type, verify_view_escape};
 use super::{
-    MirError, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType,
+    MirArm, MirError, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType,
     extern_symbol, mangle_symbol,
 };
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod secret_exits;
 
 pub(super) fn verr(scope: &str, msg: impl Into<String>) -> MirError {
     MirError::Verify { scope: scope.to_string(), message: msg.into() }
@@ -122,25 +125,73 @@ fn verify_native_symbols(module: &MirModule) -> Result<(), MirError> {
     Ok(())
 }
 
+/// Which pipeline stage a module is verified at (the runtime symbols it may call).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MirVerifyStage {
+    /// Lowered / optimized MIR: `Runtime` calls name `BUILTIN_SPECS` symbols only.
+    Base,
+    /// Native MIR after `apply_direct_ownership` + `insert_scope_releases`: `RT_MANIFEST`
+    /// `DirectOwn` twins and `sal_rt_handle_release` are accepted as well.
+    NativeOwned,
+}
+
 /// Structurally verify a `SAL-MIR` module for name uniqueness, type existence, local scoping,
 /// expression/statement type consistency, call targets, and non-`Unit` control-flow termination.
 ///
 /// # Errors
 /// Returns [`MirError::Verify`] on the first structural or type invariant violation found.
+// @sace-calls verify_mir_at
+pub fn verify_mir(module: &MirModule) -> Result<(), MirError> {
+    verify_mir_at(module, MirVerifyStage::Base)
+}
+
+/// [`verify_mir`] of native post-ownership MIR ([`MirVerifyStage::NativeOwned`]), secret exit
+/// paths of the scope-release statements and parked `$rv` returns included.
+///
+/// # Errors
+/// Returns [`MirError::Verify`] on the first invariant violation found.
+// @sace-calls verify_mir_at
+pub fn verify_mir_native(module: &MirModule) -> Result<(), MirError> {
+    verify_mir_at(module, MirVerifyStage::NativeOwned)
+}
+
+/// [`verify_mir`] at pipeline `stage`.
+///
+/// # Errors
+/// Returns [`MirError::Verify`] on the first invariant violation found.
 // @sace-calls verify_decls
 // @sace-calls verify_function
-pub fn verify_mir(module: &MirModule) -> Result<(), MirError> {
+pub fn verify_mir_at(module: &MirModule, stage: MirVerifyStage) -> Result<(), MirError> {
     verify_decls(module)?;
     for func in &module.functions {
-        verify_function(module, func)?;
+        verify_function(module, func, stage)?;
     }
     Ok(())
+}
+
+/// `true` if `arms` cover every value of `ty` (a wildcard, both `Bool`s, or every tag of a
+/// non-empty choice): the single match-exhaustiveness rule of every MIR pass.
+#[must_use]
+pub fn mir_match_exhaustive(module: &MirModule, ty: &MirType, arms: &[MirArm]) -> bool {
+    let has = |p: &MirPattern| arms.iter().any(|a| a.pattern == *p);
+    if has(&MirPattern::Wildcard) {
+        return true;
+    }
+    match ty {
+        MirType::Bool => has(&MirPattern::Bool(true)) && has(&MirPattern::Bool(false)),
+        MirType::Choice(name) => module.choices.get(name).is_some_and(|c| {
+            let tags: BTreeSet<i64> = arms.iter().filter_map(|a| match a.pattern { MirPattern::Variant { tag, .. } => Some(tag), _ => None }).collect();
+            !c.variants.is_empty() && c.variants.iter().all(|v| tags.contains(&v.tag))
+        }),
+        _ => false,
+    }
 }
 
 pub(super) struct FnCtx<'a> {
     pub module: &'a MirModule,
     pub func: &'a MirFunction,
     pub scopes: Vec<BTreeMap<String, MirType>>,
+    pub stage: MirVerifyStage,
     /// Enclosing `While` / `ForRange` depth (`Break` / `Continue` need one).
     loops: u32,
     /// In-scope `ForRange` induction variables with their scope depth: read-only, since the
@@ -152,7 +203,8 @@ pub(super) struct FnCtx<'a> {
 // @sace-calls verify_type
 // @sace-calls verify_block
 // @sace-calls block_returns_or_traps
-fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), MirError> {
+// @sace-calls verify_secret_exits
+fn verify_function(module: &MirModule, func: &MirFunction, stage: MirVerifyStage) -> Result<(), MirError> {
     verify_type(module, &func.ret, &func.name)?;
     let (mut root, mut modes) = (BTreeMap::new(), BTreeMap::new());
     for p in &func.params {
@@ -167,12 +219,12 @@ fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), MirErro
             return Err(verr(&func.name, format!("`keep_decimals` `{kept}` is not an `edit` param")));
         }
     }
-    let mut ctx = FnCtx { module, func, scopes: vec![root], loops: 0, inductions: Vec::new() };
+    let mut ctx = FnCtx { module, func, scopes: vec![root], stage, loops: 0, inductions: Vec::new() };
     verify_block(&mut ctx, &func.body)?;
     if func.ret != MirType::Unit && !block_returns_or_traps(&func.body, module) {
         return Err(verr(&func.name, format!("non-Unit function ({:?}) may fall through", func.ret)));
     }
-    Ok(())
+    secret_exits::verify_secret_exits(module, func)
 }
 
 // @sace-calls verify_stmt
@@ -198,6 +250,9 @@ fn verify_block(ctx: &mut FnCtx<'_>, stmts: &[MirStmt]) -> Result<(), MirError> 
 // @sace-calls verify_loop
 // @sace-calls verify_view_escape
 // @sace-calls is_trap_code
+// @sace-calls scrub_plan
+// @sace-calls place_qual
+/// One statement; value types match their slots exactly.
 fn verify_stmt(ctx: &mut FnCtx<'_>, stmt: &MirStmt) -> Result<(), MirError> {
     let scope = &ctx.func.name;
     match stmt {
@@ -285,8 +340,9 @@ fn verify_stmt(ctx: &mut FnCtx<'_>, stmt: &MirStmt) -> Result<(), MirError> {
         MirStmt::Expr(e) => verify_expr(ctx, e)?,
         MirStmt::Drop(place) => {
             verify_place(ctx, place)?;
-            if !ctx.module.needs_drop(&place.ty) {
-                return Err(verr(scope, format!("`drop` of `{}` without `Own` boxes ({:?})", place.local, place.ty)));
+            let qual = ctx.module.scrubs.place_qual(&ctx.func.name, &place.local, &place.fields);
+            if !ctx.module.needs_drop(&place.ty) && scrub_plan(ctx.module, &place.ty, qual).is_none() {
+                return Err(verr(scope, format!("`drop` of `{}` without `Own` boxes or secret storage ({:?})", place.local, place.ty)));
             }
         }
     }
@@ -354,6 +410,7 @@ pub(super) fn verify_place(ctx: &FnCtx<'_>, place: &MirPlace) -> Result<(), MirE
     Ok(())
 }
 
+// @sace-calls mir_match_exhaustive
 fn block_returns_or_traps(stmts: &[MirStmt], module: &MirModule) -> bool {
     stmts.iter().any(|stmt| match stmt {
         MirStmt::Return(_) | MirStmt::TrapIf { cond: MirExpr { kind: MirExprKind::Bool(true), .. }, .. } => true,
@@ -362,17 +419,8 @@ fn block_returns_or_traps(stmts: &[MirStmt], module: &MirModule) -> bool {
             MirExprKind::Bool(false) => block_returns_or_traps(else_body, module),
             _ => block_returns_or_traps(then_body, module) && block_returns_or_traps(else_body, module),
         },
-        MirStmt::Match { scrutinee, arms } if !arms.is_empty() => {
-            let exhaustive = arms.iter().any(|a| a.pattern == MirPattern::Wildcard)
-                || match &scrutinee.ty {
-                    MirType::Bool => arms.iter().any(|a| a.pattern == MirPattern::Bool(true)) && arms.iter().any(|a| a.pattern == MirPattern::Bool(false)),
-                    MirType::Choice(name) => module.choices.get(name).is_some_and(|ch| {
-                        let tags: BTreeSet<i64> = arms.iter().filter_map(|a| match a.pattern { MirPattern::Variant { tag, .. } => Some(tag), _ => None }).collect();
-                        !ch.variants.is_empty() && ch.variants.iter().all(|v| tags.contains(&v.tag))
-                    }),
-                    _ => false,
-                };
-            exhaustive && arms.iter().all(|a| block_returns_or_traps(&a.body, module))
+        MirStmt::Match { scrutinee, arms } => {
+            mir_match_exhaustive(module, &scrutinee.ty, arms) && arms.iter().all(|a| block_returns_or_traps(&a.body, module))
         }
         _ => false,
     })

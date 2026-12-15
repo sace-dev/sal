@@ -13,11 +13,9 @@ use super::expr::{float_const, int_const};
 use super::func::FnEmitter;
 use super::range::{IntRange, binop_range};
 use super::{LlvmError, llvm_ty};
-use crate::jit::checked_cast::{float_to_int_bounds_f32, float_to_int_bounds_f64};
 use sal_mir::mir::{MirExpr, MirType, SiteKind, TRAP_CAST, TRAP_DIV_ZERO, TRAP_OVERFLOW};
-use cranelift_codegen::ir::condcodes::FloatCC;
 use sal_core::ast::{BinOp, UnaryOp};
-use sal_core::numeric::IntWidth;
+use sal_core::numeric::{IntWidth, float_to_int_bounds_f32, float_to_int_bounds_f64};
 
 fn int_ty(w: IntWidth) -> &'static str {
     llvm_ty(&MirType::Int(w))
@@ -54,7 +52,7 @@ impl FnEmitter<'_> {
             (UnaryOp::Not, _) => Ok(self.bool_of(&format!("icmp eq {ty} {v}, 0"))),
             (UnaryOp::BitNot, MirType::Int(_)) => Ok(self.assign(&format!("xor {ty} {v}, -1"))),
             (UnaryOp::Neg, MirType::Decimal) => {
-                let r = self.rt_call("i64", "sal_rt_dec_neg", &[("i64", v)]);
+                let r = self.rt("sal_rt_dec_neg", &[v]);
                 self.check_rt_error();
                 Ok(r)
             }
@@ -207,19 +205,19 @@ impl FnEmitter<'_> {
     }
 
     fn decimal_binop(&mut self, op: BinOp, l: String, r: String) -> Result<String, LlvmError> {
-        let args = [("i64", l), ("i64", r)];
+        let args = [l, r];
         let symbol = match op {
             BinOp::Add => "sal_rt_dec_add",
             BinOp::Sub => "sal_rt_dec_sub",
             BinOp::Mul => "sal_rt_dec_mul",
-            BinOp::Eq => return Ok(self.rt_call("i64", "sal_rt_dec_eq", &args)),
-            BinOp::Lt => return Ok(self.rt_call("i64", "sal_rt_dec_lt", &args)),
+            BinOp::Eq => return Ok(self.rt("sal_rt_dec_eq", &args)),
+            BinOp::Lt => return Ok(self.rt("sal_rt_dec_lt", &args)),
             BinOp::Ne => {
-                let eq = self.rt_call("i64", "sal_rt_dec_eq", &args);
+                let eq = self.rt("sal_rt_dec_eq", &args);
                 return Ok(self.bool_of(&format!("icmp eq i64 {eq}, 0")));
             }
             BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let cmp = self.rt_call("i64", "sal_rt_dec_cmp", &args);
+                let cmp = self.rt("sal_rt_dec_cmp", &args);
                 let test = match op {
                     BinOp::Le => format!("icmp sle i64 {cmp}, 0"),
                     BinOp::Gt => format!("icmp eq i64 {cmp}, 1"),
@@ -229,7 +227,7 @@ impl FnEmitter<'_> {
             }
             _ => return self.err(format!("operator `{op}` is unsupported on Decimal")),
         };
-        let out = self.rt_call("i64", symbol, &args);
+        let out = self.rt(symbol, &args);
         self.check_rt_error();
         Ok(out)
     }
@@ -283,25 +281,25 @@ impl FnEmitter<'_> {
             (MirType::Int(sw), MirType::Decimal) => {
                 let wide = self.widen_i64(v, src);
                 let sym = if *sw == IntWidth::UInt64 { "sal_rt_dec_from_u64" } else { "sal_rt_dec_from_int" };
-                let h = self.rt_call("i64", sym, &[("i64", wide)]);
+                let h = self.rt(sym, &[wide]);
                 self.check_rt_error();
                 h
             }
             (MirType::Decimal, MirType::Int(dw)) => {
                 let (sym, from) =
                     if dw.is_signed() { ("sal_rt_dec_to_int", IntWidth::Int64) } else { ("sal_rt_dec_to_u64", IntWidth::UInt64) };
-                let raw = self.rt_call("i64", sym, &[("i64", v.to_string())]);
+                let raw = self.rt(sym, &[v.to_string()]);
                 self.check_rt_error();
                 self.int_cast(&raw, from, *dw, false)
             }
             (MirType::Float32 | MirType::Float64, MirType::Decimal) => {
                 let wide = if *src == MirType::Float32 { self.assign(&format!("fpext float {v} to double")) } else { v.to_string() };
-                let h = self.rt_call("i64", "sal_rt_dec_from_f64", &[("double", wide)]);
+                let h = self.rt("sal_rt_dec_from_f64", &[wide]);
                 self.check_rt_error();
                 h
             }
             (MirType::Decimal, MirType::Float32 | MirType::Float64) => {
-                let d = self.rt_call("double", "sal_rt_dec_to_f64", &[("i64", v.to_string())]);
+                let d = self.rt("sal_rt_dec_to_f64", &[v.to_string()]);
                 if *dst == MirType::Float32 { self.assign(&format!("fptrunc double {d} to float")) } else { d }
             }
             _ if src.same_layout(dst) => v.to_string(),
@@ -339,20 +337,23 @@ impl FnEmitter<'_> {
         }
     }
 
+    // @sace-calls float_to_int_bounds_f32
+    // @sace-calls float_to_int_bounds_f64
     /// `fptosi` / `fptoui` of `v`, guarded against NaN and out-of-range values unless `in_range`.
     fn float_to_int(&mut self, v: &str, src: &MirType, dw: IntWidth, in_range: bool) -> String {
         let instr = if dw.is_signed() { "fptosi" } else { "fptoui" };
         if in_range {
             return self.assign(&format!("{instr} {} {v} to {}", llvm_ty(src), int_ty(dw)));
         }
-        let (cc, lo, hi) = if *src == MirType::Float32 {
-            let (cc, lo, hi) = float_to_int_bounds_f32(dw);
-            (cc, f64::from(lo), f64::from(hi))
+        let (lo_inclusive, lo, hi) = if *src == MirType::Float32 {
+            let bounds = float_to_int_bounds_f32(dw);
+            (bounds.lo_inclusive, f64::from(bounds.lo), f64::from(bounds.hi))
         } else {
-            float_to_int_bounds_f64(dw)
+            let bounds = float_to_int_bounds_f64(dw);
+            (bounds.lo_inclusive, bounds.lo, bounds.hi)
         };
         let ft = llvm_ty(src);
-        let pred = if cc == FloatCC::GreaterThan { "ogt" } else { "oge" };
+        let pred = if lo_inclusive { "oge" } else { "ogt" };
         let lo_ok = self.assign(&format!("fcmp {pred} {ft} {v}, {}", float_const(lo)));
         let hi_ok = self.assign(&format!("fcmp olt {ft} {v}, {}", float_const(hi)));
         let ok = self.assign(&format!("and i1 {lo_ok}, {hi_ok}"));

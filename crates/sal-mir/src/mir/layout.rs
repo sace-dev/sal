@@ -246,7 +246,7 @@ mod tests {
                 fields: tys.iter().enumerate().map(|(i, ty)| MirField { name: format!("f{i}"), ty: ty.clone(), offset: 0 }).collect(),
             })
             .collect();
-        MirChoice { name: name.to_string(), variants, size: 0, align: 0, tag_bytes: 0 }
+        MirChoice { name: name.to_string(), variants, size: 0, align: 0, tag_bytes: 0, origin: crate::mir::MirChoiceOrigin::User }
     }
 
     // @sace-calls lower_module_to_mir

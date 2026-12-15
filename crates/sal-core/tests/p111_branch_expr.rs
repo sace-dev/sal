@@ -29,7 +29,7 @@ fn roundtrip(src: &str) -> String {
 
 const SIGN: &str = "function sign(x: Int) returns Int\n  let s = if x > 0\n    1\n  else if x < 0\n    -1\n  else\n    0\n  end\n  return s\nend\n";
 const LIGHT: &str = "choice Light\n  Red\n  Amber\n  Green(seconds: Int)\nend\n";
-const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int\n";
+const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem(take ticket: Ticket) returns Int effects [ffi]\n";
 
 #[test]
 fn if_expressions_parse_in_value_positions_and_roundtrip() {
@@ -81,22 +81,22 @@ fn diverging_branches_have_type_never() {
 #[test]
 fn branch_expressions_conserve_linear_must_values() {
     check_ok(&format!(
-        "{TICKET}function f(x: Int) returns Int\n  let t = if x > 0\n    Ticket(id: x)\n  else\n    Ticket(id: 0)\n  end\n  return redeem(take t)\nend\n"
+        "{TICKET}function f(x: Int) returns Int effects [ffi]\n  let t = if x > 0\n    Ticket(id: x)\n  else\n    Ticket(id: 0)\n  end\n  return redeem(take t)\nend\n"
     ));
     check_err(
         &format!("{TICKET}function f(x: Int) returns Int\n  if x > 0\n    Ticket(id: x)\n  else\n    Ticket(id: 0)\n  end\n  return 0\nend\n"),
         "cannot be discarded",
     );
     check_err(
-        &format!("{TICKET}function f(take t: Ticket, x: Int) returns Int\n  let n = if x > 0\n    redeem(take t)\n  else\n    0\n  end\n  return n\nend\n"),
+        &format!("{TICKET}function f(take t: Ticket, x: Int) returns Int effects [ffi]\n  let n = if x > 0\n    redeem(take t)\n  else\n    0\n  end\n  return n\nend\n"),
         "consumed on only one branch of `if`",
     );
     check_err(
-        &format!("{TICKET}function pair(take t: Ticket, n: Int) returns Int\n  return redeem(take t) + n\nend\nfunction f(take t: Ticket, x: Int) returns Int\n  return pair(take t, if x > 0\n    x\n  else\n    return 0\n  end)\nend\n"),
+        &format!("{TICKET}function pair(take t: Ticket, n: Int) returns Int effects [ffi]\n  return redeem(take t) + n\nend\nfunction f(take t: Ticket, x: Int) returns Int effects [ffi]\n  return pair(take t, if x > 0\n    x\n  else\n    return 0\n  end)\nend\n"),
         "cannot combine `try` with linear `must` argument",
     );
     check_err(
-        &format!("{TICKET}function f(x: Int) returns Int\n  for i in 0..3\n    let t = Ticket(id: i)\n    let n = if i == 1\n      break\n    else\n      redeem(take t)\n    end\n  end\n  return 0\nend\n"),
+        &format!("{TICKET}function f(x: Int) returns Int effects [ffi]\n  for i in 0..3\n    let t = Ticket(id: i)\n    let n = if i == 1\n      break\n    else\n      redeem(take t)\n    end\n  end\n  return 0\nend\n"),
         "`break` cannot abandon unconsumed linear `must` value `t",
     );
 }

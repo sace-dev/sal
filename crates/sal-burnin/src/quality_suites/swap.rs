@@ -11,8 +11,8 @@ use std::process::Command;
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::Duration;
 
-const ENTRY: &str = "function entry() returns Int do return middle() end\n";
-const MIDDLE: &str = "function middle() returns Int do return leaf() * 1000 + leaf() end\n";
+const ENTRY: &str = "function entry() returns Int effects [ffi] do return middle() end\n";
+const MIDDLE: &str = "function middle() returns Int effects [ffi] do return leaf() * 1000 + leaf() end\n";
 const LEAF_ID: &str = "sal:value:leaf";
 const WORKERS: usize = 4;
 const BUDGET: Duration = Duration::from_secs(5);
@@ -171,7 +171,7 @@ pub fn check_live_hotswap_execution() -> Result<usize, String> {
     let initial = before.symbols.get(LEAF_ID).ok_or("missing leaf")?;
     let old_value = oracle(&before)?;
     let caller = compile(&format!(
-        "{ENTRY}{MIDDLE}extern function leaf() returns Int effects none\n"
+        "{ENTRY}{MIDDLE}extern function leaf() returns Int effects [ffi]\n"
     ))?;
     let pinned: Arc<str> = Arc::from(compile(&initial.body)?);
     let live = RwLock::new(pinned);

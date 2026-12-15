@@ -39,6 +39,7 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_return
     // @sace-calls emit_expr_stmt
     // @sace-calls heap_fail
+    // @sace-calls wasm_scrub
     fn emit_stmt(&mut self, stmt: &MirStmt) -> Result<(), WasmError> {
         match stmt {
             MirStmt::Let { name, ty, value } => self.emit_let(name, ty, value),
@@ -54,7 +55,7 @@ impl WasmEmitter<'_> {
             MirStmt::Return(value) => self.emit_return(value.as_ref()),
             MirStmt::Expr(e) => self.emit_expr_stmt(e),
             MirStmt::Drop(place) if self.mir.needs_drop(&place.ty) => self.heap_fail("Own"),
-            MirStmt::Drop(_) => Ok(()),
+            MirStmt::Drop(place) => self.wasm_scrub(place),
         }
     }
 
@@ -103,6 +104,11 @@ impl WasmEmitter<'_> {
 
     // @sace-calls place_ref
     // @sace-calls agg_into
+    // @sace-calls place_value_qual
+    // @sace-calls zeroing_scrub
+    /// An aggregate assignment stages its value in a frame slot; a secret one starts from a
+    /// zeroed slot (a short variant never carries stale bytes into the place) and zeroes the
+    /// slot once copied (V2 App 3 B2).
     fn emit_assign(&mut self, place: &MirPlace, value: &MirExpr) -> Result<(), WasmError> {
         match self.place_ref(place)? {
             PlaceRef::Local { idx, .. } => {
@@ -110,9 +116,17 @@ impl WasmEmitter<'_> {
                 self.code.local_set(idx);
             }
             PlaceRef::Mem { ty, loc } if is_mem(&ty) => {
-                let tmp = self.temp_slot(&ty)?;
+                let qual = sal_mir::mir::secret_scrub::place_value_qual(self.mir, self.f, place);
+                let secret = sal_mir::mir::secret_scrub::zeroing_scrub(self.mir, &ty, &qual).is_some();
+                let (tmp, size) = (self.temp_slot(&ty)?, self.mir.size_of(&ty));
+                if secret {
+                    self.zero_bytes(&tmp, size);
+                }
                 self.agg_into(value, &tmp)?;
-                self.copy_bytes(&tmp, &loc, self.mir.size_of(&ty));
+                self.copy_bytes(&tmp, &loc, size);
+                if secret {
+                    self.zero_bytes(&tmp, size);
+                }
             }
             PlaceRef::Mem { ty, loc } => self.store_value(&ty, value, &loc)?,
         }
@@ -351,7 +365,22 @@ impl WasmEmitter<'_> {
         Ok(())
     }
 
+    // @sace-calls return_scrub
+    // @sace-calls zero_bytes
+    /// `Return(local)` just copied a secret aggregate local into `sret`: zero the local's frame
+    /// copy now (the result lives on only in the caller's slot).
+    fn wasm_return_scrub(&mut self, value: &MirExpr) {
+        let MirExprKind::Local(name) = &value.kind else { return };
+        if sal_mir::mir::secret_scrub::return_scrub(self.mir, &self.f.name, value).is_none() {
+            return;
+        }
+        if let Some(Binding::Mem { ty, loc: loc @ MemLoc::Frame(_) }) = self.locals.get(name).cloned() {
+            self.zero_bytes(&loc, self.mir.size_of(&ty));
+        }
+    }
+
     // @sace-calls emit_exit
+    // @sace-calls wasm_return_scrub
     fn emit_return(&mut self, value: Option<&MirExpr>) -> Result<(), WasmError> {
         match (self.ret.clone(), value) {
             (RetShape::Void, Some(v)) if !matches!(v.kind, MirExprKind::Zero) => self.emit_expr_stmt(v)?,
@@ -362,6 +391,7 @@ impl WasmEmitter<'_> {
             (RetShape::Sret, Some(v)) => {
                 let Some(sret) = self.sret_local else { return self.fail("missing sret pointer for aggregate return") };
                 self.agg_into(v, &MemLoc::PtrLocal { idx: sret, offset: 0 })?;
+                self.wasm_return_scrub(v);
             }
             _ => {}
         }

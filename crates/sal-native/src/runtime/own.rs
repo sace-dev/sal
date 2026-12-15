@@ -1,7 +1,9 @@
 //! Unique value-semantic `Own<T>` boxes with iterative (O(1) call stack) deep clone and drop,
-//! plus deterministic structural hash mixing.
+//! plus deterministic structural hash mixing. A box marked by `sal_rt_own_scrub` (`Secret<T>`
+//! payloads, see `secret`) is zeroed whenever it is freed.
 
 use super::ordered::trap_zero;
+use super::secret::zero_words;
 use super::{RuntimeState, alloc_handle, with_state};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +19,39 @@ const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
 pub struct OwnBox {
     words: Vec<i64>,
     child_own_slots: Vec<usize>,
+    /// Sticky `Secret<T>` bit (copied by deep clones): every word is zeroed when the box is freed.
+    secret: bool,
+}
+
+// @sace-calls zero_words
+/// Zero a removed secret box before it is freed.
+fn release(own: &mut OwnBox) {
+    if own.secret {
+        zero_words(&mut own.words);
+    }
+}
+
+/// `sal_rt_own_scrub`: mark box `handle` secret and zero its payload now (a box has one owner).
+/// Child-link words stay until the box is freed, so its subtree is still released by the drop.
+pub(super) fn scrub_box(owns: &mut BTreeMap<i64, OwnBox>, handle: i64) {
+    let Some(OwnBox { words, child_own_slots, secret }) = owns.get_mut(&handle) else {
+        return;
+    };
+    *secret = true;
+    for (slot, word) in words.iter_mut().enumerate() {
+        if child_own_slots.binary_search(&slot).is_err() {
+            *word = 0;
+        }
+    }
+    std::hint::black_box(&mut words[..]);
+}
+
+// @sace-calls zero_words
+/// Reclamation: zero every secret box in place before the table is cleared.
+pub(super) fn zero_secret_boxes(owns: &mut BTreeMap<i64, OwnBox>) {
+    for own in owns.values_mut().filter(|own| own.secret) {
+        zero_words(&mut own.words);
+    }
 }
 
 /// Non-null `(slot, child_handle)` links stored in the marked child slots of `own`.
@@ -46,6 +81,7 @@ pub extern "C" fn sal_rt_own_new(word_count: i64) -> i64 {
         let own = OwnBox {
             words: vec![0; n],
             child_own_slots: Vec::new(),
+            secret: false,
         };
         st.owns.insert(id, own);
         id
@@ -122,7 +158,9 @@ fn replace_child(st: &mut RuntimeState, handle: i64, slot: usize, old: i64, val:
     };
     *word = val;
     for node in displaced {
-        st.owns.remove(&node);
+        if let Some(mut own) = st.owns.remove(&node) {
+            release(&mut own);
+        }
     }
     1
 }
@@ -230,7 +268,9 @@ pub extern "C" fn sal_rt_own_clone(handle: i64) -> i64 {
             return new_root;
         }
         for partial in created {
-            st.owns.remove(&partial);
+            if let Some(mut own) = st.owns.remove(&partial) {
+                release(&mut own);
+            }
         }
         trap_zero()
     })
@@ -244,8 +284,9 @@ fn drop_tree(owns: &mut BTreeMap<i64, OwnBox>, root: i64) -> bool {
     }
     let mut worklist = vec![root];
     while let Some(handle) = worklist.pop() {
-        if let Some(own) = owns.remove(&handle) {
+        if let Some(mut own) = owns.remove(&handle) {
             worklist.extend(child_links(&own).map(|(_, child)| child));
+            release(&mut own);
         }
     }
     true
@@ -277,4 +318,55 @@ pub extern "C" fn sal_rt_hash_mix(acc: i64, word: i64) -> i64 {
     let folded = acc.cast_unsigned().wrapping_mul(FNV_PRIME)
         ^ word.cast_unsigned().wrapping_add(GOLDEN_GAMMA);
     splitmix_finalize(folded).cast_signed()
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::{OwnBox, drop_tree, release, scrub_box, zero_secret_boxes};
+    use std::collections::BTreeMap;
+
+    fn boxed(words: Vec<i64>, child_own_slots: Vec<usize>) -> OwnBox {
+        OwnBox { words, child_own_slots, secret: false }
+    }
+
+    fn words(owns: &BTreeMap<i64, OwnBox>, h: i64) -> Option<(Vec<i64>, bool)> {
+        owns.get(&h).map(|o| (o.words.clone(), o.secret))
+    }
+
+    // @sace-calls boxed
+    // @sace-calls words
+    // @sace-calls scrub_box
+    // @sace-calls drop_tree
+    /// `sal_rt_own_scrub` zeroes the payload at once but keeps the child link, so the drop that
+    /// follows still frees the whole subtree; invalid handles are a no-op.
+    #[test]
+    fn own_scrub_zeroes_the_payload_and_keeps_child_links_for_the_drop() {
+        let mut owns = BTreeMap::from([(1, boxed(vec![0x5EC1, 2, 7], vec![1])), (2, boxed(vec![9], Vec::new()))]);
+        scrub_box(&mut owns, 1);
+        scrub_box(&mut owns, 0);
+        scrub_box(&mut owns, 99);
+        assert_eq!(words(&owns, 1), Some((vec![0, 2, 0], true)));
+        assert_eq!(words(&owns, 2), Some((vec![9], false)), "a child is scrubbed by its own plan");
+        assert_eq!(owns.len(), 2, "scrubbing allocates and frees nothing");
+        assert!(drop_tree(&mut owns, 1));
+        assert!(owns.is_empty(), "the subtree is still released");
+    }
+
+    // @sace-calls boxed
+    // @sace-calls words
+    // @sace-calls release
+    // @sace-calls zero_secret_boxes
+    #[test]
+    fn freed_and_reclaimed_secret_boxes_are_zeroed() {
+        let mut marked = boxed(vec![1, 2], Vec::new());
+        marked.secret = true;
+        let mut owns = BTreeMap::from([(1, marked.clone()), (2, boxed(vec![4], Vec::new()))]);
+        release(&mut marked);
+        assert_eq!(marked.words, [0, 0]);
+        let mut plain = boxed(vec![3], Vec::new());
+        release(&mut plain);
+        assert_eq!(plain.words, [3], "unmarked boxes are freed as before");
+        zero_secret_boxes(&mut owns);
+        assert_eq!((words(&owns, 1), words(&owns, 2)), (Some((vec![0, 0], true)), Some((vec![4], false))));
+    }
 }

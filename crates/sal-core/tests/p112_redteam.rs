@@ -76,7 +76,7 @@ fn p0_5_slices_borrow_places_and_mutators_check_every_root() {
     rejects(&list.replace("STEP", "let _ = listDrop(if true\n    xs\n  else\n    xs\n  end)"), "while slice `s` borrows it");
 }
 
-const DROP_IT: &str = "function drop_it(xs: List<Int>) returns Bool effects [alloc]\n  return listDrop(xs)\nend\nfunction drop_str(s: String) returns Int effects [alloc]\n  return 0\nend\nfunction use_both(s: Slice<Int>, b: Bool) returns Int\n  return sliceLength(s)\nend\nfunction use_str(s: StrSlice, n: Int) returns Int\n  return n\nend\n";
+const DROP_IT: &str = "function drop_it(xs: List<Int>) returns Bool effects [alloc]\n  let ys = listClone(xs)\n  return listDrop(ys)\nend\nfunction drop_str(s: String) returns Int effects [alloc]\n  return 0\nend\nfunction use_both(s: Slice<Int>, b: Bool) returns Int\n  return sliceLength(s)\nend\nfunction use_str(s: StrSlice, n: Int) returns Int\n  return n\nend\n";
 
 #[test]
 fn p0_6_handle_backed_slices_survive_helpers_aliases_and_same_call_drops() {
@@ -126,9 +126,9 @@ fn p1_1_declared_and_instantiated_types_are_well_formed() {
 
 #[test]
 fn p1_3_linear_rvalues_move_into_own_unbox_ok_or_and_with_context() {
-    let base = format!("{TOKEN}extern function make_token() returns AuthToken\n");
+    let base = format!("{TOKEN}extern function make_token() returns AuthToken effects [ffi]\n");
     ok(&format!("{base}function f(take tok: AuthToken) returns AuthToken effects [alloc]\n  return unbox(own(take tok))\nend\n"));
-    ok(&format!("{base}function f() returns Own<AuthToken> effects [alloc]\n  return own(make_token())\nend\n"));
+    ok(&format!("{base}function f() returns Own<AuthToken> effects [alloc, ffi]\n  return own(make_token())\nend\n"));
     ok(&format!("{base}function f(take opt: Option<AuthToken>) returns Result<AuthToken, Int>\n  return okOr(take opt, 0)\nend\n"));
     ok(&format!("{base}function f(take res: Result<AuthToken, Int>) returns Result<AuthToken, Int>\n  return withContext(take res, 99)\nend\n"));
     rejects(&format!("{base}function f(take tok: AuthToken) returns Own<AuthToken> effects [alloc]\n  let a = own(take tok)\n  return own(take tok)\nend\n"), "moved");

@@ -22,6 +22,9 @@ pub(crate) mod checked;
 pub(crate) mod checked_cast;
 
 #[forbid(unsafe_code)]
+mod container_words;
+
+#[forbid(unsafe_code)]
 mod control;
 
 #[forbid(unsafe_code)]
@@ -34,6 +37,9 @@ mod entry;
 mod expr;
 
 #[forbid(unsafe_code)]
+mod ffi_call;
+
+#[forbid(unsafe_code)]
 mod law_prop;
 
 #[forbid(unsafe_code)]
@@ -43,7 +49,13 @@ mod lower;
 mod own;
 
 #[forbid(unsafe_code)]
+pub(crate) mod secret_scrub;
+
+#[forbid(unsafe_code)]
 mod slices;
+
+/// `#[unsafe(no_mangle)]` runtime export `__sal_rt_stack_guard`, so not `forbid(unsafe_code)`.
+pub(crate) mod stack_guard;
 
 #[cfg(test)]
 mod trap_code_tests;
@@ -56,7 +68,7 @@ use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::FuncId;
-use driver::{ClifTargetMode, declare_mir, define_mir, mir_error};
+use driver::{ClifTargetMode, declare_mir, define_mir, mir_error, native_mir};
 use sal_core::ast::{Module, ParamMode};
 use sal_core::numeric::IntWidth;
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,12 +130,10 @@ macro_rules! invoke_c_scalar {
             6 => std::mem::transmute::<*const u8, extern "C" fn($t, $t, $t, $t, $t, $t) -> $t>($ptr)($args[0], $args[1], $args[2], $args[3], $args[4], $args[5]),
             n => return Err(JitError::TooManyArgs(n)),
         };
-        if crate::runtime::sal_rt_take_arith_error() != 0 {
+        if let Some(code) = crate::runtime::take_trap() {
             let _ = crate::runtime::sal_rt_dec_release_from(top_mark, -1);
-            return Err(JitError::RuntimeTrap {
-                name: $name.to_string(),
-                message: "checked arithmetic, conversion, or division trap".to_string(),
-            });
+            let message = sal_mir::trap::TrapCode::from_u8(code).map_or("trap", sal_mir::trap::TrapCode::short_name);
+            return Err(JitError::RuntimeTrap { name: $name.to_string(), message: message.to_string() });
         }
         Ok(val)
     }};
@@ -247,8 +257,10 @@ struct JitBuildState {
 impl JitBuildState {
     // @sace-calls finish
     // @sace-calls new
+    // @sace-calls __sal_rt_stack_guard
     /// Configure the host ISA (PIC on x86-64, non-colocated libcalls for long-range
-    /// relocations) and register every `sal_rt_*` runtime symbol.
+    /// relocations) and register every `sal_rt_*` runtime symbol. `Secret<T>` arrives as `T`
+    /// and is scrubbed at each `Drop` (SAL 1.1.4 Track C).
     fn prepare(mir: MirModule) -> Result<Self, JitError> {
         let mut flag_builder = settings::builder();
         flag_builder.set("opt_level", "speed").map_err(|e| JitError::Isa(e.to_string()))?;
@@ -266,6 +278,7 @@ impl JitBuildState {
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         // @sace-calls law_step
         builder.symbol("$sal_law_step", law_prop::law_step as *const u8);
+        builder.symbol("__sal_rt_stack_guard", stack_guard::__sal_rt_stack_guard as *const u8);
         let mut registered_symbols = BTreeSet::new();
         for (name, ptr) in crate::runtime::runtime_symbols() {
             builder.symbol(name, ptr);
@@ -309,10 +322,12 @@ impl JitBuildState {
 // @sace-calls start
 // @sace-calls lower_module_to_mir
 // @sace-calls mir_error
-/// Lower `sal_mod` to `SAL-MIR` (tree-shaken to `entries`) and JIT-compile it.
+// @sace-calls native_mir
+/// Lower `sal_mod` to `SAL-MIR` (tree-shaken to `entries`), apply the native-only direct
+/// ownership pass, and JIT-compile it.
 fn compile_mir_entries(sal_mod: &Module, entries: Option<&[&str]>) -> Result<CompiledModule, JitError> {
     let start = Instant::now();
-    let mir = lower_module_to_mir(sal_mod, entries).map_err(mir_error)?;
+    let mir = lower_module_to_mir(sal_mod, entries).and_then(native_mir).map_err(mir_error)?;
     JitBuildState::prepare(mir)?.finish(start)
 }
 

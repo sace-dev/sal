@@ -92,7 +92,7 @@ fn opaque_type_params_reject_arithmetic_fields_comparison_and_hash() {
     rejects("function f(x: Int) returns b\n  return x\nend\n", "return type mismatch");
     rejects("function f() returns Int\n  let x: q = 1\n  return 0\nend\n", "unknown type `q`");
     rejects("record R\n  v: a\nend\n", "unknown type `a`");
-    rejects("extern function e(x: a) returns a\n", "cannot be generic");
+    rejects("extern function e(x: a) returns a effects [ffi]\n", "cannot be generic");
 }
 
 #[test]

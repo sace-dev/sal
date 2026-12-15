@@ -81,6 +81,7 @@ fn lean_proves_reads_of_long_repeat_literals() {
         return;
     }
     let dir = temp_dir("lean");
+    let mut sizes = Vec::new();
     for n in [256, 4096] {
         let src = format!(
             "function t{n}(i: Int) returns Int\n  requires i >= 0 and i < {n}\n  ensures result == 0\n  let a = [0; {n}]\n  return arrayGet(a, i)\nend\n\
@@ -96,6 +97,10 @@ law rep{n}(i: Int)\n  requires i >= 0 and i < {n}\n  ensures arrayGet([3; {n}], 
         assert!(text.contains("proved 5 "), "[_; {n}]: expected 5 theorems:\n{text}");
         let lean = std::fs::read_to_string(&out_lean).expect("read lean");
         assert!(lean.contains(&format!("Array.replicate {n} (0 : Int64)")), "[_; {n}] must extract as `Array.replicate`");
-        assert!(lean.len() < 64 * 1024, "[_; {n}]: the extraction must not grow with N ({} bytes)", lean.len());
+        sizes.push((n, lean.len()));
+    }
+    // The fixed runtime prelude dominates the file; the per-array body must be O(1) in N.
+    if let [(_, small), (_, large)] = sizes[..] {
+        assert!(large.abs_diff(small) < 1024, "the extraction must not grow with N: {sizes:?}");
     }
 }

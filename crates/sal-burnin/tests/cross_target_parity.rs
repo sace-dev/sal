@@ -138,29 +138,30 @@ fn generated_collections_and_decimal_match_available_backends() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let total = cases.len() as u64;
-    let decimals = cases.iter().filter(|case| case.family == HeapAstFamily::Decimal).count() as u64;
+    // Source emitters accept the Decimal programs and the `must`-only (no `Secret<T>`) ones;
+    // heap and secret programs are rejected as unsupported and never counted.
+    let emitted = cases.iter().filter(|case| case.family == HeapAstFamily::Decimal
+        || (case.family == HeapAstFamily::ValidSecretMust && !case.source.contains("Secret<"))).count() as u64;
     assert_eq!(telemetry.diff_programs.load(Ordering::Relaxed), total);
     let count = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
     if cc_available() {
         assert_eq!(count(&telemetry.aot_binaries), total);
-        // Of these families only Decimal is accepted by the source emitters; the
-        // heap and `must` programs are rejected as unsupported and never counted.
-        assert_eq!(count(&telemetry.c_binaries), decimals);
+        assert_eq!(count(&telemetry.c_binaries), emitted);
     }
     if node_available() {
         let wasm = cases.iter().filter(|case| case.wasm_supported).count() as u64;
         assert_eq!(count(&telemetry.wasm_runs), wasm);
         // JS lowers every `sal_rt_dec_*` builtin, so each Decimal program runs.
-        assert_eq!(count(&telemetry.js_runs), decimals);
+        assert_eq!(count(&telemetry.js_runs), emitted);
     }
     if rustc_available() {
-        assert_eq!(count(&telemetry.rust_binaries), decimals);
+        assert_eq!(count(&telemetry.rust_binaries), emitted);
     }
     if swiftc_available() {
-        assert_eq!(count(&telemetry.swift_binaries), decimals);
+        assert_eq!(count(&telemetry.swift_binaries), emitted);
     }
     if kotlin_available() {
-        assert_eq!(count(&telemetry.kotlin_binaries), decimals);
+        assert_eq!(count(&telemetry.kotlin_binaries), emitted);
     }
 }
 

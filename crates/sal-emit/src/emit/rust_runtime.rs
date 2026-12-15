@@ -1,7 +1,7 @@
 //! Rust runtime preamble: the `sal_trap` sink, checked-arithmetic / cast / shift / index
 //! helpers registered on first use, and the exact `Decimal128` (`SalDecimal`) implementation.
 
-use sal_mir::mir::{TRAP_ASSERT, TRAP_BOUNDS, TRAP_CAST, TRAP_CONTRACT, TRAP_DIV_ZERO, TRAP_OVERFLOW};
+use sal_mir::trap::TrapCode;
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -33,17 +33,11 @@ pub fn rs_int_info(w: IntWidth) -> (&'static str, bool) {
     }
 }
 
-/// The `sal_trap` message of a `SAL-MIR` `TrapIf` code.
-pub fn rs_trap_message(code: u8) -> &'static str {
-    match code {
-        TRAP_OVERFLOW => "sal: integer overflow",
-        TRAP_DIV_ZERO => "sal: integer division error",
-        TRAP_CAST => "sal: integer cast out of range",
-        TRAP_CONTRACT => "SAL contract violation",
-        TRAP_BOUNDS => "sal: array index out of bounds",
-        TRAP_ASSERT => "sal: assertion failed",
-        _ => "sal: trap",
-    }
+// @sace-calls from_u8
+// @sace-calls message
+/// The `sal_trap` message of a `SAL-MIR` `TrapIf` code (`sal: <TrapCode::message>`).
+pub fn rs_trap_message(code: u8) -> String {
+    format!("sal: {}", TrapCode::from_u8(code).map_or("trap", TrapCode::message))
 }
 
 /// Registers `sal_{shl,shr,rotl,rotr}_{T}_{C}`: traps unless `0 <= n < T::BITS`.

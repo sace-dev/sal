@@ -11,6 +11,7 @@ const INDEX_TYPES: [&str; 3] = ["Int", "Int32", "UInt32"];
 /// Types `[e0, e1, ...]` (or `[value; count]`, `repeat = Some(count)`) as `Array<T, N>`,
 /// using an expected `Array<T, N>` for the elements.
 // @sace-calls check_repeat_elem
+// @sace-calls check_own_copy
 pub(super) fn check_array_lit(
     checker: &mut FnChecker<'_>,
     elements: &[Expr],
@@ -33,6 +34,8 @@ pub(super) fn check_array_lit(
             ok = false;
             continue;
         };
+        // `SAL-MIR` deep-clones an `Own`-holding place stored as an element (P1-A2).
+        checker.check_own_copy(element, &ty, element.span(), false);
         // An expected element type only admits assignable elements; otherwise the elements
         // join to their widest common type (`Fn` and `FnOnce`, or narrower effects).
         // @sace-calls type_assignable

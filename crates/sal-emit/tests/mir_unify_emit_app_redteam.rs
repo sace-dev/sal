@@ -184,8 +184,8 @@ fn kotlin_branch_slices_string_order_and_slice_equality_execute() {
 
 #[test]
 fn kotlin_extern_order_and_temporary_views_fail_closed() {
-    let body = "function useExt() returns Int\n  effects none\ndo\n  return zeta(1) + alpha(2)\nend\n";
-    let (z, a) = ("extern function zeta(x: Int) returns Int\n", "extern function alpha(x: Int) returns Int\n");
+    let body = "function useExt() returns Int\n  effects [ffi]\ndo\n  return zeta(1) + alpha(2)\nend\n";
+    let (z, a) = ("extern function zeta(x: Int) returns Int effects [ffi]\n", "extern function alpha(x: Int) returns Int effects [ffi]\n");
     let first = emit(&check_sal(&format!("{z}{a}{body}")), EmitTarget::Kotlin);
     let second = emit(&check_sal(&format!("{a}{z}{body}")), EmitTarget::Kotlin);
     let externs = |s: &str| s.lines().filter(|l| l.starts_with("external fun")).map(str::to_string).collect::<Vec<_>>();
@@ -210,11 +210,11 @@ function decSuite(k: Int) returns Int\n  effects none\ndo\n\
 
 /// Host externs: namespaced names resolve to their native symbol, only own `globalThis`
 /// properties count, and composite arguments reach the host as copies.
-const EXTERN_SAL: &str = "record Pt\n  x: Int\nend\nnamespace ffi\n  extern function hostAdd(x: Int) returns Int\n\
-  extern function hostPoke(p: Pt) returns Int\n  extern function hostLeak(x: Int) returns Int\nend\n\
-function useHost(x: Int) returns Int\n  effects none\ndo\n  return ffi::hostAdd(x)\nend\n\
-function poke() returns Int\n  effects none\ndo\n  let p = Pt(x: 1)\n  let r = ffi::hostPoke(p)\n  return r + p.x\nend\n\
-function leak() returns Int\n  effects none\ndo\n  return ffi::hostLeak(1)\nend\n\
+const EXTERN_SAL: &str = "record Pt\n  x: Int\nend\nnamespace ffi\n  extern function hostAdd(x: Int) returns Int effects [ffi]\n\
+  extern function hostPoke(p: Pt) returns Int effects [ffi]\n  extern function hostLeak(x: Int) returns Int effects [ffi]\nend\n\
+function useHost(x: Int) returns Int\n  effects [ffi]\ndo\n  return ffi::hostAdd(x)\nend\n\
+function poke() returns Int\n  effects [ffi]\ndo\n  let p = Pt(x: 1)\n  let r = ffi::hostPoke(p)\n  return r + p.x\nend\n\
+function leak() returns Int\n  effects [ffi]\ndo\n  return ffi::hostLeak(1)\nend\n\
 function viewLen() returns Int\n  effects none\ndo\n  let a: Array<Int, 3> = [1, 2, 3]\n  let s = subSlice(asSlice(a), 1, 3)\n  return sliceLength(s) * 10 + sliceGet(s, 0)\nend\n";
 
 const JS_HARNESS: &str = "globalThis.hostAdd = (x) => x + 100n;\nglobalThis.hostPoke = (p) => { p.x = 999n; return p.x; };\n\

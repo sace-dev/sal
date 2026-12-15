@@ -204,7 +204,7 @@ fn rejects_gpu_illegal_types_and_items() {
         ("function f(r: Result<Float32, UInt32>) returns UInt32\n  effects none\ndo\n  return 0\nend\n", "Result"),
         ("choice Mode\n  Fast\n  Safe\nend\n", "choice"),
         ("interface Kernel\n  function run(x: Float32) returns Float32\n    effects none\nend\n", "interface"),
-        ("extern function hostSin(x: Float32) returns Float32\n  effects none\n", "extern function"),
+        ("extern function hostSin(x: Float32) returns Float32\n  effects [ffi]\n", "extern function"),
     ];
     for (src, expected) in cases {
         let module = parse_module(src)

@@ -110,15 +110,15 @@ fn io_cb() -> Expr {
 }
 
 fn emit() -> Item {
-    Item::ExternFn(sig("emit", vec![param(READ, "v", ty("Int"))], TypeExpr::unit(), &["io"]))
+    func(sig("emit", vec![param(READ, "v", ty("Int"))], TypeExpr::unit(), &["io"]), vec![ret(None)])
 }
 
 /// P0-4: `f` may still edit-capture `n` after a conditional or looping re-binding.
 #[test]
 fn rebinding_a_closure_local_keeps_every_edit_capture_it_may_hold() {
     let cb = fn_ty(TypeExpr::unit(), &[]);
-    let ho = Item::ExternFn(sig("ho", vec![param(READ, "cb", cb.clone()), param(READ, "v", ty("Int"))], TypeExpr::unit(), &[]));
-    let two = Item::ExternFn(sig("two", vec![param(READ, "a", cb.clone()), param(READ, "b", cb.clone())], TypeExpr::unit(), &[]));
+    let ho = func(sig("ho", vec![param(READ, "cb", cb.clone()), param(READ, "v", ty("Int"))], TypeExpr::unit(), &[]), vec![ret(None)]);
+    let two = func(sig("two", vec![param(READ, "a", cb.clone()), param(READ, "b", cb.clone())], TypeExpr::unit(), &[]), vec![ret(None)]);
     let case = |body: Vec<Stmt>| {
         let stmts = [vec![let_(true, "n", None, int(0))], body].concat();
         messages(vec![ho.clone(), two.clone(), func(sig("f", vec![param(READ, "c", ty("Bool"))], TypeExpr::unit(), &[]), stmts)])
@@ -154,7 +154,7 @@ fn call_results_borrow_through_builtins_and_wrapped_function_values() {
     wrap.type_params = vec!["a".to_string()];
     let check = |name: &str, ret_ty: TypeExpr, body: Vec<Stmt>| {
         let params = vec![param(ParamMode::Edit, "x", ty("Int")), param(READ, "o", option(thunk.clone()))];
-        let keep = Item::ExternFn(sig("keep", vec![param(READ, "f", thunk.clone())], option(thunk.clone()), &[]));
+        let keep = func(sig("keep", vec![param(READ, "f", thunk.clone())], option(thunk.clone()), &[]), vec![ret(Some(var("None")))]);
         messages(vec![func(wrap.clone(), vec![ret(Some(call("Some", vec![var("x")])))]), keep, func(sig(name, params, ret_ty, &[]), body)])
     };
     let g = || let_(false, "g", Some(thunk.clone()), bump("x", "Int"));
@@ -294,7 +294,7 @@ fn opaque_generic_parameters_do_not_launder_borrowing_closures() {
             record("Holder", &[], vec![("cb", thunk.clone())]),
             func(generic_sig("wrap", vec![param(READ, "x", a())], boxed.clone(), &[], &["a"]), vec![ret(Some(ctor("Box", vec![("val", var("x"))])))]),
             func(generic_sig("wrapOpt", vec![param(READ, "x", a())], option(a()), &[], &["a"]), vec![ret(Some(call("Some", vec![var("x")])))]),
-            func(generic_sig("stash", vec![param(READ, "x", a()), param(READ, "sink", list(a()))], TypeExpr::unit(), &["alloc"], &["a"]), vec![push.clone(), ret(None)]),
+            func(generic_sig("stash", vec![param(READ, "x", a()), param(ParamMode::Edit, "sink", list(a()))], TypeExpr::unit(), &["alloc"], &["a"]), vec![push.clone(), ret(None)]),
         ]
     };
     let check = |ret_ty: TypeExpr, effects: &[&str], leaky: bool, body: Vec<Stmt>| {
@@ -317,8 +317,8 @@ fn opaque_generic_parameters_do_not_launder_borrowing_closures() {
     assert!(mentions(&msgs, &opaque("wrapOpt")) && mentions(&msgs, "escaping closure `g` is returned"), "{msgs:?}");
     assert!(check(thunk.clone(), &[], false, opt_body()).is_empty());
 
-    let sink = let_(false, "sink", Some(list(thunk.clone())), call("listNew", Vec::new()));
-    let stash_body = || vec![sink.clone(), run(call("stash", vec![var("f"), var("sink")])), ret(Some(var("sink")))];
+    let sink = let_(true, "sink", Some(list(thunk.clone())), call("listNew", Vec::new()));
+    let stash_body = || vec![sink.clone(), run(Expr::Call { callee: "stash".to_string(), args: vec![arg(READ, None, var("f")), arg(ParamMode::Edit, None, var("sink"))], span: SP, type_args: Vec::new() }), ret(Some(var("sink")))];
     let msgs = check(list(thunk.clone()), &["alloc"], true, stash_body());
     assert!(mentions(&msgs, &opaque("stash")), "{msgs:?}");
     let msgs = check(list(thunk.clone()), &["alloc"], false, stash_body());
@@ -372,7 +372,7 @@ fn record_fn_field_sinks_catch_flow_derived_secret_taint() {
         let lit = closure(Vec::new(), TypeExpr::unit(), &["io"], vec![run(call_cb)]);
         let body = vec![run(Expr::CallExpr { callee: Box::new(lit), args: Vec::new(), span: SP })];
         let params = vec![param(READ, "s", secret.clone()), param(READ, "h", ty("SinkHolder"))];
-        let extract = Item::ExternFn(sig("extract", vec![param(READ, "v", secret.clone())], ty("Int"), &[]));
+        let extract = func(sig("extract", vec![param(READ, "v", secret.clone())], ty("Int"), &[]), vec![ret(Some(int(0)))]);
         let holder = record("SinkHolder", &[], vec![("cb", sink_ty.clone())]);
         messages(vec![extract, holder, func(sig("leak", params, TypeExpr::unit(), &["io"]), body)])
     };

@@ -123,16 +123,16 @@ stale proofs automatically.
 
 `sal emit lean` (`crates/sal-emit/src/emit/lean.rs`) generates a self-contained Lean 4.36 file with
 zero `sorry`, `native_decide`, or `bv_decide`. Its `SalRt` runtime prelude is embedded directly via
-`LEAN_RT_PARTS` (`crates/sal-emit/src/emit/rt/lean_rt_*.lean`), and
-`crates/sal-emit/tests/lean_rt_embed.rs` verifies byte-for-byte equality with
-`proofs/SAL/Extract/Rt/*.lean`. Crucially, `proofs/SAL/Extract/RtBridge.lean` proves across all 8
+`LEAN_RT_PARTS`, which `include_str!`s the checked-in Lean sources `proofs/SAL/Extract/Rt/*.lean`
+themselves (no second copy can drift); `crates/sal-emit/tests/lean_rt_embed.rs` pins the
+inlining order to `proofs/SAL/Extract/Rt.lean`'s imports and audits every part. Crucially, `proofs/SAL/Extract/RtBridge.lean` proves across all 8
 integer widths (`Int8`..`UInt64`) that `SalRt`'s checked `add`, `sub`, `mul`, `div`, and `rem` agree
 with `SAL.Numeric.checkedAdd`..`checkedRem`, and that all 56 checked casts (`cast_I8I16` through
 `cast_U64I64`) agree with `SAL.Numeric.narrow` on both exact values and `SalFault` tags.
 
 Every extracted function has total type `Except SalRt.SalFault T`, sequenced via explicit
 `SalRt.bind` (never `do`, `partial`, or `unsafe`). Obligations discharge using two kernel-only
-tactics (`crates/sal-emit/src/emit/rt/lean_rt_tactic.lean`):
+tactics (`proofs/SAL/Extract/Rt/Tactic.lean`):
 - **`sal_ok`:** Alternates `SalRt.bind` / `SalRt.holds` normalization (`bind_ok`, `bind_assoc`,
   `holds_ok`) with branch splitting and `grind` / `omega`. Check predicates (`addOk*`, `inRange*`,
   `divOk*`) carry `[local irreducible]` during normalization so 64-bit bounds never exhaust kernel

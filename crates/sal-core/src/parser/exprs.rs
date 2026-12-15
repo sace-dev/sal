@@ -67,7 +67,7 @@ impl Parser {
             TokenKind::Int(n) => self.err(format!(
                 "`[value; count]` count must be a positive integer of at most {MAX_ARRAY_REPEAT}, got `{n}`"
             )),
-            other => self.err(format!("expected a positive integer count in `[value; count]`, found `{other:?}`")),
+            other => self.err(format!("expected a positive integer count in `[value; count]`, found {other}")),
         }
     }
 
@@ -167,7 +167,7 @@ impl Parser {
                 self.consume(&TokenKind::RParen, "`)`")?;
                 Ok(inner)
             }
-            other => self.err(format!("expected expression, found `{other:?}`")),
+            other => self.err(format!("expected expression, found {other}")),
         }
     }
 

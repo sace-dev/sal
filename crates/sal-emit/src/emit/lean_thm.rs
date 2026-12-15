@@ -17,7 +17,7 @@ pub(super) mod lean_goal;
 use super::lean_expr::{lean_callees, lean_children, lean_has_checks, lean_is_eq_helper};
 use super::lean_names::{LeanFir, LeanVars, lean_bind_param, lean_proof_name, lean_ref};
 use super::lean_types::{ChoiceKind, choice_kind, lean_type};
-use super::{EmitError, LeanEmitted, lean_unsupported};
+use super::{EmitError, LeanEmitted, LeanTheoremTarget, lean_unsupported};
 use sal_core::ast::LawProof;
 use sal_core::numeric::IntWidth;
 use sal_mir::fir::{FirBind, FirExpr, FirFn, FirLaw, FirModule, FirType};
@@ -37,10 +37,10 @@ struct LeanObligation {
     cases: Vec<(String, String)>,
     unfold: Vec<String>,
     calls: Vec<lean_call::Rule>,
-    range_index: Option<String>,
-    loop_index: Option<String>,
-    quantified: bool,
-    partial_loop: bool,
+    range_index: Option<String>, loop_index: Option<String>,
+    quantified: bool, partial_loop: bool,
+    /// What the theorem discharges (`None`: a helper lemma).
+    target: Option<LeanTheoremTarget>,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -216,7 +216,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
     let post_args = lean_post_args(f)?;
     let calls = lean_call::rules(fir, f)?;
     let mut out = Vec::new();
-    let base = |oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| {
+    let base = |target: Option<LeanTheoremTarget>, oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| {
         let quantified = closure_quantified(fir, &roots);
         LeanObligation {
             name: oname,
@@ -230,7 +230,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
             range_index: range_precondition(f),
             loop_index: loop_index_param(f),
             quantified,
-            partial_loop: false,
+            partial_loop: false, target,
         }
     };
     if super::lean_expr::lean_loop::annotated(&f.body) {
@@ -243,13 +243,13 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
             clauses.push(clause);
         }
         let wp = if is_exit { "SalRt.exitWP" } else { "«$SalProof».«$vc».wp" };
-        out.push(base(lean_proof_name(&f.name, "«$total»"), format!("{wp} ({call}) (fun «$r» => {post})"), "", deps, &clauses));
+        out.push(base(Some(LeanTheoremTarget::FnTotal(f.name.clone())), lean_proof_name(&f.name, "«$total»"), format!("{wp} ({call}) (fun «$r» => {post})"), "", deps, &clauses));
         if per_clause_loops && !is_exit && !f.name.starts_with(super::lean_names::LEAN_PROOF_NS) {
             for c in &f.ensures {
                 let clause = format!("{name}.ensures_{}", c.index);
                 let mut cr = roots.clone();
                 lean_callees(&c.body, &mut cr);
-                let mut o = base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", cr, std::slice::from_ref(&clause));
+                let mut o = base(Some(LeanTheoremTarget::FnEnsures(f.name.clone(), c.index)), lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", cr, std::slice::from_ref(&clause));
                 o.partial_loop = true;
                 out.push(o);
             }
@@ -257,15 +257,15 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
         return Ok(out);
     }
     if lean_may_fault(fir, f) || (called && !f.ensures.is_empty()) {
-        out.push(base(lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
+        out.push(base(Some(LeanTheoremTarget::FnNoFault(f.name.clone())), lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
         let clause = format!("{name}.ensures_{}", c.index);
         let mut clause_roots = roots.clone();
         lean_callees(&c.body, &mut clause_roots);
-        out.push(base(lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", clause_roots, std::slice::from_ref(&clause)));
+        out.push(base(Some(LeanTheoremTarget::FnEnsures(f.name.clone(), c.index)), lean_proof_name(&f.name, &format!("ensures_{}_holds", c.index)), format!("SalRt.holds ({call}) (fun «$r» => {clause} {post_args})"), "", clause_roots, std::slice::from_ref(&clause)));
     }
-    if called { for (n, s) in lean_call::slice_len_stmts(fir, f, &call) { out.push(base(n, s, "", roots.clone(), &[])); } }
+    if called { for (n, s) in lean_call::slice_len_stmts(fir, f, &call) { out.push(base(None, n, s, "", roots.clone(), &[])); } }
     Ok(out)
 }
 
@@ -277,6 +277,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
 // @sace-calls lean_unfold_set
 // @sace-calls closure_quantified
 // @sace-calls expr_quantified
+// @sace-calls law_rules
 fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanObligation>, EmitError> {
     let (binders, args, cases) = lean_binders(fir, &law.params)?;
     let name = lean_ref(fir, &law.name);
@@ -284,6 +285,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
     let mut roots = BTreeSet::new();
     law.requires.iter().chain(&law.ensures).for_each(|c| lean_callees(&c.body, &mut roots));
     let mut extra: Vec<String> = law.requires.iter().map(|c| format!("{name}.requires_{}", c.index)).collect();
+    let calls = lean_call::law_rules(fir, &roots)?;
     let mut out = Vec::new();
     for c in &law.ensures {
         let clause = format!("{name}.ensures_{}", c.index);
@@ -294,7 +296,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
             || law.requires.iter().chain(std::iter::once(c)).any(|d| expr_quantified(&d.body));
         out.push(LeanObligation {
             name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro: "", cases: cases.clone(),
-            calls: Vec::new(), range_index: None, loop_index: None, quantified, partial_loop: false,
+            calls: calls.clone(), range_index: None, loop_index: None, quantified, partial_loop: false, target: Some(LeanTheoremTarget::LawEnsures(law.name.clone(), c.index)),
             unfold: lean_unfold_set(fir, roots.clone(), &extra),
         });
         extra.pop();
@@ -304,12 +306,11 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
 
 /// `o` as a theorem with its `sal_ok` proof.
 // @sace-calls finite_u8_proof
+// @sace-calls for_ok_alt
 fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
     let mut sig = format!("theorem {}", o.name);
-    if !o.binders.is_empty() {
-        let _ = write!(sig, " {}", o.binders);
-    }
+    if !o.binders.is_empty() { let _ = write!(sig, " {}", o.binders); }
     for (h, prop) in hyp_names.iter().zip(&o.hyps) {
         let _ = write!(sig, " ({h} : {prop} = .ok true)");
     }
@@ -318,18 +319,18 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         let _ = write!(tactic, "rcases {var} with {pat} <;> ");
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
-    let quantified = o.quantified;
+    let (quantified, for_alt) = (o.quantified, if o.stmt.starts_with("∀ «$e», ") { super::lean_expr::lean_loop::for_ok_alt(prior) } else { String::new() });
     let arithmetic = if o.stmt.starts_with("∀ «$e», ") && o.hyps.is_empty() {
-        "first | (solve | sal_nofault) | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
+        format!("first | (solve | sal_nofault) | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok{for_alt}")
     } else {
-        "first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok"
+        format!("first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok{for_alt}")
     };
     let range_tactic;
     let quant_tactic;
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
-        "(first | ((try simp) <;> apply SalRt.exitRule) | (repeat' (first | (with_reducible apply SalRt.exitRule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
+        "(first | ((try simp) <;> apply SalRt.exitRule) | (repeat' (first | (with_reducible apply SalRt.exitRule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.valU128, SalRt.valI128, SalRt.inRangeU128, SalRt.addOkU128, SalRt.subOkU128, SalRt.mulOkU128, SalRt.inRangeI128, SalRt.addOkI128, SalRt.subOkI128, SalRt.mulOkI128] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
     } else if o.name.ends_with(".«$total»") {
-        "(first | (simp <;> apply «$SalProof».«$vc».rule) | (repeat' (first | (with_reducible apply «$SalProof».«$vc».rule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [«$SalProof».«$vc».wp_ok, «$SalProof».«$vc».wp_error, «$SalProof».«$vc».wp_bind, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
+        "(first | (simp <;> apply «$SalProof».«$vc».rule) | (repeat' (first | (with_reducible apply «$SalProof».«$vc».rule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [«$SalProof».«$vc».wp_ok, «$SalProof».«$vc».wp_error, «$SalProof».«$vc».wp_bind, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.valU128, SalRt.valI128, SalRt.inRangeU128, SalRt.addOkU128, SalRt.subOkU128, SalRt.mulOkU128, SalRt.inRangeI128, SalRt.addOkI128, SalRt.subOkI128, SalRt.mulOkI128] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
     } else if quantified {
         // Split-free search for isolated loop obligations avoids multiplying
         // grind calls across branches of an unprovable quantified update.
@@ -354,15 +355,18 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         );
         &range_tactic
     } else {
-        arithmetic
+        &arithmetic
     };
     let defs: Vec<_> = o.unfold.iter().map(|name| format!("{name}.eq_def")).collect();
     let direct = format!("simp only [{}]{at} <;> {close}", defs.join(", "));
     // @sace-calls modular
     // @sace-calls holds_modular
     // @sace-calls partial_loop_proof
+    // @sace-calls prefers_holds
     if o.partial_loop {
         tactic.push_str(&lean_call::partial_loop_proof(o, prior));
+    } else if let Some(proof) = lean_call::prefers_holds(o, prior).then(|| lean_call::holds_modular(o, prior)).flatten() {
+        let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
     } else if let Some(proof) = lean_call::modular(o, prior) {
         if quantified { tactic.push_str(&proof); } else { let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))"); }
     } else if let Some(proof) = lean_call::holds_modular(o, prior) {
@@ -406,34 +410,35 @@ fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
 
 /// Every obligation of `fns` and `fir.laws`, appended to `out` and recorded in `emitted`.
 // @sace-calls lean_push_theorem
+// @sace-calls companion_theorem
+// @sace-calls for_ok_rule
 pub(super) fn lean_obligations(
-    fir: &LeanFir<'_>, fns: &[&FirFn], allow_unproved: bool, per_clause_loops: bool,
+    fir: &LeanFir<'_>, fns: &[&FirFn], opts: &super::LeanEmitOptions, per_clause_loops: bool,
     skip: &BTreeSet<String>, out: &mut String, emitted: &mut LeanEmitted,
 ) -> Result<(), EmitError> {
-    let mut items: Vec<(LeanObligation, Option<String>)> = Vec::new();
+    let mut items: Vec<(LeanObligation, Option<String>, Option<&str>)> = Vec::new();
     let mut called = BTreeSet::new();
     for f in fns { lean_callees(&f.body, &mut called); }
     for f in fns {
-        items.extend(lean_fn_obligations(fir, f, called.contains(&f.name), per_clause_loops)?.into_iter().map(|o| (o, None)));
+        items.extend(lean_fn_obligations(fir, f, called.contains(&f.name), per_clause_loops)?.into_iter().map(|o| (o, None, None)));
     }
     for law in &fir.laws {
-        let note = match &law.proof {
-            LawProof::Auto => None,
-            LawProof::Tested => Some(format!("law `{}` is `proof tested`: checked by `sal test`", law.name)),
-            LawProof::Lean(x) => Some(format!("law `{}` is discharged by the companion theorem `{x}`", law.name)),
+        let (note, companion) = match &law.proof {
+            LawProof::Auto => (None, None),
+            LawProof::Tested => (Some(format!("law `{}` is `proof tested`: checked by `sal test`", law.name)), None),
+            LawProof::Lean(x) => (None, Some(x.as_str())),
         };
-        items.extend(lean_law_obligations(fir, law)?.into_iter().map(|o| (o, note.clone())));
+        items.extend(lean_law_obligations(fir, law)?.into_iter().map(|o| (o, note.clone(), companion)));
     }
+    super::lean_expr::lean_loop::for_ok_rule(out, emitted, !opts.allow_unproved && items.iter().any(|(o, n, c)| n.is_none() && c.is_none() && o.stmt.starts_with("∀ «$e», ")));
     out.push_str("-- ── proof obligations ──\n\n");
-    for (o, note) in &items {
+    for (o, note, companion) in &items {
         if skip.contains(&o.name) { continue; }
-        match note {
-            Some(n) => lean_obligation_def(o, n, out),
-            None if allow_unproved => lean_obligation_def(o, "unproved (`--allow-unproved`)", out),
-            None => {
-                lean_push_theorem(o, out, emitted);
-                continue;
-            }
+        match (note, companion) {
+            (_, Some(thm)) => { lean_call::companion_theorem(o, thm, out, emitted)?; emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); continue; }
+            (Some(n), None) => lean_obligation_def(o, n, out),
+            (None, None) if opts.allow_unproved || opts.unproved.contains(&o.name) => lean_obligation_def(o, "unproved (`--allow-unproved`)", out),
+            (None, None) => { lean_push_theorem(o, out, emitted); emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); continue; }
         }
         emitted.obligations.push(lean_obligation_name(&o.name));
     }

@@ -68,9 +68,13 @@ pub(crate) fn engine_tripwire(pre: &Verdicts, verdicts: &Verdicts, report: &mut 
 }
 
 // @sace-calls prefilter_failure_text
-/// Law failures the pre-filter found that refute none of the law's own obligations.
+/// Law failures the pre-filter found that refute none of the law's own obligations (and a
+/// note for every law whose harness could not run: that is never a counterexample).
 pub(crate) fn engine_law_failures(obligations: &[Obligation], findings: &BTreeMap<String, PrefilterFinding>, pre: &Verdicts, report: &mut ProveReport) {
     for (law, finding) in findings {
+        if let PrefilterFinding::Unavailable(e) = finding {
+            report.notes.push(format!("law `{law}` was not pre-filtered (harness error: {e})"));
+        }
         let PrefilterFinding::Failed(cx) = finding else { continue };
         let pinned = obligations.iter().any(|o| o.kind == OwnerKind::Law && &o.owner == law && pre.get(&o.id()).is_some_and(ObligationVerdict::is_refuted));
         if !pinned {

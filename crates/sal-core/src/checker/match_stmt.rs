@@ -286,6 +286,28 @@ fn check_exhaustiveness(
     }
 }
 
+/// P2-18b: an arm after the wildcard `else` arm, or one repeating an earlier literal or variant
+/// pattern, can never run; it is reported instead of silently ignored.
+fn report_unreachable_arm(checker: &mut FnChecker<'_>, scr_ty: Option<&TypeExpr>, arm: &MatchArm, after_wildcard: bool, seen: &mut BTreeSet<String>) {
+    if after_wildcard {
+        checker.push(arm.span, "unreachable `match` arm: it follows the wildcard `else` arm, which matches every value", Some("move this arm before the `else` arm, or remove it".to_string()));
+        return;
+    }
+    let key = match &arm.pattern {
+        Pattern::Wildcard => return,
+        Pattern::Variant { name, .. } => scr_ty
+            .and_then(|ty| checker.table.choice_instance(ty))
+            .and_then(|(owner, variants)| variants.into_iter().find(|v| crate::ast::matches_variant(&owner, &v.name, name)))
+            .map_or_else(|| name.clone(), |v| v.name),
+        Pattern::Int(n) => n.to_string(),
+        Pattern::UInt128(n) => n.to_string(),
+        Pattern::Bool(b) => b.to_string(),
+    };
+    if !seen.insert(key.clone()) {
+        checker.push(arm.span, format!("duplicate `match` arm `case {key}`: an earlier arm already matches it, so this one never runs"), Some("remove the duplicate arm".to_string()));
+    }
+}
+
 // @sace-calls check_branch_body, matches_variant
 pub fn check_match_stmt(
     checker: &mut FnChecker<'_>,
@@ -314,10 +336,13 @@ pub fn check_match_stmt(
     let mut covered_false = false;
     let mut has_wildcard = false;
     let mut non_returning_arms: Vec<BTreeSet<u64>> = Vec::new();
+    let mut seen_patterns = BTreeSet::new();
 
     for arm in arms {
         checker.restore_scope_state(before.clone());
         let first_binding = checker.next_binding_id;
+        // @sace-calls report_unreachable_arm
+        report_unreachable_arm(checker, scr_ty.as_ref(), arm, has_wildcard, &mut seen_patterns);
         match &arm.pattern {
             Pattern::Wildcard => has_wildcard = true,
             Pattern::Variant { name, bindings } => {

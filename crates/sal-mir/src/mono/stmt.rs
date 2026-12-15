@@ -7,6 +7,16 @@ use super::expr::FnCx;
 use sal_core::ast::{ContractClause, Expr, FnDecl, MatchArm, Param, Pattern, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
+/// Whether an inferred type spells `Secret` (MIR re-infers un-annotated `let`s from the
+/// erased `secret(..)` payload, so such a binding needs its type written out).
+fn spells_secret(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Generic { name, args } => name == "Secret" || args.iter().any(spells_secret),
+        TypeExpr::Array { elem, .. } => spells_secret(elem),
+        _ => false,
+    }
+}
+
 fn note(name: &str, out: &mut BTreeSet<String>) {
     if name.starts_with("__sal_") {
         out.insert(name.to_string());
@@ -179,6 +189,7 @@ pub(crate) fn emit_stmt(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<
     // @sace-calls block
     // @sace-calls expr
     // @sace-calls for_range
+    // @sace-calls is_generic_decl
     // @sace-calls lower_ty
     // @sace-calls named
     // @sace-calls sub
@@ -189,14 +200,22 @@ pub(crate) fn emit_stmt(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<
 // @sace-calls has_any_defer
 // @sace-calls has_loop_defer
 // @sace-calls push_defer
+// @sace-calls spells_secret
 // @sace-calls unwind_all
 // @sace-calls unwind_loop
 fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
         match s {
             Stmt::Let { mutable, name, ty, value, span } => {
-                let declared = ty.as_ref().map(|t| self.sub(t));
+                // A destructure (`let R(f: x) = take r`) annotates its `$take` binding with the
+                // bare record name; for a generic `R` the value's instance type is the real one.
+                let bare_generic = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if self.m.is_generic_decl(n));
+                let declared = ty.as_ref().map(|t| self.sub(t)).filter(|t| !bare_generic(t));
                 let (value, actual) = self.expr(value, declared.as_ref())?;
-                let lowered = match &declared { Some(t) => Some(self.m.lower_ty(t)?), None => None };
+                let lowered = match &declared {
+                    Some(t) => Some(self.m.lower_ty(t)?),
+                    None if spells_secret(&actual) => Some(self.m.lower_ty(&actual)?),
+                    None => None,
+                };
                 // @sace-calls bind_local
                 let emitted = self.bind_local(name, declared.unwrap_or(actual));
                 out.push(Stmt::Let { mutable: *mutable, name: emitted, ty: lowered, value, span: *span });

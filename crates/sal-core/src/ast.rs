@@ -1,4 +1,5 @@
 mod expr;
+mod spans;
 mod stmt;
 mod types;
 

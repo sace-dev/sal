@@ -2,11 +2,11 @@
 //! `match` over choices (shorthand field patterns), integers and booleans, bounds-checked
 //! `arraySet` with ordered temporaries, and `TrapIf` through the diverging `sal_trap`.
 
-use super::rust_expr::{RsCx, is_grouped, place_path, rs_expr, rs_ty};
+use super::rust_expr::{RsCx, is_grouped, place_path, rs_expr, rs_operand, rs_ty};
 use super::rust_ops::{TARGET, rs_ident, rs_int_lit, rs_item_name, rs_local};
 use super::rust_runtime::{rs_index_helper, rs_trap_message};
 use super::super::{EmitError, unsupported};
-use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirPattern, MirPlace, MirStmt, MirType};
+use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirPattern, MirPlace, MirStmt, MirType, ViewOp};
 use std::fmt::Write as _;
 
 /// A condition without its redundant outer parentheses (kept when it holds a struct literal,
@@ -33,6 +33,22 @@ fn lhs(cx: &RsCx<'_>, place: &MirPlace) -> String {
     place_path(cx, &place.local, &place.fields)
 }
 
+/// An `edit` slice view as `&mut [T]`: `asSlice` borrows its array mutably, `subSlice` narrows
+/// a mutable view (nested views included), and a bound `&mut` slice is reborrowed.
+// @sace-calls rs_local
+// @sace-calls rs_expr
+// @sace-calls rs_operand
+fn rs_mut_view(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
+    Ok(match &e.kind {
+        MirExprKind::View { op: ViewOp::AsSlice, args } if args.len() == 1 => format!("&mut ({})[..]", rs_operand(cx, &args[0])?),
+        MirExprKind::View { op: ViewOp::SubSlice, args } if args.len() == 3 => {
+            format!("sal_slice_sub_mut({}, {}, {})", rs_mut_view(cx, &args[0])?, rs_expr(cx, &args[1])?, rs_expr(cx, &args[2])?)
+        }
+        MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
+        _ => rs_expr(cx, e)?,
+    })
+}
+
 // @sace-calls rs_stmt
 pub fn rs_block(cx: &mut RsCx<'_>, out: &mut String, body: &[MirStmt], indent: usize) -> Result<(), EmitError> {
     body.iter().try_for_each(|s| rs_stmt(cx, out, s, indent))
@@ -46,6 +62,7 @@ pub fn rs_block(cx: &mut RsCx<'_>, out: &mut String, body: &[MirStmt], indent: u
 // @sace-calls rs_array_set
 // @sace-calls head
 // @sace-calls lhs
+// @sace-calls rs_mut_view
 fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -> Result<(), EmitError> {
     let pad = " ".repeat(indent);
     match stmt {
@@ -54,20 +71,7 @@ fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -
                 && cx.slice_edited.contains(name)
             {
                 let et = rs_ty(elem, &mut cx.uses)?;
-                let v = match &value.kind {
-                    MirExprKind::View { op: sal_mir::mir::ViewOp::AsSlice, args } if args.len() == 1 => {
-                        format!("&mut ({})[..]", super::rust_expr::rs_operand(cx, &args[0])?)
-                    }
-                    MirExprKind::View { op: sal_mir::mir::ViewOp::SubSlice, args } if args.len() == 3 => {
-                        let base = match &args[0].kind {
-                            MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
-                            _ => rs_expr(cx, &args[0])?,
-                        };
-                        format!("sal_slice_sub_mut({base}, {}, {})", rs_expr(cx, &args[1])?, rs_expr(cx, &args[2])?)
-                    }
-                    MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
-                    _ => rs_expr(cx, value)?,
-                };
+                let v = rs_mut_view(cx, value)?;
                 cx.mut_slices.insert(name.clone());
                 let _ = writeln!(out, "{pad}let mut {}: &mut [{et}] = {v};", rs_local(name));
             } else {

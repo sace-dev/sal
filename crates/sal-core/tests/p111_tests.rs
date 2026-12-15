@@ -38,12 +38,12 @@ fn test_items_parse_print_and_check_like_unit_functions() {
     assert!(printed.contains("test \"adds small numbers\" effects none\ndo\n"), "{printed}");
     assert_eq!(pretty_print_module(&parse_module(&printed).expect("reparse")), printed);
     // Effects, `do` and early `return` are allowed.
-    check_ok("extern function emit(n: Int) returns Unit effects [io]\ntest \"io\" effects [io] do\n  emit(1)\n  return\nend\n");
+    check_ok("extern function emit(n: Int) returns Unit effects [io, ffi]\ntest \"io\" effects [io, ffi] do\n  emit(1)\n  return\nend\n");
 }
 
 #[test]
 fn test_items_follow_function_rules() {
-    check_err("extern function emit(n: Int) returns Unit effects [io]\ntest \"pure\"\n  emit(1)\nend\n", "effect violation");
+    check_err("extern function emit(n: Int) returns Unit effects [io, ffi]\ntest \"pure\"\n  emit(1)\nend\n", "effect violation");
     check_err("test \"returns\"\n  return 1\nend\n", "return type mismatch");
     check_err("test \"dup\"\n  assert(true)\nend\ntest \"dup\"\n  assert(true)\nend\n", "duplicate test `dup`");
     check_err("must record Ticket\n  id: Int\nend\ntest \"leak\"\n  let t = Ticket(id: 1)\nend\n", "was not consumed");

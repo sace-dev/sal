@@ -87,7 +87,7 @@ impl FnEmitter<'_> {
                 self.keep_decimals(&sret, &f.ret);
             }
             let keep = if f.dec_frame == MirDecFrame::KeepReturn && present { ret_val.to_owned() } else { "-1".to_string() };
-            self.rt_call("i64", "sal_rt_dec_release_from", &[("i64", mark), ("i64", keep)]);
+            self.rt("sal_rt_dec_release_from", &[mark, keep]);
         }
         if self.small_ret.is_some() { self.emit("br label %small_return"); }
         else { self.emit(&format!("ret {} {ret_val}", ret_llvm(&f.ret, false))); }

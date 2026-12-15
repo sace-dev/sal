@@ -145,7 +145,7 @@ fn shrinking_never_slips_into_a_different_failure() {
     let overflow = ExecOutcome::Fail { trap_code: Some(1), site_id: None };
     let mut exec = mock(&ps, |v| match int_of(&v[0]) {
         x if x >= 1000 => FAIL_ENSURES_0,
-        x if x >= 10 => overflow,
+        x if x >= 10 => overflow.clone(),
         _ => ExecOutcome::Pass,
     });
     let cx = failed(&run_law(&mut exec, &law, &PropConfig::default()).status).clone();
@@ -241,12 +241,12 @@ fn prefilter_finds_and_shrinks_or_reports_clean() {
     let mut exec = mock(&ps, |v| if int_of(&v[0]) > 200 { FAIL_ENSURES_0 } else { ExecOutcome::Pass });
     match run_prefilter(&mut exec, &law, 256, Duration::from_millis(250)) {
         PrefilterOutcome::Counterexample(cx) => assert_eq!(int_of(&cx.values[0].1), 201),
-        other @ PrefilterOutcome::NoCounterexample { .. } => panic!("{other:?}"),
+        other => panic!("{other:?}"),
     }
     let mut exec = mock(&ps, |_| ExecOutcome::Pass);
     match run_prefilter(&mut exec, &law, 1024, Duration::from_secs(5)) {
         PrefilterOutcome::NoCounterexample { cases: 512, exhausted: true, .. } => {}
-        other @ (PrefilterOutcome::Counterexample(_) | PrefilterOutcome::NoCounterexample { .. }) => panic!("{other:?}"),
+        other => panic!("{other:?}"),
     }
 }
 

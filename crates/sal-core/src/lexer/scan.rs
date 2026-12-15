@@ -1,6 +1,13 @@
-use super::{LexError, Token, TokenKind};
+use super::{Comment, LexError, Token, TokenKind};
 use crate::ast::Span;
 use std::num::IntErrorKind;
+
+/// A line break: `\n`, `\r`, or any other ASCII / Unicode separator an editor or terminal may
+/// render as one (VT, FF, FS, GS, RS, NEL, LS, PS). Each ends a `--` comment, a line and (as an
+/// unterminated literal) a string, so no comment can hide code a reader sees on its own line.
+pub(super) fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
 
 pub struct LexCursor<'a> {
     src: &'a str,
@@ -10,6 +17,7 @@ pub struct LexCursor<'a> {
     col: u32,
 }
 
+// @sace-calls is_line_break
 fn lex_string(cur: &mut LexCursor<'_>, start_span: Span) -> Result<Token, LexError> {
     cur.pos += 1;
     cur.col += 1;
@@ -42,7 +50,7 @@ fn lex_string(cur: &mut LexCursor<'_>, start_span: Span) -> Result<Token, LexErr
             cur.col += 1;
             continue;
         }
-        if c == '\n' {
+        if is_line_break(c) {
             return Err(LexError { line: start_span.line, col: start_span.col, message: "unterminated string literal".to_string() });
         }
         val.push(c);
@@ -353,24 +361,11 @@ fn lex_symbol_or_error(
     })
 }
 
-/// The innermost open delimiter before the cursor is `[`: a `;` there separates the value and
-/// count of `[value; count]`. Everywhere else SAL has no semicolons.
-fn inside_brackets(tokens: &[Token]) -> bool {
-    let mut depth = 0_usize;
-    for tok in tokens.iter().rev() {
-        match tok.kind {
-            TokenKind::RBracket | TokenKind::RParen => depth += 1,
-            TokenKind::LParen if depth == 0 => return false,
-            TokenKind::LBracket if depth == 0 => return true,
-            TokenKind::LParen | TokenKind::LBracket => depth -= 1,
-            _ => {}
-        }
-    }
-    false
-}
-
-// @sace-calls inside_brackets
-pub fn scan_tokens(src: &str) -> Result<Vec<Token>, LexError> {
+/// Tokens of `src` (one leading UTF-8 BOM dropped first, for every lexer and parser consumer).
+// @sace-calls is_line_break
+// @sace-calls strip_bom
+pub fn scan_tokens(src: &str, comments: &mut Vec<Comment>) -> Result<Vec<Token>, LexError> {
+    let src = super::source_io::strip_bom(src);
     let mut cur = LexCursor {
         src,
         bytes: src.as_bytes(),
@@ -379,27 +374,34 @@ pub fn scan_tokens(src: &str) -> Result<Vec<Token>, LexError> {
         col: 1,
     };
     let mut tokens = Vec::new();
+    // Open `(` / `[` delimiters, innermost last (`true` for `[`): a `;` directly inside `[`
+    // separates the value and count of `[value; count]`. Everywhere else SAL has no semicolons.
+    let mut open_brackets: Vec<bool> = Vec::new();
     while let Some(ch) = cur.src.get(cur.pos..).and_then(|s| s.chars().next()) {
-        if ch == ' ' || ch == '\t' || ch == '\r' {
+        if ch == ' ' || ch == '\t' || (ch == '\r' && cur.bytes.get(cur.pos + 1) == Some(&b'\n')) {
             cur.pos += 1;
             cur.col += 1;
             continue;
         }
-        if ch == '\n' {
+        // A lone `\r` and every other line break end a line exactly like `\n` (and `\r\n`
+        // counts once), so no line comment or token can hide behind one (`is_line_break`).
+        if is_line_break(ch) {
             tokens.push(Token { kind: TokenKind::Newline, span: Span::new(cur.line, cur.col) });
-            cur.pos += 1;
+            cur.pos += ch.len_utf8();
             cur.line += 1;
             cur.col = 1;
             continue;
         }
         if cur.bytes.get(cur.pos..cur.pos + 2) == Some(b"--") {
+            let (span, start) = (Span::new(cur.line, cur.col), cur.pos);
             while let Some(c) = cur.src.get(cur.pos..).and_then(|s| s.chars().next()) {
-                if c == '\n' {
+                if is_line_break(c) {
                     break;
                 }
                 cur.pos += c.len_utf8();
                 cur.col += 1;
             }
+            comments.push(Comment { span, text: src.get(start..cur.pos).unwrap_or_default().to_owned() });
             continue;
         }
         let start_span = Span::new(cur.line, cur.col);
@@ -409,7 +411,7 @@ pub fn scan_tokens(src: &str) -> Result<Vec<Token>, LexError> {
             lex_number(&mut cur, start_span)?
         } else if ch.is_ascii_alphabetic() || ch == '_' {
             lex_word(&mut cur, start_span)
-        } else if ch == ';' && inside_brackets(&tokens) {
+        } else if ch == ';' && open_brackets.last() == Some(&true) {
             cur.pos += 1;
             cur.col += 1;
             Token { kind: TokenKind::Semi, span: start_span }
@@ -417,6 +419,14 @@ pub fn scan_tokens(src: &str) -> Result<Vec<Token>, LexError> {
             let prev = tokens.iter().rev().map(|t: &Token| &t.kind).find(|k| **k != TokenKind::Newline);
             lex_symbol_or_error(&mut cur, start_span, prev)?
         };
+        match tok.kind {
+            TokenKind::LParen => open_brackets.push(false),
+            TokenKind::LBracket => open_brackets.push(true),
+            TokenKind::RParen | TokenKind::RBracket => {
+                open_brackets.pop();
+            }
+            _ => {}
+        }
         tokens.push(tok);
     }
     tokens.push(Token { kind: TokenKind::Eof, span: Span::new(cur.line, cur.col) });

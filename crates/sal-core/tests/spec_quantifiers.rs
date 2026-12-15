@@ -51,7 +51,7 @@ fn reject_impure_and_ill_typed_specs() {
         ("while false\n decreases false\nend", "integer"),
     ] {
         let src = format!(
-            "extern function log(i: Int) returns Bool effects [io]\nfunction bump(edit k: Int) returns Bool\n k = k + 1\n return true\nend\nfunction f(n: Int) returns Unit effects [io] do\n var k = 0\n {line}\nend\n"
+            "extern function log(i: Int) returns Bool effects [io, ffi]\nfunction bump(edit k: Int) returns Bool\n k = k + 1\n return true\nend\nfunction f(n: Int) returns Unit effects [io] do\n var k = 0\n {line}\nend\n"
         );
         let module = parse_module(&src).expect("parse");
         let err = check_module(&module).expect_err("must reject");

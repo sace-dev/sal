@@ -76,17 +76,19 @@ impl Pool {
         slot.value.as_ref().map(Some).ok_or(SalFault::StaleHandle)
     }
 
-    pub(super) fn update(&mut self, pool_id: i64, id: &Value, value: Option<Value>) -> Eval<bool> {
+    /// Replace (`Some`) or free (`None`) live slot `id`, returning the displaced value; a stale,
+    /// already-freed or capacity-miss `id` changes nothing (`None`), as in the runtime.
+    pub(super) fn update(&mut self, pool_id: i64, id: &Value, value: Option<Value>) -> Eval<Option<Value>> {
         let Some((index, generation)) = decode(pool_id, id)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let slot = self
-            .slots
-            .get_mut(usize::try_from(index).map_err(|_| SalFault::StaleHandle)?)
+        let Some(slot) = usize::try_from(index).ok().and_then(|i| self.slots.get_mut(i))
             .filter(|slot| slot.generation == generation && slot.value.is_some())
-            .ok_or(SalFault::StaleHandle)?;
+        else {
+            return Ok(None);
+        };
         let freed = value.is_none();
-        slot.value = value;
+        let old = std::mem::replace(&mut slot.value, value);
         if freed {
             self.live -= 1;
             slot.generation += 1;
@@ -94,7 +96,12 @@ impl Pool {
                 self.free.push(index);
             }
         }
-        Ok(true)
+        Ok(old)
+    }
+
+    /// The live slot values, consuming the pool (its drop releases their children).
+    pub(super) fn into_values(self) -> impl Iterator<Item = Value> {
+        self.slots.into_iter().filter_map(|slot| slot.value)
     }
 }
 

@@ -16,7 +16,7 @@ use super::lower::{Addr, FnLowerer, Local};
 use sal_mir::mir::{MirArm, MirBinding, MirExpr, MirPattern, MirStmt, MirType};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{Block, InstBuilder, Value, types};
-use cranelift_module::Module as ClifModule;
+use cranelift_module::{FuncId, FuncOrDataId, Module as ClifModule};
 
 impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     /// Start lowering into `block`.
@@ -52,13 +52,12 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         Ok(())
     }
 
+    // @sace-calls law_tick
     /// Lower a loop body with `(exit, cont)` on the loop stack, falling through to `next`.
     fn loop_body(&mut self, block: Block, body: &[MirStmt], next: Block, exit: Block, cont: Block) -> Result<(), JitError> {
-        let block = if self.module.get_name("$sal_law_step").is_some() {
+        let block = if let Some(FuncOrDataId::Func(step)) = self.module.get_name("$sal_law_step") {
             self.start(block);
-            let tick = self.b.ins().iconst(types::I64, 0);
-            let exhausted = self.rt("$sal_law_step", &[tick])?;
-            self.trap_if(exhausted, u8::MAX);
+            self.law_tick(step)?;
             let entered = self.b.create_block();
             self.b.ins().jump(entered, &[]);
             entered
@@ -69,6 +68,20 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let res = self.branch(block, body, next);
         self.loop_stack.pop();
         res.map(drop)
+    }
+
+    /// Consume one step of the `sal test` law budget through the JIT-only `$sal_law_step`
+    /// trampoline (declared by `law_prop`, never an `RT_MANIFEST` runtime symbol), trapping
+    /// with `u8::MAX` (budget exhausted) once it is spent.
+    fn law_tick(&mut self, step: FuncId) -> Result<(), JitError> {
+        let fref = self.module.declare_func_in_func(step, self.b.func);
+        let tick = self.b.ins().iconst(types::I64, 0);
+        let call = self.b.ins().call(fref, &[tick]);
+        let Some(&exhausted) = self.b.inst_results(call).first() else {
+            return self.err("`$sal_law_step` returned no value".to_string());
+        };
+        self.trap_if(exhausted, u8::MAX);
+        Ok(())
     }
 
     // @sace-calls loop_body

@@ -16,6 +16,7 @@
 
 use super::func::FnEmitter;
 use super::scalar_llvm;
+use sal_mir::mir::secret_scrub::SecretQual;
 use sal_mir::mir::{MirModule, MirType, ScalarRepr};
 use std::collections::BTreeMap;
 
@@ -77,10 +78,15 @@ fn ll_flat_lanes(mir: &MirModule, ty: &MirType, base: u32, out: &mut Vec<(u32, S
 
 // @sace-calls ll_flat_lanes
 // @sace-calls scalar_llvm
+// @sace-calls type_holds_secret
+// @sace-calls has_secret
 /// SSA return shape for a small plain aggregate `ty` (1..=32 bytes holding no `Decimal`
-/// handle, `Own` box, or view), or `None` when it must return through `sret`.
-pub(crate) fn small_agg_ret(mir: &MirModule, ty: &MirType) -> Option<LlSmallRet> {
-    if !matches!(ty, MirType::Record(_) | MirType::Choice(_)) || mir.contains_decimal(ty) || mir.needs_drop(ty) || mir.holds_view(ty) {
+/// handle, `Own` box, view or `Secret`), or `None` when it must return through `sret`: a
+/// secret result (a `Secret` field, or a result qualified `Secret` itself, `ret_qual`) is
+/// never staged in an unscrubbed callee slot and returned as SSA lanes.
+pub(crate) fn small_agg_ret(mir: &MirModule, ty: &MirType, ret_qual: &SecretQual) -> Option<LlSmallRet> {
+    let secret = ret_qual.has_secret() || sal_mir::mir::secret_scrub::type_holds_secret(mir, ty);
+    if !matches!(ty, MirType::Record(_) | MirType::Choice(_)) || mir.contains_decimal(ty) || mir.needs_drop(ty) || mir.holds_view(ty) || secret {
         return None;
     }
     let slot = match mir.size_of(ty) {

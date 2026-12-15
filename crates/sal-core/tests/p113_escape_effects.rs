@@ -136,9 +136,9 @@ fn function_types_are_well_formed_or_cleanly_rejected() {
     let once_list = generic("List", fn_ty(Vec::new(), ty("Unit"), &[], true));
     assert!(table.type_wf_violation(&once_list).is_some_and(|w| w.contains("linear `must`")));
 
-    // A higher-order signature is accepted end to end.
+    // A higher-order signature is accepted end to end (`checker::ffi` keeps callbacks out of externs).
     let ho = sig("ho", vec![param(ParamMode::Read, "cb", fn_ty(vec![(ParamMode::Read, ty("Int"))], ty("Int"), &[], false))], ty("Int"), &[]);
-    assert_eq!(messages(vec![Item::ExternFn(ho)]), Vec::<String>::new());
+    assert_eq!(messages(vec![func(ho, vec![ret(Expr::IntLit(0, SP))])]), Vec::<String>::new());
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn generic_id() -> Item {
 }
 
 /// P0-2 / P0-3: borrows survive parameter laundering, nested closures, call results, array
-/// stores and `CallExpr` moves.
+/// stores and `CallExpr` moves. A `take` callback is no borrow, but (P1-19) a returned closure of its own type cannot capture it.
 #[test]
 fn borrowing_closures_cannot_escape_through_launders_or_containers() {
     let bump = || closure(Vec::new(), ty("Int"), &[], bump_body());
@@ -403,7 +403,7 @@ fn borrowing_closures_cannot_escape_through_launders_or_containers() {
     let launder = |mode| func(sig("launder", vec![param(mode, "cb", thunk())], thunk(), &[]), vec![ret(calls_cb.clone())]);
     let msgs = messages(vec![launder(ParamMode::Read)]);
     assert!(mentions(&msgs, "captures borrowed function parameter `cb`"), "{msgs:?}");
-    assert!(messages(vec![launder(ParamMode::Take)]).is_empty());
+    let m = messages(vec![launder(ParamMode::Take)]); assert!(!m.is_empty() && m.iter().all(|m| m.contains("holds a closure of its own type")), "{m:?}");
 
     let inner = closure(Vec::new(), thunk(), &[], vec![ret(var("g"))]);
     let nested = vec![let_fn("g", thunk(), bump()), let_fn("h", fn_ty(Vec::new(), thunk(), &[], false), inner), ret(Expr::IntLit(0, SP))];

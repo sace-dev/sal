@@ -186,6 +186,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             loop_index: None,
             quantified,
             partial_loop: false,
+            target: None,
             unfold: lean_unfold_set(fir, roots, &extra),
         };
         out.push((o, sites));

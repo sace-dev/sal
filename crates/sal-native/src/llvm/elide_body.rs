@@ -28,10 +28,11 @@
 //! (its body proofs assume the `requires` that its callers now certify).
 
 use super::func::FnEmitter;
+use super::debug::LlDebug;
 use super::elide::Elided;
 use sal_mir::facts::{FactTrust, FnFacts};
 use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart};
-use sal_mir::mir::{MirError, MirExpr, MirFunction, MirModule, MirStmt, SiteNode, lower_module_to_mir, obligation_site_nodes, redirect_calls};
+use sal_mir::mir::{MirError, MirExpr, MirFnOrigin, MirFunction, MirLinkage, MirModule, MirStmt, SiteNode, obligation_site_nodes, redirect_calls};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Executable-MIR nodes whose check is certified, with the certified kind.
@@ -190,22 +191,32 @@ fn match_certs(fns: &[MirFunction], certs: &BTreeMap<String, BodyCert>, clones: 
 }
 
 // @sace-calls match_certs
-// @sace-calls lower_module_to_mir
+// @sace-calls lower_free
+// @sace-calls adopt_clone
 // @sace-calls redirect_calls
 // @sace-calls clone_name
 /// Matches `el`'s certificates against `mir` (lowered from `el.module` for `entries`), adds the
 /// `requires`-free clone of every callee a certified call site now calls, and redirects those
-/// calls. Returns the certified nodes and one report line per function.
-pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&str]>) -> Result<(ProvedNodes, Vec<String>), MirError> {
+/// calls. With `-g` (`dbg`), each clone keeps the statement spans of its `requires`-free body.
+/// Returns the certified nodes and one report line per function.
+pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&str]>, mut dbg: Option<&mut LlDebug>) -> Result<(ProvedNodes, Vec<String>), MirError> {
     let mut m = Matched::default();
     match_certs(&mir.functions, &el.certs, &el.clones, &mut m);
     let wanted: BTreeSet<String> = m.calls.values().cloned().collect();
     if let (false, Some(unchecked)) = (wanted.is_empty(), &el.unchecked) {
-        let free = lower_module_to_mir(unchecked, entries)?;
+        let (free, free_spans) = LlDebug::lower_free(dbg.as_deref(), unchecked, entries)?;
         let start = mir.functions.len();
+        mir.scrubs.fields.extend(free.scrubs.fields.clone());
         for f in el.clones.keys().filter(|f| wanted.contains(&clone_name(f))) {
             if let Some(body) = free.function(f) {
-                mir.functions.push(MirFunction { name: clone_name(f), ..body.clone() });
+                let origin = MirFnOrigin::ProvedClone { original: f.clone() };
+                mir.functions.push(MirFunction { name: clone_name(f), origin, linkage: MirLinkage::Internal, ..body.clone() });
+                if let (Some(d), Some(spans)) = (dbg.as_deref_mut(), &free_spans) {
+                    d.adopt_clone(spans, f, &clone_name(f));
+                }
+            }
+            if let Some(secrets) = free.scrubs.fns.get(f) {
+                mir.scrubs.fns.insert(clone_name(f), secrets.clone());
             }
         }
         let certs = el.certs.iter().filter(|(f, _)| el.clones.contains_key(*f)).map(|(f, c)| (clone_name(f), BodyCert { prefix: Vec::new(), ..c.clone() })).collect();
@@ -280,7 +291,7 @@ mod elide_body_tests {
             if let [index] = proved {
                 assert_eq!(m.nodes.keys().map(|(node, _)| node.stmt).collect::<Vec<_>>(), [*index == 1]);
             }
-            let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes).map_err(|e| e.to_string())?;
+            let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes, None).map_err(|e| e.to_string())?;
             // Count access guards in the implementation, not C entry validation.
             let (entry, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
             // One unsigned limit rejects both negative lengths and signed byte overflow.

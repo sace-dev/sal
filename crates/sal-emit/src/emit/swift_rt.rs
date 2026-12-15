@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-use sal_mir::mir::{TRAP_ASSERT, TRAP_BOUNDS, TRAP_CAST, TRAP_CONTRACT, TRAP_DIV_ZERO, TRAP_OVERFLOW};
+use sal_mir::trap::TrapCode;
 use std::fmt::Write as _;
 
 /// `name` as a Swift identifier (reserved words are back-quoted).
@@ -37,19 +37,14 @@ const DECIMAL_RT: &str = include_str!("rt/swift_decimal.swift");
 /// The `SalEq` protocol with its scalar / `String` / array conformances.
 const SAL_EQ: &str = include_str!("rt/swift_eq.swift");
 
+// @sace-calls code
+// @sace-calls message
 /// `salTrap(code)`: the `fatalError` (a `SIGTRAP` / `SIGILL`, never a clean exit) behind every
-/// `TrapIf` of the module, one message per `TRAP_*` code.
+/// `TrapIf` of the module, one `SAL <TrapCode::message>` per `TRAP_*` code.
 fn trap_rt() -> String {
     let mut out = String::from("private func salTrap(_ code: Int) -> Never {\n    switch code {\n");
-    for (code, what) in [
-        (TRAP_OVERFLOW, "integer overflow"),
-        (TRAP_DIV_ZERO, "integer division by zero"),
-        (TRAP_CAST, "checked cast out of range"),
-        (TRAP_CONTRACT, "contract violation"),
-        (TRAP_BOUNDS, "array index out of bounds"),
-        (TRAP_ASSERT, "assertion failed"),
-    ] {
-        let _ = writeln!(out, "    case {code}: fatalError(\"SAL {what}\")");
+    for trap in TrapCode::ALL {
+        let _ = writeln!(out, "    case {}: fatalError(\"SAL {}\")", trap.code(), trap.message());
     }
     out + "    default: fatalError(\"SAL trap\")\n    }\n}\n\n"
 }

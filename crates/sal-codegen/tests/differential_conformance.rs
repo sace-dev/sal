@@ -18,19 +18,19 @@ const ORACLE_INVALID_CASES: [(&str, &str, &str, &str); 10] = [
     (
         "err_secret_log",
         "bad",
-        "function sink(s: Secret<Int>) returns Unit\n  effects [log]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [log]\ndo\n  sink(s)\n  return\nend\n",
+        "function sink(s: Secret<Int>) returns Unit\n  effects [log]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [log, ffi]\ndo\n  sink(s)\n  return\nend\n",
         "information-flow violation",
     ),
     (
         "err_secret_net",
         "bad",
-        "function sink(s: Secret<Int>) returns Unit\n  effects [net]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [net]\ndo\n  sink(s)\n  return\nend\n",
+        "function sink(s: Secret<Int>) returns Unit\n  effects [net]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [net, ffi]\ndo\n  sink(s)\n  return\nend\n",
         "information-flow violation",
     ),
     (
         "err_secret_io",
         "bad",
-        "function sink(s: Secret<Int>) returns Unit\n  effects [io]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [io]\ndo\n  sink(s)\n  return\nend\n",
+        "function sink(s: Secret<Int>) returns Unit\n  effects [io]\ndo\n  return\nend\nfunction bad(s: Secret<Int>) returns Unit\n  effects [io, ffi]\ndo\n  sink(s)\n  return\nend\n",
         "information-flow violation",
     ),
     (
@@ -48,13 +48,13 @@ const ORACLE_INVALID_CASES: [(&str, &str, &str, &str); 10] = [
     (
         "err_use_after_move",
         "bad",
-        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction bad() returns Int\ndo\n  let t = Ticket(id: 1)\n  let a = finish(take t)\n  return finish(take t)\nend\n",
+        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction bad() returns Int effects [ffi]\ndo\n  let t = Ticket(id: 1)\n  let a = finish(take t)\n  return finish(take t)\nend\n",
         "use of moved value `t`",
     ),
     (
         "err_read_must",
         "bad",
-        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction bad() returns Int\ndo\n  let t = Ticket(id: 1)\n  let copy = t\n  let a = finish(take t)\n  return finish(take copy)\nend\n",
+        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction bad() returns Int effects [ffi]\ndo\n  let t = Ticket(id: 1)\n  let copy = t\n  let a = finish(take t)\n  return finish(take copy)\nend\n",
         "cannot copy or read linear `must` value `t: Ticket`",
     ),
     (
@@ -66,7 +66,7 @@ const ORACLE_INVALID_CASES: [(&str, &str, &str, &str); 10] = [
     (
         "err_asym_ite_must",
         "bad",
-        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int\nfunction bad(flag: Bool) returns Int\ndo\n  let t = Ticket(id: 1)\n  if flag\n    let a = finish(take t)\n  else\n    let b = 0\n  end\n  return 0\nend\n",
+        "must record Ticket\n  id: Int\nend\nextern function finish(take t: Ticket) returns Int effects [ffi]\nfunction bad(flag: Bool) returns Int effects [ffi]\ndo\n  let t = Ticket(id: 1)\n  if flag\n    let a = finish(take t)\n  else\n    let b = 0\n  end\n  return 0\nend\n",
         "consumed on only one branch of `if`",
     ),
 ];
@@ -182,11 +182,11 @@ fn lean_oracle_corpus_conformance() {
     let check_only_valid: [(&str, &str); 2] = [
         (
             "must_take_consume",
-            "must record Ticket\n  id: Int\nend\nextern function finishTicket(take t: Ticket) returns Int\nfunction entry() returns Int\ndo\n  let t = Ticket(id: 1)\n  return finishTicket(take t)\nend\n",
+            "must record Ticket\n  id: Int\nend\nextern function finishTicket(take t: Ticket) returns Int effects [ffi]\nfunction entry() returns Int effects [ffi]\ndo\n  let t = Ticket(id: 1)\n  return finishTicket(take t)\nend\n",
         ),
         (
             "must_ite_both_consume",
-            "must record Ticket\n  id: Int\nend\nextern function finishTicket(take t: Ticket) returns Int\nfunction entry() returns Int\ndo\n  let t = Ticket(id: 1)\n  if false\n    return finishTicket(take t)\n  else\n    return finishTicket(take t)\n  end\nend\n",
+            "must record Ticket\n  id: Int\nend\nextern function finishTicket(take t: Ticket) returns Int effects [ffi]\nfunction entry() returns Int effects [ffi]\ndo\n  let t = Ticket(id: 1)\n  if false\n    return finishTicket(take t)\n  else\n    return finishTicket(take t)\n  end\nend\n",
         ),
     ];
 
@@ -319,18 +319,18 @@ fn negative_rejection_matrix_matches_lean_spec() {
     let matrix: [(&str, &str, &str, &str); 14] = [
         ("unit_mismatch", "f", "unit Cents: Int\nunit Millis: Int\nfunction f() returns Int\ndo\n  let x = 1 Cents + 2 Millis\n  return 0\nend\n", "mismatched types `Cents` and `Millis`"),
         ("pure_calls_io", "pureHelper", "function ioOp() returns Int\n  effects [io]\ndo\n  return 1\nend\nfunction pureHelper() returns Int\ndo\n  return ioOp()\nend\n", "effect violation"),
-        ("secret_to_log", "g", "function f(s: Secret<String>) returns Unit\n  effects [log]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [log]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
-        ("secret_to_net", "g", "function f(s: Secret<String>) returns Unit\n  effects [net]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [net]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
-        ("secret_to_io", "g", "function f(s: Secret<String>) returns Unit\n  effects [io]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [io]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
+        ("secret_to_log", "g", "function f(s: Secret<String>) returns Unit\n  effects [log]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [log, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
+        ("secret_to_net", "g", "function f(s: Secret<String>) returns Unit\n  effects [net]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [net, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
+        ("secret_to_io", "g", "function f(s: Secret<String>) returns Unit\n  effects [io]\ndo\n  return\nend\nfunction g(s: Secret<String>) returns Unit\n  effects [io, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
         ("secret_to_ffi", "g", "extern function f(s: Secret<String>) returns Unit effects [ffi]\nfunction g(s: Secret<String>) returns Unit\n  effects [ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
-        ("secret_to_hw", "g", "extern function f(s: Secret<String>) returns Unit effects [hw]\nfunction g(s: Secret<String>) returns Unit\n  effects [hw]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
+        ("secret_to_hw", "g", "extern function f(s: Secret<String>) returns Unit effects [hw, ffi]\nfunction g(s: Secret<String>) returns Unit\n  effects [hw, ffi]\ndo\n  f(s)\n  return\nend\n", "information-flow violation"),
         ("mvs_edit_edit", "bad", "record Boxed\n  v: Int\nend\nfunction two(edit a: Boxed, edit b: Boxed) returns Int\ndo\n  return 0\nend\nfunction bad() returns Int\ndo\n  let mut b = Boxed(v: 1)\n  return two(edit b, edit b)\nend\n", "MVS aliasing violation"),
         ("mvs_take_read", "bad", "record Boxed\n  v: Int\nend\nfunction both(take a: Boxed, b: Boxed) returns Int\ndo\n  return b.v\nend\nfunction bad() returns Int\ndo\n  let b = Boxed(v: 1)\n  return both(take b, b)\nend\n", "MVS aliasing violation"),
         ("mvs_read_take", "bad", "record Boxed\n  v: Int\nend\nfunction both(a: Boxed, take b: Boxed) returns Int\ndo\n  return a.v\nend\nfunction bad() returns Int\ndo\n  let b = Boxed(v: 1)\n  return both(b, take b)\nend\n", "MVS aliasing violation"),
         ("leaked_must", "bad", "must record Token\n  id: Int\nend\nfunction bad() returns Int\ndo\n  let tok = Token(id: 9)\n  return 0\nend\n", "linear `must` value `tok: Token`"),
-        ("double_take_uam", "bad", "must record Token\n  id: Int\nend\nextern function dropTok(take tok: Token) returns Int\nfunction bad() returns Int\ndo\n  let tok = Token(id: 9)\n  let x = dropTok(take tok)\n  return dropTok(take tok)\nend\n", "use of moved value `tok`"),
+        ("double_take_uam", "bad", "must record Token\n  id: Int\nend\nextern function dropTok(take tok: Token) returns Int effects [ffi]\nfunction bad() returns Int effects [ffi]\ndo\n  let tok = Token(id: 9)\n  let x = dropTok(take tok)\n  return dropTok(take tok)\nend\n", "use of moved value `tok`"),
         ("non_exhaustive_match", "code", "choice Mode\n  Idle\n  Run\n  Fault\nend\nfunction code(m: Mode) returns Int\ndo\n  match m\n    case Idle\n      return 0\n    case Run\n      return 1\n  end\n  return 2\nend\n", "missing variant `Fault`"),
-        ("return_moved_must", "bad", "must record Token\n  id: Int\nend\nextern function dropTok(take tok: Token) returns Int\nfunction bad() returns Token\ndo\n  let tok = Token(id: 9)\n  let x = dropTok(take tok)\n  return tok\nend\n", "use of moved value `tok`"),
+        ("return_moved_must", "bad", "must record Token\n  id: Int\nend\nextern function dropTok(take tok: Token) returns Int effects [ffi]\nfunction bad() returns Token effects [ffi]\ndo\n  let tok = Token(id: 9)\n  let x = dropTok(take tok)\n  return tok\nend\n", "use of moved value `tok`"),
     ];
     for (name, target, src, needle) in matrix {
         assert_rejected(name, target, src, needle);

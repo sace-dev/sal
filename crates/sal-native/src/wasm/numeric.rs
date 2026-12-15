@@ -223,6 +223,7 @@ pub fn emit_checked_wasm_int_cast(emitter: &mut WasmEmitter<'_>, sw: IntWidth, d
 }
 
 // @sace-calls trap_exit
+// @sace-calls emit_float_to_int_guard
 pub fn emit_checked_wasm_cast(
     emitter: &mut WasmEmitter<'_>,
     src: WasmScalar,
@@ -252,6 +253,9 @@ pub fn emit_checked_wasm_cast(
             ValType::F64 => { c.f64_const(0.0); c.op(0x62); c.op(0xAD); }
         }
         return;
+    }
+    if matches!((src_vty, dst_vty), (ValType::F32 | ValType::F64, ValType::I32 | ValType::I64)) {
+        super::checked::emit_float_to_int_guard(emitter, src_vty == ValType::F64, dst_vty == ValType::I64, dst_signed);
     }
     match (src_vty, dst_vty) {
         (ValType::I32, ValType::I64) => emitter.code.op(if src_signed { 0xAC } else { 0xAD }),

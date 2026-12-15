@@ -10,13 +10,6 @@ use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, types};
 use cranelift_frontend::Variable;
 use cranelift_module::Module as ClifModule;
 
-/// Externs that can set the runtime's sticky error flag (checked after the call in AOT).
-const TRAPPING_EXTERNS: &[&str] = &[
-    "sal_rt_bytes_get", "sal_rt_list_get", "sal_rt_map_get", "sal_rt_pool_get", "sal_rt_str_byte_at",
-    "sal_rt_str_slice", "sal_rt_map_key_at", "sal_rt_map_val_at", "sal_rt_set_get_at", "sal_rt_queue_pop",
-    "sal_rt_queue_peek",
-];
-
 /// `n` as the masked immediate of an `iconst` of type `ty` (two's-complement wrapped).
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
@@ -45,6 +38,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls view_scalar
     // @sace-calls runtime_call
     // @sace-calls wide_const
+    // @sace-calls clif_words_runtime
     /// Lower a scalar expression to one SSA value of its exact Cranelift type.
     // @sace-calls jit_wrapping
     pub fn scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
@@ -86,7 +80,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 self.cast(v, &inner.ty, &e.ty)
             }
             MirExprKind::Call { callee, args } => self.call(callee, args, None),
-            MirExprKind::Runtime { symbol, args, check_error } => self.runtime_call(symbol, args, *check_error, &e.ty),
+            MirExprKind::Runtime { symbol, args, check_error } => match self.clif_words_runtime(e, None)? {
+                Some(v) => Ok(v),
+                None => self.runtime_call(symbol, args, *check_error, &e.ty),
+            },
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_scalar(e),
             MirExprKind::View { .. } => self.view_scalar(e),
             MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_) => {
@@ -104,7 +101,8 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             vals.push(self.widen_i64(v, &a.ty));
         }
         let raw = self.rt(symbol, &vals)?;
-        if check_error {
+        // A direct-ownership entry point (`*_unique` / `*_drop_direct`) traps on `rc != 1`.
+        if check_error || sal_mir::rt_manifest::rt_symbol(symbol).is_some_and(|s| s.group == sal_mir::rt_manifest::RtGroup::DirectOwn) {
             self.check_rt_error()?;
         }
         Ok(self.narrow_i64(raw, ty))
@@ -176,6 +174,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls own_agg_into
     // @sace-calls view_agg_into
     // @sace-calls clif_store_tag
+    // @sace-calls clif_words_runtime
     /// Materialize aggregate expression `e` into the memory at `dst`.
     pub fn write_agg(&mut self, e: &MirExpr, dst: Value) -> Result<(), JitError> {
         let mir = self.mir();
@@ -215,6 +214,8 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             }
             MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_agg_into(e, dst),
             MirExprKind::View { .. } => self.view_agg_into(e, dst),
+            // `SAL-7`: an aggregate element / key read from a multi-word container slot.
+            MirExprKind::Runtime { .. } if self.clif_words_runtime(e, Some(dst))?.is_some() => Ok(()),
             _ => self.err(format!("expression does not produce aggregate {:?}", e.ty)),
         }
     }
@@ -223,12 +224,17 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls agg_ptr
     // @sace-calls check_rt_error
     // @sace-calls clif_store_scalar
+    // @sace-calls clif_ffi_call
+    // @sace-calls is_foreign_extern
     /// Call a SAL function or extern; aggregate results are written to `sret` (or a temporary).
     pub fn call(&mut self, callee: &str, args: &[MirArg], sret: Option<Value>) -> Result<Value, JitError> {
         let mir = self.mir();
         let (params, ret, is_extern) = if let Some(f) = mir.function(callee) {
             (&f.params, &f.ret, false)
         } else if let Some(x) = mir.extern_fn(callee) {
+            if sal_mir::mir::ffi_abi::is_foreign_extern(callee) {
+                return self.clif_ffi_call(callee, x, args, sret);
+            }
             (&x.params, &x.ret, true)
         } else {
             return self.err(format!("call to unknown function `{callee}`"));
@@ -266,8 +272,8 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let fref = self.module.declare_func_in_func(id, self.b.func);
         let call = self.b.ins().call(fref, &vals);
         let result = self.b.inst_results(call).first().copied();
-        let symbol = sal_mir::mir::extern_symbol(callee);
-        let trapping = symbol.starts_with("sal_rt_dec_") || TRAPPING_EXTERNS.contains(&symbol);
+        // A direct `extern` of a trapping runtime symbol (its `RT_MANIFEST` trap) is checked in AOT.
+        let trapping = sal_mir::rt_manifest::rt_symbol(sal_mir::mir::extern_symbol(callee)).is_some_and(|s| s.trap.is_some());
         if self.env.mode == ClifTargetMode::Jit || (is_extern && trapping) {
             self.check_rt_error()?;
         }

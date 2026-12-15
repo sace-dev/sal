@@ -117,8 +117,8 @@ fn cli_emit_c_header_and_fault_modes_and_hooks() {
     let reach_sal = tmp.0.join("reach.sal");
     fs::write(
         &reach_sal,
-        "extern function missingHost(x: Int) returns Int\n\
-         function deadHelper(x: Int) returns Int\n  effects none\ndo\n  return missingHost(x)\nend\n\
+        "extern function missingHost(x: Int) returns Int effects [ffi]\n\
+         function deadHelper(x: Int) returns Int\n  effects [ffi]\ndo\n  return missingHost(x)\nend\n\
          function liveMain(x: Int) returns Int\n  effects none\ndo\n  return x + 1\nend\n",
     )
     .expect("write reach.sal");
@@ -138,7 +138,7 @@ fn cli_emit_c_header_and_fault_modes_and_hooks() {
     let alloc_sal = tmp.0.join("alloc.sal");
     fs::write(
         &alloc_sal,
-        "function listDemo() returns Int\n  effects [alloc]\ndo\n  let xs = listNew()\n  let ys = listPush(xs, 10)\n  return listLength(ys)\nend\n",
+        "function listDemo() returns Int\n  effects [alloc]\ndo\n  let xs = listNew()\n  let ys = listPush(xs, 10)\n  return listLength(xs)\nend\n",
     )
     .expect("write alloc.sal");
     let alloc_obj = tmp.0.join("alloc.o");
@@ -175,8 +175,8 @@ fn cli_release_size_entry_builds_and_emit_llvm() {
     let reach_sal = tmp.0.join("reach.sal");
     fs::write(
         &reach_sal,
-        "extern function missingHost(x: Int) returns Int\n\
-         function deadHelper(x: Int) returns Int do return missingHost(x) end\n\
+        "extern function missingHost(x: Int) returns Int effects [ffi]\n\
+         function deadHelper(x: Int) returns Int effects [ffi] do return missingHost(x) end\n\
          function helper(x: Int) returns Int do return x * 2 end\n\
          function liveMain(x: Int) returns Int do return helper(x) + 1 end\n",
     )

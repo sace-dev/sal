@@ -278,10 +278,14 @@ pub(super) fn check_old_expr(
         }
         checker.locals.remove("result")
     };
-    let prev_ensures = checker.in_ensures;
+    let (prev_ensures, prev_spec) = (checker.in_ensures, checker.spec);
     checker.in_ensures = false;
+    // An entry snapshot may allocate the value it snapshots (`old(makeOwn())`), nothing more.
+    if prev_spec == Some(super::loops::SpecContext::Pure) {
+        checker.spec = Some(super::loops::SpecContext::Snapshot);
+    }
     let ty = checker.check_expr_expected(expr, expected);
-    checker.in_ensures = prev_ensures;
+    (checker.in_ensures, checker.spec) = (prev_ensures, prev_spec);
     if let Some(binding) = saved_result {
         checker.locals.insert("result".to_string(), binding);
     }

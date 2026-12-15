@@ -108,8 +108,8 @@ fn rejects_copying_or_reading_linear_must_binding_and_allows_valid_transfers() {
 must record Ticket
   id: Int
 end
-extern function finish(take ticket: Ticket) returns Int
-function dup() returns Int
+extern function finish(take ticket: Ticket) returns Int effects [ffi]
+function dup() returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   let copy = t
@@ -133,8 +133,8 @@ end
 must record Ticket
   id: Int
 end
-extern function finish(take ticket: Ticket) returns Int
-function peekField() returns Int
+extern function finish(take ticket: Ticket) returns Int effects [ffi]
+function peekField() returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   let x = t.id
@@ -149,12 +149,12 @@ end
 must record Ticket
   id: Int
 end
-extern function finish(take ticket: Ticket) returns Int
+extern function finish(take ticket: Ticket) returns Int effects [ffi]
 function forward(take ticket: Ticket) returns Ticket
 do
   return ticket
 end
-function branchTransfer(cond: Bool) returns Int
+function branchTransfer(cond: Bool) returns Int effects [ffi]
 do
   let t = Ticket(id: 1)
   let t2 = forward(take t)
@@ -173,9 +173,9 @@ end
 fn rejects_secret_leak_to_ffi_and_hw_sinks() {
     for effect in ["ffi", "hw"] {
         let src = format!(
-            "extern function sink(secret: Secret<Int>) returns Unit effects [{effect}]\n\
+            "extern function sink(secret: Secret<Int>) returns Unit effects [{effect}, ffi]\n\
              function leak(secret: Secret<Int>) returns Unit\n\
-               effects [{effect}]\n\
+               effects [{effect}, ffi]\n\
              do\n\
                sink(secret)\n\
                return\n\
@@ -209,10 +209,20 @@ choice MaybeLease
   NoLease
 end
 
-extern function closeSession(take s: VaultSession) returns Int
-extern function closeMaybe(take m: MaybeLease) returns Int
+extern function closeSession(take s: VaultSession) returns Int effects [ffi]
+extern function closeLease(take l: Lease) returns Int effects [ffi]
 
-function openAndClose(id: Int, take lease: Lease) returns Int
+function closeMaybe(take m: MaybeLease) returns Int effects [ffi]
+do
+  match m
+    case HasLease(lease)
+      return closeLease(take lease)
+    case NoLease
+      return 0
+  end
+end
+
+function openAndClose(id: Int, take lease: Lease) returns Int effects [ffi]
 do
   let s = VaultSession(sessionId: id, lease: take lease)
   return closeSession(take s)
@@ -224,7 +234,7 @@ do
   return VaultSession(sessionId: id, lease: take lease)
 end
 
-function wrapInChoice(take lease: Lease) returns Int
+function wrapInChoice(take lease: Lease) returns Int effects [ffi]
 do
   let m = HasLease(lease: take lease)
   return closeMaybe(take m)
@@ -260,8 +270,8 @@ must record LeasePair
   second: Lease
 end
 
-extern function closeLease(take l: Lease) returns Int
-extern function closeSession(take s: VaultSession) returns Int
+extern function closeLease(take l: Lease) returns Int effects [ffi]
+extern function closeSession(take s: VaultSession) returns Int effects [ffi]
 "#;
     for (label, fn_src, expected_msg) in [
         (
@@ -271,7 +281,7 @@ extern function closeSession(take s: VaultSession) returns Int
         ),
         (
             "double_take_after_ctor",
-            "function bad(id: Int, take lease: Lease) returns Int do\n  let s = VaultSession(sessionId: id, lease: take lease)\n  let a = closeLease(take lease)\n  return a + closeSession(take s)\nend",
+            "function bad(id: Int, take lease: Lease) returns Int effects [ffi] do\n  let s = VaultSession(sessionId: id, lease: take lease)\n  let a = closeLease(take lease)\n  return a + closeSession(take s)\nend",
             "use of moved value `lease`",
         ),
         (
@@ -281,7 +291,7 @@ extern function closeSession(take s: VaultSession) returns Int
         ),
         (
             "read_after_move_into_ctor",
-            "function bad(id: Int, take lease: Lease) returns Int do\n  let s = VaultSession(sessionId: id, lease: take lease)\n  let leaked = lease.leaseId\n  return leaked + closeSession(take s)\nend",
+            "function bad(id: Int, take lease: Lease) returns Int effects [ffi] do\n  let s = VaultSession(sessionId: id, lease: take lease)\n  let leaked = lease.leaseId\n  return leaked + closeSession(take s)\nend",
             "use of moved value `lease`",
         ),
         (
@@ -291,7 +301,7 @@ extern function closeSession(take s: VaultSession) returns Int
         ),
         (
             "edit_mode_in_record_ctor",
-            "function bad(id: Int, edit lease: Lease) returns Int do\n  let s = VaultSession(sessionId: id, lease: edit lease)\n  return closeSession(take s)\nend",
+            "function bad(id: Int, edit lease: Lease) returns Int effects [ffi] do\n  let s = VaultSession(sessionId: id, lease: edit lease)\n  return closeSession(take s)\nend",
             "cannot pass `edit` argument in record `VaultSession` constructor",
         ),
     ] {

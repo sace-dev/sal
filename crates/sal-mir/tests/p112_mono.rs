@@ -198,7 +198,7 @@ fn option_result_try_and_helpers_lower_to_concrete_choices() {
     assert_eq!(opt.variants[1].fields[0].name, "value");
 }
 
-pub const NODE: &str = "record Node\n  v: Int\n  next: Option<Own<Node>>\nend\nfunction total(list: Option<Own<Node>>) returns Int\n  var sum = 0\n  var cur = list\n  var going = true\n  while going\n    match cur\n      case Some(b)\n        let node = unbox(b)\n        sum = sum + node.v\n        cur = node.next\n      case None\n        going = false\n    end\n  end\n  return sum\nend\nfunction entry() returns Bool effects [alloc]\n  var head: Option<Own<Node>> = None\n  for i in 0..100\n    head = Some(own(Node(v: i, next: take head)))\n  end\n  let copy = head\n  return copy == head and hash(copy) == hash(head) and total(copy) == 4950 and not (copy < head)\nend\n";
+pub const NODE: &str = "record Node\n  v: Int\n  next: Option<Own<Node>>\nend\nfunction total(list: Option<Own<Node>>) returns Int effects [alloc]\n  var sum = 0\n  var cur = list\n  var going = true\n  while going\n    match cur\n      case Some(b)\n        let node = unbox(b)\n        sum = sum + node.v\n        cur = node.next\n      case None\n        going = false\n    end\n  end\n  return sum\nend\nfunction entry() returns Bool effects [alloc]\n  var head: Option<Own<Node>> = None\n  for i in 0..100\n    head = Some(own(Node(v: i, next: take head)))\n  end\n  let copy = head\n  return copy == head and hash(copy) == hash(head) and total(copy) == 4950 and not (copy < head)\nend\n";
 
 #[test]
 fn recursive_own_lists_and_structural_helpers_lower() {

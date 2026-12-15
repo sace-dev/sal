@@ -28,6 +28,21 @@ pub(super) fn unwrap_unit_type<'a>(ty: &'a TypeExpr, units: &'a BTreeMap<String,
     cur
 }
 
+/// Resolve `ty` through nominal `unit` aliases only (at most 16 hops), keeping `Secret<T>`.
+pub(super) fn unwrap_unit_alias<'a>(ty: &'a TypeExpr, units: &'a BTreeMap<String, TypeExpr>) -> &'a TypeExpr {
+    let mut cur = ty;
+    for _ in 0..16 {
+        match cur {
+            TypeExpr::Named(name) => match units.get(name) {
+                Some(base) => cur = base,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    cur
+}
+
 /// `true` if the type expression names `Decimal` anywhere.
 fn type_expr_mentions_decimal(ty: &TypeExpr) -> bool {
     match ty {

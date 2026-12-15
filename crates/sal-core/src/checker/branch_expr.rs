@@ -18,6 +18,16 @@ pub(crate) fn is_never(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Named(name) if name == NEVER)
 }
 
+/// The built-in `None` (`None` or `None()`), not shadowed by a local of that name.
+fn is_bare_none(checker: &FnChecker<'_>, expr: &Expr) -> bool {
+    let named = match expr {
+        Expr::Var(name, _) => name == "None",
+        Expr::Call { callee, args, type_args, .. } => callee == "None" && args.is_empty() && type_args.is_empty(),
+        _ => false,
+    };
+    named && !checker.locals.contains_key("None") && !checker.table.variants_to_choice.contains_key("None")
+}
+
 /// Value results collected from the non-diverging branches of one `if`/`match` expression.
 pub(super) struct BranchValues {
     expected: Option<TypeExpr>,
@@ -28,6 +38,7 @@ pub(super) struct BranchValues {
 
 /// Checks one branch body. Without `values` this is a plain statement block.
 /// Returns true when the branch diverges on every path.
+// @sace-calls check_own_copy
 pub(super) fn check_branch_body(
     checker: &mut FnChecker<'_>,
     body: &[Stmt],
@@ -55,10 +66,13 @@ pub(super) fn check_branch_body(
     checker.push_defer_frame();
     if checker.check_stmts(init) { checker.pop_defer_frame(false, span); return true; }
     if let Stmt::Expr { expr, span } = tail {
-        // Delay plain integer tails until all live siblings (including pattern
-        // bindings) have been checked. No variable lookups or effects are deferred.
+        // Delay plain integer tails (and, without an expected type, a bare `None`: P2-17d) until
+        // all live siblings (including pattern bindings) have been checked, so they take the
+        // siblings' type. No variable lookups or effects are deferred.
+        // @sace-calls is_bare_none
         if matches!(expr, Expr::IntLit(..))
             || matches!(expr, Expr::Unary { op: crate::ast::UnaryOp::Neg, expr, .. } if matches!(expr.as_ref(), Expr::IntLit(..)))
+            || (values.expected.is_none() && is_bare_none(checker, expr))
         {
             values.literals.push((expr.clone(), *span));
             checker.pop_defer_frame(true, *span);
@@ -69,7 +83,14 @@ pub(super) fn check_branch_body(
         let ty = checker.check_expr_for_sink(expr, values.expected.as_ref());
         if std::mem::take(&mut checker.diverged_expr) { checker.pop_defer_frame(false, *span); return true; }
         match ty {
-            Some(ty) => { checker.check_branch_view_result(expr, &ty, watermark, *span); values.types.push((ty, *span)); }
+            Some(ty) => {
+                checker.check_branch_view_result(expr, &ty, watermark, *span);
+                // The value leaves the branch: `SAL-MIR` deep-clones an `Own`-holding place unless
+                // it is a plain local declared in this branch, which moves (P1-A2).
+                let moves = expr.root_var().and_then(|r| checker.locals.get(r)).is_some_and(|b| b.id >= watermark);
+                checker.check_own_copy(expr, &ty, *span, moves);
+                values.types.push((ty, *span));
+            }
             None => values.failed = true,
         }
         checker.pop_defer_frame(true, *span);

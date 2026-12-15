@@ -10,15 +10,14 @@
 //! A static call reads its captures at the call, whereas a first-class closure copies its
 //! `read` / `take` captures when it is created (mutable value semantics), and every `edit`
 //! capture names the caller's local. So the binding is only made static when the rest of the
-//! block cannot tell the difference: `f` is never mentioned where a captured local is shadowed
-//! (lexically: a later `let` of the same block up to its end, or a parameter, loop variable or
-//! pattern binding of a nested scope around the mention; the same name bound in a scope that
-//! never mentions `f`, such as another closure's parameter, is harmless), no `read` / `take`
-//! capture is assigned or passed by `edit` / `take` where it is not shadowed (assigning a
-//! shadowing local leaves the captured one alone) or held by `edit` / `take` in another known
-//! closure mentioned there (calling it mutates or moves the local), and a closure moving a
-//! capture in is mentioned at most once. Otherwise the closure is a first-class value exactly
-//! as before.
+//! block cannot tell the difference: no `read` / `take` capture is assigned or passed by
+//! `edit` / `take` where it is not shadowed (assigning a shadowing local leaves the captured
+//! one alone) or held by `edit` / `take` in another known closure mentioned there (calling it
+//! mutates or moves the local), and a closure moving a capture in is mentioned at most once.
+//! A later `let` / loop / pattern binding that shadows a held local is emitted under a fresh
+//! name (`bind_local`), so a static call under it still passes the captured local. A `var f`
+//! that is never assigned or passed by `edit` / `take` is treated as `let f`. Otherwise the
+//! closure is a first-class value exactly as before.
 
 use super::MonoResult;
 use super::captures::captures;
@@ -36,9 +35,6 @@ struct Touched<'a> {
     /// Names bound by `let`, `for`, a pattern or a closure parameter that are in scope at the
     /// current point of the walk (innermost last).
     scope: Vec<String>,
-    /// Every name in `scope` at some mention of `name`: a static call there would pass the
-    /// shadowing local instead of the captured one.
-    shadowed: BTreeSet<String>,
     /// Mentions of `name`, as a value or a callee.
     mentions: usize,
     /// Every name mentioned as a value or a callee.
@@ -49,7 +45,6 @@ impl Touched<'_> {
     fn mention(&mut self, name: &str) {
         if name == self.name {
             self.mentions += 1;
-            self.shadowed.extend(self.scope.iter().cloned());
         }
         self.named.insert(name.to_string());
     }
@@ -195,21 +190,23 @@ impl FnCx<'_> {
     // @sace-calls local
     // @sace-calls stmts
     pub(crate) fn let_known(&mut self, s: &Stmt, rest: &[Stmt], after: &[Stmt]) -> MonoResult<bool> {
-        let Stmt::Let { mutable: false, name, ty, value: Expr::Closure { params, ret_type, effects, body, span }, .. } = s else {
+        let Stmt::Let { mutable, name, ty, value: Expr::Closure { params, ret_type, effects, body, span }, .. } = s else {
             return Ok(false);
         };
         if ty.as_ref().is_some_and(|t| !matches!(t, TypeExpr::Fn { .. })) {
             return Ok(false);
         }
-        let mut touched =
-            Touched { name, mutated: BTreeSet::new(), scope: Vec::new(), shadowed: BTreeSet::new(), mentions: 0, named: BTreeSet::new() };
+        let mut touched = Touched { name, mutated: BTreeSet::new(), scope: Vec::new(), mentions: 0, named: BTreeSet::new() };
         // `rest` and `after` are one block: a `let` in `rest` still shadows in `after`.
         touched.stmts(rest);
         touched.stmts(after);
+        // A `var f` that is never assigned (or passed by `edit` / `take`) is a `let f`.
+        if *mutable && touched.mutated.contains(name.as_str()) {
+            return Ok(false);
+        }
         // @sace-calls local_binding
         let norm = |n: String| self.local_binding(&n).map_or(n, |(e, _)| e);
         let mut mutated: BTreeSet<String> = touched.mutated.into_iter().map(norm).collect();
-        let shadowed: BTreeSet<String> = touched.shadowed.into_iter().map(norm).collect();
         for other in touched.named.iter().filter_map(|n| self.known_bound(n)) {
             let held = other.lifted.captures.iter().zip(other.args);
             mutated.extend(held.filter(|(c, _)| c.mode != ParamMode::Read).map(|(_, a)| a));
@@ -226,9 +223,9 @@ impl FnCx<'_> {
                 }
             }
         }
-        let stable = held
-            .iter()
-            .all(|(local, mode)| !shadowed.contains(local) && (*mode == ParamMode::Edit || !mutated.contains(local)));
+        // A later binding shadowing a held local gets a fresh name (`bind_local`), so only
+        // mutation of a copied (`read` / `take`) capture can tell a static call apart.
+        let stable = held.iter().all(|(local, mode)| *mode == ParamMode::Edit || !mutated.contains(local));
         let moves = held.iter().any(|(_, mode)| *mode == ParamMode::Take);
         if !stable || (moves && touched.mentions > 1) {
             return Ok(false);

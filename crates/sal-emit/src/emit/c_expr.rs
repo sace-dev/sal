@@ -3,13 +3,16 @@
 //! renders operands left to right and hoists an earlier operand into an ordered temporary
 //! whenever a later one has effects (a call, an `edit`, or a trapping checked operation) or
 //! needed setup statements; a right `&&` / `||` operand that needs setup stays lazy.
-//! Every rendering returns `(code, effectful)`; setup statements go to `pre` in order.
+//! Every rendering returns `(code, effectful)`; setup statements go to `pre` in order. Under
+//! `--fault=flag` a value that may raise `sal_fault` ([`may_fault`]) is bound and polled at once,
+//! and a foreign extern is called through its standalone shim (`c_ffi`).
 
 #![forbid(unsafe_code)]
 
-use super::c_conv::{cast, dec_binary, index_helper, popcount_helper, runtime, shift_helper, str_compare, view};
+use super::c_conv::{cast, dec_binary, index_helper, may_fault, popcount_helper, runtime, shift_helper, str_compare, view};
+use super::c_ffi::{is_shimmed, shim_name};
 use super::c_fn::FnCx;
-use super::c_ops::{TARGET, c_decimal_lit, c_decl, c_float_lit, c_ident, c_int_lit_typed, c_local, c_name, c_str_lit, c_type, c_zero, strip_outer_parens};
+use super::c_ops::{TARGET, c_decimal_lit, c_decl, c_float_lit, c_ident, c_int_lit_typed, c_local, c_str_lit, c_type, c_zero, strip_outer_parens};
 use super::c_runtime::{c_width_suffix, c_width_type};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirParam, MirPlace, MirType, ViewOp, extern_symbol};
@@ -100,7 +103,8 @@ impl FnCx<'_> {
     /// Binds rendered `value` of type `ty` to a fresh temporary inserted at `pre[at]`.
     // @sace-calls fresh
     // @sace-calls c_decl
-    fn hoist(&mut self, ty: &MirType, value: &str, pre: &mut Vec<String>, at: usize) -> Result<String, EmitError> {
+    // @sace-calls note_secret_temp
+    pub fn hoist(&mut self, ty: &MirType, value: &str, pre: &mut Vec<String>, at: usize) -> Result<String, EmitError> {
         if *ty == MirType::Unit {
             return Ok(value.to_string());
         }
@@ -113,6 +117,7 @@ impl FnCx<'_> {
             format!("{decl} = {value};")
         };
         pre.insert(at, line);
+        self.note_secret_temp(&tmp, ty, &mut pre[at + 1..])?;
         Ok(tmp)
     }
 
@@ -153,7 +158,20 @@ impl FnCx<'_> {
         }
     }
 
-    /// Renders `e` as a C rvalue (setup statements, if any, are appended to `pre`).
+    /// Renders `e` as a C rvalue (setup statements, if any, are appended to `pre`); under
+    /// `--fault=flag` a value that may fault is bound and polled ([`FnCx::fault_guard`]).
+    // @sace-calls rv_kind
+    // @sace-calls may_fault
+    // @sace-calls fault_guard
+    pub fn rv(&mut self, e: &MirExpr, pre: &mut Vec<String>) -> Out {
+        let (code, eff) = self.rv_kind(e, pre)?;
+        if self.uses.fault_flag && may_fault(e) {
+            return Ok((self.fault_guard(&e.ty, code, pre)?, true));
+        }
+        Ok((code, eff))
+    }
+
+    /// The C rendering of `e` itself.
     // @sace-calls c_int_lit_typed
     // @sace-calls c_float_lit
     // @sace-calls c_str_lit
@@ -170,7 +188,7 @@ impl FnCx<'_> {
     // @sace-calls indexed
     // @sace-calls view_expr
     // @sace-calls popcount_helper
-    pub fn rv(&mut self, e: &MirExpr, pre: &mut Vec<String>) -> Out {
+    fn rv_kind(&mut self, e: &MirExpr, pre: &mut Vec<String>) -> Out {
         Ok(match &e.kind {
             MirExprKind::Int(n) if e.ty == MirType::Bool => ((*n != 0).to_string(), false),
             MirExprKind::Int(n) => (c_int_lit_typed(*n, e.ty.int_width())?, false),
@@ -280,8 +298,10 @@ impl FnCx<'_> {
     // @sace-calls fresh
     fn logical(&mut self, and: bool, lhs: &MirExpr, rhs: &MirExpr, pre: &mut Vec<String>) -> Out {
         let (l, l_eff) = self.rv(lhs, pre)?;
-        let mut rhs_pre = Vec::new();
+        // Temporaries of a lazy right operand live in a nested block: never scrubbed outside it.
+        let (mut rhs_pre, outer) = (Vec::new(), self.secret_temps.take());
         let (r, r_eff) = self.rv(rhs, &mut rhs_pre)?;
+        self.secret_temps = outer;
         let tok = if and { "&&" } else { "||" };
         if rhs_pre.is_empty() {
             return Ok((format!("({l} {tok} {r})"), l_eff || r_eff));
@@ -334,18 +354,21 @@ impl FnCx<'_> {
 
     /// A user function / extern call (`edit` places by address, `read` records by pointer).
     // @sace-calls seq
-    // @sace-calls c_name
+    // @sace-calls fn_symbol
     // @sace-calls extern_symbol
     // @sace-calls c_ident
     // @sace-calls edit_arg
     // @sace-calls c_type
     // @sace-calls c_decl
     // @sace-calls check_aliasing
+    // @sace-calls is_shimmed
+    // @sace-calls shim_name
     fn call(&mut self, callee: &str, args: &[MirArg], pre: &mut Vec<String>) -> Out {
         let m = self.m;
         let values: Vec<&MirExpr> = args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect();
         let (name, params) = match (m.function(callee), m.extern_fn(callee)) {
-            (Some(f), _) => (c_name(callee), f.params.as_slice()),
+            (Some(f), _) => (self.uses.fn_symbol(callee), f.params.as_slice()),
+            (None, Some(x)) if !self.uses.native_header && is_shimmed(&x.name) => (shim_name(&x.name), x.params.as_slice()),
             (None, Some(x)) => (c_ident(extern_symbol(callee)), x.params.as_slice()),
             (None, None) => return Err(unsupported(TARGET, format!("call to `{callee}`"))),
         };

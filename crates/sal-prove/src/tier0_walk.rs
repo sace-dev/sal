@@ -34,24 +34,50 @@ impl<'a> Tier0<'a> {
         }
     }
 
+    // @sace-calls bind
+    // @sace-calls record
+    // @sace-calls refine
+    // @sace-calls is_true
+    // @sace-calls walk_node
+    /// Abstract value of `e`, recording every check it passes through. A straight-line chain of
+    /// `let` / `check` / `ret` links (one per sequential statement) is followed in a loop, so
+    /// thousands of statements never grow the Rust stack; one unit of fuel per link, as before.
+    pub(super) fn walk(&mut self, e: &'a FirExpr, env: &mut Env<'a>) -> Abs {
+        let mut e = e;
+        loop {
+            if self.fuel == 0 {
+                return Abs::Top;
+            }
+            self.fuel -= 1;
+            e = match e {
+                FirExpr::Let { binds, value, body } => {
+                    let v = self.walk(value, env);
+                    Self::bind(env, binds, v, value);
+                    body
+                }
+                FirExpr::Check { site, cond, then, .. } => {
+                    let ok = self.walk(cond, env).is_true();
+                    self.record(*site, ok);
+                    Self::refine(env, cond, true);
+                    then
+                }
+                FirExpr::Ret(x) => x,
+                _ => return self.walk_node(e, env),
+            };
+        }
+    }
+
     // @sace-calls walk_all
     // @sace-calls get
     // @sace-calls exact
     // @sace-calls int
-    // @sace-calls is_true
     // @sace-calls join
     // @sace-calls top_of
-    // @sace-calls bind
     // @sace-calls walk_prim
     // @sace-calls walk_loop
-    // @sace-calls record
     // @sace-calls refine
-    /// Abstract value of `e`, recording every check it passes through.
-    pub(super) fn walk(&mut self, e: &'a FirExpr, env: &mut Env<'a>) -> Abs {
-        if self.fuel == 0 {
-            return Abs::Top;
-        }
-        self.fuel -= 1;
+    /// [`Self::walk`] of any other node (its fuel is already spent).
+    fn walk_node(&mut self, e: &'a FirExpr, env: &mut Env<'a>) -> Abs {
         match e {
             FirExpr::Lit(FirLit::Int(v, _)) => Abs::int(Iv::exact(*v)),
             FirExpr::Lit(FirLit::Bool(b)) => Abs::Bool(Some(*b)),
@@ -59,11 +85,7 @@ impl<'a> Tier0<'a> {
             FirExpr::Default(FirType::Int(_)) => Abs::int(Iv::exact(0)),
             FirExpr::Default(FirType::Bool) => Abs::Bool(Some(false)),
             FirExpr::Lit(FirLit::Unit) | FirExpr::Default(_) => Abs::Top,
-            FirExpr::Let { binds, value, body } => {
-                let v = self.walk(value, env);
-                Self::bind(env, binds, v, value);
-                self.walk(body, env)
-            }
+            FirExpr::Let { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => self.walk(e, env),
             FirExpr::Ite { cond, then_e, else_e } => {
                 self.walk(cond, env);
                 let (mut t_env, mut e_env) = (env.clone(), env.clone());
@@ -117,12 +139,6 @@ impl<'a> Tier0<'a> {
                 Abs::Top
             }
             FirExpr::Prim { op, args } => self.walk_prim(*op, args, env),
-            FirExpr::Check { site, cond, then, .. } => {
-                let ok = self.walk(cond, env).is_true();
-                self.record(*site, ok);
-                Self::refine(env, cond, true);
-                self.walk(then, env)
-            }
             // An unsupported spec invalidates even provisional site proofs for this owner.
             FirExpr::Forall { .. } | FirExpr::Exists { .. } | FirExpr::While { .. } => {
                 self.fuel = 0;
@@ -133,7 +149,6 @@ impl<'a> Tier0<'a> {
                 Abs::Top
             }
             FirExpr::ForRange { var, start, end, state, init, body, .. } => self.walk_loop(var, start, end, state, init, body, env),
-            FirExpr::Ret(x) => self.walk(x, env),
         }
     }
 

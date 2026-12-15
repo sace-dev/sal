@@ -257,7 +257,7 @@ fn numeric_batch_matches_cranelift_and_wasm() {
     cases.extend(decimal_cases(&mut rng));
     assert!(cases.len() >= 100);
     let queries = cases.iter().map(|case| &case.query).collect::<Vec<_>>();
-    let oracle = LeanBatchOracle::discover().unwrap();
+    let oracle = LeanBatchOracle::discover_or_build().unwrap();
     let verdicts = oracle.run_batch(&queries).unwrap();
     let module = common::check_sal(&numeric_source());
     let jit = compile_module_native(&module).unwrap();
@@ -417,11 +417,12 @@ fn pool_batch_matches_cranelift_and_wasm() {
         }
     }
     let queries = cases.iter().map(|(query, _)| query).collect::<Vec<_>>();
-    let verdicts = LeanBatchOracle::discover()
+    let verdicts = LeanBatchOracle::discover_or_build()
         .unwrap()
         .run_batch(&queries)
         .unwrap();
-    let module = common::check_sal(POOL_SAL);
+    // Raw `sal_rt_pool_*` externs: `sal check` reserves those names, the backends still run them.
+    let module = sal_core::parse_module(POOL_SAL).unwrap();
     let jit = compile_module_native(&module).unwrap();
     let wasm = compile_module_wasm(&module).unwrap();
 
@@ -431,14 +432,16 @@ fn pool_batch_matches_cranelift_and_wasm() {
             -2 => LeanOracleResult::Fault("staleHandle".to_owned()),
             value => LeanOracleResult::Value(value.to_string()),
         };
+        // Runtime Ids are `slot | unique generation << 24`; the model's are `slot | reuse << 32`.
+        let model_id = |v: i64| if v >= 0 && matches!(args[3], 0 | 4) { (v & 0xFF_FFFF) | (i64::from(args[3] == 4) << 32) } else { v };
         assert_eq!(
             verdict,
-            mapped(jit.call_i64("entry", args).unwrap()),
+            mapped(model_id(jit.call_i64("entry", args).unwrap())),
             "Cranelift {query}"
         );
         assert_eq!(
             verdict,
-            mapped(run_wasm_pool(&wasm.bytes, args)),
+            mapped(model_id(run_wasm_pool(&wasm.bytes, args))),
             "Wasm {query}"
         );
     }

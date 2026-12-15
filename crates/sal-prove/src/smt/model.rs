@@ -115,10 +115,26 @@ pub fn decode_params(fir: &FirModule, params: &[SmtParam], m: &BTreeMap<String, 
     params.iter().map(|p| model_value(fir, &p.ty, &mut p.leaves.iter(), m)).collect()
 }
 
-/// A concrete value as a `sal-prop` value (for JIT harness replay).
+/// A `sal-prop` value (a law counterexample) as the `FIR` value the reference interpreter takes:
+/// the inverse of [`to_prop_value`] (fields in declaration order, a `Slice` stays a slice).
+#[must_use]
+pub fn from_prop_value(v: &PropValue) -> FirVal {
+    match v {
+        PropValue::Unit => FirVal::Unit,
+        PropValue::Bool(b) => FirVal::Bool(*b),
+        PropValue::Int(x, w) => FirVal::Int(*x, *w),
+        PropValue::Record(n, fs) => FirVal::Rec(n.clone(), fs.iter().map(|(_, v)| from_prop_value(v)).collect()),
+        PropValue::Choice(n, _, tag, fs) => FirVal::Choice(n.clone(), *tag, fs.iter().map(|(_, v)| from_prop_value(v)).collect()),
+        PropValue::Array(vs) => FirVal::Array(vs.iter().map(from_prop_value).collect()),
+        PropValue::Slice(vs) => FirVal::Slice(vs.iter().map(from_prop_value).collect()),
+    }
+}
+
+/// A concrete value as a `sal-prop` value (for JIT harness replay); the inverse of
+/// [`from_prop_value`].
 ///
 /// # Errors
-/// Slices and tuples are not law parameters.
+/// Tuples are not law parameters; a record or variant `fir` does not declare.
 pub fn to_prop_value(fir: &FirModule, v: &FirVal) -> Result<PropValue, String> {
     Ok(match v {
         FirVal::Unit => PropValue::Unit,
@@ -134,7 +150,8 @@ pub fn to_prop_value(fir: &FirModule, v: &FirVal) -> Result<PropValue, String> {
             PropValue::Choice(n.clone(), var.name.clone(), *tag, fields)
         }
         FirVal::Array(vs) => PropValue::Array(vs.iter().map(|v| to_prop_value(fir, v)).collect::<Result<_, _>>()?),
-        FirVal::Tuple(_) | FirVal::Slice(_) => return Err("not a law parameter value".into()),
+        FirVal::Slice(vs) => PropValue::Slice(vs.iter().map(|v| to_prop_value(fir, v)).collect::<Result<_, _>>()?),
+        FirVal::Tuple(_) => return Err("not a law parameter value".into()),
     })
 }
 

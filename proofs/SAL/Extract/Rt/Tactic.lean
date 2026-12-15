@@ -46,6 +46,16 @@ theorem ite_prop_true_r {c : Prop} [Decidable c] (p : Prop) : (if c then p else 
 theorem ite_prop_true_l {c : Prop} [Decidable c] (q : Prop) : (if c then True else q) ↔ (¬c → q) := by split <;> simp [*]
 theorem byteMask (i : Nat) : (255#32).getLsbD i = decide (i < 8) := Nat.testBit_two_pow_sub_one 8 i
 theorem wordMask (i : Nat) : (4294967295#64).getLsbD i = decide (i < 32) := Nat.testBit_two_pow_sub_one 32 i
+theorem divI64_toInt_of_nonneg (a b : Int64) (ha : 0 ≤ a.toInt) (hb : 0 < b.toInt) : (a / b).toInt = a.toInt / b.toInt := by
+  rw [Int64.toInt_div_of_ne_right a b (by intro h; subst h; simp at hb), Int.tdiv_eq_ediv_of_nonneg ha]
+theorem addI64_toInt (a b : Int64) (h1 : -9223372036854775808 ≤ a.toInt + b.toInt) (h2 : a.toInt + b.toInt ≤ 9223372036854775807) :
+    (a + b).toInt = a.toInt + b.toInt := by
+  rw [Int64.toInt_add]; simp only [Int.bmod]; split <;> omega
+-- A checked read of an array literal yields one of its listed elements.
+theorem arrayGetD_mem {α : Type} [Inhabited α] {a : Array α} {i : Int64} {x : α} (hx : arrayGetD a i = x)
+    (h : indexOk a.size (valI64 i) = true) : x ∈ a.toList := by
+  have hr : 0 ≤ i.toInt ∧ i.toInt < a.size := of_decide_eq_true h
+  subst hx; unfold arrayGetD; rw [Array.getD, dite_eq_left_of_eq_true (eq_true (by omega))]; simp
 
 end SalRt
 
@@ -66,6 +76,18 @@ macro "sal_nofault" : tactic => `(tactic| (
     SalRt.addOkU128_cvtU64_lit, SalRt.addOkU128_lit_cvtU64, SalRt.addOkU128_cvtU64_cvtU64, SalRt.mulOkU128_cvtU64_lit, SalRt.mulOkU128_lit_cvtU64, SalRt.mulOkU128_cvtU64_cvtU64, SalRt.inRangeU64_and_lit, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, ne_eq, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l]
   repeat' (first | (apply And.intro) | (intro) | (split at *))
   all_goals (first | trivial | omega | (simp only [SalRt.nonZeroU64, SalRt.divOkU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, SalRt.mulOkU64_nat, SalRt.countOk, SalRt.inRangeU64, SalRt.valU64, SalRt.subOkU32, SalRt.inRangeU32, SalRt.valU32, UInt32.le_iff_toNat_le, UInt32.lt_iff_toNat_lt, UInt32.toNat_ofNat, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow, Int.toNat_natCast, decide_eq_true_eq, decide_eq_false_iff_not, ne_eq, Nat.reduceMod, Nat.reducePow, reduceCtorEq, SalRt.mul_mod2] at * <;> first | omega | (open scoped SalRt.Bits in grind (ematch := 2) [UInt64.toNat_lt, UInt32.toNat_lt])))))
+
+-- Replace each literal-array read by a case per element: linear, unlike unfolding `getD`.
+macro "sal_lit" : tactic => `(tactic| (
+  first
+    | (generalize hx : (SalRt.arrayGetD _ _ : Int64) = x at *; have hm := SalRt.arrayGetD_mem hx (by assumption))
+    | (generalize hx : (SalRt.arrayGetD _ _ : UInt64) = x at *; have hm := SalRt.arrayGetD_mem hx (by assumption))
+    | (generalize hx : (SalRt.arrayGetD _ _ : Int32) = x at *; have hm := SalRt.arrayGetD_mem hx (by assumption))
+    | (generalize hx : (SalRt.arrayGetD _ _ : UInt32) = x at *; have hm := SalRt.arrayGetD_mem hx (by assumption))
+    | (generalize hx : (SalRt.arrayGetD _ _ : UInt8) = x at *; have hm := SalRt.arrayGetD_mem hx (by assumption))
+  simp only [List.toList_toArray, List.mem_cons, List.not_mem_nil, or_false] at hm
+  repeat' (obtain rfl | hm := hm)
+  all_goals simp_all))
 
 macro "sal_ok" : tactic => `(tactic| (
   repeat' (first
@@ -92,4 +114,7 @@ macro "sal_ok" : tactic => `(tactic| (
     | grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat]
     | (simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64, SalRt.valU64, SalRt.inRangeU64, SalRt.addOkU64, SalRt.subOkU64] <;> grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat])
     | ((try simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.valU8, SalRt.valU16, SalRt.valU32, SalRt.addOkI64, SalRt.subOkI64]) <;> grind [SalRt.cvtU8I64_toInt, SalRt.cvtU16I64_toInt, SalRt.cvtU32I64_toInt])
+    | (solve | (simp_all [-Int64.toInt_div, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, SalRt.divI64_toInt_of_nonneg, SalRt.inRangeU64, SalRt.valI64, SalRt.mulOkU64_nat, SalRt.cvtI64U64_toNat] <;> (try simp only [Int64.toNatClampNeg] at *) <;> omega))
+    | (solve | (simp_all [-Int64.toInt_div, -Int64.toInt_mod, -Int64.toInt_add, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.inRangeI64, SalRt.valI64] <;> simp (disch := omega) only [SalRt.addI64_toInt, Int64.toInt_mod, Int.tmod_eq_emod_of_nonneg] at * <;> first | omega | exact Int.emod_lt_of_pos _ (by omega) | (rename_i h; exact absurd h (Int.not_lt.mpr (Int.emod_nonneg _ (by omega))))))
+    | (solve | sal_lit)
     | omega)))

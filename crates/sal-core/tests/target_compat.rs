@@ -249,7 +249,7 @@ end
 #[test]
 fn extern_calls_scalar_edits_and_missing_callees_fail_closed() {
     let src = r"
-extern function readSensor(channel: Int32) returns Int32
+extern function readSensor(channel: Int32) returns Int32 effects [ffi]
 
 function sample() returns Int32
   effects [ffi]
@@ -269,7 +269,8 @@ end
     assert!(sample.reasons(TargetId::Rust).contains(&Why::TransitiveCallee("readSensor".into())));
     assert!(sample.reasons(TargetId::St).contains(&Why::UsesEffect("ffi".into())));
     assert!(sample.is_compatible(TargetId::C11));
-    assert!(function(&report, "readSensor").reasons(TargetId::Js).contains(&Why::UsesExternFn));
+    let extern_fn = function(&report, "readSensor");
+    assert!(extern_fn.reasons(TargetId::Rust).contains(&Why::UsesExternFn) && extern_fn.is_compatible(TargetId::Js));
 
     let bump = function(&report, "bump");
     assert_eq!(bump.reasons(TargetId::Js), [Why::UsesScalarEdit]);
@@ -432,14 +433,14 @@ fn test_items_run_on_native_only_and_c11_still_rejects_array_returns() {
 }
 
 #[test]
-fn wide_integers_require_native_or_source_backend() {
+fn wide_integers_require_a_tier1_backend() {
     for ty in ["Int128", "UInt128"] {
         let report = analyze(&format!("function f(x: {ty}) returns {ty}\n  return x\nend"));
         let f = function(&report, "f");
-        for target in [TargetId::Native, TargetId::C11, TargetId::Rust] {
+        for target in [TargetId::Native, TargetId::Wasm, TargetId::C11, TargetId::Rust] {
             assert!(f.is_compatible(target), "{ty}: {target:?}");
         }
-        for target in [TargetId::Wasm, TargetId::Wgsl, TargetId::St, TargetId::Kotlin, TargetId::Swift, TargetId::Js] {
+        for target in [TargetId::Wgsl, TargetId::St, TargetId::Kotlin, TargetId::Swift, TargetId::Js] {
             assert!(f.reasons(target).contains(&Why::Uses128BitScalar(ty.into())));
         }
     }

@@ -136,7 +136,7 @@ fn p0_2_ensures_reads_snapshots_of_moved_take_params() {
 
 #[test]
 fn p1_4_nested_unboxable_payloads_fail_closed_on_mir_and_jit() {
-    let src = "record BoxWrap\n  b: Own<List<Int>>\nend\nfunction cloneWrap(w: BoxWrap) returns BoxWrap\n  return w\nend\n";
+    let src = "record BoxWrap\n  b: Own<List<Int>>\nend\nfunction cloneWrap(w: BoxWrap) returns BoxWrap effects [alloc]\n  return w\nend\n";
     let bytes = "record Deep\n  inner: Array<Own<Bytes>, 2>\nend\nchoice Holder\n  Has(d: Deep)\n  Empty\nend\nfunction holderTag(h: Holder) returns Int\n  return 0\nend\n";
     for program in [src, bytes] {
         let _guard = lock_and_reset();
