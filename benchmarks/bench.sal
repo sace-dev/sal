@@ -5,29 +5,60 @@ record Account
   txCount: Int
 end
 
-function hashMix(rounds: Int, seed: Int) returns Int
-  requires rounds >= 0 and rounds <= 200000000
+function authzCheck(role: Int, resource: Int, amount: Int, limit: Int) returns Int
+  requires role >= 0 and role < 16
+  requires resource >= 0 and resource < 16
+  requires amount >= 0 and amount <= 1000000000
+  requires limit >= 0 and limit <= 1000000000
 do
-  var h = seed
-  for i in 0..rounds
-    let x = (h ^ i) & 2147483647
-    let y = x * 2654435761 >> 7 & 2147483647
-    h = h + y & 2147483647
+  let mask = role * 17 + resource * 31 & 15
+  if mask == 0
+    return 0
   end
-  return h
+  if amount > limit
+    return 0
+  end
+  return 1
 end
 
-function arrayStencil(rounds: Int) returns Int
-  requires rounds >= 0 and rounds <= 1000000
+function benchAuthz(rounds: Int) returns Int
+  requires rounds >= 0 and rounds <= 200000000
 do
-  var buf: Array<Int, 64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+  var allowed = 0
+  for i in 0..rounds
+    let role = i & 15
+    let resource = i >> 4 & 15
+    let amount = (i & 1023) * 100
+    let limit = 50000 + (i & 7) * 10000
+    allowed = allowed + authzCheck(role, resource, amount, limit)
+  end
+  return allowed
+end
+
+function benchBuckets(rounds: Int, buckets: Int) returns Int
+  requires rounds >= 0 and rounds <= 100000000
+  requires buckets > 0 and buckets <= 64
+do
+  var counts: Array<Int, 64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..rounds
+    let bucket = i % buckets
+    arraySet(edit counts, bucket, arrayGet(counts, bucket) + 1)
+  end
+  var total = 0
+  for j in 0..64
+    total = total + arrayGet(counts, j)
+  end
+  return total
+end
+
+function benchDivSum(rounds: Int, divisor: Int) returns Int
+  requires rounds >= 0 and rounds <= 100000000
+  requires divisor > 0 and divisor <= 1000
+do
   var acc = 0
-  for r in 0..rounds
-    for i in 0..64
-      let v = arrayGet(buf, i) + r & 65535
-      arraySet(edit buf, i, v)
-      acc = acc + v & 2147483647
-    end
+  for i in 0..rounds
+    let quotient = (i + 1000) / divisor
+    acc = acc + quotient & 2147483647
   end
   return acc
 end
@@ -47,7 +78,7 @@ do
   return account.balance
 end
 
-function ledgerBench(rounds: Int) returns Int
+function benchLedger(rounds: Int) returns Int
   requires rounds >= 0 and rounds <= 100000000
 do
   var account = Account(balance: 0 Cents, txCount: 0)

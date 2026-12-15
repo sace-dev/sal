@@ -28,7 +28,7 @@ def bench(label, cmd, n=7):
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         times.append((time.perf_counter() - t0) * 1000)
     med = statistics.median(times)
-    print(f"{label:46s} {med:7.2f} ms  (min {min(times):.2f} ms)")
+    print(f"{label:48s} {med:7.2f} ms  (min {min(times):.2f} ms)")
     return med
 
 bench_lines = len(pathlib.Path(f"{src}/bench.sal").read_text().splitlines())
@@ -37,9 +37,8 @@ bench(f"sal build --target wasm ({bench_lines}L)", [sal, "build", "--target", "w
 bench(f"sal build Cranelift AOT ({bench_lines}L)", [sal, "build", f"{src}/bench.sal", "-o", f"{out}/bench_cl.o"])
 bench(f"sal build --release LLVM -O3 ({bench_lines}L)", [sal, "build", "--release", f"{src}/bench.sal", "-o", f"{out}/bench_sal.o"])
 bench(f"clang -O3 -c (C equivalent)", ["clang", "-O3", "-c", f"{src}/bench.c", "-o", f"{out}/bench_c.o"])
-bench(f"rustc -O staticlib (Rust equivalent)", ["rustc", "-O", "--crate-type=staticlib", f"{src}/bench.rs", "-o", f"{out}/libbench_rs.a"])
+bench(f"rustc -O -C overflow-checks=on (Rust safe)", ["rustc", "-O", "-C", "overflow-checks=on", "--crate-type=staticlib", f"{src}/bench.rs", "-o", f"{out}/libbench_rs.a"])
 
-# Scale test: 9,006-line SAL file (500 functions with units + contracts)
 chunks = ["unit Cents: Int\n\nrecord Account\n  balance: Cents\n  count: Int\nend\n"]
 for idx in range(500):
     chunks.append(f"""
@@ -75,7 +74,7 @@ if stdlib_dir.is_dir():
 PY
 
 echo ""
-echo "=== Output sizes (59-line bench.sal vs bench.c) ==="
+echo "=== Output sizes ==="
 ls -lh "$OUT/bench.wasm" "$OUT/bench_sal.o" "$OUT/bench_cl.o" "$OUT/bench_c.o"
 
 echo ""

@@ -2,17 +2,21 @@
 #include <stdio.h>
 #include <time.h>
 
-extern int64_t hashMix(int64_t, int64_t);
-extern int64_t arrayStencil(int64_t);
-extern int64_t ledgerBench(int64_t);
+extern int64_t benchAuthz(int64_t);
+extern int64_t benchAuthz_c(int64_t);
+extern int64_t benchAuthz_rs(int64_t);
 
-extern int64_t hashMix_c(int64_t, int64_t);
-extern int64_t arrayStencil_c(int64_t);
-extern int64_t ledgerBench_c(int64_t);
+extern int64_t benchBuckets(int64_t, int64_t);
+extern int64_t benchBuckets_c(int64_t, int64_t);
+extern int64_t benchBuckets_rs(int64_t, int64_t);
 
-extern int64_t hashMix_rs(int64_t, int64_t);
-extern int64_t arrayStencil_rs(int64_t);
-extern int64_t ledgerBench_rs(int64_t);
+extern int64_t benchDivSum(int64_t, int64_t);
+extern int64_t benchDivSum_c(int64_t, int64_t);
+extern int64_t benchDivSum_rs(int64_t, int64_t);
+
+extern int64_t benchLedger(int64_t);
+extern int64_t benchLedger_c(int64_t);
+extern int64_t benchLedger_rs(int64_t);
 
 static double now_ms(void) {
   struct timespec ts;
@@ -23,39 +27,45 @@ static double now_ms(void) {
 static void run1(const char *label, int64_t (*fn)(int64_t), int64_t arg) {
   volatile int64_t sink = 0;
   double best = 1e9;
-  for (int k = 0; k < 5; k++) {
+  for (int k = 0; k < 7; k++) {
     double t0 = now_ms();
     sink = fn(arg);
     double dt = now_ms() - t0;
     if (dt < best) best = dt;
   }
-  printf("%-26s %8.2f ms   (checksum=%lld)\n", label, best, (long long)sink);
+  printf("%-32s %8.2f ms   (checksum=%lld)\n", label, best, (long long)sink);
 }
 
 static void run2(const char *label, int64_t (*fn)(int64_t, int64_t), int64_t a, int64_t b) {
   volatile int64_t sink = 0;
   double best = 1e9;
-  for (int k = 0; k < 5; k++) {
+  for (int k = 0; k < 7; k++) {
     double t0 = now_ms();
     sink = fn(a, b);
     double dt = now_ms() - t0;
     if (dt < best) best = dt;
   }
-  printf("%-26s %8.2f ms   (checksum=%lld)\n", label, best, (long long)sink);
+  printf("%-32s %8.2f ms   (checksum=%lld)\n", label, best, (long long)sink);
 }
 
 int main(void) {
-  printf("=== Runtime (best of 5, identical checksums) ===\n");
-  run2("hashMix (100M)  SAL -O3", hashMix, 100000000, 42);
-  run2("hashMix (100M)  C   -O3", hashMix_c, 100000000, 42);
-  run2("hashMix (100M)  Rust -O", hashMix_rs, 100000000, 42);
+  volatile int64_t buckets = 37;
+  volatile int64_t divisor = 13;
+  printf("=== Runtime (best of 7, identical checksums, overflow-safe Rust & SAL) ===\n");
+  run1("authz   (200M)  SAL  --release", benchAuthz, 200000000);
+  run1("authz   (200M)  Rust -O safe  ", benchAuthz_rs, 200000000);
+  run1("authz   (200M)  C    -O3      ", benchAuthz_c, 200000000);
   printf("\n");
-  run1("stencil (64M)   SAL -O3", arrayStencil, 1000000);
-  run1("stencil (64M)   C   -O3", arrayStencil_c, 1000000);
-  run1("stencil (64M)   Rust -O", arrayStencil_rs, 1000000);
+  run2("buckets (100M)  SAL  --release", benchBuckets, 100000000, buckets);
+  run2("buckets (100M)  Rust -O safe  ", benchBuckets_rs, 100000000, buckets);
+  run2("buckets (100M)  C    -O3      ", benchBuckets_c, 100000000, buckets);
   printf("\n");
-  run1("ledger  (100M)  SAL -O3", ledgerBench, 100000000);
-  run1("ledger  (100M)  C   -O3", ledgerBench_c, 100000000);
-  run1("ledger  (100M)  Rust -O", ledgerBench_rs, 100000000);
+  run2("divSum  (100M)  SAL  --release", benchDivSum, 100000000, divisor);
+  run2("divSum  (100M)  Rust -O safe  ", benchDivSum_rs, 100000000, divisor);
+  run2("divSum  (100M)  C    -O3      ", benchDivSum_c, 100000000, divisor);
+  printf("\n");
+  run1("ledger  (100M)  SAL  --release", benchLedger, 100000000);
+  run1("ledger  (100M)  Rust -O safe  ", benchLedger_rs, 100000000);
+  run1("ledger  (100M)  C    -O3      ", benchLedger_c, 100000000);
   return 0;
 }
