@@ -217,6 +217,9 @@ fn mir_object_for_isa(
 ) -> Result<AotArtifact, AotError> {
     let mut flag_builder = settings::builder();
     flag_builder.set("opt_level", "speed").map_err(|e| AotError::Isa(e.to_string()))?;
+    if cfg!(not(debug_assertions)) {
+        flag_builder.set("enable_verifier", "false").map_err(|e| AotError::Isa(e.to_string()))?;
+    }
     flag_builder.set("enable_llvm_abi_extensions", "true").map_err(|e| AotError::Isa(e.to_string()))?;
     flag_builder.set("is_pic", "true").map_err(|e| AotError::Isa(e.to_string()))?;
     let tls = match format!("{:?}", isa_builder.triple().binary_format).as_str() { "Macho" => "macho", "Coff" => "coff", _ => "elf_gd" };

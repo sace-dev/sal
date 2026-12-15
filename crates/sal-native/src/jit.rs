@@ -297,6 +297,9 @@ impl JitBuildState {
     fn prepare(mir: MirModule) -> Result<Self, JitError> {
         let mut flag_builder = settings::builder();
         flag_builder.set("opt_level", "speed").map_err(|e| JitError::Isa(e.to_string()))?;
+        if cfg!(not(debug_assertions)) {
+            flag_builder.set("enable_verifier", "false").map_err(|e| JitError::Isa(e.to_string()))?;
+        }
         flag_builder.set("enable_llvm_abi_extensions", "true").map_err(|e| JitError::Isa(e.to_string()))?;
         flag_builder.set("use_colocated_libcalls", "false").map_err(|e| JitError::Isa(e.to_string()))?;
         let is_pic = if cfg!(target_arch = "x86_64") { "true" } else { "false" };

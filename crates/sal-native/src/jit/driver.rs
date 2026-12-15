@@ -12,10 +12,11 @@ use super::builtins::BuiltinCache;
 use super::lower::{LowerEnv, lower_function};
 use sal_mir::mir::ffi_abi::is_foreign_extern;
 use sal_mir::mir::{MirModule, MirParam, MirType, ScalarRepr, extern_symbol, mangle_symbol};
-use cranelift_codegen::ir::{AbiParam, Signature, Type, types};
-use cranelift_codegen::isa::TargetFrontendConfig;
+use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::ir::{AbiParam, Function, Signature, Type, UserFuncName, types};
+use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::FunctionBuilderContext;
-use cranelift_module::{FuncId, Linkage, Module as ClifModule};
+use cranelift_module::{FuncId, Linkage, Module as ClifModule, ModuleReloc};
 use sal_core::ast::ParamMode;
 use std::collections::BTreeMap;
 
@@ -132,10 +133,110 @@ pub(crate) fn declare_mir<M: ClifModule>(
     Ok(Declared { func_ids, exports })
 }
 
+/// Compiled machine code and relocations for one Cranelift function.
+struct CompiledFn {
+    id: FuncId,
+    name: String,
+    alignment: u64,
+    bytes: Vec<u8>,
+    relocs: Vec<ModuleReloc>,
+}
+
+/// Compile one chunk of Cranelift functions on a worker thread (deterministic order preserved).
+fn compile_chunk(
+    isa: &dyn TargetIsa,
+    chunk: Vec<(FuncId, String, Function)>,
+) -> Result<Vec<CompiledFn>, JitError> {
+    let mut ctx = cranelift_codegen::Context::new();
+    let mut ctrl = ControlPlane::default();
+    let mut out = Vec::with_capacity(chunk.len());
+    for (id, name, func) in chunk {
+        ctx.func = func;
+        let _ = ctx
+            .compile(isa, &mut ctrl)
+            .map_err(|e| JitError::Module(format!("compile `{name}`: {e:?}")))?;
+        let Some(compiled) = ctx.compiled_code() else {
+            return Err(JitError::Module(format!("compile `{name}`: missing compiled code")));
+        };
+        let alignment = u64::from(compiled.buffer.alignment);
+        let bytes = compiled.buffer.data().to_vec();
+        let relocs = compiled
+            .buffer
+            .relocs()
+            .iter()
+            .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, id))
+            .collect();
+        ctx.clear();
+        out.push(CompiledFn { id, name, alignment, bytes, relocs });
+    }
+    Ok(out)
+}
+
+// @sace-calls compile_chunk
+/// Compile `(id, name, func)` items — serially for small modules and in parallel across OS
+/// threads for larger batches — then define each compiled body into `module` in source order.
+pub(crate) fn compile_and_define_functions<M: ClifModule>(
+    module: &mut M,
+    items: Vec<(FuncId, String, Function)>,
+) -> Result<(), JitError> {
+    if items.len() < 8 {
+        let mut ctx = module.make_context();
+        for (id, name, func) in items {
+            ctx.func = func;
+            module
+                .define_function(id, &mut ctx)
+                .map_err(|e| JitError::Module(format!("define `{name}`: {e:?}")))?;
+            module.clear_context(&mut ctx);
+        }
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(items.len().div_ceil(4))
+        .max(1);
+    let chunk_size = items.len().div_ceil(workers);
+    let compiled_chunks: Vec<Result<Vec<CompiledFn>, JitError>> = {
+        let isa = module.isa();
+        let mut iter = items.into_iter();
+        let mut chunks = Vec::with_capacity(workers);
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            chunks.push(chunk);
+        }
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|chunk| scope.spawn(move || compile_chunk(isa, chunk)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(JitError::Module("Cranelift worker thread panicked".to_string()))
+                    })
+                })
+                .collect()
+        })
+    };
+    for chunk in compiled_chunks {
+        for item in chunk? {
+            module
+                .define_function_bytes(item.id, item.alignment, &item.bytes, &item.relocs)
+                .map_err(|e| JitError::Module(format!("define `{}`: {e:?}", item.name)))?;
+        }
+    }
+    Ok(())
+}
+
 // @sace-calls data_linkage
 // @sace-calls mir_signature
 // @sace-calls lower_function
 // @sace-calls mir_recursive_fns
+// @sace-calls compile_and_define_functions
 /// Lower and define every function of `mir` (declared by [`declare_mir`]) in `module`.
 pub(crate) fn define_mir<M: ClifModule>(
     module: &mut M,
@@ -148,20 +249,20 @@ pub(crate) fn define_mir<M: ClifModule>(
     let recursive = crate::plan::linkage::mir_recursive_fns(mir);
     let env = LowerEnv { mir, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive };
     let mut cache = BuiltinCache::new(mode.data_linkage());
-    let mut ctx = module.make_context();
     let mut fn_ctx = FunctionBuilderContext::new();
+    let mut lowered = Vec::with_capacity(mir.functions.len());
     for f in &mir.functions {
         let Some(&id) = declared.func_ids.get(&f.name) else {
             return Err(JitError::FunctionNotFound(f.name.clone()));
         };
-        ctx.func.signature = mir_signature(module.make_signature(), &f.params, &f.ret, false, ptr_ty);
-        lower_function(&mut ctx.func, &mut fn_ctx, module, &env, &mut cache, f)?;
-        module
-            .define_function(id, &mut ctx)
-            .map_err(|e| JitError::Module(format!("define `{}`: {e:?}", f.name)))?;
-        module.clear_context(&mut ctx);
+        let mut func = Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()),
+            mir_signature(module.make_signature(), &f.params, &f.ret, false, ptr_ty),
+        );
+        lower_function(&mut func, &mut fn_ctx, module, &env, &mut cache, f)?;
+        lowered.push((id, f.name.clone(), func));
     }
-    Ok(())
+    compile_and_define_functions(module, lowered)
 }
 
 // @sace-calls apply_direct_ownership

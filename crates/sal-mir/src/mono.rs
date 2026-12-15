@@ -159,6 +159,11 @@ fn reserved_names(items: &[Item]) -> BTreeSet<String> {
 // @sace-calls finalize_closures
 pub fn monomorphize_module(module: &Module) -> Result<Module, MonoError> {
     let resolved = resolve_module(module);
+    monomorphize_resolved(&resolved)
+}
+
+/// [`monomorphize_module`] when `resolved` has already been namespace-resolved.
+pub(crate) fn monomorphize_resolved(resolved: &Module) -> Result<Module, MonoError> {
     let table = SymbolTable::from_items(resolved.items.iter()).map_err(|e| MonoError::Module(e.to_string()))?;
     let fns = resolved
         .items

@@ -5,6 +5,22 @@ typedef struct {
   int64_t tx_count;
 } Account;
 
+typedef struct {
+  int64_t checking;
+  int64_t savings;
+  int64_t fees;
+} Ledger;
+
+int64_t sweepAccounts_c(Ledger *from, Ledger *to, int64_t rounds) {
+  for (int64_t i = 0; i < rounds; i++) {
+    int64_t amt = (i & 15) + 1;
+    from->checking += amt;
+    to->checking += amt;
+    from->fees += 1;
+  }
+  return from->checking + to->checking + from->fees;
+}
+
 static inline int64_t authz_check_c(int64_t role, int64_t resource, int64_t amount, int64_t limit) {
   int64_t mask = (role * 17 + resource * 31) & 15;
   if (mask == 0) return 0;

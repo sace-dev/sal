@@ -163,8 +163,8 @@ pub fn verify_mir_native(module: &MirModule) -> Result<(), MirError> {
 // @sace-calls verify_function
 pub fn verify_mir_at(module: &MirModule, stage: MirVerifyStage) -> Result<(), MirError> {
     verify_decls(module)?;
-    for func in &module.functions {
-        verify_function(module, func, stage)?;
+    for res in sal_core::parallel::par_map(&module.functions, 32, |func| verify_function(module, func, stage)) {
+        res?;
     }
     Ok(())
 }

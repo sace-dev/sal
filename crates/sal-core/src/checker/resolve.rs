@@ -413,6 +413,17 @@ pub(super) fn resolve_item<'i>(item: &'i Item, index: &NameIndex) -> (Cow<'i, It
     (Cow::Owned(resolved), resolver.diags)
 }
 
+/// Resolves only a function signature (skipping body and contract resolution) for `SymbolTable`.
+// @sace-calls sig
+// @sace-calls is_flat
+pub(super) fn resolve_fn_sig(sig: &FnSig, index: &NameIndex) -> FnSig {
+    if index.is_flat() && sig.namespace.is_empty() { return sig.clone(); }
+    let mut r = Resolver { index, namespace: sig.namespace.clone(), locals: BTreeSet::new(), symbol: qualify(&sig.namespace, &sig.name), span: sig.span, diags: Vec::new() };
+    let mut out = sig.clone();
+    r.sig(&mut out);
+    out
+}
+
 /// Rewrites a module so every declaration and reference uses its qualified name, expanding any
 /// `Item::Use` namespace shorthands first. Use it before running or analyzing a checked module
 /// that contains namespaces or `use` declarations.
@@ -420,11 +431,17 @@ pub(super) fn resolve_item<'i>(item: &'i Item, index: &NameIndex) -> (Cow<'i, It
 // @sace-calls resolve_item
 #[must_use]
 pub fn resolve_module(module: &Module) -> Module {
-    let expanded = super::uses::expand_uses_in_module(module).unwrap_or_else(|_| Module {
-        items: module.items.iter().filter(|i| !matches!(i, Item::Use(_))).cloned().collect(),
-    });
+    let owned_expanded;
+    let expanded: &Module = if module.items.iter().any(|i| matches!(i, Item::Use(_))) {
+        owned_expanded = super::uses::expand_uses_in_module(module).unwrap_or_else(|_| Module {
+            items: module.items.iter().filter(|i| !matches!(i, Item::Use(_))).cloned().collect(),
+        });
+        &owned_expanded
+    } else {
+        module
+    };
     let index = NameIndex::from_items(&expanded.items);
     Module {
-        items: expanded.items.iter().map(|item| resolve_item(item, &index).0.into_owned()).collect(),
+        items: crate::parallel::par_map(&expanded.items, 32, |item| resolve_item(item, &index).0.into_owned()),
     }
 }

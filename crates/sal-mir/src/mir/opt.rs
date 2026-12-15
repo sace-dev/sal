@@ -312,8 +312,6 @@ fn fold_popcount(kind: crate::mir::BitCount, value: &MirExpr) -> Option<MirExprK
 /// # Errors
 /// Returns [`MirError::Verify`] if post-optimization verification fails.
 pub fn optimize_mir(module: &mut MirModule) -> Result<(), MirError> {
-    for func in &mut module.functions {
-        fold_constants(&mut func.body);
-    }
+    sal_core::parallel::par_map_mut(&mut module.functions, 32, |func| fold_constants(&mut func.body));
     verify_mir(module)
 }

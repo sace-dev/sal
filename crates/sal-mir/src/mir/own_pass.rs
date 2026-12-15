@@ -85,9 +85,10 @@ pub struct OwnPassStats {
 /// a loop head fails to converge (never expected: the lattice is finite and heads only grow).
 pub fn apply_direct_ownership(module: &mut MirModule) -> Result<OwnPassStats, MirError> {
     let mut functions = module.functions.clone();
+    let results = sal_core::parallel::par_map_mut(&mut functions, 32, |func| walk::run_function(module, func));
     let mut stats = OwnPassStats::default();
-    for func in &mut functions {
-        let one = walk::run_function(module, func)?;
+    for res in results {
+        let one = res?;
         stats.in_place += one.in_place;
         stats.direct_frees += one.direct_frees;
         stats.kept_cow += one.kept_cow;

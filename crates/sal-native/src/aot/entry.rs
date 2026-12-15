@@ -2,11 +2,11 @@
 //! [`crate::plan::entry::EntryGuardPlan`] (identical to `llvm/slice_entry.rs`).
 
 use crate::jit::JitError;
-use crate::jit::driver::{Declared, declare_mir, mir_signature};
+use crate::jit::driver::{Declared, compile_and_define_functions, declare_mir, mir_signature};
 use crate::plan::entry::{EntryAddr, EntrySpan, EntryTarget, entry_guard_plan, entry_needs_checks};
 use crate::plan::linkage::{internal_fn_symbol, reserved_export_error};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Type, Value, types};
+use cranelift_codegen::ir::{Function, InstBuilder, MemFlagsData, TrapCode, Type, UserFuncName, Value, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module as ClifModule};
@@ -174,6 +174,7 @@ fn aot_guard_views(b: &mut FunctionBuilder<'_>, mir: &MirModule, f: &MirFunction
 
 // @sace-calls mir_signature
 // @sace-calls aot_guard_views
+// @sace-calls compile_and_define_functions
 /// Define every guard declared by [`declare_aot`]: validate, then call the private body.
 pub(super) fn define_aot_guards<M: ClifModule>(
     module: &mut M,
@@ -183,15 +184,18 @@ pub(super) fn define_aot_guards<M: ClifModule>(
     ptr_ty: Type,
     frontend_config: TargetFrontendConfig,
 ) -> Result<(), JitError> {
-    let mut ctx = module.make_context();
     let mut fn_ctx = FunctionBuilderContext::new();
+    let mut lowered = Vec::with_capacity(guards.len());
     for &(idx, guard) in guards {
         let Some(f) = mir.functions.get(idx) else { continue };
         let Some(&body) = declared.func_ids.get(&f.name) else {
             return Err(JitError::FunctionNotFound(f.name.clone()));
         };
-        ctx.func.signature = mir_signature(module.make_signature(), &f.params, &f.ret, false, ptr_ty);
-        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fn_ctx);
+        let mut func = Function::with_name_signature(
+            UserFuncName::user(0, guard.as_u32()),
+            mir_signature(module.make_signature(), &f.params, &f.ret, false, ptr_ty),
+        );
+        let mut b = FunctionBuilder::new(&mut func, &mut fn_ctx);
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
@@ -203,10 +207,7 @@ pub(super) fn define_aot_guards<M: ClifModule>(
         let results = b.inst_results(call).to_vec();
         b.ins().return_(&results);
         b.finalize(frontend_config);
-        module
-            .define_function(guard, &mut ctx)
-            .map_err(|e| JitError::Module(format!("define entry guard `{}`: {e:?}", f.name)))?;
-        module.clear_context(&mut ctx);
+        lowered.push((guard, format!("entry guard `{}`", f.name), func));
     }
-    Ok(())
+    compile_and_define_functions(module, lowered)
 }

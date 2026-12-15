@@ -1,4 +1,4 @@
-use super::resolve::{NameIndex, resolve_item};
+use super::resolve::{NameIndex, resolve_fn_sig, resolve_item};
 use super::{CheckError, Diagnostic, diag};
 use crate::ast::{
     ChoiceDecl, FnDecl, FnSig, InterfaceDecl, Item, RecordDecl, Span, TypeExpr, UnitDecl,
@@ -55,78 +55,72 @@ impl SymbolTable {
         table.index = NameIndex::from_items(items.iter().copied());
         // Declarations are registered under qualified names; resolution
         // diagnostics are reported when each item itself is checked.
+        // Resolve only declaration headers (never function/test/law bodies) in parallel.
         // @sace-calls resolve_item
-        for item in items {
-            let (resolved, _) = resolve_item(item, &table.index);
-            let item: &Item = &resolved;
-            match item {
-                Item::Unit(u) => {
-                    if table.units.insert(u.name.clone(), u.clone()).is_some() {
-                        diags.push(diag(
-                            &u.name,
-                            u.span,
-                            format!("duplicate unit `{}`", u.name),
-                            None,
-                        ));
+        // @sace-calls resolve_fn_sig
+        enum Header {
+            Fn(FnSig),
+            Item(Item),
+            Law(String, Span),
+            Test(String, Span),
+            Skip,
+        }
+        let headers = crate::parallel::par_map(&items, 32, |&item| match item {
+            Item::Fn(FnDecl { sig, .. }) | Item::ExternFn(sig) => {
+                Header::Fn(resolve_fn_sig(sig, &table.index))
+            }
+            Item::Law(l) => Header::Law(crate::ast::qualify(&l.namespace, &l.name), l.span),
+            Item::Test(t) => Header::Test(t.name.clone(), t.span),
+            Item::Use(_) => Header::Skip,
+            other => Header::Item(resolve_item(other, &table.index).0.into_owned()),
+        });
+        for header in headers {
+            match header {
+                Header::Fn(sig) => {
+                    let (name, span) = (sig.name.clone(), sig.span);
+                    if table.functions.insert(name.clone(), sig).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate function `{name}`"), None));
                     }
                 }
-                Item::Record(r) => {
-                    if table.records.insert(r.name.clone(), r.clone()).is_some() {
-                        diags.push(diag(
-                            &r.name,
-                            r.span,
-                            format!("duplicate record `{}`", r.name),
-                            None,
-                        ));
-                    }
-                }
-                Item::Choice(c) => {
-                    for v in &c.variants {
-                        table
-                            .variants_to_choice
-                            .insert(v.name.clone(), c.name.clone());
-                    }
-                    if table.choices.insert(c.name.clone(), c.clone()).is_some() {
-                        diags.push(diag(
-                            &c.name,
-                            c.span,
-                            format!("duplicate choice `{}`", c.name),
-                            None,
-                        ));
-                    }
-                }
-                Item::Interface(i) => {
-                    if table.interfaces.insert(i.name.clone(), i.clone()).is_some() {
-                        diags.push(diag(
-                            &i.name,
-                            i.span,
-                            format!("duplicate interface `{}`", i.name),
-                            None,
-                        ));
-                    }
-                }
-                Item::Use(_) => {}
-                Item::Law(l) => {
-                    let name = crate::ast::qualify(&l.namespace, &l.name);
+                Header::Law(name, span) => {
                     if !table.laws.insert(name.clone()) {
-                        diags.push(diag(&name, l.span, format!("duplicate law `{name}`"), None));
+                        diags.push(diag(&name, span, format!("duplicate law `{name}`"), None));
                     }
                 }
-                Item::Test(t) => {
-                    if !tests.insert(t.name.clone()) {
-                        diags.push(diag(&t.name, t.span, format!("duplicate test `{}`", t.name), None));
+                Header::Test(name, span) => {
+                    if !tests.insert(name.clone()) {
+                        diags.push(diag(&name, span, format!("duplicate test `{name}`"), None));
                     }
                 }
-                Item::Fn(FnDecl { sig, .. }) | Item::ExternFn(sig) => {
-                    if table.functions.insert(sig.name.clone(), sig.clone()).is_some() {
-                        diags.push(diag(
-                            &sig.name,
-                            sig.span,
-                            format!("duplicate function `{}`", sig.name),
-                            None,
-                        ));
+                Header::Skip => {}
+                Header::Item(Item::Unit(u)) => {
+                    let (name, span) = (u.name.clone(), u.span);
+                    if table.units.insert(name.clone(), u).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate unit `{name}`"), None));
                     }
                 }
+                Header::Item(Item::Record(r)) => {
+                    let (name, span) = (r.name.clone(), r.span);
+                    if table.records.insert(name.clone(), r).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate record `{name}`"), None));
+                    }
+                }
+                Header::Item(Item::Choice(c)) => {
+                    for v in &c.variants {
+                        table.variants_to_choice.insert(v.name.clone(), c.name.clone());
+                    }
+                    let (name, span) = (c.name.clone(), c.span);
+                    if table.choices.insert(name.clone(), c).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate choice `{name}`"), None));
+                    }
+                }
+                Header::Item(Item::Interface(i)) => {
+                    let (name, span) = (i.name.clone(), i.span);
+                    if table.interfaces.insert(name.clone(), i).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate interface `{name}`"), None));
+                    }
+                }
+                Header::Item(_) => {}
             }
         }
         if diags.is_empty() {

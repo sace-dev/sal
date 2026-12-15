@@ -7,6 +7,7 @@ pub mod checker;
 pub mod contract;
 pub mod lexer;
 pub mod numeric;
+pub mod parallel;
 pub mod parser;
 pub mod symbols;
 pub mod targets;
@@ -23,7 +24,7 @@ pub use checker::targets::{
 };
 pub use checker::{
     CheckError, Diagnostic, check_module, check_module_native, check_symbol_against,
-    collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_module,
+    collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_files_owned, expand_uses_in_module,
 };
 pub use contract::{
     ResourceFacts, SymbolContract, SymbolRef, SymbolRefKind, extract_contract,

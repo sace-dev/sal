@@ -4,6 +4,24 @@ struct Account {
     tx_count: i64,
 }
 
+#[repr(C)]
+pub struct Ledger {
+    pub checking: i64,
+    pub savings: i64,
+    pub fees: i64,
+}
+
+#[no_mangle]
+pub extern "C" fn sweepAccounts_rs(from: &mut Ledger, to: &mut Ledger, rounds: i64) -> i64 {
+    for i in 0..rounds {
+        let amt = (i & 15) + 1;
+        from.checking += amt;
+        to.checking += amt;
+        from.fees += 1;
+    }
+    from.checking + to.checking + from.fees
+}
+
 fn authz_check(role: i64, resource: i64, amount: i64, limit: i64) -> i64 {
     let mask = (role * 17 + resource * 31) & 15;
     if mask == 0 {

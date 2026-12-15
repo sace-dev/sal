@@ -40,7 +40,7 @@ pub use closures::syntactic_captures;
 pub use generic_calls::{POLY_BUILTINS, poly_builtin_sig};
 pub use methods::resolve_ufcs_sig;
 pub use resolve::{NameIndex, resolve_module};
-pub use uses::{collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_module};
+pub use uses::{collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_files_owned, expand_uses_in_module};
 pub use table::SymbolTable;
 
 use crate::ast::{EffectSet, FnDecl, FnSig, Item, LawDecl, Module, ParamMode, Span, TypeExpr, qualify};
@@ -80,15 +80,17 @@ pub fn check_module_native(module: &Module) -> Result<(), CheckError> {
 
 // @sace-calls expand_uses_in_module
 fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckError> {
-    let expanded = uses::expand_uses_in_module(module)?;
+    let owned_expanded;
+    let expanded: &Module = if module.items.iter().any(|i| matches!(i, Item::Use(_))) {
+        owned_expanded = uses::expand_uses_in_module(module)?;
+        &owned_expanded
+    } else {
+        module
+    };
     let mut table = SymbolTable::from_items(expanded.items.iter())?;
     table.native_words = native_words;
-    let mut diags = Vec::new();
-    for item in &expanded.items {
-        if let Err(e) = check_symbol_against(item, &table) {
-            diags.extend(e.diagnostics);
-        }
-    }
+    let errs = crate::parallel::par_map(&expanded.items, 32, |item| check_symbol_against(item, &table).err());
+    let diags: Vec<Diagnostic> = errs.into_iter().flatten().flat_map(|e| e.diagnostics).collect();
     if diags.is_empty() {
         Ok(())
     } else {

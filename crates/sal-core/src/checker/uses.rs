@@ -205,15 +205,11 @@ pub fn expand_uses_in_files(files: &[Module]) -> Result<Module, CheckError> {
         return Ok(Module { items });
     }
     let index = OpenIndex::from_items(files.iter().flat_map(|m| m.items.iter()));
-    let mut diags = Vec::new();
-    let mut out_items = Vec::new();
-    for file in files {
-        let uses: Vec<&UseDecl> = file
-            .items
-            .iter()
-            .filter_map(|i| if let Item::Use(u) = i { Some(u) } else { None })
-            .collect();
-        let scopes = build_scopes(&uses, Some(&index), &mut diags);
+    let per_file = crate::parallel::par_map(files, 4, |file| {
+        let mut f_diags = Vec::new();
+        let uses: Vec<&UseDecl> = file.items.iter().filter_map(|i| if let Item::Use(u) = i { Some(u) } else { None }).collect();
+        let scopes = build_scopes(&uses, Some(&index), &mut f_diags);
+        let mut f_items = Vec::with_capacity(file.items.len());
         for item in &file.items {
             if matches!(item, Item::Use(_)) {
                 continue;
@@ -221,16 +217,64 @@ pub fn expand_uses_in_files(files: &[Module]) -> Result<Module, CheckError> {
             let mut cloned = item.clone();
             if !scopes.is_empty() {
                 let active = active_scope_for(cloned.namespace_path(), &scopes);
-                expand::expand_item(&index, &active, &mut cloned, &mut diags);
+                expand::expand_item(&index, &active, &mut cloned, &mut f_diags);
             }
-            out_items.push(cloned);
+            f_items.push(cloned);
         }
+        (f_items, f_diags)
+    });
+    let mut diags = Vec::new();
+    let mut out_items = Vec::new();
+    for (f_items, f_diags) in per_file {
+        out_items.extend(f_items);
+        diags.extend(f_diags);
     }
     if diags.is_empty() {
         Ok(Module { items: out_items })
     } else {
         Err(CheckError { diagnostics: diags })
     }
+}
+
+/// Owned, zero-clone variant of [`expand_uses_in_files`] that expands each file in place.
+// @sace-calls from_items
+// @sace-calls build_scopes
+// @sace-calls active_scope_for
+// @sace-calls expand_item
+pub fn expand_uses_in_files_owned(mut files: Vec<Module>) -> Result<Module, CheckError> {
+    let has_any_use = files.iter().any(|m| m.items.iter().any(|i| matches!(i, Item::Use(_))));
+    if !has_any_use {
+        let total = files.iter().map(|m| m.items.len()).sum();
+        let mut items = Vec::with_capacity(total);
+        for file in files {
+            items.extend(file.items);
+        }
+        return Ok(Module { items });
+    }
+    let index = OpenIndex::from_items(files.iter().flat_map(|m| m.items.iter()));
+    let per_file_diags = crate::parallel::par_map_mut(&mut files, 4, |file| {
+        let mut f_diags = Vec::new();
+        let uses: Vec<&UseDecl> = file.items.iter().filter_map(|i| if let Item::Use(u) = i { Some(u) } else { None }).collect();
+        let scopes = build_scopes(&uses, Some(&index), &mut f_diags);
+        file.items.retain(|i| !matches!(i, Item::Use(_)));
+        if !scopes.is_empty() {
+            for item in &mut file.items {
+                let active = active_scope_for(item.namespace_path(), &scopes);
+                expand::expand_item(&index, &active, item, &mut f_diags);
+            }
+        }
+        f_diags
+    });
+    let diags: Vec<Diagnostic> = per_file_diags.into_iter().flatten().collect();
+    if !diags.is_empty() {
+        return Err(CheckError { diagnostics: diags });
+    }
+    let total = files.iter().map(|m| m.items.len()).sum();
+    let mut out_items = Vec::with_capacity(total);
+    for file in files {
+        out_items.extend(file.items);
+    }
+    Ok(Module { items: out_items })
 }
 
 /// Expands one item against its container's `UseDecl` list and a cross-container `context_items`

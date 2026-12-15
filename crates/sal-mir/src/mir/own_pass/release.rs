@@ -116,9 +116,9 @@ fn releasable_type(module: &MirModule, ty: &MirType) -> bool {
 // @sace-calls register_ret_temps
 pub fn insert_scope_releases(module: &mut MirModule) -> usize {
     let mut functions = std::mem::take(&mut module.functions);
+    let outputs = sal_core::parallel::par_map_mut(&mut functions, 32, |f| release_function(module, f));
     let mut total = 0;
-    for f in &mut functions {
-        let (count, parked, quals) = release_function(module, f);
+    for (f, (count, parked, quals)) in functions.iter().zip(outputs) {
         total += count;
         module.scrubs.register_ret_temps(&f.name, parked);
         if !quals.is_empty() {

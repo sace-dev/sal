@@ -84,31 +84,29 @@ fn origin<'a>(starts: &BTreeMap<u32, &'a str>, line: u32) -> (&'a str, u32) {
 /// forge `namespace stdlib.*` items or `sal_std_*` externs) and keeps `use` declarations strictly
 /// file-scoped when expanded against the cross-file symbol index.
 fn parse_sources<'a>(files: &'a BTreeSet<PathBuf>, starts: &mut BTreeMap<u32, &'a str>) -> Result<Module, String> {
-    let mut parsed_files: Vec<Module> = Vec::with_capacity(files.len());
-    let mut line = 1u32;
-    for path in files {
+    let paths: Vec<&'a PathBuf> = files.iter().collect();
+    let results = sal_core::parallel::par_map(&paths, 4, |&path| {
         let file = path.to_str().ok_or_else(|| format!("non-UTF-8 source path: {}", path.display()))?;
         let raw = read_source_file(path).map_err(|e| format!("error reading `{file}`: {e}"))?;
-        // A UTF-8 byte order mark is an encoding marker, not source text.
         let src = sal_core::lexer::strip_bom(&raw);
-        let mut parsed = parse_module(src).map_err(|e| format!("{file}:{}:{} parse error: {}", e.line, e.col, e.message))?;
+        let parsed = parse_module(src).map_err(|e| format!("{file}:{}:{} parse error: {}", e.line, e.col, e.message))?;
         let forged = crate::stdlib_resolve::provenance_errors(path, &parsed);
-        if !forged.is_empty() {
-            return Err(forged.join("\n"));
-        }
+        if !forged.is_empty() { return Err(forged.join("\n")); }
+        let mut lines = sal_core::lexer::count_lines(src);
+        if !src.ends_with('\n') { lines = lines.saturating_add(1); }
+        let lines = u32::try_from(lines).map_err(|_| "too many lines".to_string())?;
+        Ok((file, parsed, lines))
+    });
+    let mut parsed_files: Vec<Module> = Vec::with_capacity(results.len());
+    let mut line = 1u32;
+    for res in results {
+        let (file, mut parsed, lines) = res?;
         starts.insert(line, file);
         parsed.offset_lines(line.saturating_sub(1));
         parsed_files.push(parsed);
-        // Lines counted exactly as the lexer counts them (`str::lines` misses a lone `\r` and the
-        // Unicode breaks), matching `-g` debug maps and merged-line diagnostics.
-        let mut lines = sal_core::lexer::count_lines(src);
-        if !src.ends_with('\n') {
-            lines = lines.saturating_add(1);
-        }
-        let lines = u32::try_from(lines).map_err(|_| "too many lines")?;
         line = line.checked_add(lines).ok_or("too many lines")?;
     }
-    sal_core::expand_uses_in_files(&parsed_files).map_err(|err| {
+    sal_core::expand_uses_in_files_owned(parsed_files).map_err(|err| {
         let mut messages = Vec::new();
         for d in err.diagnostics {
             let (file, local) = origin(starts, d.line);

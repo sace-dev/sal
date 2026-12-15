@@ -5,6 +5,27 @@ record Account
   txCount: Int
 end
 
+record Ledger
+  checking: Int
+  savings: Int
+  fees: Int
+end
+
+function sweepAccounts(edit from: Ledger, edit to: Ledger, rounds: Int) returns Int
+  requires rounds >= 0 and rounds <= 100000000
+  requires from.checking >= 0 and from.checking <= 1000000000000
+  requires to.checking >= 0 and to.checking <= 1000000000000
+  requires from.fees >= 0 and from.fees <= 1000000000000
+do
+  for i in 0..rounds
+    let amt = (i & 15) + 1
+    from.checking = from.checking + amt
+    to.checking = to.checking + amt
+    from.fees = from.fees + 1
+  end
+  return from.checking + to.checking + from.fees
+end
+
 function authzCheck(role: Int, resource: Int, amount: Int, limit: Int) returns Int
   requires role >= 0 and role < 16
   requires resource >= 0 and resource < 16

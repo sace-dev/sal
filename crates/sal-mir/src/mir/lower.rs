@@ -194,7 +194,7 @@ impl<'a> ModuleCtx<'a> {
 
 /// Lower `module` (namespace-resolved, then monomorphized), tree-shaking to `entries` when given;
 /// with `spans` (`-g`), record and carry every function's spans (see `crate::debug_map`).
-// @sace-calls monomorphize_module
+// @sace-calls monomorphize_resolved
 // @sace-calls collect
 // @sace-calls resolve_entry
 // @sace-calls lower_fn
@@ -208,44 +208,40 @@ impl<'a> ModuleCtx<'a> {
 // @sace-calls stmts_mut
 fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>) -> Result<MirModule, MirError> {
     let resolved = sal_core::checker::resolve_module(module);
-    let mono = crate::mono::monomorphize_module(&resolved)
+    let mono = crate::mono::monomorphize_resolved(&resolved)
         .map_err(|e| MirError::Lower { function: "<monomorphize>".to_string(), message: e.to_string() })?;
     let module = &mono;
     let ctx = ModuleCtx::collect(module)?;
-    let mut work: Vec<&str> = Vec::new();
-    match entries {
-        Some(list) => {
-            for &entry in list.iter().rev() {
-                work.push(super::reach::resolve_entry(entry, ctx.fns.keys().copied())?);
+    let (mut lowered, mut secrets, mut refs) = (BTreeMap::new(), BTreeMap::new(), TypeRefs::default());
+    if entries.is_none() && spans.is_none() {
+        let decls: Vec<(&str, &FnDecl)> = ctx.fns.iter().map(|(&k, &v)| (k, v)).collect();
+        for res in sal_core::parallel::par_map(&decls, 32, |&(n, d)| FnLower::new(&ctx, d).lower_fn().map(|p| (n, p))) {
+            let (name, (func, fn_secrets)) = res?;
+            if fn_secrets != FnSecrets::default() { secrets.insert(func.name.clone(), fn_secrets); }
+            refs.visit_function(&func);
+            lowered.insert(name, func);
+        }
+    } else {
+        let mut work: Vec<&str> = match entries {
+            Some(list) => list.iter().rev().map(|&e| super::reach::resolve_entry(e, ctx.fns.keys().copied())).collect::<Result<_, _>>()?,
+            None => ctx.fns.keys().rev().copied().collect(),
+        };
+        while let Some(name) = work.pop() {
+            let Some(&decl) = ctx.fns.get(name) else { continue };
+            if lowered.contains_key(name) { continue; }
+            let mut lowering = FnLower::new(&ctx, decl);
+            lowering.marks = spans.is_some().then(Vec::new);
+            let (mut func, fn_secrets) = lowering.lower_fn()?;
+            if let (Some(s), Some(marks)) = (spans.as_deref_mut(), lowering.marks.take()) { s.record(&mut func, decl.sig.span, &marks); }
+            if fn_secrets != FnSecrets::default() { secrets.insert(func.name.clone(), fn_secrets); }
+            let mut fn_refs = TypeRefs::default();
+            fn_refs.visit_function(&func);
+            for c in &fn_refs.calls {
+                if !lowered.contains_key(c.as_str()) && let Some((&k, _)) = ctx.fns.get_key_value(c.as_str()) { work.push(k); }
             }
+            refs.visit_function(&func);
+            lowered.insert(name, func);
         }
-        None => work.extend(ctx.fns.keys().rev().copied()),
-    }
-    let mut lowered: BTreeMap<&str, MirFunction> = BTreeMap::new();
-    let mut secrets = BTreeMap::new();
-    let mut refs = TypeRefs::default();
-    while let Some(name) = work.pop() {
-        let Some(&decl) = ctx.fns.get(name) else { continue };
-        if lowered.contains_key(name) {
-            continue;
-        }
-        let mut lowering = FnLower::new(&ctx, decl);
-        lowering.marks = spans.is_some().then(Vec::new);
-        let (mut func, fn_secrets) = lowering.lower_fn()?;
-        if let (Some(s), Some(marks)) = (spans.as_deref_mut(), lowering.marks.take()) {
-            s.record(&mut func, decl.sig.span, &marks);
-        }
-        if fn_secrets != FnSecrets::default() {
-            secrets.insert(func.name.clone(), fn_secrets);
-        }
-        let before: BTreeSet<String> = refs.calls.clone();
-        refs.visit_function(&func);
-        for callee in refs.calls.difference(&before) {
-            if let Some((&key, _)) = ctx.fns.get_key_value(callee.as_str()) {
-                work.push(key);
-            }
-        }
-        lowered.insert(name, func);
     }
     let mut out = ctx.tys.clone();
     out.scrubs.fns = secrets;
