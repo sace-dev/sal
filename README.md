@@ -40,9 +40,9 @@ Most systems languages make you pick your poison: fight a borrow checker, live w
 
 > *GitHub code blocks below use `lua` fencing for readable syntax coloring until GitHub Linguist adds `.sal`. For full native SAL highlighting, smart block-end matching, and bundled **`SAL Apollo Dark`** / **`SAL Apollo Light`** themes, install the zero-daemon VS Code / Cursor extension in [`editors/vscode/`](editors/vscode/README.md).*
 
-### 1. Provable business logic in 38 lines
+### 1. Safe, provable business logic (19 lines)
 
-Money cannot be mixed with plain numbers, mutation is explicit, functions are pure by default, and rules written right next to the code are both tested and mathematically proved:
+Money can never be mixed with plain numbers, mutation is explicit, functions are pure by default, and rules written right next to your code are both tested and mathematically proved:
 
 ```lua
 unit Cents: Int
@@ -51,94 +51,56 @@ record Account
   balance: Cents
 end
 
-function credit(edit account: Account, amount: Cents) returns Cents
+function deposit(edit account: Account, amount: Cents) returns Cents
   requires amount > 0 Cents and amount <= 1000000000 Cents
   requires account.balance >= 0 Cents and account.balance <= 1000000000 Cents
-  ensures account.balance == old(account.balance) + amount and result == account.balance
+  ensures account.balance == old(account.balance) + amount
 do
   account.balance = account.balance + amount
   return account.balance
 end
 
-function clampTransfer(amount: Cents, limit: Cents) returns Cents
-  requires amount >= 0 Cents and limit >= 0 Cents
-  ensures result >= 0 Cents and result <= limit
-do
-  return if amount > limit
-    limit
-  else
-    amount
-  end
-end
-
-test "credit adds cents to balance" effects [alloc]
+test "deposit updates balance"
 do
   var account = Account(balance: 1000 Cents)
-  var ledger: List<Cents> = listNew()
-  ledger.push(credit(edit account, 250 Cents))
-  assertEq(ledger.get(0), 1250 Cents)
-end
-
-law clampStaysWithinLimit(amount: UInt32, limit: UInt32)
-  let capped = clampTransfer(amount as Int Cents, limit as Int Cents)
-  ensures capped >= 0 Cents and capped <= limit as Int Cents
+  assertEq(deposit(edit account, 250 Cents), 1250 Cents)
 end
 ```
 
-### 2. Real-world SAL: Post-quantum vault + canonical JSON in 48 lines
+### 2. Post-quantum encryption with compiler-enforced cleanup (24 lines)
 
-[`examples/pqc_vault.sal`](examples/pqc_vault.sal) performs a post-quantum **ML-KEM-768** key exchange, wipes the shared secret automatically, seals canonical JSON with a one-time nonce that cannot be reused, rotates keys, decrypts, and verifies cleanup at compile time — with **zero OpenSSL and zero AWS-LC**:
+Encrypt data under a strict post-quantum policy, rotate keys, and decrypt — with a one-time nonce that can never be reused and a keyring the compiler refuses to let you leak (zero OpenSSL, zero AWS-LC):
 
 ```lua
 use stdlib::crypto
-use stdlib::json
 
-function sealAndRotate(
-  edit ring: KeyRing,
-  note: String,
-  tenant: String
-) returns Result<String, CryptoError>
+function sealAndRotate(edit ring: KeyRing, note: String, tenant: String)
+  returns Result<String, CryptoError>
   effects [alloc]
 do
-  var document = docNew()
-  let root = document.addObject()
-  let noteValue = document.addString(note)
-  document.objectSet(root, ObjectEntry(key: "note", valueId: noteValue))
-  document.setRoot(root)
-  let canonicalJson = document.stringifyCanonical()
-  docDrop(take document)
-
   let nonce = try nonceNew()
-  let envelope = try ring.keyringSeal(take nonce, SealInput(plaintext: canonicalJson.toBytes(), context: tenant.toBytes()))
-  let rotatedKeyId = try ring.keyringRotate()
-  if rotatedKeyId == 0
-    return Err(CryptoError::Internal)
-  end
-  let plaintext = try ring.keyringOpen(envelope, tenant.toBytes())
-  return Ok(plaintext.toString())
+  let input = SealInput(plaintext: note.toBytes(), context: tenant.toBytes())
+  let sealed = try ring.keyringSeal(take nonce, input)   -- single-use nonce
+  let _ = try ring.keyringRotate()
+  let plain = try ring.keyringOpen(sealed, tenant.toBytes())
+  return Ok(plain.toString())
 end
 
-function verifyPqcVault(note: String, tenant: String) returns Result<String, CryptoError>
+function runVault(note: String, tenant: String)
+  returns Result<String, CryptoError>
   effects [alloc]
 do
-  let keyPair = try kemKeygen(KemAlg::MlKem768)
-  let encapsulated = try kemEncapsulate(KemAlg::MlKem768, keyPair.publicKey)
-  let sharedSecret: Secret<Bytes> = try kemDecapsulate(KemAlg::MlKem768, keyPair.secretKey, encapsulated.ciphertext)
-  if not secretEq(encapsulated.sharedSecret, sharedSecret)
-    return Err(CryptoError::AuthFailed)
-  end
-
-  var ring = try keyringNew(CryptoPolicy::PostQuantumStrict, AeadAlg::ChaCha20Poly1305)
-  let vaultResult = ring.sealAndRotate(note, tenant)
-  try keyringClose(take ring)
-  return vaultResult
-end
-
-test "post-quantum vault seals canonical JSON across key rotation" effects [alloc]
-do
-  assertEq(verifyPqcVault("approve-wire-42", "treasury"), Ok("{\"note\":\"approve-wire-42\"}"))
+  var ring = try keyringNew(
+    CryptoPolicy::PostQuantumStrict,
+    AeadAlg::ChaCha20Poly1305
+  )
+  let outcome = ring.sealAndRotate(note, tenant)
+  try keyringClose(take ring)                            -- cannot leak ring
+  return outcome
 end
 ```
+
+See the full ML-KEM-768 key exchange + canonical JSON vault test in [`examples/pqc_vault.sal`](examples/pqc_vault.sal).
 
 ---
 
