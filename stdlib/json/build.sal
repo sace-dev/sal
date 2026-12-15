@@ -11,9 +11,20 @@ namespace stdlib.json
     let text = bytesDrop(doc.text)
   end
 
-  private function newNode(kind: JsonKind, parent: Int) returns JsonNode effects none
+  private function newNode(kind: JsonKind, parent: Int) returns JsonNode
   do
-    return JsonNode(kind: kind, boolVal: false, intVal: 0, textStart: 0, textLen: 0, first: -1, last: -1, count: 0, dense: true, parent: parent)
+    return JsonNode(
+      kind: kind,
+      boolVal: false,
+      intVal: 0,
+      textStart: 0,
+      textLen: 0,
+      first: -1,
+      last: -1,
+      count: 0,
+      dense: true,
+      parent: parent,
+    )
   end
 
   private function pushNode(edit doc: JsonDoc, node: JsonNode) returns Int effects [alloc]
@@ -53,7 +64,7 @@ namespace stdlib.json
     return at
   end
 
-  function setRoot(edit doc: JsonDoc, id: Int) returns Bool effects none
+  function setRoot(edit doc: JsonDoc, id: Int) returns Bool
   do
     if not isNode(doc, id)
       return false
@@ -116,7 +127,7 @@ namespace stdlib.json
     return pushNode(edit doc, newNode(JsonKind::Object, -1))
   end
 
-  private function canAttach(doc: JsonDoc, spec: AttachSpec) returns Bool effects none
+  private function canAttach(doc: JsonDoc, spec: AttachSpec) returns Bool
   do
     if not isNode(doc, spec.containerId) or not isNode(doc, spec.childId) or spec.containerId == spec.childId
       return false

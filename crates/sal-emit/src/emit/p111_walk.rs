@@ -95,6 +95,10 @@ pub(super) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(Node<'_>)) {
                 walk_expr(end, f);
                 walk_stmts(body, f);
             }
+            Stmt::ForEach { iter, body, .. } => {
+                walk_expr(iter, f);
+                walk_stmts(body, f);
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 walk_expr(scrutinee, f);
                 walk_arms(arms, f);

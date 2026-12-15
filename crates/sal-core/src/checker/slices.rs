@@ -152,6 +152,24 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    /// Storage origins borrowed while a `for item in collection` loop iterates over `iter`.
+    // @sace-calls place_origins
+    // @sace-calls view_origins
+    pub(super) fn iter_borrow_origins(&self, iter: &Expr, is_slice: bool) -> Vec<(String, u64)> {
+        let mut origins = Vec::new();
+        if let Some(root) = iter.root_var() {
+            origins.extend(self.place_origins(root, true));
+        }
+        if is_slice {
+            for origin in self.view_origins(iter) {
+                if !origins.contains(&origin) {
+                    origins.push(origin);
+                }
+            }
+        }
+        origins
+    }
+
     /// Rejects mutating or moving `root` (or any handle alias of it) while a live local view,
     /// or a slice temporary of a call being checked, borrows its storage.
     // @sace-calls check_borrowed_by
@@ -192,7 +210,13 @@ impl<'a> FnChecker<'a> {
                     (format!("slice `{}` borrows it", borrow.name), "the slice")
                 })
             })
-            .or_else(|| hit(&self.temp_borrows).then(|| ("a slice argument of this call borrows it".to_string(), "the slice")));
+            .or_else(|| hit(&self.temp_borrows).then(|| ("a slice argument of this call borrows it".to_string(), "the slice")))
+            .or_else(|| {
+                self.loop_stack
+                    .iter()
+                    .any(|frame| hit(&frame.iter_origins))
+                    .then(|| ("a `for` loop iterates over it".to_string(), "the `for` loop"))
+            });
         if let Some((view, what)) = blocker {
             self.push(
                 span,

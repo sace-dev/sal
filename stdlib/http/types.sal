@@ -93,12 +93,17 @@ namespace stdlib.http
     handle: Int64
   end
 
-  function defaultConfig() returns HttpClientConfig effects none
+  function defaultConfig() returns HttpClientConfig
   do
-    return HttpClientConfig(policy: TlsPolicy::PostQuantumStrict, timeoutMs: 30000, maxBodyBytes: 16777216, customCaPem: "")
+    return HttpClientConfig(
+      policy: TlsPolicy::PostQuantumStrict,
+      timeoutMs: 30000,
+      maxBodyBytes: 16777216,
+      customCaPem: "",
+    )
   end
 
-  function policyCode(policy: TlsPolicy) returns Int64 effects none
+  function policyCode(policy: TlsPolicy) returns Int64
   do
     return match policy
       case TlsPolicy::PostQuantumStrict
@@ -108,7 +113,7 @@ namespace stdlib.http
     end
   end
 
-  function httpError(code: Int32) returns HttpError effects none
+  function httpError(code: Int32) returns HttpError
   do
     if code == stdlib::errHttpInvalidUrl()
       return HttpError::InvalidUrl
@@ -137,7 +142,7 @@ namespace stdlib.http
     return HttpError::Io
   end
 
-  private function httpUnit(code: Int32) returns Result<Unit, HttpError> effects none
+  private function httpUnit(code: Int32) returns Result<Unit, HttpError>
   do
     if code != stdlib::errOk()
       return Err(httpError(code))
@@ -145,7 +150,7 @@ namespace stdlib.http
     return Ok()
   end
 
-  private function httpInt(r: Result<Int64, Int32>) returns Result<Int64, HttpError> effects none
+  private function httpInt(r: Result<Int64, Int32>) returns Result<Int64, HttpError>
   do
     return match r
       case Ok(v)
@@ -155,7 +160,7 @@ namespace stdlib.http
     end
   end
 
-  private function httpText(r: Result<String, Int32>) returns Result<String, HttpError> effects none
+  private function httpText(r: Result<String, Int32>) returns Result<String, HttpError>
   do
     return match r
       case Ok(v)
@@ -165,7 +170,7 @@ namespace stdlib.http
     end
   end
 
-  private function httpBytes(r: Result<Bytes, Int32>) returns Result<Bytes, HttpError> effects none
+  private function httpBytes(r: Result<Bytes, Int32>) returns Result<Bytes, HttpError>
   do
     return match r
       case Ok(v)

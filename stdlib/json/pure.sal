@@ -1,34 +1,29 @@
 namespace stdlib.json
   function maxDepth() returns Int
-    effects none
     ensures result == 128
   do
     return 128
   end
 
   function isJsonWs(b: UInt8) returns Bool
-    effects none
     ensures result == (b == 32 or b == 9 or b == 10 or b == 13)
   do
     return b == 32 or b == 9 or b == 10 or b == 13
   end
 
   function isDigitByte(b: UInt8) returns Bool
-    effects none
     ensures result == (b >= 48 and b <= 57)
   do
     return b >= 48 and b <= 57
   end
 
   function isHexByte(b: UInt8) returns Bool
-    effects none
     ensures result == (b >= 48 and b <= 57 or b >= 65 and b <= 70 or b >= 97 and b <= 102)
   do
     return b >= 48 and b <= 57 or b >= 65 and b <= 70 or b >= 97 and b <= 102
   end
 
   function hexVal(b: UInt8) returns Int
-    effects none
     requires isHexByte(b)
     ensures result >= 0 and result <= 15
   do
@@ -42,7 +37,6 @@ namespace stdlib.json
   end
 
   function hexDigit(n: Int) returns UInt8
-    effects none
     requires n >= 0 and n <= 15
     ensures isHexByte(result)
   do
@@ -53,21 +47,18 @@ namespace stdlib.json
   end
 
   function isHighSurrogate(u: UInt32) returns Bool
-    effects none
     ensures result == (u >= 55296 and u <= 56319)
   do
     return u >= 55296 and u <= 56319
   end
 
   function isLowSurrogate(u: UInt32) returns Bool
-    effects none
     ensures result == (u >= 56320 and u <= 57343)
   do
     return u >= 56320 and u <= 57343
   end
 
   function combineSurrogates(hi: UInt32, lo: UInt32) returns UInt32
-    effects none
     requires isHighSurrogate(hi) and isLowSurrogate(lo)
     ensures result >= 65536 and result <= 1114111
   do
@@ -77,7 +68,6 @@ namespace stdlib.json
   end
 
   function needsJsonEscape(b: UInt8) returns Bool
-    effects none
     ensures result == (b < 32 or b == 34 or b == 92)
   do
     return b < 32 or b == 34 or b == 92

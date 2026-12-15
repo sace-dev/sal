@@ -20,7 +20,6 @@ end
 -- Guaranteed zero-alloc, pure, deterministic scan step.
 -- Emits straight to native ARM64/x86/RISC-V, C11 (ESP32), or IEC 61131-3 Structured Text (PLC).
 function pressScan(inputs: PressInputs, maxPressure: Psi) returns PressOutputs
-  effects none
   ensures inputs.emergencyStopActive == false or result.motorRun == false
 do
   if inputs.emergencyStopActive
@@ -41,7 +40,6 @@ function pressMotorAllowed(
   pressure: Int,
   maxPressure: Int
 ) returns Int
-  effects none
 do
   if emergencyStop != 0
     return 0

@@ -201,7 +201,7 @@ impl FnChecker<'_> {
                     return Some(ty);
                 }
                 // @sace-calls method_result_type
-                super::methods::method_result_type(self.table, &recv, method)
+                super::methods::method_result_type(self.table, &recv, method, &self.sig.namespace)
             }
             _ => None,
         }

@@ -216,12 +216,17 @@ impl Parser {
             }
             other => return self.err(format!("expected `in` after `for {var}`, found {other}")),
         }
-        let start = self.parse_expr()?;
-        self.consume(&TokenKind::DotDot, "`..` in `for` range")?;
-        let end = self.parse_expr()?;
+        let first = self.parse_expr()?;
+        if *self.peek_kind() == TokenKind::DotDot {
+            self.advance();
+            let end = self.parse_expr()?;
+            let body = self.parse_loop_body(false)?;
+            self.consume(&TokenKind::End, "`end`")?;
+            return Ok(Stmt::ForRange { var, start: first, end, body, span });
+        }
         let body = self.parse_loop_body(false)?;
         self.consume(&TokenKind::End, "`end`")?;
-        Ok(Stmt::ForRange { var, start, end, body, span })
+        Ok(Stmt::ForEach { var, iter: first, body, span })
     }
 
     fn parse_match(&mut self) -> Result<Stmt, ParseError> {

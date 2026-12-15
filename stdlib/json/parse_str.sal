@@ -1,10 +1,10 @@
 namespace stdlib.json
-  private function byteAt(text: String, i: Int) returns UInt8 effects none
+  private function byteAt(text: String, i: Int) returns UInt8
   do
     return stringByteAt(text, i) as UInt8
   end
 
-  private function digitsEnd(text: String, start: Int) returns Int effects none
+  private function digitsEnd(text: String, start: Int) returns Int
   do
     let len = stringLength(text)
     var i = start
@@ -17,7 +17,7 @@ namespace stdlib.json
     return i
   end
 
-  private function byteIs(text: String, i: Int, b: UInt8) returns Bool effects none
+  private function byteIs(text: String, i: Int, b: UInt8) returns Bool
   do
     if i >= stringLength(text)
       return false
@@ -25,7 +25,7 @@ namespace stdlib.json
     return byteAt(text, i) == b
   end
 
-  private function scanNumber(text: String, start: Int) returns Result<Int, Int> effects none
+  private function scanNumber(text: String, start: Int) returns Result<Int, Int>
   do
     let len = stringLength(text)
     var i = start
@@ -70,7 +70,6 @@ namespace stdlib.json
   end
 
   private function parseInt64(text: String, start: Int, stop: Int) returns Option<Int64>
-    effects none
   do
     let limit: Int64 = -922337203685477580
     let negative = byteIs(text, start, 45)
@@ -129,7 +128,7 @@ namespace stdlib.json
     return n
   end
 
-  private function readHex4(text: String, at: Int) returns Result<UInt32, JsonError> effects none
+  private function readHex4(text: String, at: Int) returns Result<UInt32, JsonError>
   do
     let len = stringLength(text)
     var acc: UInt32 = 0
@@ -146,7 +145,7 @@ namespace stdlib.json
     return Ok(acc)
   end
 
-  private function simpleEscape(e: UInt8) returns Int effects none
+  private function simpleEscape(e: UInt8) returns Int
   do
     return match e
       case 34
@@ -247,7 +246,6 @@ namespace stdlib.json
   end
 
   private function matchLiteral(text: String, at: Int, word: String) returns Result<Int, JsonError>
-    effects none
   do
     let len = stringLength(text)
     for k in 0..stringLength(word)

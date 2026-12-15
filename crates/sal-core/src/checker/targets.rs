@@ -328,6 +328,7 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             }
         }
         Item::Fn(f) => {
+            node.namespace = f.sig.namespace.clone();
             // Generic functions and records lower everywhere through monomorphization.
             node.use_sig(&f.sig, table);
             for clause in &f.contracts {
@@ -347,6 +348,7 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
                 TargetId::ALL.into_iter().filter(|t| *t != TargetId::Native).collect();
             node.reject(&exported, &reason);
             let decl = t.as_fn();
+            node.namespace = decl.sig.namespace.clone();
             node.use_sig(&decl.sig, table);
             node.use_stmts(&t.body, table);
             // @sace-calls implied_builtins

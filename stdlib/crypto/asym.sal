@@ -84,7 +84,13 @@ namespace stdlib.crypto
     let id = sigAlgId(request.algorithm)
     return match sal_std_crypto_sign_envelope(id, secretKey, request.keyId, request.payload, request.context)
       case Ok(signature)
-        Ok(SignedEnvelope(version: envelopeVersion(), algId: id as UInt32, keyId: request.keyId, payload: request.payload, signature: signature))
+        Ok(SignedEnvelope(
+          version: envelopeVersion(),
+          algId: id as UInt32,
+          keyId: request.keyId,
+          payload: request.payload,
+          signature: signature,
+        ))
       case Err(code)
         Err(cryptoError(code))
     end

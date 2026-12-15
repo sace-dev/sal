@@ -343,7 +343,7 @@ impl Mono {
     // @sace-calls sub
     fn concrete_fn(&mut self, decl: &FnDecl, subst: &BTreeMap<String, TypeExpr>, known: BTreeMap<String, closures::Bound>) -> MonoResult<FnDecl> {
         let ret = canon(&decl.sig.ret.substitute(subst));
-        let mut cx = FnCx::new(self, &decl.sig.name, ret.clone(), subst.clone());
+        let mut cx = FnCx::new(self, &decl.sig.name, decl.sig.namespace.clone(), ret.clone(), subst.clone());
         for (name, bound) in known {
             cx.bind_known(&name, bound);
         }

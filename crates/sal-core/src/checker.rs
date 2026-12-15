@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 mod builtins;
@@ -37,13 +38,13 @@ pub mod targets;
 pub use builtins::builtin_fn_sig;
 pub use closures::syntactic_captures;
 pub use generic_calls::{POLY_BUILTINS, poly_builtin_sig};
+pub use methods::resolve_ufcs_sig;
 pub use resolve::{NameIndex, resolve_module};
 pub use uses::{collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_module};
 pub use table::SymbolTable;
 
 use crate::ast::{EffectSet, FnDecl, FnSig, Item, LawDecl, Module, ParamMode, Span, TypeExpr, qualify};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MAX_CHECK_DEPTH: usize = 128;
 

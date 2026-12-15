@@ -22,8 +22,8 @@ pub(crate) type Typed = (Expr, TypeExpr);
 pub(crate) struct FnCx<'m> {
     pub(crate) m: &'m mut Mono,
     pub(crate) symbol: String,
+    pub(crate) namespace: Vec<String>,
     pub(crate) ret: TypeExpr,
-    /// Lexical scopes, innermost last (see `scope`).
     pub(super) scopes: Vec<BTreeMap<String, Slot>>,
     pub(crate) subst: BTreeMap<String, TypeExpr>,
     pub(super) fresh: u32,
@@ -35,8 +35,8 @@ pub(crate) struct FnCx<'m> {
 }
 
 impl<'m> FnCx<'m> {
-    pub(crate) fn new(m: &'m mut Mono, symbol: &str, ret: TypeExpr, subst: BTreeMap<String, TypeExpr>) -> Self {
-        Self { m, symbol: symbol.to_string(), ret, scopes: vec![BTreeMap::new()], subst, fresh: 0, taken: BTreeSet::new(), depth: 0, defers: vec![Vec::new()], loop_defer_depths: Vec::new() }
+    pub(crate) fn new(m: &'m mut Mono, symbol: &str, namespace: Vec<String>, ret: TypeExpr, subst: BTreeMap<String, TypeExpr>) -> Self {
+        Self { m, symbol: symbol.to_string(), namespace, ret, scopes: vec![BTreeMap::new()], subst, fresh: 0, taken: BTreeSet::new(), depth: 0, defers: vec![Vec::new()], loop_defer_depths: Vec::new() }
     }
 
     // @sace-calls ty

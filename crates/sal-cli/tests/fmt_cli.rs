@@ -77,7 +77,7 @@ fn stdout_mode_prints_without_touching_disk() {
     let file = dir.0.join("prog.sal");
     write(&file, UNFORMATTED);
     let printed = fmt_stdout(&file);
-    assert!(printed.starts_with("function add(a: Int, b: Int) returns Int effects none\ndo\n"), "{printed:?}");
+    assert!(printed.starts_with("function add(a: Int, b: Int) returns Int\ndo\n"), "{printed:?}");
     assert_eq!(fs::read_to_string(&file).expect("read"), UNFORMATTED);
 }
 
@@ -89,7 +89,7 @@ fn comments_are_preserved_in_place_and_idempotent() {
     let file = dir.0.join("c.sal");
     let src = "-- header\n\nfunction f() returns Int\n      -- leading\n    return 1 -- trailing\nend\n-- full line\n";
     write(&file, src);
-    let want = "-- header\n\nfunction f() returns Int effects none\ndo\n  -- leading\n  return 1 -- trailing\nend\n-- full line\n";
+    let want = "-- header\n\nfunction f() returns Int\ndo\n  -- leading\n  return 1 -- trailing\nend\n-- full line\n";
     assert_eq!(fmt_stdout(&file), want);
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 1, "not canonical yet");
     let out = sal(&["fmt"], &[&file]);
@@ -170,7 +170,7 @@ fn syntax_error_exits_two_and_leaves_file_untouched() {
 fn crlf_input_is_normalized_to_lf() {
     let dir = common::TempDir::new("crlf");
     let file = dir.0.join("crlf.sal");
-    let canonical = "function one() returns Int effects none\ndo\n  return 1\nend\n";
+    let canonical = "function one() returns Int\ndo\n  return 1\nend\n";
     write(&file, &canonical.replace('\n', "\r\n"));
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 1);
     assert_eq!(code(&sal(&["fmt"], &[&file])), 0);
@@ -196,9 +196,9 @@ fn directory_walk_is_recursive_sorted_and_sal_only() {
 
     let printed = fmt_stdout(&dir.0);
     let expected = concat!(
-        "function a() returns Int effects none\ndo\n  return 1\nend\n",
-        "function b() returns Int effects none\ndo\n  return 2\nend\n",
-        "function c() returns Int effects none\ndo\n  return 3\nend\n",
+        "function a() returns Int\ndo\n  return 1\nend\n",
+        "function b() returns Int\ndo\n  return 2\nend\n",
+        "function c() returns Int\ndo\n  return 3\nend\n",
     );
     assert_eq!(printed, expected, "files concatenated in sorted order");
 
@@ -323,8 +323,8 @@ fn special_and_oversized_files_are_refused_without_reading() {
 fn law_clause_and_expression_else_if_are_fixed_points() {
     let dir = common::TempDir::new("fixed");
     let law = "law pickPositive(b: Bool)\n  let v = if b\n    1\n  else\n    2\n  end\n  ensures v > 0\n  proof tested\nend\n";
-    let pick = "function pick(b: Bool, c: Bool) returns Int effects none\ndo\n  return if b\n    1\n  else if c\n    2\n  else\n    3\n  end\nend\n";
-    let nested = "function g(a: Int) returns Int effects none\ndo\n  let r = match a\n    case 0\n      if a > 1\n        1\n      else if a > 2\n        2\n      else\n        match a\n          case 1\n            3\n          else\n            4\n        end\n      end\n    else\n      5\n  end\n  return r\nend\n";
+    let pick = "function pick(b: Bool, c: Bool) returns Int\ndo\n  return if b\n    1\n  else if c\n    2\n  else\n    3\n  end\nend\n";
+    let nested = "function g(a: Int) returns Int\ndo\n  let r = match a\n    case 0\n      if a > 1\n        1\n      else if a > 2\n        2\n      else\n        match a\n          case 1\n            3\n          else\n            4\n        end\n      end\n    else\n      5\n  end\n  return r\nend\n";
     for (name, src) in [("law.sal", law), ("pick.sal", pick), ("nested.sal", nested)] {
         let file = dir.0.join(name);
         write(&file, src);
@@ -362,7 +362,7 @@ fn long_else_if_chains_and_parenthesised_branch_statements_round_trip() {
 fn utf8_bom_is_stripped_like_sal_check() {
     let dir = common::TempDir::new("bom");
     let file = dir.0.join("bom.sal");
-    let canonical = "function one() returns Int effects none\ndo\n  return 1\nend\n";
+    let canonical = "function one() returns Int\ndo\n  return 1\nend\n";
     write(&file, &format!("\u{FEFF}{canonical}"));
     assert_eq!(fmt_stdout(&file), canonical);
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 1);
@@ -382,8 +382,8 @@ function touch(edit value: Int) returns Unit effects none\ndo\n  value = value +
 function longEffects(firstValue: String, secondValue: String) returns Result<String, Int> effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
 function veryLongSignature(firstParameter: String, secondParameter: String, thirdParameter: String) returns Result<String, Int> effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
     let expected = "\
-function clamp(value: Int, lower: Int, upper: Int) returns Int\n  effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  var current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
-function touch(edit value: Int) effects none\ndo\n  value = value + 1\nend\n\n\
+function clamp(value: Int, lower: Int, upper: Int) returns Int\n  requires lower <= upper\n  ensures result >= lower\ndo\n  var current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function touch(edit value: Int)\ndo\n  value = value + 1\nend\n\n\
 function longEffects(firstValue: String, secondValue: String) returns Result<String, Int>\n  effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
 function veryLongSignature(\n  firstParameter: String,\n  secondParameter: String,\n  thirdParameter: String\n) returns Result<String, Int>\n  effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
     write(&file, input);

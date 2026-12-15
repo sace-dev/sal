@@ -11,7 +11,6 @@ namespace stdlib.crypto
   end
 
   private function keyIdResult(r: Result<Int, Int32>) returns Result<UInt64, CryptoError>
-    effects none
   do
     return match r
       case Ok(id)
@@ -112,7 +111,7 @@ namespace stdlib.crypto
     return unitResult(sal_std_crypto_keyring_close(h))
   end
 
-  private function readBe(wire: Bytes, at: Int, width: Int) returns UInt64 effects none
+  private function readBe(wire: Bytes, at: Int, width: Int) returns UInt64
   do
     var v: UInt64 = 0
     for i in 0..width
@@ -151,6 +150,12 @@ namespace stdlib.crypto
     end
     let version = readBe(wire, 0, 4) as UInt32
     let algId = readBe(wire, 4, 4) as UInt32
-    return Ok(SealedEnvelope(version: version, algId: algId, keyId: readBe(wire, 8, 8), nonce: bytesSlice(wire, 16, 28), ciphertext: bytesSlice(wire, 28, n)))
+    return Ok(SealedEnvelope(
+      version: version,
+      algId: algId,
+      keyId: readBe(wire, 8, 8),
+      nonce: bytesSlice(wire, 16, 28),
+      ciphertext: bytesSlice(wire, 28, n),
+    ))
   end
 end

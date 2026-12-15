@@ -99,6 +99,10 @@ fn collect_used_block(
                 collect_used_expr(end, outer, shadowed, out);
                 collect_used_block(body, std::slice::from_ref(var), outer, shadowed, out);
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                collect_used_expr(iter, outer, shadowed, out);
+                collect_used_block(body, std::slice::from_ref(var), outer, shadowed, out);
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 collect_used_expr(scrutinee, outer, shadowed, out);
                 for arm in arms {

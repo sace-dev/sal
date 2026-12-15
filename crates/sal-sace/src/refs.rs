@@ -210,6 +210,10 @@ impl ScopedWalker<'_> {
                 self.expr(end);
                 self.scoped(vec![(var.clone(), false)], body);
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                self.expr(iter);
+                self.scoped(vec![(var.clone(), false)], body);
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
                 self.arms(arms);
@@ -255,7 +259,13 @@ impl ScopedWalker<'_> {
                 }
                 args.iter().for_each(|arg| self.expr(&arg.expr));
             }
-            Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
+            Expr::MethodCall { receiver, method, args, span } => {
+                self.expr(receiver);
+                let probe = Expr::Call { callee: method.clone(), args: Vec::new(), span: *span, type_args: Vec::new() };
+                self.leaf(Stmt::Expr { expr: probe, span: *span });
+                args.iter().for_each(|arg| self.expr(&arg.expr));
+            }
+            Expr::CallExpr { callee: receiver, args, .. } => {
                 self.expr(receiver);
                 args.iter().for_each(|arg| self.expr(&arg.expr));
             }

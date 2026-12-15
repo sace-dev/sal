@@ -41,6 +41,13 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `for var in collection ... end`: iterate over `Array<T, N>`, `List<T>`, or `Slice<T>`.
+    ForEach {
+        var: String,
+        iter: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     /// `defer <stmt>`: runs on any exit of the enclosing lexical block in LIFO order.
     Defer {
         body: Vec<Stmt>,
@@ -72,6 +79,7 @@ impl Stmt {
             | Self::If { span, .. }
             | Self::While { span, .. }
             | Self::ForRange { span, .. }
+            | Self::ForEach { span, .. }
             | Self::Defer { span, .. }
             | Self::Match { span, .. }
             | Self::Return { span, .. }

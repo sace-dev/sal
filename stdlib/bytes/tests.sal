@@ -1,5 +1,5 @@
 namespace stdlib.bytes
-  private function bytesTestNibble(c: Int) returns Int effects none
+  private function bytesTestNibble(c: Int) returns Int
   do
     if c >= 48 and c <= 57
       return c - 48
@@ -24,7 +24,6 @@ namespace stdlib.bytes
   end
 
   private function bytesTestErrIs<a>(result: Result<a, BufError>, want: BufError) returns Bool
-    effects none
   do
     match result
       case Ok(_)
@@ -41,7 +40,7 @@ namespace stdlib.bytes
     return writerFinish(take w)
   end
 
-  private function bytesTestVarintPure(v: UInt64) returns UInt64 effects none
+  private function bytesTestVarintPure(v: UInt64) returns UInt64
   do
     var x = v
     var acc: UInt64 = 0
@@ -54,7 +53,7 @@ namespace stdlib.bytes
     return varintAccumulate(acc, varintGroup(x, false), shift)
   end
 
-  private function bytesTestVarintGroups(v: UInt64) returns Int effects none
+  private function bytesTestVarintGroups(v: UInt64) returns Int
   do
     var x = v
     var n = 1

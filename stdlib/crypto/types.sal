@@ -112,7 +112,7 @@ namespace stdlib.crypto
     context: Bytes
   end
 
-  function cryptoError(code: Int32) returns CryptoError effects none
+  function cryptoError(code: Int32) returns CryptoError
   do
     if code == stdlib::errPolicy()
       return CryptoError::PolicyRejected
@@ -132,7 +132,7 @@ namespace stdlib.crypto
     return CryptoError::Internal
   end
 
-  function verdict(code: Int32) returns Result<Bool, CryptoError> effects none
+  function verdict(code: Int32) returns Result<Bool, CryptoError>
   do
     if code == stdlib::errOk()
       return Ok(true)
@@ -143,7 +143,7 @@ namespace stdlib.crypto
     return Err(cryptoError(code))
   end
 
-  function unitResult(code: Int32) returns Result<Unit, CryptoError> effects none
+  function unitResult(code: Int32) returns Result<Unit, CryptoError>
   do
     if code == stdlib::errOk()
       return Ok()
@@ -151,7 +151,7 @@ namespace stdlib.crypto
     return Err(cryptoError(code))
   end
 
-  function policyCode(policy: CryptoPolicy) returns Int effects none
+  function policyCode(policy: CryptoPolicy) returns Int
   do
     return match policy
       case CryptoPolicy::PostQuantumStrict
@@ -161,7 +161,7 @@ namespace stdlib.crypto
     end
   end
 
-  function kemAlgId(alg: KemAlg) returns Int effects none
+  function kemAlgId(alg: KemAlg) returns Int
   do
     return match alg
       case KemAlg::MlKem768
@@ -173,7 +173,7 @@ namespace stdlib.crypto
     end
   end
 
-  function sigAlgId(alg: SigAlg) returns Int effects none
+  function sigAlgId(alg: SigAlg) returns Int
   do
     return match alg
       case SigAlg::MlDsa65
@@ -185,7 +185,7 @@ namespace stdlib.crypto
     end
   end
 
-  function aeadAlgId(alg: AeadAlg) returns Int effects none
+  function aeadAlgId(alg: AeadAlg) returns Int
   do
     return match alg
       case AeadAlg::ChaCha20Poly1305
@@ -195,7 +195,7 @@ namespace stdlib.crypto
     end
   end
 
-  function envelopeVersion() returns UInt32 effects none
+  function envelopeVersion() returns UInt32
   do
     return 1
   end

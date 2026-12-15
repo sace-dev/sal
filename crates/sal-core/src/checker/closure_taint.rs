@@ -134,6 +134,10 @@ impl Taint<'_> {
                     }
                 }
                 Stmt::ForRange { var, body, .. } => self.block(ret, std::slice::from_ref(var), false, body),
+                Stmt::ForEach { var, iter, body, .. } => {
+                    let tainted = self.leaked(iter).is_some();
+                    self.block(ret, std::slice::from_ref(var), tainted, body);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     let tainted = self.leaked(scrutinee).is_some();
                     for arm in arms {
@@ -230,7 +234,7 @@ impl Taint<'_> {
                     return Some(eff);
                 }
                 // @sace-calls method_effects
-                super::methods::method_effects(self.table, &recv, method)
+                super::methods::method_effects(self.table, &recv, method, self.namespace)
             }
             _ => None,
         }
@@ -300,7 +304,7 @@ impl Taint<'_> {
             Expr::MethodCall { receiver, method, args, span } => {
                 let recv_mode = self
                     .place_type(receiver)
-                    .map_or(ParamMode::Read, |ty| super::methods::method_receiver_mode(self.table, &ty, method));
+                    .map_or(ParamMode::Read, |ty| super::methods::method_receiver_mode(self.table, &ty, method, self.namespace));
                 let mut all_args = Vec::with_capacity(args.len() + 1);
                 all_args.push(CallArg { mode: recv_mode, name: None, expr: (**receiver).clone(), span: receiver.span() });
                 all_args.extend(args.iter().cloned());

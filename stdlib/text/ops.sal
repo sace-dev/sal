@@ -1,13 +1,11 @@
 namespace stdlib.text
   private function byteAt(s: String, i: Int) returns UInt8
-    effects none
     requires i >= 0 and i < stringLength(s)
   do
     return stringByteAt(s, i) as UInt8
   end
 
   private function matchesAt(s: String, at: Int, needle: String) returns Bool
-    effects none
     requires at >= 0
   do
     let m = stringLength(needle)
@@ -27,7 +25,6 @@ namespace stdlib.text
   end
 
   private function indexOfFrom(s: String, needle: String, from: Int) returns Option<Int>
-    effects none
     requires from >= 0 and from <= stringLength(s)
     ensures isSome(result) implies unwrapOr(result, -1) >= from and unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
   do
@@ -45,14 +42,12 @@ namespace stdlib.text
   end
 
   function isEmpty(s: String) returns Bool
-    effects none
     ensures result == (stringLength(s) == 0)
   do
     return stringLength(s) == 0
   end
 
   function compare(a: String, b: String) returns Int
-    effects none
     ensures result >= -1 and result <= 1
     ensures result == 0 == stringEquals(a, b)
   do
@@ -85,14 +80,12 @@ namespace stdlib.text
   end
 
   function startsWith(s: String, prefix: String) returns Bool
-    effects none
     ensures result implies stringLength(prefix) <= stringLength(s)
   do
     return matchesAt(s, 0, prefix)
   end
 
   function endsWith(s: String, suffix: String) returns Bool
-    effects none
     ensures result implies stringLength(suffix) <= stringLength(s)
   do
     let at = stringLength(s) - stringLength(suffix)
@@ -100,14 +93,12 @@ namespace stdlib.text
   end
 
   function contains(s: String, needle: String) returns Bool
-    effects none
     ensures stringLength(needle) == 0 implies result
   do
     return isSome(indexOfFrom(s, needle, 0))
   end
 
   function indexOf(s: String, needle: String) returns Option<Int>
-    effects none
     ensures stringLength(needle) == 0 implies result == Some(0)
     ensures isSome(result) implies unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
   do
@@ -115,7 +106,6 @@ namespace stdlib.text
   end
 
   function lastIndexOf(s: String, needle: String) returns Option<Int>
-    effects none
     ensures stringLength(needle) == 0 implies result == Some(stringLength(s))
     ensures isSome(result) implies unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
   do

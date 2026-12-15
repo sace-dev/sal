@@ -122,7 +122,6 @@ namespace stdlib.text
   end
 
   function formatBool(v: Bool) returns String
-    effects none
     ensures stringLength(result) == 4 or stringLength(result) == 5
   do
     if v

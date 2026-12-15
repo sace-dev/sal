@@ -202,3 +202,82 @@ end
     let fir = lower_module_to_fir(&pure_mod, None).expect("fir");
     assert!(fir.functions.iter().any(|f| f.name == "runCounter"));
 }
+
+#[test]
+fn same_file_ufcs_and_for_each_desugar_in_mono_mir_reach_and_fir() {
+    let source = r##"
+namespace stdlib.json
+  public record Document
+    count: Int
+  end
+  public function createDocument() returns Document
+    return Document(count: 0)
+  end
+end
+use stdlib::json as json
+record Tag
+  weight: Int
+end
+private function boostTag(edit tag: Tag, extra: Int)
+  tag.weight = tag.weight + extra
+end
+private function setField(edit document: json::Document, key: String, value: String) effects [alloc]
+  let combined = $"{key}:{value}"
+  document.count = document.count + combined.length()
+end
+function runPipeline() returns Int effects [alloc]
+  var tag = Tag(weight: 2)
+  tag.boostTag(3)
+  var document = json::createDocument()
+  for target in ["#comments", "#imports", "#declarations"]
+    document.setField(target, "ok")
+  end
+  var nums: List<Int> = listNew()
+  let _ = nums.push(10)
+  let _ = nums.push(20)
+  let _ = nums.push(30)
+  var sum = 0
+  for n in nums
+    if n == 20
+      continue
+    end
+    sum = sum + n
+  end
+  let view = nums.asSlice()
+  for x in view
+    if x == 30
+      break
+    end
+    sum = sum + x
+  end
+  return sum + tag.weight + document.count
+end
+"##;
+    let module = parse_module(source).expect("parse");
+    check_module(&module).expect("check");
+
+    let resolved = resolve_module(&module);
+    let mono = monomorphize_module(&resolved).expect("mono");
+    for item in &mono.items {
+        if let Item::Fn(function) = item {
+            assert_eq!(count_method_calls_in_stmts(&function.body), 0, "MethodCall left in {}", function.sig.name);
+            assert!(!function.body.iter().any(|s| matches!(s, Stmt::ForEach { .. })), "ForEach left in {}", function.sig.name);
+        }
+    }
+
+    let shaken = retain_reachable_items(&module, &["runPipeline"]).expect("retain");
+    let names: Vec<&str> = shaken.items.iter().map(Item::name).collect();
+    assert!(names.contains(&"setField"), "same-file UFCS setField lost: {names:?}");
+    assert!(names.contains(&"boostTag"), "same-file UFCS boostTag lost: {names:?}");
+
+    let mir = lower_module_to_mir(&module, Some(&["runPipeline"])).expect("mir");
+    let entry = mir.functions.iter().find(|f| f.name == "runPipeline").expect("runPipeline");
+    assert!(mir_has_call_in_stmts(&entry.body, "setField"), "expected setField call in MIR");
+    assert!(mir_has_call_in_stmts(&entry.body, "boostTag"), "expected boostTag call in MIR");
+
+    let pure_src = "function sumTargets() returns Int\n  var total = 0\n  for n in [4, 5, 6]\n    total = total + n\n  end\n  return total\nend\n";
+    let pure_mod = parse_module(pure_src).expect("parse pure");
+    check_module(&pure_mod).expect("check pure");
+    let fir = lower_module_to_fir(&pure_mod, None).expect("fir");
+    assert!(fir.functions.iter().any(|f| f.name == "sumTargets"));
+}

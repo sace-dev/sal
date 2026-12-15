@@ -13,19 +13,17 @@ namespace stdlib.bytes
   end
 
   function readerNew(data: Bytes) returns ByteReader
-    effects none
     ensures result.pos == 0
   do
     return ByteReader(data: data, pos: 0)
   end
 
-  function position(r: ByteReader) returns Int effects none
+  function position(r: ByteReader) returns Int
   do
     return r.pos
   end
 
   function remaining(r: ByteReader) returns Int
-    effects none
     ensures result >= 0
   do
     let n = bytesLength(r.data)
@@ -35,13 +33,12 @@ namespace stdlib.bytes
     return n - r.pos
   end
 
-  function isEmpty(r: ByteReader) returns Bool effects none
+  function isEmpty(r: ByteReader) returns Bool
   do
     return remaining(r) == 0
   end
 
   private function readerClaim(edit r: ByteReader, n: Int) returns Result<Int, BufError>
-    effects none
   do
     if n < 0 or r.pos < 0 or r.pos > bytesLength(r.data)
       return Err(OutOfBounds)
@@ -54,77 +51,91 @@ namespace stdlib.bytes
     return Ok(start)
   end
 
-  private function readerOctets2(edit r: ByteReader) returns Result<Octets2, BufError> effects none
+  private function readerOctets2(edit r: ByteReader) returns Result<Octets2, BufError>
   do
     let s = try readerClaim(edit r, 2)
     return Ok(Octets2(b0: bytesGet(r.data, s), b1: bytesGet(r.data, s + 1)))
   end
 
-  private function readerOctets4(edit r: ByteReader) returns Result<Octets4, BufError> effects none
+  private function readerOctets4(edit r: ByteReader) returns Result<Octets4, BufError>
   do
     let s = try readerClaim(edit r, 4)
-    return Ok(Octets4(b0: bytesGet(r.data, s), b1: bytesGet(r.data, s + 1), b2: bytesGet(r.data, s + 2), b3: bytesGet(r.data, s + 3)))
+    return Ok(Octets4(
+      b0: bytesGet(r.data, s),
+      b1: bytesGet(r.data, s + 1),
+      b2: bytesGet(r.data, s + 2),
+      b3: bytesGet(r.data, s + 3),
+    ))
   end
 
-  private function readerOctets8(edit r: ByteReader) returns Result<Octets8, BufError> effects none
+  private function readerOctets8(edit r: ByteReader) returns Result<Octets8, BufError>
   do
     let s = try readerClaim(edit r, 8)
     let d = r.data
-    return Ok(Octets8(b0: bytesGet(d, s), b1: bytesGet(d, s + 1), b2: bytesGet(d, s + 2), b3: bytesGet(d, s + 3), b4: bytesGet(d, s + 4), b5: bytesGet(d, s + 5), b6: bytesGet(d, s + 6), b7: bytesGet(d, s + 7)))
+    return Ok(Octets8(
+      b0: bytesGet(d, s),
+      b1: bytesGet(d, s + 1),
+      b2: bytesGet(d, s + 2),
+      b3: bytesGet(d, s + 3),
+      b4: bytesGet(d, s + 4),
+      b5: bytesGet(d, s + 5),
+      b6: bytesGet(d, s + 6),
+      b7: bytesGet(d, s + 7),
+    ))
   end
 
-  function readU8(edit r: ByteReader) returns Result<UInt8, BufError> effects none
+  function readU8(edit r: ByteReader) returns Result<UInt8, BufError>
   do
     let s = try readerClaim(edit r, 1)
     return Ok(bytesGet(r.data, s))
   end
 
-  function readU16Be(edit r: ByteReader) returns Result<UInt16, BufError> effects none
+  function readU16Be(edit r: ByteReader) returns Result<UInt16, BufError>
   do
     return Ok(unpackU16Be(try readerOctets2(edit r)))
   end
 
-  function readU16Le(edit r: ByteReader) returns Result<UInt16, BufError> effects none
+  function readU16Le(edit r: ByteReader) returns Result<UInt16, BufError>
   do
     return Ok(unpackU16Le(try readerOctets2(edit r)))
   end
 
-  function readU32Be(edit r: ByteReader) returns Result<UInt32, BufError> effects none
+  function readU32Be(edit r: ByteReader) returns Result<UInt32, BufError>
   do
     return Ok(unpackU32Be(try readerOctets4(edit r)))
   end
 
-  function readU32Le(edit r: ByteReader) returns Result<UInt32, BufError> effects none
+  function readU32Le(edit r: ByteReader) returns Result<UInt32, BufError>
   do
     return Ok(unpackU32Le(try readerOctets4(edit r)))
   end
 
-  function readU64Be(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  function readU64Be(edit r: ByteReader) returns Result<UInt64, BufError>
   do
     return Ok(unpackU64Be(try readerOctets8(edit r)))
   end
 
-  function readU64Le(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  function readU64Le(edit r: ByteReader) returns Result<UInt64, BufError>
   do
     return Ok(unpackU64Le(try readerOctets8(edit r)))
   end
 
-  function readI32Be(edit r: ByteReader) returns Result<Int32, BufError> effects none
+  function readI32Be(edit r: ByteReader) returns Result<Int32, BufError>
   do
     return Ok(u32ToI32(unpackU32Be(try readerOctets4(edit r))))
   end
 
-  function readI32Le(edit r: ByteReader) returns Result<Int32, BufError> effects none
+  function readI32Le(edit r: ByteReader) returns Result<Int32, BufError>
   do
     return Ok(u32ToI32(unpackU32Le(try readerOctets4(edit r))))
   end
 
-  function readI64Be(edit r: ByteReader) returns Result<Int64, BufError> effects none
+  function readI64Be(edit r: ByteReader) returns Result<Int64, BufError>
   do
     return Ok(u64ToI64(unpackU64Be(try readerOctets8(edit r))))
   end
 
-  function readI64Le(edit r: ByteReader) returns Result<Int64, BufError> effects none
+  function readI64Le(edit r: ByteReader) returns Result<Int64, BufError>
   do
     return Ok(u64ToI64(unpackU64Le(try readerOctets8(edit r))))
   end
@@ -136,7 +147,7 @@ namespace stdlib.bytes
     return Ok(bytesSlice(r.data, s, s + n))
   end
 
-  function skip(edit r: ByteReader, n: Int) returns Result<Unit, BufError> effects none
+  function skip(edit r: ByteReader, n: Int) returns Result<Unit, BufError>
   do
     try readerClaim(edit r, n)
     return Ok()

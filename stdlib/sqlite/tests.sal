@@ -1,5 +1,5 @@
 namespace stdlib.sqlite
-  private function sqlTestConn(take r: Result<Connection, SqlError>) returns Connection effects none
+  private function sqlTestConn(take r: Result<Connection, SqlError>) returns Connection
   do
     match r
       case Ok(c)
@@ -10,7 +10,7 @@ namespace stdlib.sqlite
     end
   end
 
-  private function sqlTestTx(take r: Result<Transaction, SqlError>) returns Transaction effects none
+  private function sqlTestTx(take r: Result<Transaction, SqlError>) returns Transaction
   do
     match r
       case Ok(t)
@@ -32,7 +32,7 @@ namespace stdlib.sqlite
     end
   end
 
-  private function sqlTestInt(t: SqlTable, row: Int, col: Int) returns Int64 effects none
+  private function sqlTestInt(t: SqlTable, row: Int, col: Int) returns Int64
   do
     match cellAt(t, row, col)
       case Ok(v)
@@ -42,7 +42,7 @@ namespace stdlib.sqlite
     end
   end
 
-  private function sqlTestCell(t: SqlTable, row: Int, col: Int) returns SqlValue effects none
+  private function sqlTestCell(t: SqlTable, row: Int, col: Int) returns SqlValue
   do
     match cellAt(t, row, col)
       case Ok(v)
@@ -53,7 +53,7 @@ namespace stdlib.sqlite
     end
   end
 
-  private function sqlTestMissing(t: SqlTable, row: Int, col: Int) returns Bool effects none
+  private function sqlTestMissing(t: SqlTable, row: Int, col: Int) returns Bool
   do
     match cellAt(t, row, col)
       case Ok(v)

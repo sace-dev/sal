@@ -174,6 +174,11 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(end, f);
             map_body_spans(body, f);
         }
+        Stmt::ForEach { var: _, iter, body, span } => {
+            f(span);
+            map_expr_spans(iter, f);
+            map_body_spans(body, f);
+        }
         Stmt::Defer { body, span } => {
             f(span);
             map_body_spans(body, f);

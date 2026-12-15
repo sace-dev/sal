@@ -1,6 +1,5 @@
 namespace stdlib.http
   private function wrapServer(r: Result<Int64, Int32>) returns Result<HttpServer, HttpError>
-    effects none
   do
     match r
       case Ok(h)
@@ -37,7 +36,14 @@ namespace stdlib.http
       case Ok(msg)
         match readRequest(msg)
           case Ok(r)
-            return Ok(HttpExchange(handle: ex, method: r.method, path: r.path, headers: r.headers, body: r.body, tls: r.tls))
+            return Ok(HttpExchange(
+              handle: ex,
+              method: r.method,
+              path: r.path,
+              headers: r.headers,
+              body: r.body,
+              tls: r.tls,
+            ))
           case Err(e)
             sal_std_http_exchange_close(ex)
             return Err(e)

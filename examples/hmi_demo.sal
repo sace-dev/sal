@@ -6,7 +6,6 @@ record GaugeState
 end
 
 function updateGauge(edit state: GaugeState, reading: Psi, limit: Psi) returns Bool
-  effects none
 do
   state.pressure = reading
   if reading > limit

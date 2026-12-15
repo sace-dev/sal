@@ -311,6 +311,22 @@ impl<'a> Interpreter<'a> {
                 Ok(None)
             }
             Stmt::ForRange { var, start, end, body, .. } => self.for_range(frame, var, (start, end), body, ret),
+            Stmt::ForEach { var, iter, body, .. } => {
+                let items = match self.expr(frame, iter, None)? {
+                    Value::List(items) => items,
+                    Value::Int(handle) => self.heap.list_items(handle)?,
+                    _ => return Err(runtime("for ... in expects Array, List, or Slice").into()),
+                };
+                for item in items {
+                    self.step()?;
+                    match loop_pass(self.block(frame, body, ret, Bindings::from([(var.clone(), item)])))? {
+                        Pass::Next => {}
+                        Pass::Stop => return Ok(None),
+                        Pass::Return(value) => return Ok(Some(value)),
+                    }
+                }
+                Ok(None)
+            }
             Stmt::Break(_) => Err(Exit::Break),
             Stmt::Continue(_) => Err(Exit::Continue),
             Stmt::Match { scrutinee, arms, .. } => {
@@ -407,11 +423,7 @@ fn stmt_value(stmt: &Stmt) -> Option<&Expr> {
 }
 
 fn boolean(value: Value) -> Eval<bool> {
-    if let Value::Bool(value) = value {
-        Ok(value)
-    } else {
-        Err(runtime("expected Bool"))
-    }
+    match value { Value::Bool(b) => Ok(b), _ => Err(runtime("expected Bool")) }
 }
 
 fn pattern(pattern: &Pattern, value: &Value) -> Option<Bindings> {

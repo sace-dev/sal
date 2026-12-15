@@ -63,7 +63,7 @@ namespace stdlib.fs
 
   extern function sal_std_fs_open_lock_count() returns Int effects [io]
 
-  function fsError(code: Int32) returns FsError effects none
+  function fsError(code: Int32) returns FsError
   do
     if code == stdlib::errNotFound()
       return FsError::NotFound
@@ -83,7 +83,7 @@ namespace stdlib.fs
     return FsError::Io
   end
 
-  private function fsUnit(code: Int32) returns Result<Unit, FsError> effects none
+  private function fsUnit(code: Int32) returns Result<Unit, FsError>
   do
     if code == stdlib::errOk()
       return Ok()

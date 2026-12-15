@@ -1,5 +1,5 @@
 namespace stdlib.json
-  extern function sal_rt_live_allocations() returns Int effects none
+  extern function sal_rt_live_allocations() returns Int
 
   function testSample() returns JsonDoc effects [alloc]
   do

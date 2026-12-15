@@ -1,5 +1,5 @@
 namespace stdlib.hash
-  function xxHash64(data: Bytes, seed: UInt64) returns UInt64 effects none
+  function xxHash64(data: Bytes, seed: UInt64) returns UInt64
   do
     let n = bytesLength(data)
     let stripes = n / 32
@@ -28,7 +28,7 @@ namespace stdlib.hash
     return xxhAvalanche(h)
   end
 
-  function xxHash64String(text: String, seed: UInt64) returns UInt64 effects none
+  function xxHash64String(text: String, seed: UInt64) returns UInt64
   do
     let n = stringLength(text)
     let stripes = n / 32

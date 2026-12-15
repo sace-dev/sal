@@ -24,18 +24,17 @@ namespace stdlib.time
     return Duration(ns: elapsedNs(since.ns, now))
   end
 
-  function durationNs(d: Duration) returns Int64 effects none
+  function durationNs(d: Duration) returns Int64
   do
     return d.ns
   end
 
-  function durationMs(d: Duration) returns Int64 effects none
+  function durationMs(d: Duration) returns Int64
   do
     return d.ns / 1000000
   end
 
   function fromMs(ms: Int64) returns Duration
-    effects none
     ensures result.ns >= 0
   do
     if ms <= 0

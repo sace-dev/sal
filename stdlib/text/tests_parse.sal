@@ -1,6 +1,5 @@
 namespace stdlib.text
   private function sampleNumber(i: UInt8) returns String
-    effects none
     requires i < 16
   do
     return match i
@@ -173,7 +172,7 @@ namespace stdlib.text
     return bytesToString(output)
   end
 
-  private function errorInBounds<a>(r: Result<a, ParseError>, n: Int) returns Bool effects none
+  private function errorInBounds<a>(r: Result<a, ParseError>, n: Int) returns Bool
   do
     return match r
       case Ok(_)

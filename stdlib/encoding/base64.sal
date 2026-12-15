@@ -5,7 +5,6 @@ namespace stdlib.encoding
   end
 
   private function b64EncodedLength(n: Int, pad: Bool) returns Int
-    effects none
     requires n >= 0 and n <= 1000000000000
     ensures result >= 0
   do
@@ -58,7 +57,6 @@ namespace stdlib.encoding
   end
 
   private function b64PadCount(text: String, padded: Bool) returns Result<Int, DecodeError>
-    effects none
   do
     let n = stringLength(text)
     if not padded
@@ -84,7 +82,6 @@ namespace stdlib.encoding
     index: Int,
     config: Base64Config
   ) returns Result<UInt32, DecodeError>
-    effects none
     requires index >= 0 and index < stringLength(text)
   do
     let c = stringByteAt(text, index) as UInt8

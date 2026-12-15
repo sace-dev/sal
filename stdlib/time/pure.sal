@@ -5,7 +5,7 @@ namespace stdlib.time
     day: Int64
   end
 
-  function isLeapYear(year: Int64) returns Bool effects none
+  function isLeapYear(year: Int64) returns Bool
   do
     if year % 400 == 0
       return true
@@ -17,7 +17,6 @@ namespace stdlib.time
   end
 
   function daysInMonth(year: Int64, month: Int64) returns Int64
-    effects none
     requires month >= 1 and month <= 12
     ensures result >= 28 and result <= 31
   do
@@ -34,7 +33,6 @@ namespace stdlib.time
   end
 
   function msToNs(ms: Int64) returns Int64
-    effects none
     ensures ms >= 0 and result >= 0 or ms < 0 and result < 0
   do
     if ms > 9223372036854
@@ -47,7 +45,6 @@ namespace stdlib.time
   end
 
   function secsToMs(s: Int64) returns Int64
-    effects none
     ensures s >= 0 and result >= 0 or s < 0 and result < 0
   do
     if s > 9223372036854775
@@ -60,7 +57,6 @@ namespace stdlib.time
   end
 
   function elapsedNs(startNs: Int64, endNs: Int64) returns Int64
-    effects none
     ensures result >= 0
   do
     if endNs <= startNs
@@ -73,21 +69,18 @@ namespace stdlib.time
   end
 
   function minCivilDay() returns Int64
-    effects none
     ensures result == -719528
   do
     return -719528
   end
 
   function maxCivilDay() returns Int64
-    effects none
     ensures result == 2932896
   do
     return 2932896
   end
 
   function daysToCivilDate(daysSinceEpoch: Int64) returns CivilDate
-    effects none
     requires daysSinceEpoch >= -719528 and daysSinceEpoch <= 2932896
   do
     let z = daysSinceEpoch + 719468
@@ -114,7 +107,6 @@ namespace stdlib.time
   end
 
   function civilDateToDays(year: Int64, month: Int64, day: Int64) returns Int64
-    effects none
     requires year >= 0 and year <= 9999 and month >= 1 and month <= 12 and day >= 1 and day <= 31
   do
     let y = if month <= 2

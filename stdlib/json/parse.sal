@@ -38,7 +38,6 @@ namespace stdlib.json
   end
 
   function errorAt(text: String, offset: Int, kind: JsonErrorKind) returns JsonError
-    effects none
     requires offset >= 0 and offset <= stringLength(text)
     ensures result.line >= 1 and result.col >= 1
   do
@@ -53,7 +52,7 @@ namespace stdlib.json
     return JsonError(offset: offset, line: line, col: offset - lineStart + 1, kind: kind)
   end
 
-  private function skipWs(edit p: Parser) effects none
+  private function skipWs(edit p: Parser)
   do
     while p.pos < p.len
       if not isJsonWs(stringByteAt(p.text, p.pos) as UInt8)
@@ -63,12 +62,12 @@ namespace stdlib.json
     end
   end
 
-  private function fail(p: Parser, kind: JsonErrorKind) returns JsonError effects none
+  private function fail(p: Parser, kind: JsonErrorKind) returns JsonError
   do
     return errorAt(p.text, min(p.pos, p.len), kind)
   end
 
-  private function peekByte(edit p: Parser) returns Result<UInt8, JsonError> effects none
+  private function peekByte(edit p: Parser) returns Result<UInt8, JsonError>
   do
     skipWs(edit p)
     if p.pos >= p.len
@@ -108,7 +107,7 @@ namespace stdlib.json
     return Ok()
   end
 
-  private function currentParent(p: Parser) returns Int effects none
+  private function currentParent(p: Parser) returns Int
   do
     if p.depth == 0
       return -1
@@ -209,7 +208,12 @@ namespace stdlib.json
         -1
       end
       let at = f.start + k
-      listPush(p.doc.entries, JsonEntry(keyStart: listGet(p.keyStarts, at), keyLen: listGet(p.keyLens, at), val: listGet(p.vals, at), next: next))
+      listPush(p.doc.entries, JsonEntry(
+        keyStart: listGet(p.keyStarts, at),
+        keyLen: listGet(p.keyLens, at),
+        val: listGet(p.vals, at),
+        next: next,
+      ))
     end
     var node = listGet(p.doc.nodes, f.node)
     node.first = first
@@ -286,7 +290,19 @@ namespace stdlib.json
 
   function parse(text: String) returns Result<JsonDoc, JsonError> effects [alloc]
   do
-    var p = Parser(text: text, len: stringLength(text), pos: 0, doc: docNew(), frames: listNew(), depth: 0, vals: listNew(), keyStarts: listNew(), keyLens: listNew(), stop: 0, sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()))
+    var p = Parser(
+      text: text,
+      len: stringLength(text),
+      pos: 0,
+      doc: docNew(),
+      frames: listNew(),
+      depth: 0,
+      vals: listNew(),
+      keyStarts: listNew(),
+      keyLens: listNew(),
+      stop: 0,
+      sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()),
+    )
     let outcome = parseAll(edit p)
     dropWork(edit p)
     match outcome

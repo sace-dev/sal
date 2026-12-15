@@ -37,24 +37,22 @@ namespace stdlib.json
   end
 
   function nodeCount(doc: JsonDoc) returns Int
-    effects none
     ensures result >= 0
   do
     return listLength(doc.nodes)
   end
 
-  function isNode(doc: JsonDoc, id: Int) returns Bool effects none
+  function isNode(doc: JsonDoc, id: Int) returns Bool
   do
     return id >= 0 and id < listLength(doc.nodes)
   end
 
-  function root(doc: JsonDoc) returns Int effects none
+  function root(doc: JsonDoc) returns Int
   do
     return doc.rootId
   end
 
   private function nodeOf(doc: JsonDoc, id: Int, want: JsonKind) returns Option<JsonNode>
-    effects none
   do
     if not isNode(doc, id)
       return None
@@ -86,7 +84,6 @@ namespace stdlib.json
   end
 
   private function textEquals(doc: JsonDoc, range: TextRange, expected: String) returns Bool
-    effects none
   do
     if range.length != stringLength(expected)
       return false
@@ -99,7 +96,7 @@ namespace stdlib.json
     return true
   end
 
-  function kind(doc: JsonDoc, id: Int) returns Option<JsonKind> effects none
+  function kind(doc: JsonDoc, id: Int) returns Option<JsonKind>
   do
     if not isNode(doc, id)
       return None
@@ -107,7 +104,7 @@ namespace stdlib.json
     return Some(listGet(doc.nodes, id).kind)
   end
 
-  function asBool(doc: JsonDoc, id: Int) returns Option<Bool> effects none
+  function asBool(doc: JsonDoc, id: Int) returns Option<Bool>
   do
     return match nodeOf(doc, id, JsonKind::Bool)
       case Some(n)
@@ -117,7 +114,7 @@ namespace stdlib.json
     end
   end
 
-  function asInt(doc: JsonDoc, id: Int) returns Option<Int64> effects none
+  function asInt(doc: JsonDoc, id: Int) returns Option<Int64>
   do
     return match nodeOf(doc, id, JsonKind::Int)
       case Some(n)
@@ -152,7 +149,7 @@ namespace stdlib.json
     end
   end
 
-  function arrayLen(doc: JsonDoc, arrId: Int) returns Option<Int> effects none
+  function arrayLen(doc: JsonDoc, arrId: Int) returns Option<Int>
   do
     return match nodeOf(doc, arrId, JsonKind::Array)
       case Some(n)
@@ -162,7 +159,7 @@ namespace stdlib.json
     end
   end
 
-  function objectLen(doc: JsonDoc, objId: Int) returns Option<Int> effects none
+  function objectLen(doc: JsonDoc, objId: Int) returns Option<Int>
   do
     return match nodeOf(doc, objId, JsonKind::Object)
       case Some(n)
@@ -173,7 +170,6 @@ namespace stdlib.json
   end
 
   private function nthEntry(doc: JsonDoc, n: JsonNode, index: Int) returns JsonEntry
-    effects none
     requires index >= 0 and index < n.count
   do
     if n.dense
@@ -186,7 +182,7 @@ namespace stdlib.json
     return listGet(doc.entries, e)
   end
 
-  private function entryAt(doc: JsonDoc, query: EntryQuery) returns Option<JsonEntry> effects none
+  private function entryAt(doc: JsonDoc, query: EntryQuery) returns Option<JsonEntry>
   do
     return match nodeOf(doc, query.nodeId, query.expectedKind)
       case Some(n)
@@ -200,7 +196,7 @@ namespace stdlib.json
     end
   end
 
-  function arrayGet(doc: JsonDoc, arrId: Int, index: Int) returns Option<Int> effects none
+  function arrayGet(doc: JsonDoc, arrId: Int, index: Int) returns Option<Int>
   do
     return match entryAt(doc, EntryQuery(nodeId: arrId, index: index, expectedKind: JsonKind::Array))
       case Some(e)
@@ -222,7 +218,6 @@ namespace stdlib.json
   end
 
   function objectValueAt(doc: JsonDoc, objId: Int, index: Int) returns Option<Int>
-    effects none
   do
     return match entryAt(doc, EntryQuery(nodeId: objId, index: index, expectedKind: JsonKind::Object))
       case Some(e)
@@ -232,7 +227,7 @@ namespace stdlib.json
     end
   end
 
-  private function findEntry(doc: JsonDoc, n: JsonNode, key: String) returns Int effects none
+  private function findEntry(doc: JsonDoc, n: JsonNode, key: String) returns Int
   do
     var e = n.first
     for k in 0..n.count
@@ -245,7 +240,7 @@ namespace stdlib.json
     return -1
   end
 
-  function objectGet(doc: JsonDoc, objId: Int, key: String) returns Option<Int> effects none
+  function objectGet(doc: JsonDoc, objId: Int, key: String) returns Option<Int>
   do
     return match nodeOf(doc, objId, JsonKind::Object)
       case Some(n)

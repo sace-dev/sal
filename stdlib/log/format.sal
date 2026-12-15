@@ -24,7 +24,6 @@ namespace stdlib.log
   end
 
   function levelOrder(l: Level) returns Int
-    effects none
     ensures result >= 0 and result <= 4
   do
     match l
@@ -41,7 +40,7 @@ namespace stdlib.log
     end
   end
 
-  function levelName(l: Level) returns String effects none
+  function levelName(l: Level) returns String
   do
     match l
       case Trace
@@ -57,22 +56,22 @@ namespace stdlib.log
     end
   end
 
-  function loggerNew(minLevel: Level, jsonMode: Bool) returns Logger effects none
+  function loggerNew(minLevel: Level, jsonMode: Bool) returns Logger
   do
     return Logger(minLevel: minLevel, jsonMode: jsonMode)
   end
 
-  function field(key: String, value: String) returns LogField effects none
+  function field(key: String, value: String) returns LogField
   do
     return LogField(key: key, value: value)
   end
 
-  function enabled(logger: Logger, level: Level) returns Bool effects none
+  function enabled(logger: Logger, level: Level) returns Bool
   do
     return levelOrder(level) >= levelOrder(logger.minLevel)
   end
 
-  function logfmtNeedsQuotes(s: String) returns Bool effects none
+  function logfmtNeedsQuotes(s: String) returns Bool
   do
     let n = stringLength(s)
     if n == 0

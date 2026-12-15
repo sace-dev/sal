@@ -10,13 +10,11 @@ namespace stdlib.utf8
   end
 
   private function utf8Fail(offset: Int, kind: Utf8ErrorKind) returns Result<DecodedChar, Utf8Error>
-    effects none
   do
     return Err(Utf8Error(offset: offset, kind: kind))
   end
 
   function decodeAt(data: Bytes, offset: Int) returns Result<DecodedChar, Utf8Error>
-    effects none
   do
     let n = bytesLength(data)
     if offset < 0 or offset >= n
@@ -60,7 +58,7 @@ namespace stdlib.utf8
     return Ok(DecodedChar(codepoint: decode4(b0, b1, b2, b3), width: 4))
   end
 
-  function validate(data: Bytes) returns Result<Int, Utf8Error> effects none
+  function validate(data: Bytes) returns Result<Int, Utf8Error>
   do
     let n = bytesLength(data)
     var i = 0
@@ -77,12 +75,12 @@ namespace stdlib.utf8
     return Ok(count)
   end
 
-  function isValid(data: Bytes) returns Bool effects none
+  function isValid(data: Bytes) returns Bool
   do
     return isOk(validate(data))
   end
 
-  function isAscii(data: Bytes) returns Bool effects none
+  function isAscii(data: Bytes) returns Bool
   do
     for i in 0..bytesLength(data)
       if bytesGet(data, i) >= 128

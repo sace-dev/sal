@@ -1,5 +1,5 @@
 namespace stdlib.bytes
-  private function varintDecode(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  private function varintDecode(edit r: ByteReader) returns Result<UInt64, BufError>
   do
     var acc: UInt64 = 0
     var shift: UInt32 = 0
@@ -21,7 +21,7 @@ namespace stdlib.bytes
     return Err(VarintOverflow)
   end
 
-  function readVarintU64(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  function readVarintU64(edit r: ByteReader) returns Result<UInt64, BufError>
   do
     let start = r.pos
     let result = varintDecode(edit r)

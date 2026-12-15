@@ -40,6 +40,10 @@ impl Stmt {
                 visit(AstChild::Expr(end));
                 visit(AstChild::Block(body));
             }
+            Self::ForEach { iter, body, .. } => {
+                visit(AstChild::Expr(iter));
+                visit(AstChild::Block(body));
+            }
             Self::Match { scrutinee, arms, .. } => {
                 visit(AstChild::Expr(scrutinee));
                 for arm in arms {

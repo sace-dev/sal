@@ -12,13 +12,13 @@ Check, prove, test, and build SAL's symbol-addressed core today. Choose a page b
 | Tutorials | Learn by running a small program | [Run the ledger](tutorials/FIRST_PROGRAM.md) |
 | How-to guides | Build for a target, run tests, or prove contracts | [Multi-target build guide](guides/MULTI_TARGET.md) · [Proving and testing guide](guides/PROVING_AND_TESTING.md) |
 | Explanation | Understand the design, proofs, and speed wins | [Philosophy](explanation/PHILOSOPHY.md) · [Concurrency](explanation/CONCURRENCY.md) · [Formal verification](explanation/FORMAL_VERIFICATION.md) · [Safety drives speed](explanation/SAFETY_DRIVES_SPEED.md) |
-| Reference | Look up syntax, semantics, contracts, or brand assets | [Cheat sheet](reference/CHEATSHEET.md) · [Spec](reference/SPEC.md) · [Symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) · [Apollo brand and logo kit](reference/BRAND.md) |
+| Reference | Look up syntax, semantics, contracts, stdlib, or brand assets | [Agent guide (v1.1.7 & Stdlib v1)](reference/AGENT_GUIDE.md) · [`llms.txt`](../llms.txt) · [Cheat sheet](reference/CHEATSHEET.md) · [Spec](reference/SPEC.md) · [Symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) · [Apollo brand and logo kit](reference/BRAND.md) |
 | Academic papers | Read deep technical papers on SAL's compiler and proofs | [Proof-carrying compilation](papers/PROOF_CARRYING_COMPILATION.md) · [Verified core and SACE](papers/VERIFIED_CORE_AND_SACE.md) |
 | Planned design notes | Review post-1.1 host, UI/HMI, and cryptography designs | [Future architecture](design/FUTURE_ARCHITECTURE.md) |
 
 ## Where should I start?
 
-- **New to SAL.** Run the [ledger demo](../README.md#quick-start), then keep the [cheat sheet](reference/CHEATSHEET.md) nearby.
+- **New to SAL or using an AI coding agent.** Hand [`llms.txt`](../llms.txt) or the [Agent guide](reference/AGENT_GUIDE.md) to your agent, run the [ledger demo](../README.md#quick-start), and keep the [cheat sheet](reference/CHEATSHEET.md) nearby.
 - **Systems engineer.** Pick a [compilation target](../README.md#how-one-core-reaches-10-targets), read [safety drives speed](explanation/SAFETY_DRIVES_SPEED.md), then review [ownership and concurrency](explanation/CONCURRENCY.md).
 - **Formal methods.** Start with [proving and testing](guides/PROVING_AND_TESTING.md) and [verification evidence](explanation/FORMAL_VERIFICATION.md), then read the [academic papers](papers/PROOF_CARRYING_COMPILATION.md).
 - **Contributor.** Read the [symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) and [SAL agent rules](../AGENTS.md). Use the [documentation skill](../.agents/skills/sal-docs/SKILL.md) when editing docs.

@@ -1,16 +1,15 @@
 namespace stdlib.text
-  private function decimalMaxDigits() returns Int effects none
+  private function decimalMaxDigits() returns Int
   do
     return 34
   end
 
-  private function decimalMaxScale() returns Int effects none
+  private function decimalMaxScale() returns Int
   do
     return 28
   end
 
   private function isDigitAt(s: String, i: Int) returns Bool
-    effects none
     requires i >= 0
   do
     if i >= stringLength(s)
@@ -20,7 +19,6 @@ namespace stdlib.text
   end
 
   private function decimalSyntaxError(s: String, i: Int) returns ParseError
-    effects none
     requires i >= 0 and i <= stringLength(s)
   do
     if i == stringLength(s) or stringByteAt(s, i) == 46
@@ -30,7 +28,6 @@ namespace stdlib.text
   end
 
   private function digitRunEnd(s: String, i: Int) returns Int
-    effects none
     requires i >= 0 and i <= stringLength(s)
     ensures result >= i and result <= stringLength(s)
   do
@@ -50,7 +47,6 @@ namespace stdlib.text
   end
 
   private function decimalDigits(source: String, span: DecimalSpan) returns Result<Decimal, ParseError>
-    effects none
     requires span.start >= 0 and span.start <= span.point and span.point <= span.stop and span.stop <= stringLength(source)
   do
     let ten = decimalFromInt(10)
@@ -77,7 +73,6 @@ namespace stdlib.text
   end
 
   function parseDecimal(s: String) returns Result<Decimal, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)

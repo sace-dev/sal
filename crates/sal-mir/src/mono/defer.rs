@@ -141,6 +141,14 @@ impl Alpha<'_, '_> {
                 self.scopes.pop();
                 Stmt::ForRange { var: v, start, end, body, span: *span }
             }
+            Stmt::ForEach { var, iter, body, span } => {
+                let iter = self.expr(iter);
+                self.scopes.push(BTreeMap::new());
+                let v = self.bind(var);
+                let body = self.stmts(body);
+                self.scopes.pop();
+                Stmt::ForEach { var: v, iter, body, span: *span }
+            }
             Stmt::Match { scrutinee, arms, span } => {
                 Stmt::Match { scrutinee: self.expr(scrutinee), arms: arms.iter().map(|a| self.arm(a)).collect(), span: *span }
             }

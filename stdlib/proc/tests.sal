@@ -31,7 +31,6 @@ namespace stdlib.proc
   end
 
   private function procTestZeros(data: Bytes, n: Int) returns Bool
-    effects none
     requires n >= 0
   do
     if bytesLength(data) < n
@@ -46,7 +45,6 @@ namespace stdlib.proc
   end
 
   private function procTestTail(data: Bytes, from: Int, want: Bytes) returns Bool
-    effects none
     requires from >= 0
   do
     if bytesLength(data) != from + bytesLength(want)
@@ -64,7 +62,12 @@ namespace stdlib.proc
   do
     let before = procOpenCount()
     let args = procTestArgs("-c", "cat; echo oops >&2; exit 7")
-    match runCapture(ProcessRunSpec(program: "sh", args: args, stdinData: bytesFromString("hello\n"), timeoutMs: 10000))
+    match runCapture(ProcessRunSpec(
+      program: "sh",
+      args: args,
+      stdinData: bytesFromString("hello\n"),
+      timeoutMs: 10000,
+    ))
       case Ok(output)
         assertEq(output.exitCode, 7)
         assertEq(output.stdout, bytesFromString("hello\n"))
@@ -80,7 +83,12 @@ namespace stdlib.proc
     let before = procOpenCount()
     let input = procTestLetters(140000)
     let script = "head -c 270000 /dev/zero >&2; head -c 270000 /dev/zero; tee /dev/stderr"
-    match runCapture(ProcessRunSpec(program: "sh", args: procTestArgs("-c", script), stdinData: input, timeoutMs: 20000))
+    match runCapture(ProcessRunSpec(
+      program: "sh",
+      args: procTestArgs("-c", script),
+      stdinData: input,
+      timeoutMs: 20000,
+    ))
       case Ok(output)
         assertEq(output.exitCode, 0)
         assert(procTestZeros(output.stdout, 270000))
@@ -104,7 +112,12 @@ namespace stdlib.proc
       case Err(e)
         assertEq(e, ProcError::Timeout)
     end
-    match runCaptureCapped(ProcessRunSpec(program: "sh", args: procTestArgs("-c", "head -c 10000000 /dev/zero"), stdinData: bytesNew(), timeoutMs: 20000), 4096)
+    match runCaptureCapped(ProcessRunSpec(
+      program: "sh",
+      args: procTestArgs("-c", "head -c 10000000 /dev/zero"),
+      stdinData: bytesNew(),
+      timeoutMs: 20000,
+    ), 4096)
       case Ok(output)
         assert(false)
       case Err(e)
@@ -116,7 +129,12 @@ namespace stdlib.proc
       case Err(e)
         assertEq(e, ProcError::InvalidArg)
     end
-    match runCapture(ProcessRunSpec(program: "/nonexistent/sal-proc-missing", args: listNew(), stdinData: bytesNew(), timeoutMs: 1000))
+    match runCapture(ProcessRunSpec(
+      program: "/nonexistent/sal-proc-missing",
+      args: listNew(),
+      stdinData: bytesNew(),
+      timeoutMs: 1000,
+    ))
       case Ok(output)
         assert(false)
       case Err(e)

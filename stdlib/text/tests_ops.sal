@@ -1,5 +1,5 @@
 namespace stdlib.text
-  private function sampleText(i: UInt8) returns String effects none
+  private function sampleText(i: UInt8) returns String
   do
     return match i % 12
       case 0

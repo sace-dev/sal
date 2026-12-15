@@ -138,7 +138,13 @@ namespace stdlib.json
     if isObj and w.canonical
       sortEntriesByKey(doc, edit w.sortBuffers, SortWindow(start: w.orderTop, length: target.node.count))
     end
-    let frame = WriteFrame(node: target.nodeId, start: w.orderTop, len: target.node.count, idx: 0, isObj: isObj)
+    let frame = WriteFrame(
+      node: target.nodeId,
+      start: w.orderTop,
+      len: target.node.count,
+      idx: 0,
+      isObj: isObj,
+    )
     if w.depth < listLength(w.frames)
       listSet(w.frames, w.depth, frame)
     else
@@ -177,7 +183,15 @@ namespace stdlib.json
 
   private function render(doc: JsonDoc, options: RenderOptions) returns String effects [alloc]
   do
-    var w = Writer(output: bytesNew(), frames: listNew(), depth: 0, sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()), orderTop: 0, canonical: options.canonical, indent: options.indent)
+    var w = Writer(
+      output: bytesNew(),
+      frames: listNew(),
+      depth: 0,
+      sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()),
+      orderTop: 0,
+      canonical: options.canonical,
+      indent: options.indent,
+    )
     writeValue(doc, edit w, doc.rootId)
     while w.depth > 0
       var f = listGet(w.frames, w.depth - 1)

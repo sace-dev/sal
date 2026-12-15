@@ -1,6 +1,5 @@
 namespace stdlib.text
   function isAsciiWhitespace(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b == 32 or b == 9 or b == 10 or b == 13)
   do
@@ -8,7 +7,6 @@ namespace stdlib.text
   end
 
   function isAsciiDigit(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 48 and b <= 57)
   do
@@ -16,7 +14,6 @@ namespace stdlib.text
   end
 
   function isAsciiUpper(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 65 and b <= 90)
   do
@@ -24,7 +21,6 @@ namespace stdlib.text
   end
 
   function isAsciiLower(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 97 and b <= 122)
   do
@@ -32,7 +28,6 @@ namespace stdlib.text
   end
 
   function isAsciiHexDigit(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 48 and b <= 57 or b >= 97 and b <= 102 or b >= 65 and b <= 70)
   do
@@ -40,7 +35,6 @@ namespace stdlib.text
   end
 
   function isAsciiAlpha(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 65 and b <= 90 or b >= 97 and b <= 122)
   do
@@ -48,7 +42,6 @@ namespace stdlib.text
   end
 
   function isAsciiAlnum(b: UInt8) returns Bool
-    effects none
     ensures result implies b < 128
     ensures result == (b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122)
   do
@@ -56,7 +49,6 @@ namespace stdlib.text
   end
 
   function asciiToLowerByte(b: UInt8) returns UInt8
-    effects none
     ensures not (result >= 65 and result <= 90)
     ensures b < 65 or b > 90 implies result == b
     ensures b >= 65 and b <= 90 implies result >= 97 and result <= 122
@@ -68,7 +60,6 @@ namespace stdlib.text
   end
 
   function asciiToUpperByte(b: UInt8) returns UInt8
-    effects none
     ensures not (result >= 97 and result <= 122)
     ensures b < 97 or b > 122 implies result == b
     ensures b >= 97 and b <= 122 implies result >= 65 and result <= 90
@@ -80,7 +71,6 @@ namespace stdlib.text
   end
 
   function digitValue(b: UInt8) returns Option<UInt8>
-    effects none
     ensures isSome(result) == (b >= 48 and b <= 57)
     ensures unwrapOr(result, 0) <= 9
   do
@@ -91,7 +81,6 @@ namespace stdlib.text
   end
 
   function hexValue(b: UInt8) returns Option<UInt8>
-    effects none
     ensures isSome(result) == (b >= 48 and b <= 57 or b >= 97 and b <= 102 or b >= 65 and b <= 70)
     ensures unwrapOr(result, 0) <= 15
   do

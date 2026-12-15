@@ -35,7 +35,7 @@ namespace stdlib.sqlite
     handle: Int64
   end
 
-  function sqlErrorOf(code: Int32, kind: Int64) returns SqlError effects none
+  function sqlErrorOf(code: Int32, kind: Int64) returns SqlError
   do
     if code == stdlib::errSql()
       if kind == 2
@@ -88,21 +88,18 @@ namespace stdlib.sqlite
   end
 
   function rowCount(t: SqlTable) returns Int
-    effects none
     ensures result >= 0
   do
     return listLength(t.rows)
   end
 
   function colCount(t: SqlTable) returns Int
-    effects none
     ensures result >= 0
   do
     return listLength(t.columns)
   end
 
   function cellAt(t: SqlTable, row: Int, col: Int) returns Result<SqlValue, SqlError>
-    effects none
   do
     if row < 0 or row >= listLength(t.rows)
       return Err(SqlError::NotFound)
@@ -114,7 +111,7 @@ namespace stdlib.sqlite
     return Ok(listGet(r.values, col))
   end
 
-  function isNull(v: SqlValue) returns Bool effects none
+  function isNull(v: SqlValue) returns Bool
   do
     match v
       case SqlValue::Null
@@ -124,7 +121,7 @@ namespace stdlib.sqlite
     end
   end
 
-  function asInt(v: SqlValue) returns Result<Int64, SqlError> effects none
+  function asInt(v: SqlValue) returns Result<Int64, SqlError>
   do
     match v
       case SqlValue::Int(x)
@@ -134,7 +131,7 @@ namespace stdlib.sqlite
     end
   end
 
-  function asFloat(v: SqlValue) returns Result<Float64, SqlError> effects none
+  function asFloat(v: SqlValue) returns Result<Float64, SqlError>
   do
     match v
       case SqlValue::Float(x)
@@ -144,7 +141,7 @@ namespace stdlib.sqlite
     end
   end
 
-  function asText(v: SqlValue) returns Result<String, SqlError> effects none
+  function asText(v: SqlValue) returns Result<String, SqlError>
   do
     match v
       case SqlValue::Text(x)

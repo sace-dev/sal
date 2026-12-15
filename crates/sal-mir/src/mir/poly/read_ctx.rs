@@ -75,6 +75,7 @@ fn in_stmt<'a>(s: &'a Stmt, args: &[CallArg], value_block: bool) -> Option<ReadS
         Stmt::ForRange { start, end, body, .. } => {
             in_root(start, Root::Other, args).or_else(|| in_root(end, Root::Other, args)).or_else(|| in_stmts(body, args, false))
         }
+        Stmt::ForEach { iter, body, .. } => in_root(iter, Root::Other, args).or_else(|| in_stmts(body, args, false)),
         Stmt::Defer { body, .. } => in_stmts(body, args, false),
         Stmt::Match { scrutinee, arms, .. } => {
             in_root(scrutinee, Root::Scrutinee(arms), args).or_else(|| arms.iter().find_map(|a| in_stmts(&a.body, args, false)))
@@ -164,6 +165,7 @@ fn reads_only_stmts(stmts: &[Stmt], names: &[String]) -> bool {
         Stmt::If { cond, then_body, else_body, .. } => reads_only(cond, names, true) && reads_only_stmts(then_body, names) && reads_only_stmts(else_body, names),
         Stmt::While { cond, body, .. } => reads_only(cond, names, true) && reads_only_stmts(body, names),
         Stmt::ForRange { start, end, body, .. } => reads_only(start, names, true) && reads_only(end, names, true) && reads_only_stmts(body, names),
+        Stmt::ForEach { iter, body, .. } => reads_only(iter, names, true) && reads_only_stmts(body, names),
         Stmt::Defer { body, .. } => reads_only_stmts(body, names),
         Stmt::Match { scrutinee, arms, .. } => reads_only(scrutinee, names, false) && arms.iter().all(|a| reads_only_stmts(&a.body, names)),
         Stmt::Break(_) | Stmt::Continue(_) => true,
@@ -237,6 +239,7 @@ pub(super) fn any_in_stmts(stmts: &[Stmt], pred: &mut dyn FnMut(&Expr) -> bool) 
         Stmt::If { cond, then_body, else_body, .. } => any_in_expr(cond, pred) || any_in_stmts(then_body, pred) || any_in_stmts(else_body, pred),
         Stmt::While { cond, body, .. } => any_in_expr(cond, pred) || any_in_stmts(body, pred),
         Stmt::ForRange { start, end, body, .. } => any_in_expr(start, pred) || any_in_expr(end, pred) || any_in_stmts(body, pred),
+        Stmt::ForEach { iter, body, .. } => any_in_expr(iter, pred) || any_in_stmts(body, pred),
         Stmt::Defer { body, .. } => any_in_stmts(body, pred),
         Stmt::Match { scrutinee, arms, .. } => any_in_expr(scrutinee, pred) || arms.iter().any(|a| any_in_stmts(&a.body, pred)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| any_in_expr(v, pred)),

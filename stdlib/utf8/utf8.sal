@@ -36,7 +36,6 @@ namespace stdlib.utf8
   end
 
   function codepointCount(text: String) returns Int
-    effects none
     ensures result >= 0
   do
     var count = 0

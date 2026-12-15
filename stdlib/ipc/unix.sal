@@ -42,7 +42,7 @@ namespace stdlib.ipc
     handle: Int64
   end
 
-  function ipcError(code: Int32) returns IpcError effects none
+  function ipcError(code: Int32) returns IpcError
   do
     if code == stdlib::errNotFound()
       return IpcError::NotFound
@@ -62,7 +62,7 @@ namespace stdlib.ipc
     return IpcError::Io
   end
 
-  private function ipcUnit(code: Int32) returns Result<Unit, IpcError> effects none
+  private function ipcUnit(code: Int32) returns Result<Unit, IpcError>
   do
     if code != stdlib::errOk()
       return Err(ipcError(code))

@@ -1,5 +1,5 @@
 namespace stdlib.text
-  private function decimal34Digits() returns Decimal effects none
+  private function decimal34Digits() returns Decimal
   do
     let high = decimalMul(decimalFromInt(1234567890123456789), decimalFromInt(1000000000000000))
     return decimalAdd(high, decimalFromInt(12345678901234))

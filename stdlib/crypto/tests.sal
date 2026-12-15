@@ -1,5 +1,5 @@
 namespace stdlib.crypto
-  private function testNibble(c: UInt8) returns UInt8 effects none
+  private function testNibble(c: UInt8) returns UInt8
   do
     if c >= 97
       return c - 87
@@ -34,7 +34,7 @@ namespace stdlib.crypto
     end
   end
 
-  private function errOf(r: Result<Bytes, CryptoError>) returns Option<CryptoError> effects none
+  private function errOf(r: Result<Bytes, CryptoError>) returns Option<CryptoError>
   do
     return match r
       case Ok(_)
@@ -99,7 +99,11 @@ namespace stdlib.crypto
               case Ok(sealed)
                 assertEq(bytesLength(sealed.nonce), 12)
                 assert(constantTimeEq(okBytes(aeadOpen(key, AeadOpenInput(algorithm: algorithm, sealed: sealed, associatedData: associatedData))), plaintext))
-                assertEq(errOf(aeadOpen(key, AeadOpenInput(algorithm: algorithm, sealed: sealed, associatedData: bytesFromString("other")))), Some(CryptoError::AuthFailed))
+                assertEq(errOf(aeadOpen(key, AeadOpenInput(
+                  algorithm: algorithm,
+                  sealed: sealed,
+                  associatedData: bytesFromString("other"),
+                ))), Some(CryptoError::AuthFailed))
                 let tampered = SealedBox(nonce: sealed.nonce, ciphertext: flipFirst(sealed.ciphertext))
                 assertEq(errOf(aeadOpen(key, AeadOpenInput(algorithm: algorithm, sealed: tampered, associatedData: associatedData))), Some(CryptoError::AuthFailed))
                 let moved = SealedBox(nonce: flipFirst(sealed.nonce), ciphertext: sealed.ciphertext)
@@ -172,17 +176,76 @@ namespace stdlib.crypto
           case Ok(envelope)
             assertEq(envelope.version, 1)
             assertEq(envelope.keyId, 7)
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: envelope, context: context)), Ok(true))
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: envelope, context: bytesFromString("sal.debug"))), Ok(false))
-            let forged = SignedEnvelope(version: envelope.version, algId: envelope.algId, keyId: envelope.keyId, payload: bytesFromString("release v43"), signature: envelope.signature)
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: forged, context: context)), Ok(false))
-            let rekeyed = SignedEnvelope(version: envelope.version, algId: envelope.algId, keyId: 8, payload: envelope.payload, signature: envelope.signature)
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: rekeyed, context: context)), Ok(false))
-            let resigned = SignedEnvelope(version: envelope.version, algId: envelope.algId, keyId: envelope.keyId, payload: envelope.payload, signature: flipFirst(envelope.signature))
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: resigned, context: context)), Ok(false))
-            let future = SignedEnvelope(version: 2, algId: envelope.algId, keyId: envelope.keyId, payload: envelope.payload, signature: envelope.signature)
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: algorithm, publicKey: keyPair.publicKey, envelope: future, context: context)), Err(CryptoError::PolicyRejected))
-            assertEq(verifyEnvelope(VerifyEnvelopeRequest(algorithm: otherAlgorithm, publicKey: keyPair.publicKey, envelope: envelope, context: context)), Err(CryptoError::PolicyRejected))
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: envelope,
+              context: context,
+            )), Ok(true))
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: envelope,
+              context: bytesFromString("sal.debug"),
+            )), Ok(false))
+            let forged = SignedEnvelope(
+              version: envelope.version,
+              algId: envelope.algId,
+              keyId: envelope.keyId,
+              payload: bytesFromString("release v43"),
+              signature: envelope.signature,
+            )
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: forged,
+              context: context,
+            )), Ok(false))
+            let rekeyed = SignedEnvelope(
+              version: envelope.version,
+              algId: envelope.algId,
+              keyId: 8,
+              payload: envelope.payload,
+              signature: envelope.signature,
+            )
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: rekeyed,
+              context: context,
+            )), Ok(false))
+            let resigned = SignedEnvelope(
+              version: envelope.version,
+              algId: envelope.algId,
+              keyId: envelope.keyId,
+              payload: envelope.payload,
+              signature: flipFirst(envelope.signature),
+            )
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: resigned,
+              context: context,
+            )), Ok(false))
+            let future = SignedEnvelope(
+              version: 2,
+              algId: envelope.algId,
+              keyId: envelope.keyId,
+              payload: envelope.payload,
+              signature: envelope.signature,
+            )
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: algorithm,
+              publicKey: keyPair.publicKey,
+              envelope: future,
+              context: context,
+            )), Err(CryptoError::PolicyRejected))
+            assertEq(verifyEnvelope(VerifyEnvelopeRequest(
+              algorithm: otherAlgorithm,
+              publicKey: keyPair.publicKey,
+              envelope: envelope,
+              context: context,
+            )), Err(CryptoError::PolicyRejected))
           case Err(_)
             assert(false)
         end

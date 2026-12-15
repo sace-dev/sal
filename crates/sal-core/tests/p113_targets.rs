@@ -222,7 +222,7 @@ fn function_types_and_closures_hash_canonically_and_distinctly() {
 fn signatures_without_function_types_keep_their_historical_surface() {
     let plain = func("plain", vec![param(ParamMode::Read, "x", ast::ty("Int32"), S)], ast::ty("Int32"), vec![], vec![]);
     let contract = extract_contract(&plain);
-    assert_eq!(contract.surface, "function plain(x: Int32) returns Int32 effects none");
+    assert_eq!(contract.surface, "function plain(x: Int32) returns Int32");
 }
 
 #[test]

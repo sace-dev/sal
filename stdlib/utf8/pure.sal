@@ -17,14 +17,12 @@ namespace stdlib.utf8
   end
 
   function isScalarValue(cp: UInt32) returns Bool
-    effects none
     ensures result == (cp <= 1114111 and (cp < 55296 or cp > 57343))
   do
     return cp <= 1114111 and (cp < 55296 or cp > 57343)
   end
 
   function encodedLen(cp: UInt32) returns Int
-    effects none
     ensures result >= 0 and result <= 4
     ensures result == 0 == (cp > 1114111 or cp >= 55296 and cp <= 57343)
     ensures cp < 128 implies result == 1
@@ -48,7 +46,6 @@ namespace stdlib.utf8
   end
 
   function leadWidth(b0: UInt8) returns Int
-    effects none
     ensures result >= 0 and result <= 4
     ensures b0 < 128 implies result == 1
     ensures b0 >= 128 and b0 <= 193 implies result == 0
@@ -76,13 +73,12 @@ namespace stdlib.utf8
   end
 
   function isContinuation(b: UInt8) returns Bool
-    effects none
     ensures result == (b >= 128 and b <= 191)
   do
     return b >= 128 and b <= 191
   end
 
-  function leadErrorKind(b0: UInt8) returns Utf8ErrorKind effects none
+  function leadErrorKind(b0: UInt8) returns Utf8ErrorKind
   do
     if b0 == 192 or b0 == 193
       return Overlong
@@ -94,7 +90,6 @@ namespace stdlib.utf8
   end
 
   function secondByteOk(b0: UInt8, b1: UInt8) returns Bool
-    effects none
     ensures b0 == 224 implies result == (b1 >= 160 and b1 <= 191)
     ensures b0 == 237 implies result == (b1 >= 128 and b1 <= 159)
     ensures b0 == 240 implies result == (b1 >= 144 and b1 <= 191)
@@ -116,7 +111,7 @@ namespace stdlib.utf8
     return b1 >= 128 and b1 <= 191
   end
 
-  function secondByteError(b0: UInt8, b1: UInt8) returns Utf8ErrorKind effects none
+  function secondByteError(b0: UInt8, b1: UInt8) returns Utf8ErrorKind
   do
     if b1 < 128 or b1 > 191
       return InvalidContinuation
@@ -133,29 +128,28 @@ namespace stdlib.utf8
     return InvalidContinuation
   end
 
-  function decode2(b0: UInt8, b1: UInt8) returns UInt32 effects none
+  function decode2(b0: UInt8, b1: UInt8) returns UInt32
   do
     return b0 as UInt32 % 32 * 64 + b1 as UInt32 % 64
   end
 
-  function decode3(b0: UInt8, b1: UInt8, b2: UInt8) returns UInt32 effects none
+  function decode3(b0: UInt8, b1: UInt8, b2: UInt8) returns UInt32
   do
     return b0 as UInt32 % 16 * 4096 + b1 as UInt32 % 64 * 64 + b2 as UInt32 % 64
   end
 
-  function decode4(b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8) returns UInt32 effects none
+  function decode4(b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8) returns UInt32
   do
     return b0 as UInt32 % 8 * 262144 + b1 as UInt32 % 64 * 4096 + b2 as UInt32 % 64 * 64 + b3 as UInt32 % 64
   end
 
   function contByte(v: UInt32) returns UInt8
-    effects none
     ensures result >= 128 and result <= 191
   do
     return (128 + v % 64) as UInt8
   end
 
-  function encodeUnits(cp: UInt32) returns Utf8Units effects none
+  function encodeUnits(cp: UInt32) returns Utf8Units
   do
     if cp < 128
       return Utf8Units(len: 1, b0: cp as UInt8, b1: 0, b2: 0, b3: 0)
@@ -167,10 +161,22 @@ namespace stdlib.utf8
       return Utf8Units(len: 0, b0: 0, b1: 0, b2: 0, b3: 0)
     end
     if cp < 65536
-      return Utf8Units(len: 3, b0: (224 + cp / 4096) as UInt8, b1: contByte(cp / 64), b2: contByte(cp), b3: 0)
+      return Utf8Units(
+        len: 3,
+        b0: (224 + cp / 4096) as UInt8,
+        b1: contByte(cp / 64),
+        b2: contByte(cp),
+        b3: 0,
+      )
     end
     if cp <= 1114111
-      return Utf8Units(len: 4, b0: (240 + cp / 262144) as UInt8, b1: contByte(cp / 4096), b2: contByte(cp / 64), b3: contByte(cp))
+      return Utf8Units(
+        len: 4,
+        b0: (240 + cp / 262144) as UInt8,
+        b1: contByte(cp / 4096),
+        b2: contByte(cp / 64),
+        b3: contByte(cp),
+      )
     end
     return Utf8Units(len: 0, b0: 0, b1: 0, b2: 0, b3: 0)
   end

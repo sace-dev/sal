@@ -1,80 +1,80 @@
 namespace stdlib
-  function errOk() returns Int32 effects none
+  function errOk() returns Int32
   do
     return 0
   end
 
-  function errInvalidHandle() returns Int32 effects none
+  function errInvalidHandle() returns Int32
   do
     return 1
   end
 
-  function errInvalidArg() returns Int32 effects none
+  function errInvalidArg() returns Int32
   do
     return 2
   end
 
-  function errIo() returns Int32 effects none
+  function errIo() returns Int32
   do
     return 3
   end
 
-  function errNotFound() returns Int32 effects none
+  function errNotFound() returns Int32
   do
     return 4
   end
 
-  function errPermission() returns Int32 effects none
+  function errPermission() returns Int32
   do
     return 5
   end
 
-  function errTimeout() returns Int32 effects none
+  function errTimeout() returns Int32
   do
     return 6
   end
 
-  function errEof() returns Int32 effects none
+  function errEof() returns Int32
   do
     return 7
   end
 
-  function errCrypto() returns Int32 effects none
+  function errCrypto() returns Int32
   do
     return 8
   end
 
-  function errPolicy() returns Int32 effects none
+  function errPolicy() returns Int32
   do
     return 9
   end
 
-  function errSql() returns Int32 effects none
+  function errSql() returns Int32
   do
     return 10
   end
 
-  function errLimit() returns Int32 effects none
+  function errLimit() returns Int32
   do
     return 11
   end
 
-  function errHttpInvalidUrl() returns Int32 effects none
+  function errHttpInvalidUrl() returns Int32
   do
     return 20
   end
 
-  function errHttpConnect() returns Int32 effects none
+  function errHttpConnect() returns Int32
   do
     return 21
   end
 
-  function errHttpTls() returns Int32 effects none
+  function errHttpTls() returns Int32
   do
     return 22
   end
 
-  function errHttpProtocol() returns Int32 effects none
+  function errHttpProtocol() returns Int32
   do
     return 23
   end

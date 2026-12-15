@@ -64,7 +64,7 @@ namespace stdlib.proc
     handle: Int64
   end
 
-  function procError(code: Int32) returns ProcError effects none
+  function procError(code: Int32) returns ProcError
   do
     if code == stdlib::errNotFound()
       return ProcError::NotFound
@@ -84,7 +84,7 @@ namespace stdlib.proc
     return ProcError::Io
   end
 
-  private function procUnit(code: Int32) returns Result<Unit, ProcError> effects none
+  private function procUnit(code: Int32) returns Result<Unit, ProcError>
   do
     if code != stdlib::errOk()
       return Err(procError(code))
@@ -162,7 +162,7 @@ namespace stdlib.proc
     return sal_std_proc_open_count()
   end
 
-  function defaultCaptureLimit() returns Int64 effects none
+  function defaultCaptureLimit() returns Int64
   do
     return 16777216
   end

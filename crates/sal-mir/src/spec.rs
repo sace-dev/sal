@@ -377,7 +377,9 @@ fn spec_check_binders(e: &Expr, renames: &BTreeMap<String, String>) -> Result<()
     }
     while let Some(stmt) = stack.pop() {
         match stmt {
-            Stmt::Let { name, .. } | Stmt::ForRange { var: name, .. } => names.push(name.clone()),
+            Stmt::Let { name, .. } | Stmt::ForRange { var: name, .. } | Stmt::ForEach { var: name, .. } => {
+                names.push(name.clone());
+            }
             Stmt::Match { arms, .. } => for a in arms {
                 if let Pattern::Variant { bindings, .. } = &a.pattern { names.extend(bindings.iter().cloned()); }
             },
@@ -426,23 +428,16 @@ fn spec_walk_stmt(stmt: &mut Stmt, f: &mut dyn FnMut(&mut Expr) -> Result<(), St
     match stmt {
         Stmt::Let { value, .. } => f(value),
         Stmt::Assign { target, value, .. } => f(target).and_then(|()| f(value)),
-        Stmt::If { cond, then_body, else_body, .. } => {
-            f(cond)?;
-            then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))
+        Stmt::If { cond, then_body, else_body, .. } => f(cond)
+            .and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
+        Stmt::While { cond: e, body, .. } | Stmt::ForEach { iter: e, body, .. } => {
+            f(e).and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)))
         }
-        Stmt::While { cond, body, .. } => {
-            f(cond)?;
-            body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f))
-        }
-        Stmt::ForRange { start, end, body, .. } => {
-            f(start)?;
-            f(end)?;
-            body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f))
-        }
-        Stmt::Match { scrutinee, arms, .. } => {
-            f(scrutinee)?;
-            arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))
-        }
+        Stmt::ForRange { start, end, body, .. } => f(start)
+            .and_then(|()| f(end))
+            .and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f))),
+        Stmt::Match { scrutinee, arms, .. } => f(scrutinee)
+            .and_then(|()| arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => f(e),
         Stmt::Defer { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),

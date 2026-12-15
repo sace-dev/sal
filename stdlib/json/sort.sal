@@ -1,6 +1,5 @@
 namespace stdlib.json
   private function entryKeyCompare(doc: JsonDoc, a: Int, b: Int) returns Int
-    effects none
     ensures result >= -1 and result <= 1
   do
     let x = listGet(doc.entries, a)

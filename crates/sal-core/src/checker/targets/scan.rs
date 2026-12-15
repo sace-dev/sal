@@ -24,6 +24,8 @@ pub(super) struct Node {
     pub(super) local_types: BTreeMap<String, TypeExpr>,
     /// Every `T` of a `Secret<T>` written or created here, for [`Node::check_stack_secrets`].
     pub(super) secret_args: Vec<TypeExpr>,
+    /// Current item namespace (for same-namespace UFCS resolution).
+    pub(super) namespace: Vec<String>,
 }
 
 impl Node {
@@ -166,6 +168,24 @@ impl Node {
                     self.use_expr(end, table);
                     self.in_scope(std::slice::from_ref(var), |node| node.use_stmts(body, table));
                 }
+                Stmt::ForEach { var, iter, body, .. } => {
+                    self.use_expr(iter, table);
+                    let elem = self.evident_type(iter, table).and_then(|ty| match ty {
+                        TypeExpr::Array { elem, .. } => Some(*elem),
+                        TypeExpr::Generic { name, mut args }
+                            if (name == "List" || name == "Slice") && args.len() == 1 =>
+                        {
+                            args.pop()
+                        }
+                        _ => None,
+                    });
+                    self.in_scope(std::slice::from_ref(var), |node| {
+                        if let Some(elem_ty) = elem {
+                            node.local_types.insert(var.clone(), elem_ty);
+                        }
+                        node.use_stmts(body, table);
+                    });
+                }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
                 _ => stmt.visit_children(|child| match child {
                     AstChild::Expr(e) => self.use_expr(e, table),
@@ -251,7 +271,7 @@ impl Node {
                     && table.interfaces.contains_key(name)
                 {
                     self.reject(&TargetId::ALL, &Why::UsesInterface);
-                } else if let Some(callee) = recv_ty.as_ref().and_then(|ty| crate::checker::methods::resolve_method_callee(table, ty, method)) {
+                } else if let Some(callee) = recv_ty.as_ref().and_then(|ty| crate::checker::methods::resolve_method_callee(table, ty, method, &self.namespace)) {
                     self.use_call(&callee, table);
                     self.use_edit_captures(receiver, table);
                     args.iter().for_each(|arg| self.use_edit_captures(&arg.expr, table));

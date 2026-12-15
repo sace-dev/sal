@@ -275,6 +275,10 @@ fn collect_stmt_refs(stmt: &Stmt, refs: &mut Refs) {
             collect_expr_refs(end, refs);
             collect_scoped(refs, std::slice::from_ref(var), |refs| collect_block(body, refs));
         }
+        Stmt::ForEach { var, iter, body, .. } => {
+            collect_expr_refs(iter, refs);
+            collect_scoped(refs, std::slice::from_ref(var), |refs| collect_block(body, refs));
+        }
         Stmt::Match { scrutinee, arms, .. } => {
             collect_expr_refs(scrutinee, refs);
             arms.iter().for_each(|arm| collect_arm_refs(arm, refs));
@@ -356,6 +360,9 @@ fn collect_expr_refs(expr: &Expr, refs: &mut Refs) {
             if !refs.fn_locals.contains(callee) {
                 refs.out.insert(SymbolRef { name: callee.clone(), kind });
             }
+        }
+        Expr::MethodCall { method, .. } => {
+            refs.out.insert(SymbolRef { name: method.clone(), kind: SymbolRefKind::Calls });
         }
         Expr::Match { scrutinee, arms, .. } => {
             collect_expr_refs(scrutinee, refs);

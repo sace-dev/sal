@@ -71,7 +71,7 @@ namespace stdlib.crypto.compat
     signature: Bytes
   end
 
-  private function compatPolicy(policy: stdlib::crypto::CryptoPolicy) returns Int effects none
+  private function compatPolicy(policy: stdlib::crypto::CryptoPolicy) returns Int
   do
     return stdlib::crypto::policyCode(policy)
   end

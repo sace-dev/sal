@@ -204,7 +204,9 @@ pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[Stmt]) ->
                 check_escaping_temp_views(target, then_body)?;
                 check_escaping_temp_views(target, else_body)?;
             }
-            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => check_escaping_temp_views(target, body)?,
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } | Stmt::ForEach { body, .. } => {
+                check_escaping_temp_views(target, body)?;
+            }
             Stmt::Match { arms, .. } => arms.iter().try_for_each(|a| check_escaping_temp_views(target, &a.body))?,
             Stmt::Defer { body, .. } => check_escaping_temp_views(target, body)?,
             _ => {}

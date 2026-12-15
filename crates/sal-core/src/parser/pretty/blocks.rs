@@ -94,7 +94,7 @@ fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], inde
     let pad = " ".repeat(indent);
     format_block(out, then_body, indent + 2);
     if let [Stmt::If { cond: elif_cond, then_body: elif_then, else_body: elif_else, .. }] = else_body {
-        let _ = writeln!(out, "{pad}else if {}", render_expr(elif_cond));
+        let _ = writeln!(out, "{pad}else if {}", render_expr(elif_cond).replace('\n', &format!("\n{pad}")));
         format_if_tail(out, elif_then, elif_else, indent);
     } else if !else_body.is_empty() {
         let _ = writeln!(out, "{pad}else");
@@ -102,12 +102,103 @@ fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], inde
     }
 }
 
+fn if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt]) -> u32 {
+    if let [Stmt::If { cond, then_body: next_then, else_body: next_else, span }] = else_body {
+        return if_tail_end_line(span.line.max(expr_end_line(cond)), next_then, next_else);
+    }
+    if let Some(last) = else_body.last() {
+        return stmt_end_line(last);
+    }
+    then_body.last().map_or(header_line, stmt_end_line)
+}
+
+fn expr_if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt]) -> u32 {
+    if let [Stmt::Expr { expr: Expr::If { cond, then_body: next_then, else_body: next_else, span }, .. }] = else_body {
+        return expr_if_tail_end_line(span.line.max(expr_end_line(cond)), next_then, next_else);
+    }
+    if let Some(last) = else_body.last() {
+        return stmt_end_line(last);
+    }
+    then_body.last().map_or(header_line, stmt_end_line)
+}
+
+fn expr_end_line(expr: &Expr) -> u32 {
+    let start = expr.span().line;
+    if start == 0 {
+        return 0;
+    }
+    match expr {
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => start,
+        Expr::UnitWrap { expr: e, .. }
+        | Expr::Cast { expr: e, .. }
+        | Expr::Unary { expr: e, .. }
+        | Expr::FieldAccess { base: e, .. }
+        | Expr::Old { expr: e, .. }
+        | Expr::Try { expr: e, .. } => start.max(expr_end_line(e)),
+        Expr::Binary { lhs, rhs, .. } => start.max(expr_end_line(lhs)).max(expr_end_line(rhs)),
+        Expr::Call { args, .. } => {
+            let args_end = args.iter().map(|a| a.span.line.max(expr_end_line(&a.expr))).max().unwrap_or(0);
+            if args_end > start { args_end + 1 } else { start.max(args_end) }
+        }
+        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
+            let base_end = start.max(expr_end_line(receiver));
+            let args_end = args.iter().map(|a| a.span.line.max(expr_end_line(&a.expr))).max().unwrap_or(0);
+            if args_end > base_end { args_end + 1 } else { base_end.max(args_end) }
+        }
+        Expr::ArrayLit { elements, .. } => {
+            let elem_end = elements.iter().map(expr_end_line).max().unwrap_or(0);
+            if elem_end > start { elem_end + 1 } else { start.max(elem_end) }
+        }
+        Expr::If { cond, then_body, else_body, .. } => {
+            expr_if_tail_end_line(start.max(expr_end_line(cond)), then_body, else_body) + 1
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            arms.last().map_or(start.max(expr_end_line(scrutinee)), |a| a.body.last().map_or(a.span.line, stmt_end_line)) + 1
+        }
+        Expr::Closure { body, .. } => body.last().map_or(start, stmt_end_line) + 1,
+    }
+}
+
+fn stmt_end_line(stmt: &Stmt) -> u32 {
+    let start = stmt.span().line;
+    if start == 0 {
+        return 0;
+    }
+    match stmt {
+        Stmt::Let { value: e, .. } | Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
+            start.max(expr_end_line(e))
+        }
+        Stmt::Assign { target, value, .. } => start.max(expr_end_line(target)).max(expr_end_line(value)),
+        Stmt::If { cond, then_body, else_body, .. } => {
+            if_tail_end_line(start.max(expr_end_line(cond)), then_body, else_body) + 1
+        }
+        Stmt::While { cond, body, .. } => body.last().map_or(start.max(expr_end_line(cond)), stmt_end_line) + 1,
+        Stmt::ForRange { start: s, end: e, body, .. } => {
+            body.last().map_or(start.max(expr_end_line(s)).max(expr_end_line(e)), stmt_end_line) + 1
+        }
+        Stmt::ForEach { iter, body, .. } => body.last().map_or(start.max(expr_end_line(iter)), stmt_end_line) + 1,
+        Stmt::Match { scrutinee, arms, .. } => {
+            arms.last().map_or(start.max(expr_end_line(scrutinee)), |a| a.body.last().map_or(a.span.line, stmt_end_line)) + 1
+        }
+        Stmt::Defer { body, .. } => body.last().map_or(start, stmt_end_line),
+        Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => start,
+    }
+}
+
 // @sace-calls format_block
+// @sace-calls stmt_end_line
 /// A branch body of an `if` / `match` expression: its trailing `if` / `match` value prints bare,
 /// as the statement the parser turns back into that value.
 fn format_value_block(out: &mut String, body: &[Stmt], indent: usize) {
     if let Some((Stmt::Expr { expr: tail @ (Expr::If { .. } | Expr::Match { .. }), .. }, init)) = body.split_last() {
         format_block(out, init, indent);
+        if let Some(prev) = init.last() {
+            let prev_end = stmt_end_line(prev);
+            let next_start = tail.span().line;
+            if prev_end > 0 && next_start > prev_end.saturating_add(1) {
+                out.push('\n');
+            }
+        }
         let pad = " ".repeat(indent);
         let _ = writeln!(out, "{pad}{}", render_expr(tail).replace('\n', &format!("\n{pad}")));
     } else {
@@ -117,14 +208,26 @@ fn format_value_block(out: &mut String, body: &[Stmt], indent: usize) {
 
 // @sace-calls format_record_take_line
 // @sace-calls format_stmt
+// @sace-calls stmt_end_line
 pub(super) fn format_block(out: &mut String, body: &[Stmt], indent: usize) {
     let pad = " ".repeat(indent);
     let mut idx = 0;
+    let mut prev_end: Option<u32> = None;
     while idx < body.len() {
+        let next_start = body[idx].span().line;
+        if let Some(end) = prev_end
+            && end > 0
+            && next_start > end.saturating_add(1)
+        {
+            out.push('\n');
+        }
         if let Stmt::Let { name, ty: Some(record), value, .. } = &body[idx] && name.starts_with("$take") {
-            idx += 1 + format_record_take_line(out, &pad, "", name, record, value, &body[idx + 1..]);
+            let consumed = format_record_take_line(out, &pad, "", name, record, value, &body[idx + 1..]);
+            prev_end = Some(stmt_end_line(&body[idx]));
+            idx += 1 + consumed;
         } else {
             format_stmt(out, &body[idx], indent);
+            prev_end = Some(stmt_end_line(&body[idx]));
             idx += 1;
         }
     }
@@ -158,6 +261,11 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
         }
         Stmt::ForRange { var, start, end, body, .. } => {
             let _ = writeln!(out, "{pad}for {var} in {}..{}", render_expr(start), render_expr(end));
+            format_block(out, body, indent + 2);
+            let _ = writeln!(out, "{pad}end");
+        }
+        Stmt::ForEach { var, iter, body, .. } => {
+            let _ = writeln!(out, "{pad}for {var} in {}", render_expr(iter));
             format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }

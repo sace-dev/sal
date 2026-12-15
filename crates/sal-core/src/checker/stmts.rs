@@ -1,5 +1,5 @@
 use super::branch_expr::{BranchValues, check_branch_body};
-use super::loops::{check_for_stmt, check_loop_body, check_loop_exit, finish_loop, push_loop_frame};
+use super::loops::{check_for_each_stmt, check_for_stmt, check_loop_body, check_loop_exit, finish_loop, push_loop_frame};
 use super::match_stmt::{check_block_local_must_leaks, check_match_stmt};
 use super::{FnChecker, LocalBinding, MAX_CHECK_DEPTH};
 use crate::ast::{Expr, Span, Stmt, TypeExpr};
@@ -388,6 +388,11 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 Stmt::ForRange { var, start, end, body, span } => {
                     self.note_loop_rebindings(body);
                     check_for_stmt(self, var, start, end, body, *span);
+                }
+                // @sace-calls check_for_each_stmt
+                Stmt::ForEach { var, iter, body, span } => {
+                    self.note_loop_rebindings(body);
+                    check_for_each_stmt(self, var, iter, body, *span);
                 }
                 // @sace-calls check_defer_stmt
                 Stmt::Defer { body, span } => self.check_defer_stmt(body, *span),

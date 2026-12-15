@@ -119,6 +119,10 @@ impl Walk<'_> {
                     self.expr(end);
                     self.block(body, std::slice::from_ref(var));
                 }
+                Stmt::ForEach { var, iter, body, .. } => {
+                    self.expr(iter);
+                    self.block(body, std::slice::from_ref(var));
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);

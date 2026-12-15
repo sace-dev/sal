@@ -12,14 +12,12 @@ namespace stdlib.text
   end
 
   private function parseError(offset: Int, kind: ParseErrorKind) returns ParseError
-    effects none
     requires offset >= 0
   do
     return ParseError(offset: offset, kind: kind)
   end
 
   private function signLength(s: String, allowMinus: Bool) returns Int
-    effects none
     requires stringLength(s) > 0
     ensures result == 0 or result == 1
   do
@@ -31,7 +29,6 @@ namespace stdlib.text
   end
 
   function parseInt64(s: String) returns Result<Int64, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)
@@ -74,7 +71,6 @@ namespace stdlib.text
   end
 
   function parseUInt64(s: String) returns Result<UInt64, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)
@@ -103,7 +99,6 @@ namespace stdlib.text
   end
 
   function parseInt128(s: String) returns Result<Int128, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)
@@ -146,7 +141,6 @@ namespace stdlib.text
   end
 
   function parseUInt128(s: String) returns Result<UInt128, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)
@@ -174,7 +168,6 @@ namespace stdlib.text
   end
 
   function parseHexUInt64(s: String) returns Result<UInt64, ParseError>
-    effects none
     ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
   do
     let n = stringLength(s)
@@ -205,7 +198,6 @@ namespace stdlib.text
   end
 
   function parseBool(s: String) returns Result<Bool, ParseError>
-    effects none
     ensures isOk(result) == (stringEquals(s, "true") or stringEquals(s, "false"))
   do
     if stringLength(s) == 0

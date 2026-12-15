@@ -115,6 +115,10 @@ impl Touched<'_> {
                     self.expr(end);
                     self.block(std::slice::from_ref(var), body);
                 }
+                Stmt::ForEach { var, iter, body, .. } => {
+                    self.expr(iter);
+                    self.block(std::slice::from_ref(var), body);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);

@@ -1,0 +1,73 @@
+# SAL (Symbol-Addressed Language)
+
+> SAL (v1.1.7) is a statically typed, symbol-addressed systems language with Mutable Value Semantics (zero GC, zero `'a` lifetime annotations), nominal units, per-function effect budgets, linear `must` handles, `Secret<T>` confidentiality with volatile scrub-on-drop, built-in `requires`/`ensures`/`law` contracts proved by SMT + Lean 4.36, a 15-module Stdlib v1 (native post-quantum crypto, PQ-first TLS 1.3, bundled SQLite, deterministic JSON, OS/FS/IPC/Proc), and 10 compilation targets.
+
+## Core SAL v1.1.7 Rules (Read Before Writing Any `.sal`)
+
+- **Bindings:** Use `let x = ...` (immutable) and `var x = ...` (mutable). NEVER write `let mut`.
+- **Defaults:** Omit `effects none` on pure functions and omit `returns Unit` on void functions.
+- **Imports:** Import stdlib namespaces with `use stdlib::json` (unqualified) or `use stdlib::text as text` (aliased). SAL has no file-path imports (`--stdlib=stdlib` loads the stdlib; pass multiple `.sal` paths directly to the CLI).
+- **Methods (UFCS):** Prefer built-in full-word methods (`length`, `toBytes`, `toString`, `push`, `pop`, `get`, `set`, `slice`, `subSlice`, `contains`, `remove`, `equals`, `isSome`, `unwrapOr`) and type-namespace or same-file UFCS (`document.addObject()`, `ring.keyringSeal(...)`). `edit` methods require a mutable place; `take` is never implicit (`docDrop(take doc)`, `keyringClose(take ring)`).
+- **Loops:** Use `for i in lo..hi` (half-open integer range) and `for item in collection` over `Array<T, N>` (including array literals `["a", "b"]`), `List<T>`, or `Slice<T>`.
+- **Strings:** `String + String` and `$"..."` interpolation require `effects [alloc]` and `String` operands (format numbers explicitly via `stdlib::text::formatInt64`, etc.).
+- **Ownership & Modes:** Default parameter mode is `read`. Use `edit place` for exclusive mutation (disjoint sibling fields may be edited concurrently) and `take varName` to move ownership. Linear `must record` values (`KeyRing`, `EphemeralNonce`, `FileLock`, `Connection`, `Transaction`, `HttpServer`, `HttpExchange`, `PendingRequest`, `UnixListener`, `UnixStream`, `ChildProcess`) MUST be consumed once on every control-flow path.
+- **Confidentiality:** `Secret<T>` values are volatile-zeroized on drop and rejected at `io`/`log`/`net`/`hw`/`ffi` sinks and `==`/`<`/`hash`. Compare secrets exclusively with `stdlib::crypto::secretEq`.
+- **Heap Boxing:** Use `Own<T>` via `own(v)` (`effects [alloc]`) and `unbox(b)` for recursive records and choices.
+- **API Shape & Naming:** Use full English words without cryptic abbreviations (`PascalCase` types/units/variants, `camelCase` functions/locals/fields). Group >3 parameters into a typed `record`. Keep `.sal` files `<= 450` lines and functions `<= 120` lines.
+
+## Minimal Idiomatic Pattern
+
+```sal
+use stdlib::json
+
+unit Cents: Int
+
+record Account
+  balance: Cents
+end
+
+function deposit(edit account: Account, amount: Cents) returns Cents
+  requires amount > 0 Cents
+  ensures account.balance == old(account.balance) + amount
+do
+  account.balance = account.balance + amount
+  return account.balance
+end
+```
+
+## 15 Stdlib v1 Namespaces (`--stdlib=stdlib`)
+
+- **Data & text:** `stdlib::bytes`, `stdlib::utf8`, `stdlib::text`, `stdlib::encoding`, `stdlib::hash`, `stdlib::json`
+- **Runtime & OS:** `stdlib::time`, `stdlib::log`, `stdlib::os`, `stdlib::fs`, `stdlib::ipc`, `stdlib::proc`
+- **Crypto, net & storage:** `stdlib::crypto` (+ quarantined `stdlib::crypto::compat`), `stdlib::http` (PQ-first TLS 1.3), `stdlib::sqlite`
+
+## CLI Commands
+
+- `sal check [--stdlib[=<dir>]] <path>...` — Verify types, units, MVS aliasing, effects, linearity, and secrets.
+- `sal fmt [--check] [--stdout] <path>...` — Canonical, byte-deterministic formatter (always verify `--check`).
+- `sal run [--stdlib[=<dir>]] <path> <functionName> [intArgs...]` — Execute an entry point in Cranelift JIT.
+- `sal test [--stdlib[=<dir>]] [--filter <substr>] <path>...` — Run `test` blocks and `law` property tests natively.
+- `sal prove [--lean] [--emit-facts <path>] [--entry <fn>]... <path>...` — Discharge contracts via Tier 0 + SMT + Lean 4.36.
+- `sal build [--target native|wasm] [--release|--size] [--proofs <facts>] [--stdlib[=<dir>]] <path>... -o <out>` — Compile `.o` or `.wasm`.
+- `sal emit <c|rust|swift|kotlin|js|st|wgsl|llvm|lean> [--prove] <path>...` — Emit target source, LLVM IR, or kernel-checked Lean 4.36.
+
+## Docs
+
+- [Complete Agent Guide (v1.1.7 Syntax, CLI & 15-Module Stdlib v1)](docs/reference/AGENT_GUIDE.md): Self-contained single-file reference with exact v1.1.7 stdlib signatures, built-in methods, runnable patterns, and pitfalls — drop directly into LLM context.
+- [Language Specification](docs/reference/SPEC.md): Normative semantics for types, MVS aliasing, slices, effects, linearity, secrets, contracts, and formal proof scope.
+- [Syntax Cheat Sheet](docs/reference/CHEATSHEET.md): Compact tables of operators, intrinsics, contracts, and CLI options.
+- [Roadmap](docs/ROADMAP.md): Completed Phase 1.1 (v1.1.7) scope and planned Phases 2–4+.
+- [Symbol-Store Contract](docs/reference/SYMBOL_STORE_CONTRACT.md): SACE / `SalStore v1` symbol identity and dependency graph rules.
+- [Proving and Testing Guide](docs/guides/PROVING_AND_TESTING.md): Workflow for `sal test`, `sal prove`, `sal emit lean --prove`, and `--proofs` check elision.
+- [Multi-Target Build Guide](docs/guides/MULTI_TARGET.md): Native, WASM, C11, Rust, Swift 6, Kotlin, JS, WGSL, and Structured Text builds.
+
+## Examples
+
+- [Post-Quantum Vault (`examples/pqc_vault.sal`)](examples/pqc_vault.sal): Idiomatic v1.1.7 showcase using `stdlib::crypto` (ML-KEM-768, `KeyRing`, `EphemeralNonce`, `Secret<Bytes>`) and canonical `stdlib::json`.
+- [Verified Pure Ledger (`examples/bank.sal`)](examples/bank.sal): Zero-alloc nominal `unit Cents`, exclusive `edit` mutation, and `requires`/`ensures` with `old(...)`.
+- [Industrial Safety Interlock (`examples/plc_interlock.sal`)](examples/plc_interlock.sal): Deterministic zero-alloc PLC/embedded scan step targeting native, C11, and Structured Text.
+- [SAL TextMate Grammar Generator (`editors/sal_grammar.sal`)](editors/sal_grammar.sal): Real-world v1.1.7 program generating the VS Code / Cursor grammar via `stdlib::json`, `stdlib::text`, `stdlib::fs`, and `stdlib::os`.
+
+## Editor
+
+- [VS Code & Cursor Extension](editors/vscode/README.md): Zero-daemon TextMate grammar, `start <-> end` block pairing, inline `end` labels, and `SAL Apollo Dark` / `SAL Apollo Light` themes.

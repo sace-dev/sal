@@ -6,12 +6,17 @@ use std::fmt::Write as _;
 
 mod blocks;
 
-fn format_call_args(args: &[CallArg]) -> String {
+fn format_call_arg_items(args: &[CallArg]) -> Vec<String> {
     args.iter().map(|a| {
         let mode = match a.mode { ParamMode::Read => "", ParamMode::Edit => "edit ", ParamMode::Take => "take " };
         let label = a.name.as_ref().map(|n| format!("{n}: ")).unwrap_or_default();
         format!("{label}{mode}{}", render_expr(&a.expr))
-    }).collect::<Vec<_>>().join(", ")
+    }).collect()
+}
+
+// @sace-calls format_call_arg_items
+fn format_call_args(args: &[CallArg]) -> String {
+    format_call_arg_items(args).join(", ")
 }
 
 /// A SAL string literal for `s`: escapes only what the lexer decodes (`\n`, `\t`, `\r`, `\"`, `\\`)
@@ -106,9 +111,24 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         }
         Expr::FieldAccess { base, field, .. } => format!("{}.{field}", postfix_base(base)),
         Expr::Call { callee, args, type_args, .. } => {
-            let a = format_call_args(args);
+            const RECORD_WRAP_COL: usize = 90;
             let type_args: Vec<String> = type_args.iter().map(|t| render_type(t, false)).collect();
-            format!("{callee}{}({a})", type_list(&type_args))
+            let tlist = type_list(&type_args);
+            let items = format_call_arg_items(args);
+            let single = format!("{callee}{tlist}({})", items.join(", "));
+            let is_named_record = args.len() >= 2 && args.iter().all(|a| a.name.is_some());
+            if is_named_record
+                && (single.chars().count() > RECORD_WRAP_COL || items.iter().any(|s| s.contains('\n')))
+            {
+                let mut out = format!("{callee}{tlist}(\n");
+                for item in &items {
+                    let _ = writeln!(out, "  {},", item.replace('\n', "\n  "));
+                }
+                out.push(')');
+                out
+            } else {
+                single
+            }
         }
         Expr::MethodCall { receiver, method, args, .. } => format!("{}.{method}({})", postfix_base(receiver), format_call_args(args)),
         Expr::CallExpr { callee, args, .. } => format!("{}({})", render_callee(callee), format_call_args(args)),
@@ -208,9 +228,8 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
         })
         .collect();
     let inline_params = param_items.join(", ");
-    // A same-line `effects` after a returned `Fn` type would bind to that type, so a pure
-    // signature returning one omits its clause (absent means pure, as in the parser).
-    let effects_clause = if sig.effects.is_pure() && matches!(sig.ret, TypeExpr::Fn { .. }) {
+    // Pure functions omit `effects none`; the parser defaults an absent clause to pure.
+    let effects_clause = if sig.effects.is_pure() {
         None
     } else {
         Some(format!("effects {}", sig.effects))

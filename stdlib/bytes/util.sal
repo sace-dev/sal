@@ -1,5 +1,5 @@
 namespace stdlib.bytes
-  private function bytesMatchAt(data: Bytes, needle: Bytes, at: Int) returns Bool effects none
+  private function bytesMatchAt(data: Bytes, needle: Bytes, at: Int) returns Bool
   do
     let m = bytesLength(needle)
     if at < 0 or at > bytesLength(data) - m
@@ -13,13 +13,12 @@ namespace stdlib.bytes
     return true
   end
 
-  function bytesEquals(a: Bytes, b: Bytes) returns Bool effects none
+  function bytesEquals(a: Bytes, b: Bytes) returns Bool
   do
     return bytesLength(a) == bytesLength(b) and bytesMatchAt(a, b, 0)
   end
 
   function bytesCompare(a: Bytes, b: Bytes) returns Int
-    effects none
     ensures result >= -1 and result <= 1
   do
     let na = bytesLength(a)
@@ -43,7 +42,7 @@ namespace stdlib.bytes
     return 0
   end
 
-  function bytesIndexOf(haystack: Bytes, needle: Bytes) returns Option<Int> effects none
+  function bytesIndexOf(haystack: Bytes, needle: Bytes) returns Option<Int>
   do
     let last = bytesLength(haystack) - bytesLength(needle)
     for i in 0..last + 1
@@ -54,12 +53,12 @@ namespace stdlib.bytes
     return None
   end
 
-  function bytesStartsWith(data: Bytes, prefix: Bytes) returns Bool effects none
+  function bytesStartsWith(data: Bytes, prefix: Bytes) returns Bool
   do
     return bytesMatchAt(data, prefix, 0)
   end
 
-  function bytesEndsWith(data: Bytes, suffix: Bytes) returns Bool effects none
+  function bytesEndsWith(data: Bytes, suffix: Bytes) returns Bool
   do
     return bytesMatchAt(data, suffix, bytesLength(data) - bytesLength(suffix))
   end

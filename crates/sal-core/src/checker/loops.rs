@@ -20,16 +20,23 @@ pub(crate) struct LoopFrame {
     break_moved: BTreeSet<u64>,
     /// Outer bindings a nested loop already reported as moved on its back edge.
     reported: BTreeSet<u64>,
+    /// Storage origins borrowed by a `for item in collection` loop while iterating.
+    pub(super) iter_origins: Vec<(String, u64)>,
 }
 
 /// Enters a loop whose body bindings start at the next binding id.
 pub(super) fn push_loop_frame(checker: &mut FnChecker<'_>) {
+    push_loop_frame_with_origins(checker, Vec::new());
+}
+
+fn push_loop_frame_with_origins(checker: &mut FnChecker<'_>, iter_origins: Vec<(String, u64)>) {
     checker.loop_stack.push(LoopFrame {
         watermark: checker.next_binding_id,
         entry_moved: checker.moved_ids.clone(),
         defer_depth: checker.defer_frames.len(),
         break_moved: BTreeSet::new(),
         reported: BTreeSet::new(),
+        iter_origins,
     });
 }
 
@@ -196,6 +203,60 @@ pub(super) fn check_for_stmt(
     let diverged = check_loop_body(checker, &before, None, body, span);
     finish_loop(checker, before, diverged, "for", span);
     checker.diverged_expr = bounds_diverged;
+}
+
+/// Typechecks `for var in collection ... end` over `Array<T, N>`, `List<T>`, and `Slice<T>`.
+// @sace-calls push_loop_frame_with_origins
+// @sace-calls iter_borrow_origins
+// @sace-calls note_handle_copy
+// @sace-calls check_loop_body
+// @sace-calls finish_loop
+pub(super) fn check_for_each_stmt(
+    checker: &mut FnChecker<'_>,
+    var: &str,
+    iter: &Expr,
+    body: &[Stmt],
+    span: Span,
+) {
+    let Some(iter_ty) = checker.check_expr(iter) else {
+        return;
+    };
+    let (elem_ty, is_slice) = match &iter_ty {
+        TypeExpr::Array { elem, .. } => ((**elem).clone(), false),
+        TypeExpr::Generic { name, args } if name == "List" && args.len() == 1 => (args[0].clone(), false),
+        TypeExpr::Generic { name, args } if name == "Slice" && args.len() == 1 => (args[0].clone(), true),
+        other => {
+            checker.push(
+                iter.span(),
+                format!("cannot iterate over `{other}` with `for ... in`; expected a range `a..b`, Array, List, or Slice"),
+                None,
+            );
+            return;
+        }
+    };
+    let before = checker.scope_state();
+    if let Some(prev) = checker.locals.get(var)
+        && prev.is_must
+        && !checker.moved_ids.contains(&prev.id)
+    {
+        checker.push(
+            span,
+            format!("loop variable `{var}` cannot shadow unconsumed linear `must` value (bound at line {})", prev.span.line),
+            None,
+        );
+    }
+    let iter_diverged = std::mem::take(&mut checker.diverged_expr);
+    let iter_origins = checker.iter_borrow_origins(iter, is_slice);
+    push_loop_frame_with_origins(checker, iter_origins);
+    let id = checker.next_binding_id;
+    checker.next_binding_id += 1;
+    let is_must = checker.table.is_must_type(&elem_ty);
+    let binding = LocalBinding { id, ty: elem_ty.clone(), mutable: false, is_must, span, scope: checker.depth + 1 };
+    checker.locals.insert(var.to_string(), binding);
+    checker.note_handle_copy(id, &elem_ty, iter);
+    let diverged = check_loop_body(checker, &before, None, body, span);
+    finish_loop(checker, before, diverged, "for", span);
+    checker.diverged_expr = iter_diverged;
 }
 
 /// `break` / `continue`: only inside a loop, never abandoning a loop-local `must` value and

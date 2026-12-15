@@ -175,6 +175,11 @@ fn emit(out_lines: &[&str], placed: &[Placed]) -> String {
             w.own_line_comment(pad, c);
         }
         let Some(line) = out_lines.get(l) else { break };
+        if line.is_empty()
+            && next.peek().is_some_and(|c| c.slot == 2 * (l + 1) && !c.blank_before)
+        {
+            continue;
+        }
         match next.next_if(|c| c.slot == 2 * l + 1) {
             Some(c) => w.line(&format!("{line} {}", c.text)),
             None => w.line(line),

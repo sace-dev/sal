@@ -1,4 +1,4 @@
-//! Monomorphization lowering for built-in type methods and type-namespace UFCS calls.
+//! Monomorphization lowering for built-in type methods and type/same-namespace UFCS calls.
 //!
 //! Desugars `receiver.method(args...)` into canonical `Expr::Call` nodes so every downstream pass
 //! (MIR, direct ownership, scope release, FIR, JIT, AOT, LLVM, WASM, source emitters, Lean) works
@@ -10,29 +10,17 @@ use super::MonoResult;
 use sal_core::ast::{BinOp, CallArg, Expr, ParamMode, Span, Stmt, TypeExpr};
 use sal_core::builtins::lookup_builtin;
 use sal_core::builtins::methods::{
-    builtin_method_edits_receiver, builtin_method_return_type, lookup_builtin_method, ufcs_callee_name,
+    builtin_method_edits_receiver, builtin_method_return_type, lookup_builtin_method,
 };
-
-fn is_nominal_type(table: &sal_core::checker::SymbolTable, ty: &TypeExpr) -> bool {
-    let name = match ty {
-        TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => n.as_str(),
-        _ => return false,
-    };
-    table.records.contains_key(name)
-        || table.choices.contains_key(name)
-        || table.units.contains_key(name)
-}
+use sal_core::checker::resolve_ufcs_sig;
 
 fn resolve_ufcs(
     table: &sal_core::checker::SymbolTable,
     recv_ty: &TypeExpr,
     method: &str,
+    caller_ns: &[String],
 ) -> Option<(String, ParamMode, TypeExpr)> {
-    if !is_nominal_type(table, recv_ty) {
-        return None;
-    }
-    let callee = ufcs_callee_name(recv_ty, method)?;
-    let sig = table.functions.get(&callee)?;
+    let (callee, sig) = resolve_ufcs_sig(table, recv_ty, method, caller_ns)?;
     let mode = sig.params.first()?.mode;
     Some((callee, mode, canon(&sig.ret)))
 }
@@ -114,7 +102,7 @@ impl FnCx<'_> {
                 if let Some(builtin) = lookup_builtin_method(&base_ty, method) {
                     return builtin_method_return_type(&base_ty, builtin);
                 }
-                let (_, _, ret) = resolve_ufcs(&self.m.table, &base_ty, method)?;
+                let (_, _, ret) = resolve_ufcs(&self.m.table, &base_ty, method, &self.namespace)?;
                 if !ret.has_type_param() { Some(ret) } else { None }
             }
             Expr::If { then_body, .. } => Self::block_tail_expr(then_body).and_then(|e| self.peek_receiver_ty(e)),
@@ -166,7 +154,7 @@ impl FnCx<'_> {
             let mode = if builtin_method_edits_receiver(builtin) { ParamMode::Edit } else { ParamMode::Read };
             return self.desugar_to_call(builtin, mode, receiver, args, span, exp).map(Some);
         }
-        if let Some((callee, mode, _)) = resolve_ufcs(&self.m.table, rt, method) {
+        if let Some((callee, mode, _)) = resolve_ufcs(&self.m.table, rt, method, &self.namespace) {
             return self.desugar_to_call(&callee, mode, receiver, args, span, exp).map(Some);
         }
         Ok(None)

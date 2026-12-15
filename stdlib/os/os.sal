@@ -32,7 +32,7 @@ namespace stdlib.os
 
   extern function sal_std_os_reset_shutdown_for_test() returns Int effects [io]
 
-  function osError(code: Int32) returns OsError effects none
+  function osError(code: Int32) returns OsError
   do
     if code == stdlib::errNotFound()
       return OsError::NotFound
@@ -49,7 +49,7 @@ namespace stdlib.os
     return OsError::Io
   end
 
-  private function osUnit(code: Int32) returns Result<Unit, OsError> effects none
+  private function osUnit(code: Int32) returns Result<Unit, OsError>
   do
     if code == stdlib::errOk()
       return Ok()

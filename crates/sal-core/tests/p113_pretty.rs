@@ -242,7 +242,7 @@ fn pure_fn_returns_before_an_owner_clause_round_trip_their_effects() {
 /// An indirect call through a field or a plain name must not reprint as a method or direct call.
 #[test]
 fn field_and_name_callees_are_grouped_and_reparse_as_indirect_calls() {
-    let src = "function f() returns Int effects none\ndo\n  let a = (r.cb)(1)\n  let b = r.cb(1)\n  return (g)(2)\nend\n";
+    let src = "function f() returns Int\ndo\n  let a = (r.cb)(1)\n  let b = r.cb(1)\n  return (g)(2)\nend\n";
     let module = parse_module(src).expect("parse indirect calls");
     let Item::Fn(f) = &module.items[0] else { panic!("function") };
     let value = |i: usize| match &f.body[i] {

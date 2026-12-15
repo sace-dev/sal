@@ -402,3 +402,38 @@ end
     assert!(parse_module("function f() returns String\n  return $\"unclosed {name\nend\n").unwrap_err().message.contains("unterminated interpolation"));
     assert!(parse_module("function f() returns String\n  return $\"unclosed {name\"\nend\n").is_err());
 }
+
+#[test]
+fn same_file_ufcs_and_for_each_enforce_mvs_modes_and_types() {
+    let ok = "\
+namespace stdlib.json
+  public record Document
+    entries: Int
+  end
+  public function createDocument() returns Document
+    return Document(entries: 0)
+  end
+end
+use stdlib::json as json
+private function setField(edit document: json::Document, delta: Int)
+  document.entries = document.entries + delta
+end
+function runAll() returns Int effects [alloc]
+  var document = json::createDocument()
+  var sum = 0
+  for target in [\"#comments\", \"#imports\", \"#declarations\"]
+    document.setField(target.length())
+  end
+  var nums: List<Int> = listNew()
+  let _ = nums.push(10)
+  for n in nums
+    sum = sum + n
+  end
+  for x in nums.asSlice()
+    sum = sum + x
+  end
+  return sum + document.entries
+end
+";
+    common::check_ok(ok);
+}

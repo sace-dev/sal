@@ -1,5 +1,5 @@
 namespace stdlib.utf8
-  private function utf8TestDigit(c: Int) returns Int effects none
+  private function utf8TestDigit(c: Int) returns Int
   do
     if c <= 57
       return c - 48
@@ -42,7 +42,7 @@ namespace stdlib.utf8
     end
   end
 
-  private function utf8TestSame(a: Bytes, b: Bytes) returns Bool effects none
+  private function utf8TestSame(a: Bytes, b: Bytes) returns Bool
   do
     if bytesLength(a) != bytesLength(b)
       return false

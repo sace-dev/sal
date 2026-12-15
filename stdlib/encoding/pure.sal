@@ -12,7 +12,6 @@ namespace stdlib.encoding
   end
 
   function hexNibbleLower(n: UInt8) returns UInt8
-    effects none
     requires n < 16
     ensures result >= 48 and result <= 57 or result >= 97 and result <= 102
   do
@@ -23,7 +22,6 @@ namespace stdlib.encoding
   end
 
   function hexNibbleUpper(n: UInt8) returns UInt8
-    effects none
     requires n < 16
     ensures result >= 48 and result <= 57 or result >= 65 and result <= 70
   do
@@ -34,7 +32,6 @@ namespace stdlib.encoding
   end
 
   function hexDigitVal(b: UInt8) returns Option<UInt8>
-    effects none
     ensures unwrapOr(result, 0) < 16
   do
     if b >= 48 and b <= 57
@@ -50,7 +47,6 @@ namespace stdlib.encoding
   end
 
   function b64Char(v: UInt8, urlSafe: Bool) returns UInt8
-    effects none
     requires v < 64
     ensures result >= 43 and result <= 122 and result != 61
   do
@@ -78,7 +74,6 @@ namespace stdlib.encoding
   end
 
   function b64Val(b: UInt8, urlSafe: Bool) returns Option<UInt8>
-    effects none
     ensures unwrapOr(result, 0) < 64
   do
     if b >= 65 and b <= 90

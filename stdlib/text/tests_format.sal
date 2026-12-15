@@ -1,6 +1,5 @@
 namespace stdlib.text
   private function nextSample(x: UInt64) returns UInt64
-    effects none
     requires x != 0
   do
     let a = x ^ x << 13

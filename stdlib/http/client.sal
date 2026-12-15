@@ -35,7 +35,12 @@ namespace stdlib.http
     let flags = try httpInt(sal_std_http_msg_tls_flags(msg))
     let group = try httpText(sal_std_http_msg_tls_group(msg))
     let cipher = try httpText(sal_std_http_msg_tls_cipher(msg))
-    return Ok(TlsInfo(isTls: flags % 2 == 1, isPostQuantum: flags / 2 % 2 == 1, negotiatedGroup: group, cipherSuite: cipher))
+    return Ok(TlsInfo(
+      isTls: flags % 2 == 1,
+      isPostQuantum: flags / 2 % 2 == 1,
+      negotiatedGroup: group,
+      cipherSuite: cipher,
+    ))
   end
 
   private function readResponse(msg: Int64) returns Result<HttpResponse, HttpError>

@@ -65,6 +65,10 @@ fn walk_stmts(
                 walk_expr(module, end, bound, captures);
                 scoped(module, [var.clone()], body, bound, captures);
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                walk_expr(module, iter, bound, captures);
+                scoped(module, [var.clone()], body, bound, captures);
+            }
             Stmt::Match { scrutinee, arms, .. } => walk_arms(module, scrutinee, arms, bound, captures),
             _ => stmt.visit_children(|child| match child {
                 AstChild::Expr(e) => walk_expr(module, e, bound, captures),

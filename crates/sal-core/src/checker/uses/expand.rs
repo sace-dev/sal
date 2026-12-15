@@ -350,6 +350,13 @@ impl UseExpander<'_> {
                     self.stmts(body);
                     self.locals = saved;
                 }
+                Stmt::ForEach { var, iter, body, .. } => {
+                    self.expr(iter);
+                    let saved = self.locals.clone();
+                    self.locals.insert(var.clone());
+                    self.stmts(body);
+                    self.locals = saved;
+                }
                 Stmt::Defer { body, .. } => self.block(body),
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);

@@ -13,51 +13,50 @@ namespace stdlib.hash
     v4: UInt64
   end
 
-  function xxhPrime1() returns UInt64 effects none
+  function xxhPrime1() returns UInt64
   do
     return 11400714785074694791
   end
 
-  function xxhPrime2() returns UInt64 effects none
+  function xxhPrime2() returns UInt64
   do
     return 14029467366897019727
   end
 
-  function xxhPrime3() returns UInt64 effects none
+  function xxhPrime3() returns UInt64
   do
     return 1609587929392839161
   end
 
-  function xxhPrime4() returns UInt64 effects none
+  function xxhPrime4() returns UInt64
   do
     return 9650029242287828579
   end
 
-  function xxhPrime5() returns UInt64 effects none
+  function xxhPrime5() returns UInt64
   do
     return 2870177450012600261
   end
 
   function rotl64(x: UInt64, r: UInt64) returns UInt64
-    effects none
     requires r < 64
   do
     return rotateLeft(x, r)
   end
 
-  function xxhRound(acc: UInt64, input: UInt64) returns UInt64 effects none
+  function xxhRound(acc: UInt64, input: UInt64) returns UInt64
   do
     let a = wrappingAdd(acc, wrappingMul(input, xxhPrime2()))
     return wrappingMul(rotl64(a, 31), xxhPrime1())
   end
 
-  function xxhMergeRound(acc: UInt64, lane: UInt64) returns UInt64 effects none
+  function xxhMergeRound(acc: UInt64, lane: UInt64) returns UInt64
   do
     let a = acc ^ xxhRound(0, lane)
     return wrappingAdd(wrappingMul(a, xxhPrime1()), xxhPrime4())
   end
 
-  function xxhAvalanche(h: UInt64) returns UInt64 effects none
+  function xxhAvalanche(h: UInt64) returns UInt64
   do
     var x = h ^ h >> 33
     x = wrappingMul(x, xxhPrime2())
@@ -66,7 +65,7 @@ namespace stdlib.hash
     return x ^ x >> 32
   end
 
-  function xxhLanesInit(seed: UInt64) returns XxhLanes effects none
+  function xxhLanesInit(seed: UInt64) returns XxhLanes
   do
     let v1 = wrappingAdd(wrappingAdd(seed, xxhPrime1()), xxhPrime2())
     let v2 = wrappingAdd(seed, xxhPrime2())
@@ -75,12 +74,16 @@ namespace stdlib.hash
   end
 
   function xxhStripe(lanes: XxhLanes, w1: UInt64, w2: UInt64, w3: UInt64, w4: UInt64) returns XxhLanes
-    effects none
   do
-    return XxhLanes(v1: xxhRound(lanes.v1, w1), v2: xxhRound(lanes.v2, w2), v3: xxhRound(lanes.v3, w3), v4: xxhRound(lanes.v4, w4))
+    return XxhLanes(
+      v1: xxhRound(lanes.v1, w1),
+      v2: xxhRound(lanes.v2, w2),
+      v3: xxhRound(lanes.v3, w3),
+      v4: xxhRound(lanes.v4, w4),
+    )
   end
 
-  function xxhLanesFold(lanes: XxhLanes) returns UInt64 effects none
+  function xxhLanesFold(lanes: XxhLanes) returns UInt64
   do
     var h = wrappingAdd(rotl64(lanes.v1, 1), rotl64(lanes.v2, 7))
     h = wrappingAdd(h, wrappingAdd(rotl64(lanes.v3, 12), rotl64(lanes.v4, 18)))
@@ -90,30 +93,35 @@ namespace stdlib.hash
     return xxhMergeRound(h, lanes.v4)
   end
 
-  function xxhMix8(h: UInt64, word: UInt64) returns UInt64 effects none
+  function xxhMix8(h: UInt64, word: UInt64) returns UInt64
   do
     let x = h ^ xxhRound(0, word)
     return wrappingAdd(wrappingMul(rotl64(x, 27), xxhPrime1()), xxhPrime4())
   end
 
-  function xxhMix4(h: UInt64, word: UInt32) returns UInt64 effects none
+  function xxhMix4(h: UInt64, word: UInt32) returns UInt64
   do
     let x = h ^ wrappingMul(word as UInt64, xxhPrime1())
     return wrappingAdd(wrappingMul(rotl64(x, 23), xxhPrime2()), xxhPrime3())
   end
 
-  function xxhMix1(h: UInt64, b: UInt8) returns UInt64 effects none
+  function xxhMix1(h: UInt64, b: UInt8) returns UInt64
   do
     let x = h ^ wrappingMul(b as UInt64, xxhPrime5())
     return wrappingMul(rotl64(x, 11), xxhPrime1())
   end
 
-  function sipInit(k0: UInt64, k1: UInt64) returns SipState effects none
+  function sipInit(k0: UInt64, k1: UInt64) returns SipState
   do
-    return SipState(v0: k0 ^ 8317987319222330741, v1: k1 ^ 7237128888997146477, v2: k0 ^ 7816392313619706465, v3: k1 ^ 8387220255154660723)
+    return SipState(
+      v0: k0 ^ 8317987319222330741,
+      v1: k1 ^ 7237128888997146477,
+      v2: k0 ^ 7816392313619706465,
+      v3: k1 ^ 8387220255154660723,
+    )
   end
 
-  function sipRound(s: SipState) returns SipState effects none
+  function sipRound(s: SipState) returns SipState
   do
     var v0 = wrappingAdd(s.v0, s.v1)
     var v1 = rotl64(s.v1, 13) ^ v0
@@ -128,20 +136,20 @@ namespace stdlib.hash
     return SipState(v0: v0, v1: v1, v2: v2, v3: v3)
   end
 
-  function sipCompress(s: SipState, m: UInt64) returns SipState effects none
+  function sipCompress(s: SipState, m: UInt64) returns SipState
   do
     let t = sipRound(sipRound(SipState(v0: s.v0, v1: s.v1, v2: s.v2, v3: s.v3 ^ m)))
     return SipState(v0: t.v0 ^ m, v1: t.v1, v2: t.v2, v3: t.v3)
   end
 
-  function sipFinalize(s: SipState, lastWord: UInt64) returns UInt64 effects none
+  function sipFinalize(s: SipState, lastWord: UInt64) returns UInt64
   do
     let c = sipCompress(s, lastWord)
     let t = sipRound(sipRound(sipRound(sipRound(SipState(v0: c.v0, v1: c.v1, v2: c.v2 ^ 255, v3: c.v3)))))
     return t.v0 ^ t.v1 ^ t.v2 ^ t.v3
   end
 
-  function crc32Update(crc: UInt32, b: UInt8) returns UInt32 effects none
+  function crc32Update(crc: UInt32, b: UInt8) returns UInt32
   do
     var c = crc ^ b as UInt32
     for k in 0..8
@@ -150,7 +158,7 @@ namespace stdlib.hash
     return c
   end
 
-  function fnv1a64Step(h: UInt64, b: UInt8) returns UInt64 effects none
+  function fnv1a64Step(h: UInt64, b: UInt8) returns UInt64
   do
     return wrappingMul(h ^ b as UInt64, 1099511628211)
   end

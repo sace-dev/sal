@@ -34,7 +34,6 @@ namespace stdlib.encoding
   end
 
   private function hexDigitAt(text: String, i: Int) returns Result<UInt8, DecodeError>
-    effects none
     requires i >= 0 and i < stringLength(text)
   do
     let c = stringByteAt(text, i) as UInt8

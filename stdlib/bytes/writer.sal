@@ -9,13 +9,12 @@ namespace stdlib.bytes
   end
 
   function writerLen(w: ByteWriter) returns Int
-    effects none
     ensures result >= 0
   do
     return bytesLength(w.data)
   end
 
-  function writerFinish(take w: ByteWriter) returns Bytes effects none
+  function writerFinish(take w: ByteWriter) returns Bytes
   do
     let ByteWriter(data) = take w
     return data

@@ -71,6 +71,11 @@ fn stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 expr_names(end, out);
                 stmt_names(body, out);
             }
+            Stmt::ForEach { var, iter, body, .. } => {
+                note(var, out);
+                expr_names(iter, out);
+                stmt_names(body, out);
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 expr_names(scrutinee, out);
                 arm_names(arms, out);
@@ -211,6 +216,8 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
                 out.push(Stmt::While { cond, body: body?, span: *span });
             }
             Stmt::ForRange { var, start, end, body, span } => out.push(self.for_range(var, start, end, body, *span)?),
+            // @sace-calls for_each
+            Stmt::ForEach { var, iter, body, span } => self.for_each(var, iter, body, *span, out)?,
             Stmt::Defer { body, .. } => {
                 let lowered = self.block(body)?;
                 self.push_defer(lowered);
@@ -280,6 +287,108 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
         self.pop_scope();
         self.loop_defer_depths.pop();
         Ok(Stmt::ForRange { var: emitted, start, end, body: body?, span })
+    }
+
+    /// `for var in collection`: desugars `Array<T, N>`, `List<T>`, and `Slice<T>` to a counted
+    /// `ForRange` with hygienic temps so every downstream pass and target handles it uniformly.
+    // @sace-calls bind_local
+    // @sace-calls err
+    // @sace-calls expr
+    // @sace-calls fresh
+    // @sace-calls lower_ty
+    // @sace-calls pop_scope
+    // @sace-calls push_scope
+    // @sace-calls stmts
+    fn for_each(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        body: &[Stmt],
+        span: sal_core::ast::Span,
+        out: &mut Vec<Stmt>,
+    ) -> MonoResult<()> {
+        enum Kind {
+            Array(usize),
+            List,
+            Slice,
+        }
+        let (lowered_iter, iter_ty) = self.expr(iter, None)?;
+        let (elem_ty, kind) = match &iter_ty {
+            TypeExpr::Array { elem, size } => ((**elem).clone(), Kind::Array(*size)),
+            TypeExpr::Generic { name, args } if name == "List" && args.len() == 1 => (args[0].clone(), Kind::List),
+            TypeExpr::Generic { name, args } if name == "Slice" && args.len() == 1 => (args[0].clone(), Kind::Slice),
+            other => {
+                return Err(self.err(format!(
+                    "cannot iterate over `{other}` with `for ... in`; expected Array, List, or Slice"
+                )));
+            }
+        };
+        let iter_expr = if matches!(&lowered_iter, Expr::Var(..)) {
+            lowered_iter
+        } else {
+            let iter_tmp = self.fresh();
+            let ty = self.m.lower_ty(&iter_ty)?;
+            out.push(Stmt::Let { mutable: false, name: iter_tmp.clone(), ty: Some(ty), value: lowered_iter, span });
+            Expr::Var(iter_tmp, span)
+        };
+        let read_arg = |expr: Expr| sal_core::ast::CallArg {
+            mode: sal_core::ast::ParamMode::Read,
+            name: None,
+            expr,
+            span,
+        };
+        let start = Expr::IntLit(0, span);
+        let (end, get_fn) = match kind {
+            Kind::Array(size) => (
+                Expr::IntLit(
+                    i128::try_from(size).map_err(|_| self.err("array length overflows Int"))?,
+                    span,
+                ),
+                "arrayGet",
+            ),
+            Kind::List => (
+                Expr::Call {
+                    callee: "listLength".to_string(),
+                    args: vec![read_arg(iter_expr.clone())],
+                    type_args: Vec::new(),
+                    span,
+                },
+                "listGet",
+            ),
+            Kind::Slice => (
+                Expr::Call {
+                    callee: "sliceLength".to_string(),
+                    args: vec![read_arg(iter_expr.clone())],
+                    type_args: Vec::new(),
+                    span,
+                },
+                "sliceGet",
+            ),
+        };
+        let idx_name = self.fresh();
+        self.loop_defer_depths.push(self.defers.len());
+        self.push_scope();
+        let emitted = self.bind_local(var, elem_ty.clone());
+        let elem_expr = Expr::Call {
+            callee: get_fn.to_string(),
+            args: vec![read_arg(iter_expr), read_arg(Expr::Var(idx_name.clone(), span))],
+            type_args: Vec::new(),
+            span,
+        };
+        let lowered_elem_ty = self.m.lower_ty(&elem_ty)?;
+        let mut lowered_body = vec![Stmt::Let {
+            mutable: false,
+            name: emitted,
+            ty: Some(lowered_elem_ty),
+            value: elem_expr,
+            span,
+        }];
+        let rest = self.stmts(body);
+        self.pop_scope();
+        self.loop_defer_depths.pop();
+        lowered_body.extend(rest?);
+        out.push(Stmt::ForRange { var: idx_name, start, end, body: lowered_body, span });
+        Ok(())
     }
 
     /// A pattern over scrutinee type `scr` renamed to concrete variants, with the payload

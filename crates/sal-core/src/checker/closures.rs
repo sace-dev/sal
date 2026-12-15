@@ -72,6 +72,10 @@ impl CaptureScan {
                     self.expr(end);
                     self.scoped([var.clone()], body);
                 }
+                Stmt::ForEach { var, iter, body, .. } => {
+                    self.expr(iter);
+                    self.scoped([var.clone()], body);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);
