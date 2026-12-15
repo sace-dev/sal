@@ -10,7 +10,8 @@ use super::c_runtime::{CUses, c_width_type};
 use super::super::mir_common::mir_ident_mangle;
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::MirType;
-use sal_core::numeric::{Decimal128, IntWidth};
+use super::super::common::parse_decimal_lit;
+use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
 
 pub const TARGET: &str = "c";
@@ -84,7 +85,7 @@ pub fn c_float_lit(v: f64, single: bool) -> Result<String, EmitError> {
 /// `sal_dec_lit(neg, hi, lo, scale)` for the exact base-10 literal `text` (e.g. `-0.30`).
 #[allow(clippy::cast_possible_truncation)] // Splitting the 128-bit magnitude into two words.
 pub fn c_decimal_lit(text: &str, uses: &mut CUses) -> Result<String, EmitError> {
-    let dec = Decimal128::parse_str(text).map_err(|_| unsupported(TARGET, format!("invalid Decimal literal `{text}`")))?;
+    let dec = parse_decimal_lit(text, false, TARGET)?;
     uses.uses_decimal = true;
     let m = dec.mantissa();
     let mag = m.unsigned_abs();

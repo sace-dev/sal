@@ -17,20 +17,43 @@
 //!   or unsigned type that would silently truncate or wrap a status code. Anything else (`Int128`,
 //!   `String`, `Bytes`, `Decimal`, `Own`, containers, choices with payload, `Secret<T>`,
 //!   function types) is ``type `T` is not C-ABI safe in extern``.
+//! * **FFI-STD** (SAL 1.1.5): a `sal_std_*` name ([`STD_EXTERN_PREFIX`]) is reserved for the
+//!   standard library. Only inside `namespace stdlib.*` it declares the semantic effects it
+//!   performs instead of `ffi` (so `Secret<T>` stays barred from `stdlib.log` / `stdlib.fs` by
+//!   their `log` / `io` sink effects, while sink-free `stdlib.crypto` may take secrets), and on top
+//!   of the C-ABI table it passes `String` / `Bytes` handles (never `edit`), `Secret<Bytes>` and
+//!   `Secret<T>` of a plain value when no effect is a secret sink, and returns `String`, `Bytes`
+//!   or `Secret<Bytes>`, bare or as the payload of an `Option` / `Result`. What a declaration
+//!   claims is never trusted on its own: [`std_policy`] pins each `sal_std_<subsystem>_*` name
+//!   to its home namespace and mandatory effects, and keeps `Secret<T>` to `stdlib.crypto`.
 
 use super::{Diagnostic, SymbolTable, diag};
 use crate::ast::{FnSig, ParamMode, Span, TypeExpr};
+use crate::builtins::effects::SECRET_SINK_EFFECTS;
+use crate::builtins::types::{self, FLOAT};
+use crate::numeric::IntWidth;
+use crate::symbols::{STD_EXTERN_PREFIX, STD_NAMESPACE};
+
+mod std_policy;
 
 /// Nesting bound for record / array / unit resolution (declarations are acyclic by value).
 const MAX_FFI_DEPTH: usize = 32;
 
-const FFI_SCALARS: [&str; 13] =
-    ["Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float", "Float32", "Float64", "Bool"];
+/// Fixed-width integers up to 64 bits (`Int`, `Int8`..`Int64`, `UInt8`..`UInt64`).
+fn is_ffi_code(name: &str) -> bool {
+    IntWidth::from_type_name(name).is_some_and(|w| w.bit_width() <= 64)
+}
 
-const FFI_CODES: [&str; 9] = ["Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"];
+/// C-ABI scalars: up to 64-bit integers, binary floats, and `Bool`.
+// @sace-calls is_ffi_code
+fn is_ffi_scalar(name: &str) -> bool {
+    name == "Bool" || types::has_flag(name, FLOAT) || is_ffi_code(name)
+}
 
 /// `Result` error types that cannot hold every `int32_t` status (truncated or sign-wrapped).
-const NARROW_STATUS: [&str; 6] = ["Int8", "Int16", "UInt8", "UInt16", "UInt32", "UInt64"];
+fn is_narrow_status(name: &str) -> bool {
+    IntWidth::from_type_name(name).is_some_and(|w| w.bit_width() <= 64 && (!w.is_signed() || w.bit_width() < 32))
+}
 
 /// Runtime externs a module may still declare, as `(name, read parameter types, result, needs
 /// alloc)`: the allocation probe, the `Pool` / `Bytes` releases (no builtin frees those; they
@@ -59,7 +82,9 @@ fn rt_declarable(sig: &FnSig, symbol: &str) -> bool {
 // @sace-calls ffi_param_violation
 // @sace-calls ffi_ret_violation
 // @sace-calls ffi_abi_diag
-/// Apply FFI-0, FFI-1 and the C-ABI type table to the (resolved) extern `sig`.
+// @sace-calls check_std_extern
+// @sace-calls push_narrow_status
+/// Apply FFI-0, FFI-STD, FFI-1 and the C-ABI type table to the (resolved) extern `sig`.
 pub(super) fn check_extern_ffi(sig: &FnSig, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     let symbol = sig.name.rsplit("::").next().unwrap_or(&sig.name);
     if symbol.starts_with("sal_rt_") {
@@ -77,6 +102,10 @@ pub(super) fn check_extern_ffi(sig: &FnSig, table: &SymbolTable, diags: &mut Vec
                 ),
             ));
         }
+        return;
+    }
+    if symbol.starts_with(STD_EXTERN_PREFIX) {
+        check_std_extern(sig, symbol, table, diags);
         return;
     }
     if let Some(standard) = crate::symbols::c::keyword_standard(symbol) {
@@ -104,7 +133,12 @@ pub(super) fn check_extern_ffi(sig: &FnSig, table: &SymbolTable, diags: &mut Vec
     if let Some(bad) = ffi_ret_violation(&sig.ret, table).filter(|_| table.is_valid_type(&sig.ret)) {
         diags.push(ffi_abi_diag(sig, sig.span, bad));
     }
-    // @sace-calls narrow_status
+    push_narrow_status(sig, table, diags);
+}
+
+// @sace-calls narrow_status
+/// Reject a `Result` error type too narrow for the C `int32_t` status (P2-17g).
+fn push_narrow_status(sig: &FnSig, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     if let Some(code) = narrow_status(&sig.ret, table) {
         diags.push(diag(
             &sig.name,
@@ -118,12 +152,13 @@ pub(super) fn check_extern_ffi(sig: &FnSig, table: &SymbolTable, diags: &mut Vec
     }
 }
 
-// @sace-calls ffi_base
+// @sace-calls peel_units
 /// The error type `E` of a `Result<T, E>` result when it is narrower than the `int32_t` status.
+// @sace-calls is_narrow_status
 fn narrow_status<'a>(ty: &'a TypeExpr, table: &'a SymbolTable) -> Option<&'a TypeExpr> {
-    match ffi_base(ty, table) {
+    match table.peel_units(ty) {
         TypeExpr::Generic { name, args } if name == "Result" && args.len() == 2 => {
-            matches!(ffi_base(&args[1], table), TypeExpr::Named(n) if NARROW_STATUS.contains(&n.as_str())).then_some(&args[1])
+            matches!(table.peel_units(&args[1]), TypeExpr::Named(n) if is_narrow_status(n)).then_some(&args[1])
         }
         _ => None,
     }
@@ -142,31 +177,22 @@ fn ffi_abi_diag(sig: &FnSig, span: Span, bad: &TypeExpr) -> Diagnostic {
     )
 }
 
-/// `ty` with `unit` aliases replaced by their base type.
+/// `ty` with `unit` aliases replaced by their base type (kept for `std_policy`).
+// @sace-calls peel_units
 fn ffi_base<'a>(ty: &'a TypeExpr, table: &'a SymbolTable) -> &'a TypeExpr {
-    let mut cur = ty;
-    for _ in 0..MAX_FFI_DEPTH {
-        match cur {
-            TypeExpr::Named(n) if table.units.contains_key(n) => {
-                if let Some(u) = table.units.get(n) {
-                    cur = &u.base;
-                }
-            }
-            _ => break,
-        }
-    }
-    cur
+    table.peel_units(ty)
 }
 
-// @sace-calls ffi_base
+// @sace-calls peel_units
 /// The first type inside `ty` that is not a plain C value (a scalar, or a non-generic record,
 /// fixed array or payload-free choice made only of plain values).
+// @sace-calls is_ffi_scalar
 fn ffi_plain_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable, depth: usize) -> Option<&'a TypeExpr> {
     if depth > MAX_FFI_DEPTH {
         return Some(ty);
     }
-    match ffi_base(ty, table) {
-        TypeExpr::Named(n) if FFI_SCALARS.contains(&n.as_str()) => None,
+    match table.peel_units(ty) {
+        TypeExpr::Named(n) if is_ffi_scalar(n) => None,
         TypeExpr::Named(n) => {
             if let Some(r) = table.records.get(n).filter(|r| r.type_params.is_empty()) {
                 r.fields.iter().find_map(|f| ffi_plain_violation(&f.ty, table, depth + 1))
@@ -181,11 +207,11 @@ fn ffi_plain_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable, depth: usiz
     }
 }
 
-// @sace-calls ffi_base
+// @sace-calls peel_units
 // @sace-calls ffi_plain_violation
 /// A parameter is a plain value, or a `read` `Slice<T>` (plain `T`) / `StrSlice` view.
 fn ffi_param_violation<'a>(ty: &'a TypeExpr, mode: ParamMode, table: &'a SymbolTable) -> Option<&'a TypeExpr> {
-    match ffi_base(ty, table) {
+    match table.peel_units(ty) {
         TypeExpr::Named(n) if n == "StrSlice" => (mode == ParamMode::Edit).then_some(ty),
         TypeExpr::Generic { name, args } if name == "Slice" && args.len() == 1 => {
             if mode == ParamMode::Edit { Some(ty) } else { ffi_plain_violation(&args[0], table, 1) }
@@ -194,21 +220,120 @@ fn ffi_param_violation<'a>(ty: &'a TypeExpr, mode: ParamMode, table: &'a SymbolT
     }
 }
 
-// @sace-calls ffi_base
 // @sace-calls ffi_plain_violation
+// @sace-calls ret_violation
 /// A result is `Unit`, a plain value, `Option<T>` or `Result<T, E>` (plain `T`, integer `E`).
 fn ffi_ret_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable) -> Option<&'a TypeExpr> {
-    match ffi_base(ty, table) {
+    ret_violation(ty, table, &|t| ffi_plain_violation(t, table, 1))
+}
+
+// @sace-calls peel_units
+/// A result is `Unit`, a value `payload` accepts, or `Option<T>` / `Result<T, E>` of one
+/// (integer `E`).
+// @sace-calls is_ffi_code
+fn ret_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable, payload: &dyn Fn(&'a TypeExpr) -> Option<&'a TypeExpr>) -> Option<&'a TypeExpr> {
+    match table.peel_units(ty) {
         TypeExpr::Named(n) if n == "Unit" => None,
-        TypeExpr::Generic { name, args } if name == "Option" && args.len() == 1 => ffi_plain_violation(&args[0], table, 1),
-        TypeExpr::Generic { name, args } if name == "Result" && args.len() == 2 => {
-            ffi_plain_violation(&args[0], table, 1).or_else(|| match ffi_base(&args[1], table) {
-                TypeExpr::Named(n) if FFI_CODES.contains(&n.as_str()) => None,
-                _ => Some(&args[1]),
-            })
-        }
-        _ => ffi_plain_violation(ty, table, 0),
+        TypeExpr::Generic { name, args } if name == "Option" && args.len() == 1 => payload(&args[0]),
+        TypeExpr::Generic { name, args } if name == "Result" && args.len() == 2 => payload(&args[0]).or_else(|| match table.peel_units(&args[1]) {
+            TypeExpr::Named(n) if is_ffi_code(n) => None,
+            _ => Some(&args[1]),
+        }),
+        _ => payload(ty),
     }
+}
+
+// @sace-calls in_stdlib
+// @sace-calls std_param_violation
+// @sace-calls std_ret_violation
+// @sace-calls ffi_abi_diag
+// @sace-calls push_narrow_status
+// @sace-calls check_std_policy
+/// FFI-STD: the trusted `sal_std_*` boundary (see the module docs).
+fn check_std_extern(sig: &FnSig, symbol: &str, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
+    if !in_stdlib(sig) {
+        diags.push(diag(
+            &sig.name,
+            sig.span,
+            format!("extern function names starting with `sal_std_` are reserved for the SAL standard library: `{}`", sig.name),
+            Some("rename the foreign function (with `effects [ffi]`); `sal_std_*` externs belong to `namespace stdlib.*`".to_string()),
+        ));
+        return;
+    }
+    let Some(secrets) = std_policy::check_std_policy(sig, symbol, table, diags) else { return };
+    // Non-crypto secrets were already rejected by the policy.
+    let sink = secrets && sig.effects.contains_any(&SECRET_SINK_EFFECTS);
+    for p in sig.params.iter().filter(|p| table.is_valid_type(&p.ty)) {
+        match std_param_violation(&p.ty, p.mode, table) {
+            Some(StdParam::Unsafe(bad)) => diags.push(ffi_abi_diag(sig, p.span, bad)),
+            Some(StdParam::Secret) if sink => diags.push(diag(
+                &sig.name,
+                p.span,
+                format!("information-flow violation: extern function `{}` with effects {} cannot take `{}`", sig.name, sig.effects, p.ty),
+                Some("only a standard-library extern without `io` / `log` / `net` / `hw` / `ffi` effects may take a `Secret<T>`".to_string()),
+            )),
+            Some(StdParam::Secret) | None => {}
+        }
+    }
+    if let Some(bad) = std_ret_violation(&sig.ret, table).filter(|_| table.is_valid_type(&sig.ret)) {
+        diags.push(ffi_abi_diag(sig, sig.span, bad));
+    }
+    push_narrow_status(sig, table, diags);
+}
+
+/// `true` for a signature declared inside `namespace stdlib` or one nested in it.
+fn in_stdlib(sig: &FnSig) -> bool {
+    sig.namespace.first().map(String::as_str) == Some(STD_NAMESPACE)
+}
+
+/// What a `sal_std_*` parameter type needs beyond the plain C-ABI table.
+enum StdParam<'a> {
+    /// Not passable at all.
+    Unsafe(&'a TypeExpr),
+    /// A `Secret<T>`: passable only into an extern without secret-sink effects.
+    Secret,
+}
+
+// @sace-calls peel_units
+/// The `Secret<T>` payload `T` of `ty`, if it is one.
+fn secret_payload<'a>(ty: &'a TypeExpr, table: &'a SymbolTable) -> Option<&'a TypeExpr> {
+    match table.peel_units(ty) {
+        TypeExpr::Generic { name, args } if name == "Secret" && args.len() == 1 => args.first(),
+        _ => None,
+    }
+}
+
+// @sace-calls peel_units
+/// `ty` is the runtime handle type `want` (`String` / `Bytes`), one `int64_t` word in C.
+fn is_handle(ty: &TypeExpr, table: &SymbolTable, want: &[&str]) -> bool {
+    matches!(table.peel_units(ty), TypeExpr::Named(n) if want.contains(&n.as_str()))
+}
+
+// @sace-calls secret_payload
+// @sace-calls is_handle
+// @sace-calls ffi_plain_violation
+// @sace-calls ffi_param_violation
+/// A `sal_std_*` parameter: a `read` / `take` `String` / `Bytes` handle, a `Secret<Bytes>` or
+/// `Secret<T>` of a plain value, or anything the C-ABI table accepts.
+fn std_param_violation<'a>(ty: &'a TypeExpr, mode: ParamMode, table: &'a SymbolTable) -> Option<StdParam<'a>> {
+    let unsafe_if = |bad: bool| bad.then_some(StdParam::Unsafe(ty));
+    match secret_payload(ty, table) {
+        Some(inner) if is_handle(inner, table, &["Bytes"]) => unsafe_if(mode == ParamMode::Edit).or(Some(StdParam::Secret)),
+        Some(inner) => unsafe_if(ffi_plain_violation(inner, table, 1).is_some()).or(Some(StdParam::Secret)),
+        None if is_handle(ty, table, &["String", "Bytes"]) => unsafe_if(mode == ParamMode::Edit),
+        None => ffi_param_violation(ty, mode, table).map(StdParam::Unsafe),
+    }
+}
+
+// @sace-calls ret_violation
+// @sace-calls secret_payload
+// @sace-calls is_handle
+// @sace-calls ffi_plain_violation
+/// A `sal_std_*` result: anything the C-ABI table accepts, or `String` / `Bytes` /
+/// `Secret<Bytes>`, bare or as an `Option` / `Result` payload.
+fn std_ret_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable) -> Option<&'a TypeExpr> {
+    let handle = |t: &'a TypeExpr| is_handle(t, table, &["String", "Bytes"]) || secret_payload(t, table).is_some_and(|i| is_handle(i, table, &["Bytes"]));
+    ret_violation(ty, table, &|t| if handle(t) { None } else { ffi_plain_violation(t, table, 1) })
 }
 
 #[cfg(test)]

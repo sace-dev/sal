@@ -149,16 +149,6 @@ pub struct EmitUnsupportedCase {
     pub must_reject_targets: &'static [EmitTarget],
 }
 
-const ALL_EMIT_TARGETS: [EmitTarget; 7] = [
-    EmitTarget::C,
-    EmitTarget::Rust,
-    EmitTarget::Swift,
-    EmitTarget::Kotlin,
-    EmitTarget::Js,
-    EmitTarget::St,
-    EmitTarget::Wgsl,
-];
-
 pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
     const PAYLOAD_REJECT_TARGETS: [EmitTarget; 2] = [EmitTarget::Wgsl, EmitTarget::St];
     // C11 scrubs stack `Secret<T>` with `sal_volatile_zero` (SAL 1.1.4); host targets reject it.
@@ -173,17 +163,17 @@ pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
         (
             "generic_own",
             "record OwnedBox\n  item: Own<Int>\nend\n",
-            &ALL_EMIT_TARGETS,
+            &crate::quality_suites::TARGETS,
         ),
         (
             "generic_pool_id",
             "record NodeHolder\n  pool: Pool<Int>\n  root: Id<Int>\nend\n",
-            &ALL_EMIT_TARGETS,
+            &crate::quality_suites::TARGETS,
         ),
         (
             "generic_list_map",
             "record Store\n  items: List<Int>\n  index: Map<Int, Int>\nend\n",
-            &ALL_EMIT_TARGETS,
+            &crate::quality_suites::TARGETS,
         ),
         (
             "generic_secret_option",
@@ -193,7 +183,7 @@ pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
         (
             "interface_decl",
             "interface Clock\n  function now() returns Int\nend\n",
-            &ALL_EMIT_TARGETS,
+            &crate::quality_suites::TARGETS,
         ),
     ];
     let (label, source, must_reject_targets) = CASES[rng.range(CASES.len())];
@@ -244,7 +234,7 @@ pub fn generate_negative_case(rng: &mut Rng) -> NegativeCase {
     const TICKET: &str = "must record Ticket\n  id: Int\nend\n";
     const CONSUME: &str = "extern function consume(take t: Ticket) returns Int effects [ffi]\n";
     const CELL: &str = "record Cell\n  v: Int\nend\n";
-    const SINKS: [&str; 5] = ["log", "net", "io", "ffi", "hw"];
+    const SINKS: [&str; 5] = sal_core::builtins::effects::SECRET_SINK_EFFECTS;
     const EFFS: [&str; 4] = ["io", "net", "alloc", "log"];
 
     let k = rng.range_i64(1, 500);

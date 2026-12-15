@@ -5,7 +5,7 @@
 
 use sal_core::targets::TargetId;
 use sal_core::{analyze_module_targets, check_module, parse_module};
-use sal_emit::{EmitTarget, emit_module};
+use sal_emit::{ALL_EMIT_TARGETS, EmitTarget, emit_module};
 
 /// Every source emitter with its capability-matrix row.
 const EMITTERS: [(TargetId, EmitTarget); 7] = [
@@ -31,6 +31,8 @@ const PROBES: &[(&str, &str)] = &[
     ("stringByteAt", "function f(a: String) returns Int\n  effects none\ndo\n  return stringByteAt(a, 0)\nend\n"),
     ("bytesLength", "function f(b: Bytes) returns Int\n  effects none\ndo\n  return bytesLength(b)\nend\n"),
     ("bytesGet", "function f(b: Bytes) returns Int\n  effects none\ndo\n  return bytesGet(b, 0) as Int\nend\n"),
+    ("bytesToString", "function f(b: Bytes) returns Int\n  effects [alloc]\ndo\n  return stringLength(bytesToString(b))\nend\n"),
+    ("bytesAppend", "function f(b: Bytes) returns Int\n  effects [alloc]\ndo\n  let d = bytesFromString(\"x\")\n  return bytesAppend(d, b)\nend\n"),
     ("decimalAdd", "function f(a: Decimal, b: Decimal) returns Decimal\n  effects none\ndo\n  return decimalAdd(a, b)\nend\n"),
     ("decimalFromScaled", "function f(m: Int) returns Int\n  effects none\ndo\n  return decimalScale(decimalFromScaled(m, 2))\nend\n"),
     ("extern", "extern function hostAdd(x: Int32) returns Int32 effects [ffi]\nfunction f(x: Int32) returns Int32\n  effects [ffi]\ndo\n  return hostAdd(x)\nend\n"),
@@ -48,6 +50,7 @@ const PROBES: &[(&str, &str)] = &[
 
 #[test]
 fn checker_verdicts_match_every_source_emitter() {
+    assert_eq!(EMITTERS.map(|(_, e)| e), ALL_EMIT_TARGETS);
     let mut mismatches = Vec::new();
     for &(probe, src) in PROBES {
         let module = parse_module(src).unwrap_or_else(|e| panic!("{probe}: parse: {e:?}"));
@@ -88,7 +91,7 @@ fn audited_contradictions_resolve_in_the_checker() {
     for name in ["edit Array", "edit GenericRec"] {
         assert!(compat(probe(name)).contains(&TargetId::Kotlin), "{name}");
     }
-    for name in ["bytesLength", "bytesGet"] {
+    for name in ["bytesLength", "bytesGet", "bytesToString", "bytesAppend"] {
         let ok = compat(probe(name));
         assert!(!ok.contains(&TargetId::Swift) && !ok.contains(&TargetId::Kotlin), "{name}");
     }

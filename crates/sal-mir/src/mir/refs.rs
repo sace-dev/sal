@@ -1,8 +1,9 @@
-//! `SAL-MIR` traversal helpers: direct child expressions / bodies of every node, the reachable
-//! call and aggregate-type collector used by `--entry` tree-shaking, `Decimal` use scans, and
-//! call redirection by node identity.
+//! `SAL-MIR` traversal helpers: direct child expressions / bodies of every node, pre-order
+//! statement walks, block-termination queries, per-function fresh local naming, return-value
+//! parking, the reachable call and aggregate-type collector used by `--entry` tree-shaking,
+//! `Decimal` use scans, and call redirection by node identity.
 
-use super::{MirArg, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirPattern, MirStmt, MirType, ViewOp};
+use super::{MirArg, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirPattern, MirStmt, MirType, ViewOp, mir_match_exhaustive};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Mutable [`stmt_parts`].
@@ -18,8 +19,6 @@ fn stmt_parts_mut(stmt: &mut MirStmt) -> (Vec<&mut MirExpr>, Vec<&mut Vec<MirStm
     }
 }
 
-// @sace-calls stmt_parts_mut
-// @sace-calls redirect_expr
 /// Renames the callee of every call expression in `body` whose node address (as
 /// [`super::obligation_site_nodes`] anchors it on this very body) is a key of `to`. Renaming
 /// moves no node, so other address-keyed facts about `body` stay valid. Returns the count.
@@ -33,7 +32,6 @@ pub fn redirect_calls(body: &mut [MirStmt], to: &BTreeMap<usize, String>) -> usi
     n
 }
 
-// @sace-calls expr_children_mut
 fn redirect_expr(e: &mut MirExpr, to: &BTreeMap<usize, String>) -> usize {
     let addr = std::ptr::from_ref::<MirExpr>(e).addr();
     let mut n = 0;
@@ -44,8 +42,8 @@ fn redirect_expr(e: &mut MirExpr, to: &BTreeMap<usize, String>) -> usize {
     n + expr_children_mut(e).into_iter().map(|c| redirect_expr(c, to)).sum::<usize>()
 }
 
-/// Direct sub-expressions of `e` (call `edit` places are not expressions).
-pub(super) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
+/// Direct sub-expressions of `e` in evaluation order (call `edit` places are not expressions).
+pub(crate) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
     match &e.kind {
         MirExprKind::Field { base: inner, .. }
         | MirExprKind::Unary { operand: inner, .. }
@@ -63,12 +61,18 @@ pub(super) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
         }).collect(),
         MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        _ => Vec::new(),
+        MirExprKind::Int(_)
+        | MirExprKind::Float(_)
+        | MirExprKind::Bool(_)
+        | MirExprKind::Str(_)
+        | MirExprKind::DecLit(_)
+        | MirExprKind::Zero
+        | MirExprKind::Local(_) => Vec::new(),
     }
 }
 
 /// Mutable [`expr_children`].
-pub(super) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
+pub(crate) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
     match &mut e.kind {
         MirExprKind::Field { base: inner, .. }
         | MirExprKind::Unary { operand: inner, .. }
@@ -86,12 +90,18 @@ pub(super) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
         }).collect(),
         MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter_mut().collect(),
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter_mut().map(|(_, v)| v).collect(),
-        _ => Vec::new(),
+        MirExprKind::Int(_)
+        | MirExprKind::Float(_)
+        | MirExprKind::Bool(_)
+        | MirExprKind::Str(_)
+        | MirExprKind::DecLit(_)
+        | MirExprKind::Zero
+        | MirExprKind::Local(_) => Vec::new(),
     }
 }
 
 /// Expressions owned directly by `stmt` and its nested statement bodies.
-pub(super) fn stmt_parts(stmt: &MirStmt) -> (Vec<&MirExpr>, Vec<&[MirStmt]>) {
+pub(crate) fn stmt_parts(stmt: &MirStmt) -> (Vec<&MirExpr>, Vec<&[MirStmt]>) {
     match stmt {
         MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
         MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body, else_body]),
@@ -103,6 +113,100 @@ pub(super) fn stmt_parts(stmt: &MirStmt) -> (Vec<&MirExpr>, Vec<&[MirStmt]>) {
     }
 }
 
+/// Visit every statement of `body` in source pre-order (a statement, then its nested bodies
+/// left to right).
+pub(crate) fn for_each_stmt<'a>(body: &'a [MirStmt], visit: &mut impl FnMut(&'a MirStmt)) {
+    for stmt in body {
+        visit(stmt);
+        for nested in stmt_parts(stmt).1 {
+            for_each_stmt(nested, visit);
+        }
+    }
+}
+
+/// How [`block_terminates`] checks `Match` exhaustiveness and unconditional traps.
+#[derive(Clone, Copy)]
+pub(crate) enum MatchEnds<'m> {
+    /// Only matches with a wildcard arm (no module context, e.g. `fold_constants`).
+    Wildcard,
+    /// Freshly lowered checked source: every non-empty `Match` is exhaustive.
+    Checked,
+    /// Module-verified exhaustiveness via [`mir_match_exhaustive`], plus unconditional `TrapIf`.
+    Verified(&'m MirModule),
+}
+
+/// `true` if `stmt` unconditionally leaves the current block (never falls through).
+fn stmt_terminates(mode: MatchEnds<'_>, stmt: &MirStmt) -> bool {
+    match stmt {
+        MirStmt::Return(_) | MirStmt::Break | MirStmt::Continue => true,
+        MirStmt::TrapIf { cond: MirExpr { kind: MirExprKind::Bool(true), .. }, .. } => matches!(mode, MatchEnds::Verified(_)),
+        MirStmt::If { then_body, else_body, .. } => block_terminates(mode, then_body) && block_terminates(mode, else_body),
+        MirStmt::Match { scrutinee, arms } => {
+            let exhaustive = match mode {
+                MatchEnds::Wildcard => arms.iter().any(|a| a.pattern == MirPattern::Wildcard),
+                MatchEnds::Checked => !arms.is_empty(),
+                MatchEnds::Verified(m) => mir_match_exhaustive(m, &scrutinee.ty, arms),
+            };
+            exhaustive && arms.iter().all(|a| block_terminates(mode, &a.body))
+        }
+        _ => false,
+    }
+}
+
+/// `true` if control never falls off the end of `stmts`.
+pub(crate) fn block_terminates(mode: MatchEnds<'_>, stmts: &[MirStmt]) -> bool {
+    stmts.last().is_some_and(|s| stmt_terminates(mode, s))
+}
+
+/// Per-function local name table for generating fresh non-colliding temporaries.
+#[derive(Default)]
+pub(crate) struct LocalNames {
+    used: BTreeSet<String>,
+}
+
+impl LocalNames {
+    /// Collect every parameter, `let`, `for` variable and `match` payload binding of `f`.
+    pub(crate) fn from_fn(f: &MirFunction) -> Self {
+        let mut names = Self::default();
+        names.used.extend(f.params.iter().map(|p| p.name.clone()));
+        for_each_stmt(&f.body, &mut |stmt| match stmt {
+            MirStmt::Let { name, .. } | MirStmt::ForRange { var: name, .. } => {
+                names.used.insert(name.clone());
+            }
+            MirStmt::Match { arms, .. } => {
+                for arm in arms {
+                    if let MirPattern::Variant { bindings, .. } = &arm.pattern {
+                        names.used.extend(bindings.iter().map(|b| b.local.clone()));
+                    }
+                }
+            }
+            _ => {}
+        });
+        names
+    }
+
+    /// A fresh local name `base.N` unused in the function.
+    pub(crate) fn fresh(&mut self, base: &str) -> String {
+        let mut n = self.used.len();
+        loop {
+            let name = format!("{base}.{n}");
+            if self.used.insert(name.clone()) {
+                return name;
+            }
+            n += 1;
+        }
+    }
+}
+
+/// Bind `value` to a fresh `prefix.N` local emitted into `out`, returning `(name, Local(name))`.
+// @sace-calls fresh
+pub(crate) fn park_return_local(names: &mut LocalNames, prefix: &str, value: MirExpr, out: &mut Vec<MirStmt>) -> (String, MirExpr) {
+    let name = names.fresh(prefix);
+    let ty = value.ty.clone();
+    out.push(MirStmt::Let { name: name.clone(), ty: ty.clone(), value });
+    (name.clone(), MirExpr::new(ty, MirExprKind::Local(name)))
+}
+
 /// Calls and aggregate types referenced by reachable `SAL-MIR` code.
 #[derive(Debug, Default)]
 pub(super) struct TypeRefs {
@@ -112,7 +216,6 @@ pub(super) struct TypeRefs {
 
 /// Every record / choice named anywhere inside `ty`, including the type arguments of
 /// containers (`Queue<Order>`, `Map<K, Own<R>>`, ...), so tree-shaking keeps them.
-// @sace-calls aggregate_names
 fn aggregate_names<'t>(ty: &'t MirType, out: &mut Vec<&'t str>) {
     match ty {
         MirType::Record(n) | MirType::Choice(n) => out.push(n),
@@ -127,14 +230,12 @@ fn aggregate_names<'t>(ty: &'t MirType, out: &mut Vec<&'t str>) {
 }
 
 impl TypeRefs {
-    // @sace-calls aggregate_names
     fn ty(&mut self, ty: &MirType) {
         let mut names = Vec::new();
         aggregate_names(ty, &mut names);
         self.types.extend(names.into_iter().map(str::to_string));
     }
 
-    // @sace-calls stmts
     pub fn visit_function(&mut self, f: &MirFunction) {
         f.params.iter().for_each(|p| self.ty(&p.ty));
         self.ty(&f.ret);
@@ -146,8 +247,6 @@ impl TypeRefs {
         self.ty(&f.ret);
     }
 
-    // @sace-calls expr
-    // @sace-calls stmt_parts
     fn stmts(&mut self, stmts: &[MirStmt]) {
         for stmt in stmts {
             match stmt {
@@ -168,7 +267,6 @@ impl TypeRefs {
         }
     }
 
-    // @sace-calls expr_children
     fn expr(&mut self, e: &MirExpr) {
         self.ty(&e.ty);
         if let MirExprKind::Call { callee, args } = &e.kind {
@@ -182,7 +280,6 @@ impl TypeRefs {
         expr_children(e).into_iter().for_each(|c| self.expr(c));
     }
 
-    // @sace-calls aggregate_names
     /// Referenced aggregate names closed transitively over record / variant field types.
     pub fn aggregate_closure(&self, m: &MirModule) -> BTreeSet<String> {
         let mut keep = BTreeSet::new();
@@ -201,9 +298,6 @@ impl TypeRefs {
     }
 }
 
-// @sace-calls expr_uses_decimal
-// @sace-calls stmt_parts
-// @sace-calls contains_decimal
 pub(super) fn block_uses_decimal(stmts: &[MirStmt], m: &MirModule) -> bool {
     stmts.iter().any(|s| {
         let declared = match s {
@@ -215,16 +309,12 @@ pub(super) fn block_uses_decimal(stmts: &[MirStmt], m: &MirModule) -> bool {
     })
 }
 
-// @sace-calls expr_children
-// @sace-calls contains_decimal
 fn expr_uses_decimal(e: &MirExpr, m: &MirModule) -> bool {
     m.contains_decimal(&e.ty)
         || matches!(&e.kind, MirExprKind::Runtime { symbol, .. } if symbol.starts_with("sal_rt_dec_"))
         || expr_children(e).into_iter().any(|c| expr_uses_decimal(c, m))
 }
 
-// @sace-calls stmt_parts
-// @sace-calls expr_slices_array
 /// `true` if `body` takes an `asSlice` view of an inline array: the array's address is then
 /// stored in the view's base word (so the LLVM backend must not mark pointer parameters
 /// `nocapture`).
@@ -235,7 +325,6 @@ pub fn body_slices_arrays(body: &[MirStmt]) -> bool {
     })
 }
 
-// @sace-calls body_slices_lists
 /// `true` if any function of `module` takes an `asSlice` view of a `List`: otherwise every
 /// `Slice<T>` this module creates is array-backed (`list == 0`), and a backend need not link
 /// the runtime's list reads behind `sliceGet`.
@@ -243,8 +332,6 @@ pub fn module_slices_lists(module: &MirModule) -> bool {
     module.functions.iter().any(|f| body_slices_lists(&f.body))
 }
 
-// @sace-calls stmt_parts
-// @sace-calls expr_slices_list
 fn body_slices_lists(body: &[MirStmt]) -> bool {
     body.iter().any(|s| {
         let (exprs, bodies) = stmt_parts(s);
@@ -252,13 +339,11 @@ fn body_slices_lists(body: &[MirStmt]) -> bool {
     })
 }
 
-// @sace-calls expr_children
 fn expr_slices_list(e: &MirExpr) -> bool {
     let sliced = matches!(&e.kind, MirExprKind::View { op: ViewOp::AsSlice, args } if args.first().is_some_and(|a| !matches!(a.ty, MirType::Array(..))));
     sliced || expr_children(e).into_iter().any(expr_slices_list)
 }
 
-// @sace-calls expr_children
 fn expr_slices_array(e: &MirExpr) -> bool {
     let sliced = matches!(&e.kind, MirExprKind::View { op: ViewOp::AsSlice, args } if args.first().is_some_and(|a| matches!(a.ty, MirType::Array(..))));
     sliced || expr_children(e).into_iter().any(expr_slices_array)

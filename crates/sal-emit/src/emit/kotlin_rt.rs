@@ -14,8 +14,7 @@ const KT_DECIMAL_RT: &str = include_str!("rt/kotlin_decimal.kt");
 /// Both blobs drop their trailing blank line in `rt/`; it is pushed back here.
 pub(super) fn emit_kt_arith_rt(out: &mut String) {
     out.push_str(KT_ARITH_RT);
-    out.push('\n');
-    out.push_str(super::kotlin_p111::KT_P111_RT);
+    out.push_str("\n\n");
 }
 
 pub(super) fn emit_kt_decimal_rt(out: &mut String) {

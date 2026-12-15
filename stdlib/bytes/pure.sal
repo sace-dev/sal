@@ -1,0 +1,241 @@
+namespace stdlib.bytes
+  record Octets2
+    b0: UInt8
+    b1: UInt8
+  end
+
+  record Octets4
+    b0: UInt8
+    b1: UInt8
+    b2: UInt8
+    b3: UInt8
+  end
+
+  record Octets8
+    b0: UInt8
+    b1: UInt8
+    b2: UInt8
+    b3: UInt8
+    b4: UInt8
+    b5: UInt8
+    b6: UInt8
+    b7: UInt8
+  end
+
+  function packU16Be(v: UInt16) returns Octets2 effects none
+  do
+    return Octets2(b0: (v / 256) as UInt8, b1: (v % 256) as UInt8)
+  end
+
+  function unpackU16Be(p: Octets2) returns UInt16 effects none
+  do
+    return p.b0 as UInt16 * 256 + p.b1 as UInt16
+  end
+
+  function packU16Le(v: UInt16) returns Octets2 effects none
+  do
+    return Octets2(b0: (v % 256) as UInt8, b1: (v / 256) as UInt8)
+  end
+
+  function unpackU16Le(p: Octets2) returns UInt16 effects none
+  do
+    return p.b1 as UInt16 * 256 + p.b0 as UInt16
+  end
+
+  function packU32Be(v: UInt32) returns Octets4 effects none
+  do
+    return Octets4(b0: (v >> 24) as UInt8, b1: (v >> 16 & 255) as UInt8, b2: (v >> 8 & 255) as UInt8, b3: (v & 255) as UInt8)
+  end
+
+  function unpackU32Be(p: Octets4) returns UInt32 effects none
+  do
+    return p.b0 as UInt32 << 24 | p.b1 as UInt32 << 16 | p.b2 as UInt32 << 8 | p.b3 as UInt32
+  end
+
+  function packU32Le(v: UInt32) returns Octets4 effects none
+  do
+    return Octets4(b0: (v & 255) as UInt8, b1: (v >> 8 & 255) as UInt8, b2: (v >> 16 & 255) as UInt8, b3: (v >> 24) as UInt8)
+  end
+
+  function unpackU32Le(p: Octets4) returns UInt32 effects none
+  do
+    return p.b3 as UInt32 << 24 | p.b2 as UInt32 << 16 | p.b1 as UInt32 << 8 | p.b0 as UInt32
+  end
+
+  function high32(v: UInt64) returns UInt32 effects none
+  do
+    return (v >> 32) as UInt32
+  end
+
+  function low32(v: UInt64) returns UInt32 effects none
+  do
+    return (v & 4294967295) as UInt32
+  end
+
+  function join32(hi: UInt32, lo: UInt32) returns UInt64 effects none
+  do
+    return hi as UInt64 << 32 | lo as UInt64
+  end
+
+  function packU64Be(v: UInt64) returns Octets8 effects none
+  do
+    let h = packU32Be(high32(v))
+    let l = packU32Be(low32(v))
+    return Octets8(b0: h.b0, b1: h.b1, b2: h.b2, b3: h.b3, b4: l.b0, b5: l.b1, b6: l.b2, b7: l.b3)
+  end
+
+  function unpackU64Be(p: Octets8) returns UInt64 effects none
+  do
+    let h = unpackU32Be(Octets4(b0: p.b0, b1: p.b1, b2: p.b2, b3: p.b3))
+    let l = unpackU32Be(Octets4(b0: p.b4, b1: p.b5, b2: p.b6, b3: p.b7))
+    return join32(h, l)
+  end
+
+  function packU64Le(v: UInt64) returns Octets8 effects none
+  do
+    let l = packU32Le(low32(v))
+    let h = packU32Le(high32(v))
+    return Octets8(b0: l.b0, b1: l.b1, b2: l.b2, b3: l.b3, b4: h.b0, b5: h.b1, b6: h.b2, b7: h.b3)
+  end
+
+  function unpackU64Le(p: Octets8) returns UInt64 effects none
+  do
+    let l = unpackU32Le(Octets4(b0: p.b0, b1: p.b1, b2: p.b2, b3: p.b3))
+    let h = unpackU32Le(Octets4(b0: p.b4, b1: p.b5, b2: p.b6, b3: p.b7))
+    return join32(h, l)
+  end
+
+  function u32ToI32(v: UInt32) returns Int32 effects none
+  do
+    return if v <= 2147483647
+      v as Int32
+    else
+      -(~v) as Int32 - 1
+    end
+  end
+
+  function i32ToU32(v: Int32) returns UInt32 effects none
+  do
+    return if v >= 0
+      v as UInt32
+    else
+      ~(-(v + 1)) as UInt32
+    end
+  end
+
+  function u64ToI64(v: UInt64) returns Int64 effects none
+  do
+    return if v <= 9223372036854775807
+      v as Int64
+    else
+      -(~v) as Int64 - 1
+    end
+  end
+
+  function i64ToU64(v: Int64) returns UInt64 effects none
+  do
+    return if v >= 0
+      v as UInt64
+    else
+      ~(-(v + 1)) as UInt64
+    end
+  end
+
+  function varintLenU64(v: UInt64) returns Int
+    effects none
+    ensures result >= 1 and result <= 10
+    ensures v < 128 implies result == 1
+    ensures v >= 128 and v < 16384 implies result == 2
+    ensures v >= 9223372036854775808 implies result == 10
+  do
+    if v < 128
+      return 1
+    end
+    if v < 16384
+      return 2
+    end
+    if v < 2097152
+      return 3
+    end
+    if v < 268435456
+      return 4
+    end
+    if v < 34359738368
+      return 5
+    end
+    if v < 4398046511104
+      return 6
+    end
+    if v < 562949953421312
+      return 7
+    end
+    if v < 72057594037927936
+      return 8
+    end
+    if v < 9223372036854775808
+      return 9
+    end
+    return 10
+  end
+
+  function varintGroup(v: UInt64, more: Bool) returns UInt8
+    effects none
+    ensures more implies result >= 128
+    ensures not more implies result < 128
+    ensures result as UInt64 % 128 == v % 128
+  do
+    let low = v % 128
+    return if more
+      (low + 128) as UInt8
+    else
+      low as UInt8
+    end
+  end
+
+  function varintFits(group: UInt8, shift: UInt32) returns Bool
+    effects none
+    ensures shift < 63 implies result
+    ensures shift == 63 implies result == (group <= 1)
+  do
+    return shift < 63 or group <= 1
+  end
+
+  function varintAccumulate(acc: UInt64, b: UInt8, shift: UInt32) returns UInt64
+    effects none
+    requires shift <= 63
+  do
+    return acc | (b & 127) as UInt64 << shift
+  end
+
+  law u16BeRoundTrip(v: UInt16)
+    ensures unpackU16Be(packU16Be(v)) == v
+  end
+
+  law u16LeRoundTrip(v: UInt16)
+    ensures unpackU16Le(packU16Le(v)) == v
+  end
+
+  law u16BeIsReversedLe(v: UInt16)
+    ensures packU16Be(v).b0 == packU16Le(v).b1 and packU16Be(v).b1 == packU16Le(v).b0
+  end
+
+  law u32BeRoundTrip(v: UInt32)
+    ensures unpackU32Be(packU32Be(v)) == v
+  end
+
+  law u32LeRoundTrip(v: UInt32)
+    ensures unpackU32Le(packU32Le(v)) == v
+  end
+
+  law split64RoundTrip(v: UInt64)
+    ensures join32(high32(v), low32(v)) == v
+  end
+
+  law i64RoundTrip(v: Int64)
+    ensures u64ToI64(i64ToU64(v)) == v
+  end
+
+  law u64SignedRoundTrip(v: UInt64)
+    ensures i64ToU64(u64ToI64(v)) == v
+  end
+end

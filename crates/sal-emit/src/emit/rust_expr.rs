@@ -6,6 +6,7 @@
 use super::rust_ops::{TARGET, rs_cast, rs_decimal_lit, rs_float_lit, rs_ident, rs_int_lit, rs_item_name, rs_local};
 use super::rust_call::{rs_array_get, rs_call};
 use super::rust_runtime::{RsUses, rs_int_info, rs_shift_helper, rs_use_views};
+use super::super::mir_common::mir_local_path;
 use super::super::p112_views::{render_view, view_type};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirType, ViewOp};
@@ -64,18 +65,6 @@ pub fn needs_clone(ty: &MirType) -> bool {
     }
 }
 
-/// `x`, `x.a.b` as `(local, fields)` when `e` reads a local path.
-pub fn local_path(e: &MirExpr) -> Option<(&str, Vec<&str>)> {
-    match &e.kind {
-        MirExprKind::Local(l) => Some((l.as_str(), Vec::new())),
-        MirExprKind::Field { base, field } => local_path(base).map(|(l, mut fs)| {
-            fs.push(field.as_str());
-            (l, fs)
-        }),
-        _ => None,
-    }
-}
-
 /// A local path as a Rust place: a bare reference parameter is dereferenced (`(*x)`), its
 /// fields auto-deref (`x.a`).
 // @sace-calls rs_local
@@ -92,10 +81,10 @@ pub fn place_path<S: AsRef<str>>(cx: &RsCx<'_>, local: &str, fields: &[S]) -> St
 }
 
 /// `e` borrowed in place when it is a local path (no clone), else as a value.
-// @sace-calls local_path
+// @sace-calls mir_local_path
 // @sace-calls place_path
 pub fn rs_operand(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
-    match local_path(e) {
+    match mir_local_path(e) {
         Some((local, fields)) => Ok(place_path(cx, local, &fields)),
         None => rs_expr(cx, e),
     }
@@ -149,7 +138,7 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
         MirExprKind::Zero => rs_zero(cx, &e.ty, 0),
         MirExprKind::Local(_) | MirExprKind::Field { .. } => {
             let text = match &e.kind {
-                MirExprKind::Field { base, field } if local_path(base).is_none() => format!("({}).{}", rs_expr(cx, base)?, rs_ident(field)),
+                MirExprKind::Field { base, field } if mir_local_path(base).is_none() => format!("({}).{}", rs_expr(cx, base)?, rs_ident(field)),
                 _ => rs_operand(cx, e)?,
             };
             Ok(if needs_clone(&e.ty) { cloned(&text) } else { text })
@@ -275,21 +264,16 @@ fn rs_runtime(cx: &mut RsCx<'_>, symbol: &str, args: &[MirExpr]) -> Result<Strin
 /// `Slice<T>` views as `&[T]` through the shared `render_view` spellings.
 // @sace-calls rs_use_views
 // @sace-calls render_view
-// @sace-calls render_view
 fn rs_view(cx: &mut RsCx<'_>, op: ViewOp, args: &[MirExpr]) -> Result<String, EmitError> {
-    let callee = match op {
-        ViewOp::AsSlice => "asSlice",
-        ViewOp::SubSlice => "subSlice",
-        ViewOp::SliceGet => "sliceGet",
-        ViewOp::SliceLength => "sliceLength",
-        _ => return Err(unsupported(TARGET, "StrSlice views")),
-    };
-    if op == ViewOp::AsSlice && args.first().and_then(local_path).is_none() {
+    if !matches!(op, ViewOp::AsSlice | ViewOp::SubSlice | ViewOp::SliceGet | ViewOp::SliceLength) {
+        return Err(unsupported(TARGET, "StrSlice views"));
+    }
+    if op == ViewOp::AsSlice && args.first().and_then(mir_local_path).is_none() {
         return Err(unsupported(TARGET, "`asSlice` over a temporary array (bind it with `let` and borrow the variable)"));
     }
     rs_use_views(&mut cx.uses);
     let ops = args.iter().map(|a| rs_operand(cx, a)).collect::<Result<Vec<String>, EmitError>>()?;
-    render_view(TARGET, callee, &ops, "", 0).ok_or_else(|| unsupported(TARGET, format!("`{callee}` with {} operand(s)", ops.len())))
+    render_view(TARGET, op, &ops, "", 0).ok_or_else(|| unsupported(TARGET, format!("`{op:?}` with {} operand(s)", ops.len())))
 }
 
 /// Record / variant constructors and array literals.

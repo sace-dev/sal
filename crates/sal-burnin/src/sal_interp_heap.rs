@@ -90,6 +90,7 @@ impl Heap {
             Family::Map => self.lifecycle(|heap| &mut heap.maps, family, op, args),
             Family::Set => self.lifecycle(|heap| &mut heap.sets, family, op, args),
             Family::Queue => self.lifecycle(|heap| &mut heap.queues, family, op, args),
+            Family::Pool | Family::Id => None,
         }
     }
 
@@ -102,6 +103,7 @@ impl Heap {
             Family::Map => self.maps.contains_key(handle),
             Family::Set => self.sets.contains_key(handle),
             Family::Queue => self.queues.contains_key(handle),
+            Family::Pool | Family::Id => false,
         };
         if op == "New" || *handle == 0 || live { Ok(()) } else { Err(SalFault::StaleHandle) }
     }
@@ -194,6 +196,29 @@ impl Heap {
                         true
                     }),
             ),
+            ("bytesFromString", [Value::String(text)]) => self.insert_bytes(text.as_bytes().to_vec()),
+            // Like `sal_rt_bytes_to_str`: invalid UTF-8 (or a dead handle) is a `cast` fault.
+            ("bytesToString", [Value::BytesHandle(handle)]) => {
+                let data = self.bytes.get(handle).cloned().ok_or(SalFault::CastOverflow)?;
+                Value::String(String::from_utf8(data).map_err(|_| SalFault::CastOverflow)?)
+            }
+            ("bytesSlice", [Value::BytesHandle(handle), Value::Int(start), Value::Int(end)]) => {
+                let data = self.bytes.get(handle).ok_or(SalFault::Bounds)?;
+                let part = data.get(as_index(*start)..as_index(*end)).filter(|_| start <= end);
+                let part = part.ok_or(SalFault::Bounds)?.to_vec();
+                self.insert_bytes(part)
+            }
+            // `bytesAppend(b, b)` appends the bytes `b` held before the call.
+            ("bytesAppend", [Value::BytesHandle(dst), Value::BytesHandle(src)]) => {
+                let Some(tail) = self.bytes.get(src).cloned() else {
+                    return Ok(Value::Int(-1));
+                };
+                let Some(bytes) = self.bytes.get_mut(dst) else {
+                    return Ok(Value::Int(-1));
+                };
+                bytes.extend_from_slice(&tail);
+                length(bytes.len())
+            }
             // Like `sal_rt_bytes_drop`, an already-dropped buffer is a no-op `false` / `0`.
             ("bytesDrop" | "sal_rt_bytes_drop", [Value::BytesHandle(handle)]) => {
                 let live = self.bytes.remove(handle).is_some();

@@ -10,6 +10,7 @@
 
 pub mod cache;
 mod import;
+mod project;
 mod refs;
 mod rename;
 mod validate;
@@ -111,7 +112,7 @@ impl LanguageAdapter for SalAdapter {
         snapshot: &Snapshot,
         container_id: &ContainerId,
     ) -> Result<ProjectedContainer, String> {
-        import::render_container_projection(snapshot, container_id)
+        project::render_container_projection(snapshot, container_id)
     }
 
     fn analyze_symbol(

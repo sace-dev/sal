@@ -146,30 +146,6 @@ fn run_native(label: &str, src: &str, cases: &[Case]) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Every `define` of `name` in LLVM IR text, joined.
-fn ir_body(ir: &str, name: &str) -> String {
-    let heads = [format!("@\"{name}\"("), format!("@{name}("), format!("@\".sal.body.{name}\"("), format!("@.sal.body.{name}(")];
-    let defs = ir.split("\ndefine ").skip(1).filter(|d| d.lines().next().is_some_and(|l| heads.iter().any(|h| l.contains(h.as_str()))));
-    defs.map(|d| d.split("\n}").next().unwrap_or(d)).collect::<Vec<_>>().join("\n")
-}
-
-// @sace-calls walk_stmts
-/// Every statement of `body`, nested blocks included, in order.
-fn walk_stmts<'m>(body: &'m [MirStmt], out: &mut Vec<&'m MirStmt>) {
-    for s in body {
-        out.push(s);
-        match s {
-            MirStmt::If { then_body, else_body, .. } => {
-                walk_stmts(then_body, out);
-                walk_stmts(else_body, out);
-            }
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => walk_stmts(body, out),
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| walk_stmts(&a.body, out)),
-            _ => {}
-        }
-    }
-}
-
 // @sace-calls own_news
 /// The payload of every `own(..)` inside `e`.
 fn own_news<'m>(e: &'m MirExpr, out: &mut Vec<&'m MirExpr>) {
@@ -210,7 +186,7 @@ fn l3_own_int128_and_uint128_round_trip_on_every_native_backend() {
     run_native("ssot_own128", OWN_WIDE_SRC, &cases);
     let ir = sal_codegen::llvm::emit_module_llvm_ir(&checked(OWN_WIDE_SRC), None).expect("LLVM IR");
     for name in ["ownSecretWide", "ownSecretDrop"] {
-        let body = ir_body(&ir, name);
+        let body = common::extract_ir_fn(&ir, name);
         assert!(body.contains("sal_rt_own_scrub"), "{name}: the `Own<Secret<Int128>>` box is marked secret:\n{body}");
         assert!(body.matches("sal_rt_own_set_word").count() >= 2, "{name}: both payload words are stored:\n{body}");
     }
@@ -247,7 +223,7 @@ fn l2_returned_constant_secret_array_is_never_hoisted_to_rodata() {
     run_native("ssot_const_key", KEY_SRC, &[("useConstKey", vec![5], 6), ("useSealedConst", vec![5], 7)]);
     let ir = sal_codegen::llvm::emit_module_llvm_ir(&module, None).expect("LLVM IR");
     for name in ["constKey", "sealedConst"] {
-        let body = ir_body(&ir, name);
+        let body = common::extract_ir_fn(&ir, name);
         let rodata_scrub = body.lines().any(|l| l.contains("llvm.memset") && l.contains("@.sal.const."));
         assert!(body.contains("i1 true)") && !rodata_scrub, "{name}: a secret array is scrubbed in writable storage, never in `.rodata`:\n{body}");
     }
@@ -273,7 +249,7 @@ fn l2_returned_constant_secret_array_is_never_hoisted_to_rodata() {
 /// The `arraySet` place of `f` (its first).
 fn array_set_place(f: &MirFunction) -> MirPlace {
     let mut stmts = Vec::new();
-    walk_stmts(&f.body, &mut stmts);
+    common::walk_mir_stmts(&f.body, &mut stmts);
     stmts.iter().find_map(|s| match s {
         MirStmt::ArraySet { place, .. } => Some(place.clone()),
         _ => None,
@@ -311,7 +287,7 @@ fn l5_array_set_into_an_outer_secret_array_zeroes_the_old_slot() {
         assert!(out.status.success(), "clang {opt}: {}", String::from_utf8_lossy(&out.stderr));
         let opt_ir = String::from_utf8_lossy(&out.stdout);
         for name in ["revoke", "revokeHeld"] {
-            let body = ir_body(&opt_ir, name);
+            let body = common::extract_ir_fn(&opt_ir, name);
             let zeroing = body.matches(", i1 true)").count() + body.matches("store volatile").count();
             assert!(zeroing >= 1, "{opt}: `{name}` volatile-zeroes the overwritten secret slot:\n{body}");
         }
@@ -331,7 +307,7 @@ fn l5_own_of_a_secret_array_literal_marks_the_box_secret() {
     for name in ["ownPair", "ownPairLet", "ownPairBare"] {
         let f = function(&mir, name);
         let mut stmts = Vec::new();
-        walk_stmts(&f.body, &mut stmts);
+        common::walk_mir_stmts(&f.body, &mut stmts);
         let mut payloads = Vec::new();
         for s in &stmts {
             match s {
@@ -344,7 +320,7 @@ fn l5_own_of_a_secret_array_literal_marks_the_box_secret() {
     }
     let ir = sal_codegen::llvm::emit_module_llvm_ir(&module, None).expect("LLVM IR");
     for name in ["ownPair", "ownPairLet", "ownPairBare"] {
-        let body = ir_body(&ir, name);
+        let body = common::extract_ir_fn(&ir, name);
         assert!(body.contains("sal_rt_own_scrub"), "{name}: the box is marked with `sal_rt_own_scrub`:\n{body}");
     }
     run_native("ssot_own_pair", PAIR_SRC, &[("ownPair", vec![1, 2], 31), ("ownPairLet", vec![3, 4], 31), ("ownPairBare", vec![5, 6], 32)]);
@@ -358,7 +334,7 @@ fn l11d_failed_ensures_scrubs_a_secret_result_before_the_trap() {
     let mir = lower_module_to_mir(&checked(ENSURES_SRC), None).expect("lower");
     let f = function(&mir, "sealed");
     let mut stmts = Vec::new();
-    walk_stmts(&f.body, &mut stmts);
+    common::walk_mir_stmts(&f.body, &mut stmts);
     let failing: Vec<&Vec<MirStmt>> = stmts.iter().filter_map(|s| match s {
         MirStmt::If { then_body, .. } if matches!(then_body.last(), Some(MirStmt::TrapIf { .. })) => Some(then_body),
         _ => None,
@@ -370,3 +346,5 @@ fn l11d_failed_ensures_scrubs_a_secret_result_before_the_trap() {
     }
     run_native("ssot_ensures_secret", ENSURES_SRC, &[("sealedUse", vec![3], 41)]);
 }
+
+mod common;

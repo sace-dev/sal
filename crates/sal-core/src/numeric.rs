@@ -56,6 +56,23 @@ impl IntWidth {
         }
     }
 
+    /// Canonical SAL type name for this integer width (`Int64` is `"Int"`).
+    #[must_use]
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8",
+            Self::Int16 => "Int16",
+            Self::Int32 => "Int32",
+            Self::Int64 => "Int",
+            Self::UInt8 => "UInt8",
+            Self::UInt16 => "UInt16",
+            Self::UInt32 => "UInt32",
+            Self::UInt64 => "UInt64",
+            Self::Int128 => "Int128",
+            Self::UInt128 => "UInt128",
+        }
+    }
+
     #[must_use]
     pub const fn is_signed(self) -> bool {
         matches!(self, Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64 | Self::Int128)
@@ -325,6 +342,12 @@ mod tests {
         assert!(checked_f32_to_i128(128.0, IntWidth::Int8).is_err());
         assert_eq!(IntWidth::UInt128.max_u128(), u128::MAX);
         assert_eq!(IntWidth::UInt64.max_u128(), u128::from(u64::MAX));
+        for w in [
+            IntWidth::Int8, IntWidth::Int16, IntWidth::Int32, IntWidth::Int64, IntWidth::Int128,
+            IntWidth::UInt8, IntWidth::UInt16, IntWidth::UInt32, IntWidth::UInt64, IntWidth::UInt128,
+        ] {
+            assert_eq!(IntWidth::from_type_name(w.type_name()), Some(w));
+        }
     }
 
     // @sace-calls checked_decimal_to_int

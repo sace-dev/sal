@@ -4,38 +4,32 @@
 //! Such an earlier operand is first snapshotted into a `__sal_h<n>` temporary inside a block
 //! expression, which is exactly the left-to-right value it denotes.
 
-use super::rust_expr::{RsCx, local_path, needs_clone, place_path, rs_expr, rs_operand};
+use super::super::mir_common::mir_local_path;
+use super::rust_expr::{RsCx, needs_clone, place_path, rs_expr, rs_operand};
 use super::rust_ops::{TARGET, rs_item_name, rs_local};
 use super::rust_runtime::rs_index_helper;
+use super::super::mir_common::{MirNode, walk_expr};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::BTreeSet;
 
 /// Every local `e` reads (`read`) or lends to a nested call as `edit` (`edit`).
+// @sace-calls walk_expr
 fn rs_roots<'e>(e: &'e MirExpr, read: &mut BTreeSet<&'e str>, edit: &mut BTreeSet<&'e str>) {
-    let kids: Vec<&MirExpr> = match &e.kind {
-        MirExprKind::Local(l) => {
-            read.insert(l);
-            Vec::new()
+    walk_expr(e, &mut |node| match node {
+        MirNode::Expr(MirExpr { kind: MirExprKind::Local(l), .. }) => {
+            read.insert(l.as_str());
         }
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
-        MirExprKind::Call { args, .. } => args
-            .iter()
-            .filter_map(|arg| match arg {
-                MirArg::Value(v) => Some(v),
-                MirArg::Place(p) => {
-                    edit.insert(&p.local);
-                    None
+        MirNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
+            for arg in args {
+                if let MirArg::Place(p) = arg {
+                    edit.insert(p.local.as_str());
                 }
-            })
-            .collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        _ => Vec::new(),
-    };
-    kids.into_iter().for_each(|k| rs_roots(k, read, edit));
+            }
+        }
+        _ => {}
+    });
 }
 
 /// For each operand, `true` when a later operand lends a local it reads as `edit`.
@@ -83,7 +77,7 @@ fn rs_edit_arg(cx: &RsCx<'_>, p: &MirPlace) -> String {
 /// reborrowed shared as `&*p`), the rest by value; snapshots per [`rs_needs_snapshot`].
 // @sace-calls rs_item_name
 // @sace-calls rs_edit_arg
-// @sace-calls local_path
+// @sace-calls mir_local_path
 // @sace-calls rs_needs_snapshot
 // @sace-calls rs_snapshot
 // @sace-calls rs_with_lets
@@ -103,7 +97,7 @@ pub fn rs_call(cx: &mut RsCx<'_>, callee: &str, args: &[MirArg]) -> Result<Strin
                 let name = rs_snapshot(cx, &mut lets, value);
                 if by_ref { format!("&{name}") } else { name }
             }
-            MirArg::Value(v) if by_ref => match local_path(v) {
+            MirArg::Value(v) if by_ref => match mir_local_path(v) {
                 Some((local, fields)) if fields.is_empty() && cx.refs.get(local) == Some(&true) => format!("&*{}", rs_local(local)),
                 Some((local, fields)) if fields.is_empty() && cx.refs.contains_key(local) => rs_local(local),
                 Some((local, fields)) => format!("&{}", place_path(cx, local, &fields)),
@@ -126,7 +120,7 @@ pub fn rs_array_get(cx: &mut RsCx<'_>, array: &MirExpr, index: &MirExpr, elem: &
         return Err(unsupported(TARGET, "`arrayGet` on a non-Array"));
     };
     let mut lets = Vec::new();
-    let base = match local_path(array) {
+    let base = match mir_local_path(array) {
         _ if rs_needs_snapshot(&[Some(array), Some(index)])[0] => {
             let value = rs_expr(cx, array)?;
             rs_snapshot(cx, &mut lets, value)

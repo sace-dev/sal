@@ -1,79 +1,37 @@
-//! Deterministic insertion-ordered `Map`/`Set` storage plus CoW `Set<I64>` and FIFO `Queue<I64>`
+//! Deterministic insertion-ordered [`Ordered<K, V>`] table backing both single-word `Map`/`Set`
+//! and multi-word `SAL-7` `WordsMap`/`WordsSet`, plus CoW `Set<I64>` and FIFO `Queue<I64>`
 //! C-ABI runtime operations.
 
 use super::cow::{cow_alloc, cow_clone_live, cow_drop_live, cow_get, cow_get_mut_isolated, cow_rc_live};
 use super::decimal::set_arith_error_flag;
 use super::tomb::Tomb;
 use super::with_state;
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
 
-/// Insertion-ordered `i64`-keyed table: `entries` keep first-insertion order (removals leave
+/// Insertion-ordered table keyed by `K`: `entries` keep first-insertion order (removals leave
 /// tombstones, see [`Tomb`]), `index` maps each key to its slot for `O(log n)` lookup.
 #[derive(Clone)]
-pub struct Ordered<V> {
-    entries: Tomb<(i64, V)>,
-    index: BTreeMap<i64, usize>,
+pub struct Ordered<K, V> {
+    entries: Tomb<(K, V)>,
+    index: BTreeMap<K, usize>,
 }
 
 /// Insertion-ordered `Map<I64, I64>`.
-pub type OrderedMap = Ordered<i64>;
+pub type OrderedMap = Ordered<i64, i64>;
 
 /// Insertion-ordered `Set<I64>`.
-pub type OrderedSet = Ordered<()>;
+pub type OrderedSet = Ordered<i64, ()>;
 
-impl<V> Default for Ordered<V> {
+impl<K, V> Default for Ordered<K, V> {
     fn default() -> Self {
-        Self {
-            entries: Tomb::new(),
-            index: BTreeMap::new(),
-        }
+        Self::new()
     }
 }
 
-impl<V: Copy> Ordered<V> {
-    pub fn get(&self, key: i64) -> Option<V> {
-        let &pos = self.index.get(&key)?;
-        self.entries.get(pos).map(|&(_, val)| val)
-    }
-
-    pub fn contains_key(&self, key: i64) -> bool {
-        self.index.contains_key(&key)
-    }
-
-    // @sace-calls get_mut
-    // @sace-calls push
-    /// Insert `key -> val`; an existing key is updated in place keeping its original position.
-    /// Returns `true` iff `key` was newly inserted.
-    pub fn insert(&mut self, key: i64, val: V) -> bool {
-        if let Some(slot) = self
-            .index
-            .get(&key)
-            .and_then(|&pos| self.entries.get_mut(pos))
-        {
-            slot.1 = val;
-            return false;
-        }
-        let pos = self.entries.push((key, val));
-        self.index.insert(key, pos);
-        true
-    }
-
-    // @sace-calls iter
-    // @sace-calls take
-    // @sace-calls needs_compact
-    // @sace-calls compact
-    /// Remove `key` in `O(log n)` (amortized): its slot becomes a tombstone, so the relative
-    /// order of the survivors is exact; the slots are compacted once tombstones dominate.
-    pub fn remove(&mut self, key: i64) -> bool {
-        let Some(pos) = self.index.remove(&key) else {
-            return false;
-        };
-        let _ = self.entries.take(pos);
-        if self.entries.needs_compact() {
-            self.entries.compact();
-            self.index = self.entries.iter().map(|(pos, &(k, _))| (k, pos)).collect();
-        }
-        true
+impl<K, V> Ordered<K, V> {
+    pub const fn new() -> Self {
+        Self { entries: Tomb::new(), index: BTreeMap::new() }
     }
 
     pub const fn len(&self) -> usize {
@@ -82,9 +40,99 @@ impl<V: Copy> Ordered<V> {
 
     // @sace-calls nth
     /// The entry at live insertion-order position `idx`.
+    pub fn entry_at_ref(&self, idx: i64) -> Option<&(K, V)> {
+        self.entries.nth(usize::try_from(idx).ok()?)
+    }
+
+    // @sace-calls iter
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> + '_ {
+        self.entries.iter().map(|(_, (_, val))| val)
+    }
+
+    // @sace-calls iter_mut
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> + '_ {
+        self.entries.iter_mut().map(|(_, val)| val)
+    }
+}
+
+impl<K: Ord + Clone, V> Ordered<K, V> {
+    pub fn contains_key_ref<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.index.contains_key(key)
+    }
+
+    pub fn get_ref<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        let &pos = self.index.get(key)?;
+        self.entries.get(pos).map(|(_, val)| val)
+    }
+
+    // @sace-calls get_mut
+    // @sace-calls push
+    /// Insert `key -> val`; an existing key keeps its position and its displaced value is
+    /// returned without allocating a new key.
+    pub fn insert_replacing<Q: Ord + ?Sized>(
+        &mut self,
+        key: &Q,
+        make_key: impl FnOnce() -> K,
+        val: V,
+    ) -> Option<V>
+    where
+        K: Borrow<Q>,
+    {
+        if let Some(slot) = self.index.get(key).and_then(|&pos| self.entries.get_mut(pos)) {
+            return Some(std::mem::replace(&mut slot.1, val));
+        }
+        let owned = make_key();
+        let pos = self.entries.push((owned.clone(), val));
+        self.index.insert(owned, pos);
+        None
+    }
+
+    // @sace-calls iter
+    // @sace-calls take
+    // @sace-calls needs_compact
+    // @sace-calls compact
+    /// Remove `key` in `O(log n)` (amortized): its slot becomes a tombstone, keeping survivor
+    /// order exact; slots are compacted and re-indexed once tombstones dominate.
+    pub fn remove_entry<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+    {
+        let pos = self.index.remove(key)?;
+        let (_, val) = self.entries.take(pos)?;
+        if self.entries.needs_compact() {
+            self.entries.compact();
+            self.index = self.entries.iter().map(|(pos, (k, _))| (k.clone(), pos)).collect();
+        }
+        Some(val)
+    }
+}
+
+impl<V: Copy> Ordered<i64, V> {
+    pub fn get(&self, key: i64) -> Option<V> {
+        self.get_ref(&key).copied()
+    }
+
+    pub fn contains_key(&self, key: i64) -> bool {
+        self.contains_key_ref(&key)
+    }
+
+    /// Insert `key -> val`; returns `true` iff `key` was newly inserted.
+    pub fn insert(&mut self, key: i64, val: V) -> bool {
+        self.insert_replacing(&key, || key, val).is_none()
+    }
+
+    pub fn remove(&mut self, key: i64) -> bool {
+        self.remove_entry(&key).is_some()
+    }
+
     pub fn entry_at(&self, idx: i64) -> Option<(i64, V)> {
-        let i = usize::try_from(idx).ok()?;
-        self.entries.nth(i).copied()
+        self.entry_at_ref(idx).copied()
     }
 }
 
@@ -152,8 +200,7 @@ pub extern "C" fn sal_rt_set_insert(handle: i64, val: i64) -> i64 {
             Some(set) if set.contains_key(val) => return 0,
             Some(_) => {}
         }
-        cow_get_mut_isolated(&mut st.sets, handle)
-            .map_or(0, |set| i64::from(set.insert(val, ())))
+        cow_get_mut_isolated(&mut st.sets, handle).map_or(0, |set| i64::from(set.insert(val, ())))
     })
 }
 

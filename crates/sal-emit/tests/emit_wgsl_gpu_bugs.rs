@@ -1,10 +1,10 @@
 mod common;
 
-use common::check_sal;
-use sal_emit::{EmitTarget, emit_module};
+use common::emit_checked;
+use sal_emit::EmitTarget;
 
 fn check_and_emit(src: &str) -> String {
-    emit_module(&check_sal(src), EmitTarget::Wgsl).expect("emit WGSL")
+    emit_checked(src, EmitTarget::Wgsl)
 }
 
 fn helper_block<'a>(wgsl: &'a str, sig: &str) -> &'a str {

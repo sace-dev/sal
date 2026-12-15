@@ -137,7 +137,7 @@ impl<'m> FnCx<'m> {
                 Ok((Expr::Call { callee: callee.clone(), args, span: *span, type_args: vec![] }, ty))
             }
             Expr::Call { callee, args, span, type_args } => self.call(callee, type_args, args, *span, exp),
-            Expr::MethodCall { receiver, method, args, span } => self.member_call(receiver, method, args, *span),
+            Expr::MethodCall { receiver, method, args, span } => self.member_call(receiver, method, args, *span, exp),
             Expr::Old { expr, span } => {
                 let (inner, ty) = self.expr(expr, exp)?;
                 Ok((Expr::Old { expr: Box::new(inner), span: *span }, ty))
@@ -253,6 +253,16 @@ impl<'m> FnCx<'m> {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 let hint = exp.filter(|t| self.m.table.is_numeric_type(t)).cloned();
                 let ((l, lt), (r, _)) = self.operands(lhs, rhs, hint.as_ref())?;
+                if op == BinOp::Add && lt == named("String") {
+                    let args = vec![
+                        CallArg { mode: sal_core::ast::ParamMode::Read, name: None, expr: l, span: lhs.span() },
+                        CallArg { mode: sal_core::ast::ParamMode::Read, name: None, expr: r, span: rhs.span() },
+                    ];
+                    return Ok((
+                        Expr::Call { callee: "stringConcat".to_string(), args, span, type_args: Vec::new() },
+                        named("String"),
+                    ));
+                }
                 Ok((rebuild(l, r), lt))
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

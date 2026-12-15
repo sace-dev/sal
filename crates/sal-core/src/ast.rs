@@ -2,10 +2,12 @@ mod expr;
 mod spans;
 mod stmt;
 mod types;
+mod walk;
 
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
 pub use types::{EffectSet, FnParamType, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
+pub use walk::AstChild;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +47,8 @@ pub enum Item {
     /// `law name(params) ... end`: a pure specification (property test, proof obligation, or
     /// Lean theorem). Never executable code: ordinary lowering drops it.
     Law(LawDecl),
+    /// `use stdlib::crypto` (open) or `use stdlib::json as json` (prefix alias).
+    Use(UseDecl),
 }
 
 impl Item {
@@ -58,6 +62,7 @@ impl Item {
             Self::ExternFn(sig) => &sig.name,
             Self::Test(t) => &t.name,
             Self::Law(l) => &l.name,
+            Self::Use(u) => &u.name,
         }
     }
 
@@ -72,6 +77,7 @@ impl Item {
             Self::ExternFn(_) => "extern_fn",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
+            Self::Use(_) => "use",
         }
     }
 
@@ -81,6 +87,7 @@ impl Item {
             Self::Fn(_) | Self::ExternFn(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
+            Self::Use(_) => "use",
         }
     }
 
@@ -95,6 +102,7 @@ impl Item {
             Self::Fn(f) => f.sig.visibility,
             Self::ExternFn(sig) => sig.visibility,
             Self::Test(_) | Self::Law(_) => Visibility::Public,
+            Self::Use(_) => Visibility::Private,
         }
     }
 
@@ -110,6 +118,7 @@ impl Item {
             Self::ExternFn(sig) => &sig.namespace,
             Self::Test(t) => &t.namespace,
             Self::Law(l) => &l.namespace,
+            Self::Use(u) => &u.namespace,
         }
     }
 
@@ -130,6 +139,7 @@ impl Item {
             Self::ExternFn(sig) => (&mut sig.namespace, Some(&mut sig.visibility)),
             Self::Test(t) => (&mut t.namespace, None),
             Self::Law(l) => (&mut l.namespace, None),
+            Self::Use(u) => (&mut u.namespace, None),
         };
         namespace.clone_into(ns);
         if let Some(vis) = vis {
@@ -147,6 +157,7 @@ impl Item {
             Self::ExternFn(sig) => sig.span,
             Self::Test(t) => t.span,
             Self::Law(l) => l.span,
+            Self::Use(u) => u.span,
         }
     }
 }
@@ -372,5 +383,35 @@ impl LawDecl {
             contracts: Vec::new(),
             body,
         }
+    }
+}
+
+/// `use stdlib::crypto` (open namespace) or `use stdlib::json as json` (prefix alias).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseDecl {
+    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namespace: Vec<String>,
+    /// Target namespace segments (`["stdlib", "json"]`).
+    pub path: Vec<String>,
+    /// Optional short prefix alias (`Some("json")` for `use stdlib::json as json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// Stable display name (`"stdlib::crypto"` or `"stdlib::json as json"`).
+    #[serde(default)]
+    pub name: String,
+    pub span: Span,
+}
+
+impl UseDecl {
+    /// Constructs a `UseDecl` with its canonical display name.
+    #[must_use]
+    pub fn new(path: Vec<String>, alias: Option<String>, span: Span) -> Self {
+        let joined = path.join("::");
+        let name = match &alias {
+            Some(short) => format!("{joined} as {short}"),
+            None => joined,
+        };
+        Self { namespace: Vec::new(), path, alias, name, span }
     }
 }

@@ -8,22 +8,10 @@
 
 use super::st_checked::{StGlobals, TARGET, st_ident, st_register_unique, st_reserved, st_sanitize, st_type};
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirStmt, MirType, TRAP_CONTRACT};
+use sal_mir::mir::{MirExpr, MirExprKind, MirFunction, MirStmt, MirType, TRAP_CONTRACT};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-
-/// The direct sub-expressions of `e`.
-pub fn children(e: &MirExpr) -> Vec<&MirExpr> {
-    match &e.kind {
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
-        MirExprKind::Call { args, .. } => args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::DecLit(_) | MirExprKind::Zero | MirExprKind::Local(_) => Vec::new(),
-    }
-}
 
 /// Visits `body` and every nested block (pre-order).
 fn each_block<'a>(body: &'a [MirStmt], visit: &mut dyn FnMut(&'a [MirStmt])) {
@@ -39,34 +27,6 @@ fn each_block<'a>(body: &'a [MirStmt], visit: &mut dyn FnMut(&'a [MirStmt])) {
             _ => {}
         }
     }
-}
-
-/// The expressions a statement evaluates itself (nested blocks excluded).
-fn stmt_exprs(s: &MirStmt) -> Vec<&MirExpr> {
-    match s {
-        MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::If { cond: e, .. } | MirStmt::While { cond: e, .. } | MirStmt::Match { scrutinee: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Return(Some(e)) | MirStmt::Expr(e) => vec![e],
-        MirStmt::ForRange { start, end, .. } => vec![start, end],
-        MirStmt::ArraySet { index, value, .. } => vec![index, value],
-        MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) | MirStmt::Drop(_) => Vec::new(),
-    }
-}
-
-// @sace-calls children
-fn expr_calls<'a>(e: &'a MirExpr, out: &mut BTreeSet<&'a str>) {
-    if let MirExprKind::Call { callee, .. } = &e.kind {
-        out.insert(callee.as_str());
-    }
-    children(e).into_iter().for_each(|c| expr_calls(c, out));
-}
-
-/// Every function `f` calls directly.
-// @sace-calls each_block
-// @sace-calls stmt_exprs
-// @sace-calls expr_calls
-pub fn fn_callees(f: &MirFunction) -> BTreeSet<&str> {
-    let mut out = BTreeSet::new();
-    each_block(&f.body, &mut |b| b.iter().flat_map(stmt_exprs).for_each(|e| expr_calls(e, &mut out)));
-    out
 }
 
 /// Locals bound only to carry a checked `ensures` result: `let r = v`, then contract `TrapIf`s,

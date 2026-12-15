@@ -8,7 +8,7 @@
 //! parameters, annotated or obvious `let`s, literals, constructors, field accesses, casts and
 //! callee return types; unknown operands imply nothing, so a backend stays the final authority.
 
-use crate::ast::{BinOp, ContractClause, Expr, FnDecl, Stmt, TypeExpr};
+use crate::ast::{AstChild, BinOp, ContractClause, Expr, FnDecl, Stmt, TypeExpr};
 use crate::checker::SymbolTable;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,6 +127,8 @@ impl Scan<'_> {
 
     // @sace-calls structural
     // @sace-calls stmts
+        // @sace-calls structural
+    // @sace-calls stmts
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Binary { op, lhs, rhs, .. } => {
@@ -134,41 +136,11 @@ impl Scan<'_> {
                 if walks || matches!(op, BinOp::Eq | BinOp::Ne) {
                     self.structural(&[lhs, rhs], walks);
                 }
-                self.expr(lhs);
-                self.expr(rhs);
             }
-            Expr::UnitWrap { expr: inner, .. }
-            | Expr::Cast { expr: inner, .. }
-            | Expr::Unary { expr: inner, .. }
-            | Expr::Old { expr: inner, .. }
-            | Expr::Try { expr: inner, .. }
-            | Expr::FieldAccess { base: inner, .. } => self.expr(inner),
-            Expr::Call { callee, args, .. } => {
-                if callee == "hash" {
-                    let operands: Vec<&Expr> = args.iter().map(|a| &a.expr).collect();
-                    self.structural(&operands, true);
-                }
-                args.iter().for_each(|a| self.expr(&a.expr));
+            Expr::Call { callee, args, .. } if callee == "hash" => {
+                let operands: Vec<&Expr> = args.iter().map(|a| &a.expr).collect();
+                self.structural(&operands, true);
             }
-            Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-                self.expr(receiver);
-                args.iter().for_each(|a| self.expr(&a.expr));
-            }
-            Expr::ArrayLit { elements, .. } => elements.iter().for_each(|e| self.expr(e)),
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.stmts(then_body);
-                self.stmts(else_body);
-            }
-            Expr::Match { scrutinee, arms, .. } => {
-                self.expr(scrutinee);
-                arms.iter().for_each(|arm| self.stmts(&arm.body));
-            }
-            Expr::IntLit(..)
-            | Expr::FloatLit(..)
-            | Expr::BoolLit(..)
-            | Expr::StrLit(..)
-            | Expr::Var(..) => {}
             // Closure parameters are typed locals of the body only.
             Expr::Closure { params, body, .. } => {
                 let outer = self.locals.clone();
@@ -177,48 +149,34 @@ impl Scan<'_> {
                 }
                 self.stmts(body);
                 self.locals = outer;
+                return;
             }
+            _ => {}
         }
+        expr.visit_children(|child| match child {
+            AstChild::Expr(e) => self.expr(e),
+            AstChild::Block(b) => self.stmts(b),
+        });
     }
 
     // @sace-calls expr
     // @sace-calls type_of
+        // @sace-calls expr
+    // @sace-calls type_of
     fn stmts(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
-            match stmt {
-                Stmt::Let { name, ty, value, .. } => {
-                    self.expr(value);
-                    match ty.clone().or_else(|| self.type_of(value)) {
-                        Some(ty) => self.locals.insert(name.clone(), ty),
-                        None => self.locals.remove(name),
-                    };
-                }
-                Stmt::Assign { target, value, .. } => {
-                    self.expr(target);
-                    self.expr(value);
-                }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.stmts(then_body);
-                    self.stmts(else_body);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond);
-                    self.stmts(body);
-                }
-                Stmt::ForRange { start, end, body, .. } => {
-                    self.expr(start);
-                    self.expr(end);
-                    self.stmts(body);
-                }
-                Stmt::Match { scrutinee, arms, .. } => {
-                    self.expr(scrutinee);
-                    arms.iter().for_each(|arm| self.stmts(&arm.body));
-                }
-                Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.expr(expr),
-                Stmt::Defer { body, .. } => self.stmts(body),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+            if let Stmt::Let { name, ty, value, .. } = stmt {
+                self.expr(value);
+                match ty.clone().or_else(|| self.type_of(value)) {
+                    Some(ty) => self.locals.insert(name.clone(), ty),
+                    None => self.locals.remove(name),
+                };
+                continue;
             }
+            stmt.visit_children(|child| match child {
+                AstChild::Expr(e) => self.expr(e),
+                AstChild::Block(b) => self.stmts(b),
+            });
         }
     }
 }

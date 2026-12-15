@@ -263,13 +263,7 @@ impl<'a> FnChecker<'a> {
             param.mode = ParamMode::Take;
         }
         let (ty, infer) = self.check_generic_call(&sig, type_args, args, span, expected);
-        let dropped: &[&str] = match overload {
-            "unwrapOr" => &["a"],
-            "unwrapOrResult" => &["a", "e"],
-            "okOr" => &["e"],
-            "withContext" => &["e", "e2"],
-            _ => &[],
-        };
+        let dropped = crate::builtins::poly::poly_spec(overload).map_or(&[][..], |s| s.dropped_must);
         self.reject_dropped_must(callee, infer.as_ref(), dropped, span);
         self.reject_untyped_slice_literal(callee, args, infer.as_ref());
         if callee == "hash"

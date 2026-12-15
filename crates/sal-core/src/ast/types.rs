@@ -52,9 +52,9 @@ impl EffectSet {
         }
     }
 
-    #[must_use]
+        #[must_use]
     pub fn is_valid_effect(name: &str) -> bool {
-        matches!(name, "alloc" | "io" | "log" | "net" | "hw" | "ffi")
+        crate::builtins::effects::is_known_effect(name)
     }
 
     pub fn is_pure(&self) -> bool {

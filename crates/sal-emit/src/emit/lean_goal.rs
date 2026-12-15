@@ -23,7 +23,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "lean_fir.rs"]
-mod lean_fir;
+pub(in crate::emit::lean) mod lean_fir;
 
 #[path = "lean_goal_loop.rs"]
 mod lean_goal_loop;

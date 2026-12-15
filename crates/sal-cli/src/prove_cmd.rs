@@ -12,6 +12,7 @@
 use crate::lean_cmd::lean_skipped_laws;
 use crate::prove_lean::lean_prove_isolated;
 use sal_codegen::emit::{LeanTheoremTarget, lean_rt_prelude_text};
+use crate::flags::ArgCursor;
 use crate::load_and_check;
 use crate::prop_exec::JitLawExecutor;
 use sal_codegen::jit::{LawHarnessModule, compile_law_harnesses_native};
@@ -45,31 +46,35 @@ struct ProveRequest {
     input: Vec<String>,
 }
 
-/// Parses `sal prove` flags.
+/// Parses `sal prove` flags (every valued flag also accepts `--flag=value`).
 fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let mut req = ProveRequest { cache_dir: None, no_cache: false, solver: SolverChoice::Auto, jobs, timeout: None, lean: false, json: false, emit_facts: None, entries: Vec::new(), input: Vec::new() };
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        let mut value = || it.next().cloned().ok_or_else(|| format!("`{arg}` needs a value"));
-        match arg.as_str() {
-            "--cache-dir" => req.cache_dir = Some(PathBuf::from(value()?)),
-            "--no-cache" => req.no_cache = true,
+    let mut cur = ArgCursor::new(args);
+    while let Some((flag, inline)) = cur.next_arg() {
+        if cur.take_entry(flag, inline, &mut req.entries)? {
+            continue;
+        }
+        match flag {
+            "--cache-dir" => req.cache_dir = Some(PathBuf::from(cur.value(flag, inline)?)),
+            "--no-cache" if inline.is_none() => req.no_cache = true,
             "--solver" => {
-                let v = value()?;
-                req.solver = SolverChoice::parse(&v).ok_or_else(|| format!("unknown solver `{v}` (expected auto, rust, bitwuzla, z3, cross)"))?;
+                let v = cur.value(flag, inline)?;
+                req.solver = SolverChoice::parse(v).ok_or_else(|| format!("unknown solver `{v}` (expected auto, rust, bitwuzla, z3, cross)"))?;
             }
-            "--jobs" => req.jobs = value()?.parse().ok().filter(|n| *n > 0).ok_or("`--jobs` needs a positive integer")?,
-            "--timeout-ms" => req.timeout = Some(Duration::from_millis(value()?.parse().map_err(|_| "`--timeout-ms` needs an integer")?)),
-            "--lean" => req.lean = true,
-            "--json" => req.json = true,
-            "--emit-facts" => req.emit_facts = Some(PathBuf::from(value()?)),
-            "--entry" => req.entries.push(value()?),
-            flag if flag.starts_with('-') => return Err(format!("unknown `sal prove` flag `{flag}`")),
+            "--jobs" => req.jobs = cur.value(flag, inline)?.parse().ok().filter(|n| *n > 0).ok_or("`--jobs` needs a positive integer")?,
+            "--timeout-ms" => req.timeout = Some(Duration::from_millis(cur.value(flag, inline)?.parse().map_err(|_| "`--timeout-ms` needs an integer")?)),
+            "--lean" if inline.is_none() => req.lean = true,
+            "--json" if inline.is_none() => req.json = true,
+            "--emit-facts" => req.emit_facts = Some(PathBuf::from(cur.value(flag, inline)?)),
+            other if other.starts_with('-') => {
+                let shown = crate::flags::format_flag(other, inline);
+                return Err(format!("unknown `sal prove` flag `{shown}`"));
+            }
             path => req.input.push(path.to_owned()),
         }
     }
-    if req.input.is_empty() {
+    if req.input.is_empty() && !crate::stdlib_resolve::active() {
         return Err(PROVE_USAGE.to_string());
     }
     Ok(req)

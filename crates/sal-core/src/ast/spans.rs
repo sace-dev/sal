@@ -1,22 +1,38 @@
-//! Span erasure. Two parses of one program differ only in their source [`Span`]s when its text
-//! moves (`sal fmt` re-indents, joins and splits lines), so [`Module::eq_ignoring_spans`] is the
-//! structural "same program" test. Every match and destructuring below names every variant and
-//! every field (no `..`, no `_` arm), so a new AST node or `Span` field fails to compile until it
-//! is erased here too.
+//! Span erasure and line-offset rewriting. Two parses of one program differ only in their source
+//! [`Span`]s when its text moves (`sal fmt` re-indents, joins and splits lines), so
+//! [`Module::eq_ignoring_spans`] is the structural "same program" test. Every match and
+//! destructuring below names every variant and every field (no `..`, no `_` arm), so a new AST
+//! node or `Span` field fails to compile until it is visited here too.
 
 use super::{
-    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, Field, FnDecl, FnSig, InterfaceDecl, Item, LawClause,
-    LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
+    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, Field, FnDecl, FnSig, InterfaceDecl,
+    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
+    UseDecl,
 };
 
 const ZERO: Span = Span::new(0, 0);
 
 impl Module {
     /// Sets every source [`Span`] in the module to `0:0`.
-    // @sace-calls strip_item
+    // @sace-calls map_item_spans
     pub fn strip_spans(&mut self) {
         for item in &mut self.items {
-            strip_item(item);
+            map_item_spans(item, &mut |span| *span = ZERO);
+        }
+    }
+
+    /// Shifts every non-zero source line in `self` forward by `delta` (for multi-file merging).
+    // @sace-calls map_item_spans
+    pub fn offset_lines(&mut self, delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        for item in &mut self.items {
+            map_item_spans(item, &mut |span| {
+                if span.line > 0 {
+                    span.line = span.line.saturating_add(delta);
+                }
+            });
         }
     }
 
@@ -32,156 +48,164 @@ impl Module {
     }
 }
 
-// @sace-calls strip_fields
-// @sace-calls strip_sig
-// @sace-calls strip_params
-// @sace-calls strip_body
-// @sace-calls strip_expr
-fn strip_item(item: &mut Item) {
+// @sace-calls map_fields_spans
+// @sace-calls map_sig_spans
+// @sace-calls map_params_spans
+// @sace-calls map_body_spans
+// @sace-calls map_expr_spans
+fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
     match item {
-        Item::Unit(UnitDecl { name: _, base: _, namespace: _, visibility: _, span }) => *span = ZERO,
+        Item::Unit(UnitDecl { name: _, base: _, namespace: _, visibility: _, span }) => f(span),
         Item::Record(RecordDecl { name: _, is_must: _, type_params: _, fields, namespace: _, visibility: _, span }) => {
-            *span = ZERO;
-            strip_fields(fields);
+            f(span);
+            map_fields_spans(fields, f);
         }
         Item::Choice(ChoiceDecl { name: _, type_params: _, variants, namespace: _, visibility: _, span }) => {
-            *span = ZERO;
+            f(span);
             for ChoiceVariant { name: _, fields, span } in variants {
-                *span = ZERO;
-                strip_fields(fields);
+                f(span);
+                map_fields_spans(fields, f);
             }
         }
         Item::Interface(InterfaceDecl { name: _, methods, namespace: _, visibility: _, span }) => {
-            *span = ZERO;
+            f(span);
             for sig in methods {
-                strip_sig(sig);
+                map_sig_spans(sig, f);
             }
         }
         Item::Fn(FnDecl { sig, contracts, body }) => {
-            strip_sig(sig);
+            map_sig_spans(sig, f);
             for ContractClause::Requires(expr, span) | ContractClause::Ensures(expr, span) in contracts {
-                *span = ZERO;
-                strip_expr(expr);
+                f(span);
+                map_expr_spans(expr, f);
             }
-            strip_body(body);
+            map_body_spans(body, f);
         }
-        Item::ExternFn(sig) => strip_sig(sig),
+        Item::ExternFn(sig) => map_sig_spans(sig, f),
         Item::Test(TestDecl { name: _, effects: _, body, namespace: _, span }) => {
-            *span = ZERO;
-            strip_body(body);
+            f(span);
+            map_body_spans(body, f);
         }
         Item::Law(LawDecl { name: _, params, clauses, proof: _, namespace: _, span }) => {
-            *span = ZERO;
-            strip_params(params);
-            for LawClause::Requires(value, span) | LawClause::Let { name: _, ty: _, value, span } | LawClause::Ensures(value, span) in clauses {
-                *span = ZERO;
-                strip_expr(value);
+            f(span);
+            map_params_spans(params, f);
+            for LawClause::Requires(value, span)
+            | LawClause::Let { name: _, ty: _, value, span }
+            | LawClause::Ensures(value, span) in clauses
+            {
+                f(span);
+                map_expr_spans(value, f);
             }
         }
+        Item::Use(UseDecl { namespace: _, path: _, alias: _, name: _, span }) => f(span),
     }
 }
 
-// @sace-calls strip_params
-fn strip_sig(sig: &mut FnSig) {
+// @sace-calls map_params_spans
+fn map_sig_spans(sig: &mut FnSig, f: &mut impl FnMut(&mut Span)) {
     let FnSig { name: _, type_params: _, params, ret: _, effects: _, namespace: _, visibility: _, span } = sig;
-    *span = ZERO;
-    strip_params(params);
+    f(span);
+    map_params_spans(params, f);
 }
 
-fn strip_params(params: &mut [Param]) {
+fn map_params_spans(params: &mut [Param], f: &mut impl FnMut(&mut Span)) {
     for Param { mode: _, name: _, ty: _, span } in params {
-        *span = ZERO;
+        f(span);
     }
 }
 
-fn strip_fields(fields: &mut [Field]) {
+fn map_fields_spans(fields: &mut [Field], f: &mut impl FnMut(&mut Span)) {
     for Field { name: _, ty: _, span } in fields {
-        *span = ZERO;
+        f(span);
     }
 }
 
-// @sace-calls strip_stmt
-fn strip_body(body: &mut [Stmt]) {
+// @sace-calls map_stmt_spans
+fn map_body_spans(body: &mut [Stmt], f: &mut impl FnMut(&mut Span)) {
     for stmt in body {
-        strip_stmt(stmt);
+        map_stmt_spans(stmt, f);
     }
 }
 
-// @sace-calls strip_body
-fn strip_arms(arms: &mut [MatchArm]) {
+// @sace-calls map_body_spans
+fn map_arms_spans(arms: &mut [MatchArm], f: &mut impl FnMut(&mut Span)) {
     for MatchArm { pattern: _, body, span } in arms {
-        *span = ZERO;
-        strip_body(body);
+        f(span);
+        map_body_spans(body, f);
     }
 }
 
-// @sace-calls strip_expr
-fn strip_args(args: &mut [CallArg]) {
+// @sace-calls map_expr_spans
+fn map_args_spans(args: &mut [CallArg], f: &mut impl FnMut(&mut Span)) {
     for CallArg { mode: _, name: _, expr, span } in args {
-        *span = ZERO;
-        strip_expr(expr);
+        f(span);
+        map_expr_spans(expr, f);
     }
 }
 
-// @sace-calls strip_expr
-// @sace-calls strip_body
-// @sace-calls strip_arms
-fn strip_stmt(stmt: &mut Stmt) {
+// @sace-calls map_expr_spans
+// @sace-calls map_body_spans
+// @sace-calls map_arms_spans
+fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
     match stmt {
         Stmt::Let { mutable: _, name: _, ty: _, value: expr, span } | Stmt::Expr { expr, span } => {
-            *span = ZERO;
-            strip_expr(expr);
+            f(span);
+            map_expr_spans(expr, f);
         }
         Stmt::Assign { target, value, span } => {
-            *span = ZERO;
-            strip_expr(target);
-            strip_expr(value);
+            f(span);
+            map_expr_spans(target, f);
+            map_expr_spans(value, f);
         }
         Stmt::If { cond, then_body, else_body, span } => {
-            *span = ZERO;
-            strip_expr(cond);
-            strip_body(then_body);
-            strip_body(else_body);
+            f(span);
+            map_expr_spans(cond, f);
+            map_body_spans(then_body, f);
+            map_body_spans(else_body, f);
         }
         Stmt::While { cond, body, span } => {
-            *span = ZERO;
-            strip_expr(cond);
-            strip_body(body);
+            f(span);
+            map_expr_spans(cond, f);
+            map_body_spans(body, f);
         }
         Stmt::ForRange { var: _, start, end, body, span } => {
-            *span = ZERO;
-            strip_expr(start);
-            strip_expr(end);
-            strip_body(body);
+            f(span);
+            map_expr_spans(start, f);
+            map_expr_spans(end, f);
+            map_body_spans(body, f);
         }
         Stmt::Defer { body, span } => {
-            *span = ZERO;
-            strip_body(body);
+            f(span);
+            map_body_spans(body, f);
         }
-        Stmt::Break(span) | Stmt::Continue(span) => *span = ZERO,
+        Stmt::Break(span) | Stmt::Continue(span) => f(span),
         Stmt::Match { scrutinee, arms, span } => {
-            *span = ZERO;
-            strip_expr(scrutinee);
-            strip_arms(arms);
+            f(span);
+            map_expr_spans(scrutinee, f);
+            map_arms_spans(arms, f);
         }
         Stmt::Return { value, span } => {
-            *span = ZERO;
+            f(span);
             if let Some(value) = value {
-                strip_expr(value);
+                map_expr_spans(value, f);
             }
         }
     }
 }
 
-// @sace-calls strip_expr
-// @sace-calls strip_args
-// @sace-calls strip_body
-// @sace-calls strip_arms
-// @sace-calls strip_params
-fn strip_expr(expr: &mut Expr) {
+// @sace-calls map_expr_spans
+// @sace-calls map_args_spans
+// @sace-calls map_body_spans
+// @sace-calls map_arms_spans
+// @sace-calls map_params_spans
+fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
     match expr {
-        Expr::IntLit(_, span) | Expr::FloatLit(_, _, span) | Expr::BoolLit(_, span) | Expr::StrLit(_, span) | Expr::Var(_, span) => {
-            *span = ZERO;
+        Expr::IntLit(_, span)
+        | Expr::FloatLit(_, _, span)
+        | Expr::BoolLit(_, span)
+        | Expr::StrLit(_, span)
+        | Expr::Var(_, span) => {
+            f(span);
         }
         Expr::UnitWrap { expr: inner, unit: _, span }
         | Expr::Cast { expr: inner, ty: _, span }
@@ -189,44 +213,44 @@ fn strip_expr(expr: &mut Expr) {
         | Expr::FieldAccess { base: inner, field: _, span }
         | Expr::Old { expr: inner, span }
         | Expr::Try { expr: inner, span } => {
-            *span = ZERO;
-            strip_expr(inner);
+            f(span);
+            map_expr_spans(inner, f);
         }
         Expr::Binary { op: _, lhs, rhs, span } => {
-            *span = ZERO;
-            strip_expr(lhs);
-            strip_expr(rhs);
+            f(span);
+            map_expr_spans(lhs, f);
+            map_expr_spans(rhs, f);
         }
         Expr::Call { callee: _, args, span, type_args: _ } => {
-            *span = ZERO;
-            strip_args(args);
+            f(span);
+            map_args_spans(args, f);
         }
         Expr::MethodCall { receiver: callee, method: _, args, span } | Expr::CallExpr { callee, args, span } => {
-            *span = ZERO;
-            strip_expr(callee);
-            strip_args(args);
+            f(span);
+            map_expr_spans(callee, f);
+            map_args_spans(args, f);
         }
         Expr::If { cond, then_body, else_body, span } => {
-            *span = ZERO;
-            strip_expr(cond);
-            strip_body(then_body);
-            strip_body(else_body);
+            f(span);
+            map_expr_spans(cond, f);
+            map_body_spans(then_body, f);
+            map_body_spans(else_body, f);
         }
         Expr::Match { scrutinee, arms, span } => {
-            *span = ZERO;
-            strip_expr(scrutinee);
-            strip_arms(arms);
+            f(span);
+            map_expr_spans(scrutinee, f);
+            map_arms_spans(arms, f);
         }
         Expr::ArrayLit { elements, span, repeat: _ } => {
-            *span = ZERO;
+            f(span);
             for element in elements {
-                strip_expr(element);
+                map_expr_spans(element, f);
             }
         }
         Expr::Closure { params, ret_type: _, effects: _, body, span } => {
-            *span = ZERO;
-            strip_params(params);
-            strip_body(body);
+            f(span);
+            map_params_spans(params, f);
+            map_body_spans(body, f);
         }
     }
 }

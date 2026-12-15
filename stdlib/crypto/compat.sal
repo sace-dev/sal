@@ -1,0 +1,185 @@
+namespace stdlib.crypto.compat
+  extern function sal_std_crypto_compat_ed25519_keygen(policy: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_ed25519_public_key(
+    policy: Int,
+    secretKey: Secret<Bytes>
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_ed25519_sign(
+    policy: Int,
+    secretKey: Secret<Bytes>,
+    message: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_ed25519_verify(
+    policy: Int,
+    publicKey: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_p256_keygen(policy: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_p256_public_key(
+    policy: Int,
+    secretKey: Secret<Bytes>
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_p256_sign(
+    policy: Int,
+    secretKey: Secret<Bytes>,
+    message: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_p256_verify(
+    policy: Int,
+    publicKey: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_p256_ecdh(
+    policy: Int,
+    secretKey: Secret<Bytes>,
+    peerPublicKey: Bytes
+  ) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_rsa_pss_verify(
+    policy: Int,
+    publicKeyDer: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_compat_sha256(policy: Int, data: Bytes) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  private function compatPolicy(policy: stdlib::crypto::CryptoPolicy) returns Int effects none
+  do
+    return stdlib::crypto::policyCode(policy)
+  end
+
+  private function compatKeypair(
+    policy: stdlib::crypto::CryptoPolicy,
+    generated: Result<Secret<Bytes>, Int32>,
+    ed25519: Bool
+  ) returns Result<stdlib::crypto::SigKeypair, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    match generated
+      case Ok(secretKey)
+        let derived = if ed25519
+          sal_std_crypto_compat_ed25519_public_key(compatPolicy(policy), secretKey)
+        else
+          sal_std_crypto_compat_p256_public_key(compatPolicy(policy), secretKey)
+        end
+        return match derived
+          case Ok(publicKey)
+            Ok(stdlib::crypto::SigKeypair(publicKey: publicKey, secretKey: secretKey))
+          case Err(code)
+            Err(stdlib::crypto::cryptoError(code))
+        end
+      case Err(code)
+        return Err(stdlib::crypto::cryptoError(code))
+    end
+  end
+
+  function ed25519Keygen(
+    policy: stdlib::crypto::CryptoPolicy
+  ) returns Result<stdlib::crypto::SigKeypair, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return compatKeypair(policy, sal_std_crypto_compat_ed25519_keygen(compatPolicy(policy)), true)
+  end
+
+  function ed25519Sign(
+    policy: stdlib::crypto::CryptoPolicy,
+    secretKey: Secret<Bytes>,
+    message: Bytes
+  ) returns Result<Bytes, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::bytesResult(sal_std_crypto_compat_ed25519_sign(compatPolicy(policy), secretKey, message))
+  end
+
+  function ed25519Verify(
+    policy: stdlib::crypto::CryptoPolicy,
+    publicKey: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Result<Bool, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::verdict(sal_std_crypto_compat_ed25519_verify(compatPolicy(policy), publicKey, message, signature))
+  end
+
+  function p256Keygen(
+    policy: stdlib::crypto::CryptoPolicy
+  ) returns Result<stdlib::crypto::SigKeypair, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return compatKeypair(policy, sal_std_crypto_compat_p256_keygen(compatPolicy(policy)), false)
+  end
+
+  function p256Sign(
+    policy: stdlib::crypto::CryptoPolicy,
+    secretKey: Secret<Bytes>,
+    message: Bytes
+  ) returns Result<Bytes, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::bytesResult(sal_std_crypto_compat_p256_sign(compatPolicy(policy), secretKey, message))
+  end
+
+  function p256Verify(
+    policy: stdlib::crypto::CryptoPolicy,
+    publicKey: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Result<Bool, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::verdict(sal_std_crypto_compat_p256_verify(compatPolicy(policy), publicKey, message, signature))
+  end
+
+  function p256Ecdh(
+    policy: stdlib::crypto::CryptoPolicy,
+    secretKey: Secret<Bytes>,
+    peerPublicKey: Bytes
+  ) returns Result<Secret<Bytes>, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::secretResult(sal_std_crypto_compat_p256_ecdh(compatPolicy(policy), secretKey, peerPublicKey))
+  end
+
+  function rsaPssVerify(
+    policy: stdlib::crypto::CryptoPolicy,
+    publicKeyDer: Bytes,
+    message: Bytes,
+    signature: Bytes
+  ) returns Result<Bool, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::verdict(sal_std_crypto_compat_rsa_pss_verify(compatPolicy(policy), publicKeyDer, message, signature))
+  end
+
+  function sha256(
+    policy: stdlib::crypto::CryptoPolicy,
+    data: Bytes
+  ) returns Result<Bytes, stdlib::crypto::CryptoError>
+    effects [alloc]
+  do
+    return stdlib::crypto::bytesResult(sal_std_crypto_compat_sha256(compatPolicy(policy), data))
+  end
+end

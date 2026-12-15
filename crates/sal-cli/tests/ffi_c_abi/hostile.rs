@@ -10,7 +10,7 @@
 //! * `Slice<Array<T, N>>` parameters get a valid C11 prototype, `const T (*s)[N]`.
 //! * The `StrSlice` of an empty string points at a real byte, not the dangling `0x1`.
 
-use super::{ffi_temp_dir, runtime_link, sal, text};
+use super::{TempDir, runtime_link, sal, text};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -135,7 +135,7 @@ int main(void) { printf("%lld\n", (long long)t_rows()); return 0; }
 /// `sal check`, `emit c --header` (into `ffi.h`, which must contain `protos`), a
 /// `cc -std=c11 -Wall -Werror` compile of `host_c`, then one linked executable per native
 /// backend (LLVM `--release` skipped without clang).
-fn build_both(dir: &Path, src: &str, host_c: &str, protos: &[&str]) -> Vec<(&'static str, PathBuf)> {
+pub(super) fn build_both(dir: &Path, src: &str, host_c: &str, protos: &[&str]) -> Vec<(&'static str, PathBuf)> {
     fs::write(dir.join("ffi.sal"), src).expect("write ffi.sal");
     let checked = sal(dir, &["check", "ffi.sal"]);
     assert!(checked.status.success(), "sal check: {}", text(&checked));
@@ -170,7 +170,7 @@ fn build_both(dir: &Path, src: &str, host_c: &str, protos: &[&str]) -> Vec<(&'st
 
 #[test]
 fn hostile_choice_tags_trap_on_llvm_and_cranelift() {
-    let tmp = ffi_temp_dir("hostile");
+    let tmp = TempDir::new("ffi_hostile");
     let protos = ["void h_modes(int64_t k, Mode (*sal_sret)[3]);", "int32_t h_opt(int64_t k, Mode *sal_out);"];
     for (tag, exe) in build_both(&tmp.0, HOSTILE_SAL, HOSTILE_C, &protos) {
         let ok = Command::new(&exe).arg("ok").output().expect("run ok");
@@ -191,7 +191,7 @@ fn hostile_choice_tags_trap_on_llvm_and_cranelift() {
 
 #[test]
 fn slice_of_arrays_header_is_valid_c11_and_links() {
-    let tmp = ffi_temp_dir("rows2");
+    let tmp = TempDir::new("ffi_rows2");
     for (tag, exe) in build_both(&tmp.0, ROWS2_SAL, ROWS2_C, &["int64_t c_rows(const int32_t (*s)[4], int64_t s_len);"]) {
         let run = Command::new(&exe).output().expect("run rows2");
         assert!(run.status.success(), "{tag}: {}", text(&run));
@@ -201,7 +201,7 @@ fn slice_of_arrays_header_is_valid_c11_and_links() {
 
 #[test]
 fn sal_check_rejects_reserved_runtime_names_and_c_keywords() {
-    let tmp = ffi_temp_dir("reserved");
+    let tmp = TempDir::new("ffi_reserved");
     let reserved = "extern function names starting with `sal_rt_` are reserved for the SAL runtime";
     for (label, src, want) in [
         (

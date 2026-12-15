@@ -12,9 +12,7 @@ use crate::gen_heap_ast::{
     generate_negative_secret_must_case,
 };
 use crate::rng::Rng;
-use crate::sal_interp::{
-    EvalOutcome, EvalValue, SalFault, eval_checked_module_with_args, eval_sal_int_entry,
-};
+use crate::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_checked_module_with_args};
 use crate::shrink::BugRegistry;
 use crate::telemetry::{Telemetry, TelemetrySink};
 use sal_codegen::wasm::run_wasm_with_runtime;
@@ -104,12 +102,8 @@ pub fn verify_valid_heap_ast_case(
     } else {
         EvalOutcome::Value(EvalValue::Int(case.expected))
     };
-    let oracle = if case.entry_args.is_empty() {
-        eval_sal_int_entry(&case.source)
-    } else {
-        let args = case.entry_args.iter().copied().map(EvalValue::Int).collect::<Vec<_>>();
-        eval_checked_module_with_args(&m, "entry", &args, 100_000)
-    };
+    let args: Vec<EvalValue> = case.entry_args.iter().copied().map(EvalValue::Int).collect();
+    let oracle = eval_checked_module_with_args(&m, "entry", &args, 100_000);
     if oracle.as_ref() != Ok(&expected) {
         record_heap_bug(case, "interpreter_mismatch", &format!("expected {expected:?}, interpreter gave {oracle:?}"), bugs);
         return false;

@@ -1,0 +1,132 @@
+namespace stdlib.text
+  private function byteAt(s: String, i: Int) returns UInt8
+    effects none
+    requires i >= 0 and i < stringLength(s)
+  do
+    return stringByteAt(s, i) as UInt8
+  end
+
+  private function matchesAt(s: String, at: Int, needle: String) returns Bool
+    effects none
+    requires at >= 0
+  do
+    let m = stringLength(needle)
+    if at + m > stringLength(s)
+      return false
+    end
+    var k = 0
+    while k < m
+      invariant k >= 0 and k <= m
+      decreases m - k
+      if stringByteAt(s, at + k) != stringByteAt(needle, k)
+        return false
+      end
+      k = k + 1
+    end
+    return true
+  end
+
+  private function indexOfFrom(s: String, needle: String, from: Int) returns Option<Int>
+    effects none
+    requires from >= 0 and from <= stringLength(s)
+    ensures isSome(result) implies unwrapOr(result, -1) >= from and unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
+  do
+    let last = stringLength(s) - stringLength(needle)
+    var i = from
+    while i <= last
+      invariant i >= from
+      decreases last - i
+      if matchesAt(s, i, needle)
+        return Some(i)
+      end
+      i = i + 1
+    end
+    return None
+  end
+
+  function isEmpty(s: String) returns Bool
+    effects none
+    ensures result == (stringLength(s) == 0)
+  do
+    return stringLength(s) == 0
+  end
+
+  function compare(a: String, b: String) returns Int
+    effects none
+    ensures result >= -1 and result <= 1
+    ensures result == 0 == stringEquals(a, b)
+  do
+    let la = stringLength(a)
+    let lb = stringLength(b)
+    let n = min(la, lb)
+    var i = 0
+    while i < n
+      invariant i >= 0 and i <= n
+      decreases n - i
+      let x = stringByteAt(a, i)
+      let y = stringByteAt(b, i)
+      if x != y
+        return if x < y
+          -1
+        else
+          1
+        end
+      end
+      i = i + 1
+    end
+    if la == lb
+      return 0
+    end
+    return if la < lb
+      -1
+    else
+      1
+    end
+  end
+
+  function startsWith(s: String, prefix: String) returns Bool
+    effects none
+    ensures result implies stringLength(prefix) <= stringLength(s)
+  do
+    return matchesAt(s, 0, prefix)
+  end
+
+  function endsWith(s: String, suffix: String) returns Bool
+    effects none
+    ensures result implies stringLength(suffix) <= stringLength(s)
+  do
+    let at = stringLength(s) - stringLength(suffix)
+    return at >= 0 and matchesAt(s, at, suffix)
+  end
+
+  function contains(s: String, needle: String) returns Bool
+    effects none
+    ensures stringLength(needle) == 0 implies result
+  do
+    return isSome(indexOfFrom(s, needle, 0))
+  end
+
+  function indexOf(s: String, needle: String) returns Option<Int>
+    effects none
+    ensures stringLength(needle) == 0 implies result == Some(0)
+    ensures isSome(result) implies unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
+  do
+    return indexOfFrom(s, needle, 0)
+  end
+
+  function lastIndexOf(s: String, needle: String) returns Option<Int>
+    effects none
+    ensures stringLength(needle) == 0 implies result == Some(stringLength(s))
+    ensures isSome(result) implies unwrapOr(result, -1) + stringLength(needle) <= stringLength(s)
+  do
+    var i = stringLength(s) - stringLength(needle)
+    while i >= 0
+      decreases i
+      if matchesAt(s, i, needle)
+        return Some(i)
+      end
+      i = i - 1
+    end
+    return None
+  end
+end

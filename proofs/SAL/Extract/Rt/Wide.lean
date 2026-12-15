@@ -14,47 +14,37 @@ def inRangeU128 (x : Int) : Bool := decide (0 ≤ x ∧ x < 34028236692093846346
 def divOkI128 (a b : I128) : Bool := !(decide (valI128 a = -170141183460469231731687303715884105728) && decide (valI128 b = -1))
 def divOkU128 (_a _b : U128) : Bool := true
 
-def nonZeroI128 (b : I128) : Bool := decide (b ≠ 0)
-def negOkI128 (a : I128) : Bool := inRangeI128 (-valI128 a)
-def rotlI128 (a : I128) (n : Nat) : I128 := a.rotateLeft n
-def rotrI128 (a : I128) (n : Nat) : I128 := a.rotateRight n
-def popcntI128 (a : I128) : Int64 := Int64.ofNat (popcntNat 128 a.toNat)
-def negI128 (a : I128) : Except SalFault I128 := if negOkI128 a then .ok (-a) else .error .overflow
-def addOkI128 (a b : I128) : Bool := inRangeI128 (valI128 a + valI128 b)
-def addI128 (a b : I128) : Except SalFault I128 := if addOkI128 a b then .ok (a + b) else .error .overflow
-def subOkI128 (a b : I128) : Bool := inRangeI128 (valI128 a - valI128 b)
-def subI128 (a b : I128) : Except SalFault I128 := if subOkI128 a b then .ok (a - b) else .error .overflow
-def mulOkI128 (a b : I128) : Bool := inRangeI128 (valI128 a * valI128 b)
-def mulI128 (a b : I128) : Except SalFault I128 := if mulOkI128 a b then .ok (a * b) else .error .overflow
-def divI128 (a b : I128) : Except SalFault I128 :=
-  if nonZeroI128 b then (if divOkI128 a b then .ok (BitVec.sdiv a b) else .error .overflow) else .error .divZero
-def remI128 (a b : I128) : Except SalFault I128 :=
-  if nonZeroI128 b then (if divOkI128 a b then .ok (BitVec.srem a b) else .error .overflow) else .error .divZero
-def shlI128 (a : I128) (n : Int) : Except SalFault I128 := if countOk 128 n then .ok (a <<< n.toNat) else .error .overflow
-def shrI128 (a : I128) (n : Int) : Except SalFault I128 := if countOk 128 n then .ok (BitVec.sshiftRight a n.toNat) else .error .overflow
-def rotlCheckedI128 (a : I128) (n : Int) : Except SalFault I128 := if countOk 128 n then .ok (rotlI128 a n.toNat) else .error .overflow
-def rotrCheckedI128 (a : I128) (n : Int) : Except SalFault I128 := if countOk 128 n then .ok (rotrI128 a n.toNat) else .error .overflow
+local macro "sal_wide_ops" suf:ident ty:ident divOp:term:max remOp:term:max shrOp:term:max : command =>
+  let mk (p : String) := Lean.mkIdent (Lean.Name.mkSimple (p ++ suf.getId.toString))
+  let (val, inR, nz, divOk) := (mk "val", mk "inRange", mk "nonZero", mk "divOk")
+  let (addOk, subOk, mulOk, negOk) := (mk "addOk", mk "subOk", mk "mulOk", mk "negOk")
+  let (rotl, rotr, popcnt) := (mk "rotl", mk "rotr", mk "popcnt")
+  let (add, sub, mul, neg, div, rem) := (mk "add", mk "sub", mk "mul", mk "neg", mk "div", mk "rem")
+  let (shl, shr, rotlC, rotrC) := (mk "shl", mk "shr", mk "rotlChecked", mk "rotrChecked")
+  `(
+    def $nz (b : $ty) : Bool := decide (b ≠ 0)
+    def $negOk (a : $ty) : Bool := $inR (-$val a)
+    def $rotl (a : $ty) (n : Nat) : $ty := a.rotateLeft n
+    def $rotr (a : $ty) (n : Nat) : $ty := a.rotateRight n
+    def $popcnt (a : $ty) : Int64 := Int64.ofNat (popcntNat 128 a.toNat)
+    def $neg (a : $ty) : Except SalFault $ty := if $negOk a then .ok (-a) else .error .overflow
+    def $addOk (a b : $ty) : Bool := $inR ($val a + $val b)
+    def $add (a b : $ty) : Except SalFault $ty := if $addOk a b then .ok (a + b) else .error .overflow
+    def $subOk (a b : $ty) : Bool := $inR ($val a - $val b)
+    def $sub (a b : $ty) : Except SalFault $ty := if $subOk a b then .ok (a - b) else .error .overflow
+    def $mulOk (a b : $ty) : Bool := $inR ($val a * $val b)
+    def $mul (a b : $ty) : Except SalFault $ty := if $mulOk a b then .ok (a * b) else .error .overflow
+    def $div (a b : $ty) : Except SalFault $ty := if $nz b then (if $divOk a b then .ok ($divOp a b) else .error .overflow) else .error .divZero
+    def $rem (a b : $ty) : Except SalFault $ty := if $nz b then (if $divOk a b then .ok ($remOp a b) else .error .overflow) else .error .divZero
+    def $shl (a : $ty) (n : Int) : Except SalFault $ty := if countOk 128 n then .ok (a <<< n.toNat) else .error .overflow
+    def $shr (a : $ty) (n : Int) : Except SalFault $ty := if countOk 128 n then .ok ($shrOp a n.toNat) else .error .overflow
+    def $rotlC (a : $ty) (n : Int) : Except SalFault $ty := if countOk 128 n then .ok ($rotl a n.toNat) else .error .overflow
+    def $rotrC (a : $ty) (n : Int) : Except SalFault $ty := if countOk 128 n then .ok ($rotr a n.toNat) else .error .overflow
+  )
 
-def nonZeroU128 (b : U128) : Bool := decide (b ≠ 0)
-def negOkU128 (a : U128) : Bool := inRangeU128 (-valU128 a)
-def rotlU128 (a : U128) (n : Nat) : U128 := a.rotateLeft n
-def rotrU128 (a : U128) (n : Nat) : U128 := a.rotateRight n
-def popcntU128 (a : U128) : Int64 := Int64.ofNat (popcntNat 128 a.toNat)
-def negU128 (a : U128) : Except SalFault U128 := if negOkU128 a then .ok (-a) else .error .overflow
-def addOkU128 (a b : U128) : Bool := inRangeU128 (valU128 a + valU128 b)
-def addU128 (a b : U128) : Except SalFault U128 := if addOkU128 a b then .ok (a + b) else .error .overflow
-def subOkU128 (a b : U128) : Bool := inRangeU128 (valU128 a - valU128 b)
-def subU128 (a b : U128) : Except SalFault U128 := if subOkU128 a b then .ok (a - b) else .error .overflow
-def mulOkU128 (a b : U128) : Bool := inRangeU128 (valU128 a * valU128 b)
-def mulU128 (a b : U128) : Except SalFault U128 := if mulOkU128 a b then .ok (a * b) else .error .overflow
-def divU128 (a b : U128) : Except SalFault U128 :=
-  if nonZeroU128 b then (if divOkU128 a b then .ok (a / b) else .error .overflow) else .error .divZero
-def remU128 (a b : U128) : Except SalFault U128 :=
-  if nonZeroU128 b then (if divOkU128 a b then .ok (a % b) else .error .overflow) else .error .divZero
-def shlU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (a <<< n.toNat) else .error .overflow
-def shrU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (a >>> n.toNat) else .error .overflow
-def rotlCheckedU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (rotlU128 a n.toNat) else .error .overflow
-def rotrCheckedU128 (a : U128) (n : Int) : Except SalFault U128 := if countOk 128 n then .ok (rotrU128 a n.toNat) else .error .overflow
+sal_wide_ops I128 I128 BitVec.sdiv BitVec.srem BitVec.sshiftRight
+sal_wide_ops U128 U128 (fun a b => a / b) (fun a b => a % b) (fun a n => a >>> n)
+
 theorem ltU128_iff (a b : U128) : (a < b) ↔ a.toNat < b.toNat := BitVec.lt_def
 attribute [irreducible] inRangeI128 inRangeU128 addOkI128 addOkU128 subOkI128 subOkU128 mulOkI128 mulOkU128 negOkI128 negOkU128 divOkI128 divOkU128
 end SalRt

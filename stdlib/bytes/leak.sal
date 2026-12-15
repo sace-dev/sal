@@ -1,0 +1,87 @@
+namespace stdlib.bytes
+  extern function sal_rt_live_allocations() returns Int effects [ffi]
+
+  private function bytesLeakRead(data: Bytes) returns Int effects [alloc]
+  do
+    var r = readerNew(bytesSlice(data, 0, bytesLength(data)))
+    var total = 0
+    total = total + unwrapOr(readU8(edit r), 0) as Int
+    total = total + unwrapOr(readU16Be(edit r), 0) as Int
+    total = total + unwrapOr(readU32Le(edit r), 0) as Int
+    total = total + unwrapOr(readI64Be(edit r), 0) as Int
+    total = total + (unwrapOr(readVarintU64(edit r), 0) % 1000) as Int
+    match readLengthPrefixed(edit r, 64)
+      case Ok(p)
+        total = total + bytesLength(p)
+      case Err(_)
+        total = total - 1000
+    end
+    return total + remaining(r)
+  end
+
+  private function bytesLeakErrors(data: Bytes) returns Int effects [alloc]
+  do
+    let local = bytesSlice(data, 0, bytesLength(data))
+    var r = readerNew(local)
+    var fails = 0
+    if isErr(readExact(edit r, bytesLength(data) + 1))
+      fails = fails + 1
+    end
+    if isErr(readLengthPrefixed(edit r, 0))
+      fails = fails + 1
+    end
+    if isErr(skip(edit r, -1))
+      fails = fails + 1
+    end
+    let copy = bytesClone(local)
+    bytesPush(copy, 0)
+    if bytesStartsWith(copy, local) and not bytesEquals(copy, local) and bytesCompare(local, copy) == -1
+      fails = fails + 1
+    end
+    match bytesIndexOf(copy, bytesFromString("leak"))
+      case Some(i)
+        fails = fails + i
+      case None
+        fails = fails - 100
+    end
+    if bytesEndsWith(copy, bytesNew())
+      fails = fails + 1
+    end
+    return fails
+  end
+
+  function bytesLeakScenario(k: Int) returns Int effects [alloc]
+  do
+    var w = writerNew()
+    writeU8(edit w, ((k + 1) % 256) as UInt8)
+    writeU16Be(edit w, 258)
+    writeU32Le(edit w, 16909060)
+    writeI64Be(edit w, -5)
+    writeVarintU64(edit w, (k + 1) as UInt64 * 1000003)
+    writeLengthPrefixed(edit w, bytesFromString("leak-check"))
+    let wire = writerFinish(take w)
+    var result = 0
+    if k == 0
+      result = bytesLeakRead(wire)
+    else
+      result = bytesLeakErrors(wire)
+    end
+    return result
+  end
+
+  function bytesLeakDelta(k: Int, n: Int) returns Int effects [alloc, ffi]
+  do
+    let before = sal_rt_live_allocations()
+    for i in 0..n
+      bytesLeakScenario(k)
+    end
+    return sal_rt_live_allocations() - before
+  end
+
+  test "leak scenarios compute their checksums" effects [alloc, ffi]
+  do
+    assertEq(bytesLeakScenario(0), 1 + 258 + 16909060 - 5 + 3 + 10)
+    assertEq(bytesLeakScenario(1), 5 + 19)
+    assert(bytesLeakDelta(1, 1) >= 0)
+  end
+end

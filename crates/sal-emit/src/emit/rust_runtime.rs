@@ -2,6 +2,7 @@
 //! helpers registered on first use, and the exact `Decimal128` (`SalDecimal`) implementation.
 
 use sal_mir::trap::TrapCode;
+use super::super::common::float_int_bounds_lit;
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -103,26 +104,11 @@ fn emit_rs_arith_width(out: &mut String, w: IntWidth) {
 fn emit_rs_float_to_int(out: &mut String, is_f32: bool, dst: IntWidth) {
     let ft = if is_f32 { "f32" } else { "f64" };
     let (dt, _) = rs_int_info(dst);
-    let cond = match (is_f32, dst) {
-        (false, IntWidth::Int8) => "x > -129.0 && x < 128.0",
-        (false, IntWidth::Int16) => "x > -32769.0 && x < 32768.0",
-        (false, IntWidth::Int32) => "x > -2147483649.0 && x < 2147483648.0",
-        (_, IntWidth::Int128) => "x >= -1.7014118346046923e38 && x < 1.7014118346046923e38",
-        (_, IntWidth::UInt128) => "x > -1.0 && (x as f64) < 3.402823669209385e38",
-        (false, IntWidth::Int64) => "x >= -9223372036854775808.0 && x < 9223372036854775808.0",
-        (false, IntWidth::UInt8) => "x > -1.0 && x < 256.0",
-        (false, IntWidth::UInt16) => "x > -1.0 && x < 65536.0",
-        (false, IntWidth::UInt32) => "x > -1.0 && x < 4294967296.0",
-        (false, IntWidth::UInt64) => "x > -1.0 && x < 18446744073709551616.0",
-        (true, IntWidth::Int8) => "x > -129.0_f32 && x < 128.0_f32",
-        (true, IntWidth::Int16) => "x > -32769.0_f32 && x < 32768.0_f32",
-        (true, IntWidth::Int32) => "x >= -2147483648.0_f32 && x < 2147483648.0_f32",
-        (true, IntWidth::Int64) => "x >= -9223372036854775808.0_f32 && x < 9223372036854775808.0_f32",
-        (true, IntWidth::UInt8) => "x > -1.0_f32 && x < 256.0_f32",
-        (true, IntWidth::UInt16) => "x > -1.0_f32 && x < 65536.0_f32",
-        (true, IntWidth::UInt32) => "x > -1.0_f32 && x < 4294967296.0_f32",
-        (true, IntWidth::UInt64) => "x > -1.0_f32 && x < 18446744073709551616.0_f32",
-    };
+    let (lo_inc, lo, hi, hi_f64) = float_int_bounds_lit(is_f32, dst);
+    let lo_op = if lo_inc { ">=" } else { ">" };
+    let suf = if is_f32 { "_f32" } else { "" };
+    let hi_cmp = if hi_f64 { format!("(x as f64) < {hi}") } else { format!("x < {hi}{suf}") };
+    let cond = format!("x {lo_op} {lo}{suf} && {hi_cmp}");
     let _ = writeln!(
         out,
         "fn sal_{ft}_to_{dt}(x: {ft}) -> {dt} {{ if !({cond}) {{ sal_trap(\"sal: float cast out of range\"); }} x as {dt} }}"

@@ -3,7 +3,7 @@ use super::binary::check_binary_operands;
 use super::exprs::expr_contains_try;
 use super::traits::StructuralTrait;
 use super::{FnChecker, effects_from, table};
-use crate::ast::{CallArg, Expr, FnSig, Param, ParamMode, Span, TypeExpr};
+use crate::ast::{CallArg, FnSig, Param, ParamMode, Span, TypeExpr};
 use crate::builtins::lookup_builtin;
 
 /// Look up the signature and effect set of a core SAL runtime builtin.
@@ -51,41 +51,8 @@ fn check_builtin_variant_payload(
             None,
         );
     }
-    if checker.in_contract && arg.mode == ParamMode::Take {
-        checker.push(
-            arg.span,
-            "cannot move (`take`) a value inside a `requires`/`ensures` contract clause",
-            None,
-        );
-    }
-    let payload = match (&arg.mode, &arg.expr) {
-        (ParamMode::Take, Expr::Var(vname, vspan)) => {
-            // @sace-calls check_take_var
-            let ty = checker.check_take_var(vname, *vspan, arg.span, expected_inner);
-            // @sace-calls check_not_borrowed
-            checker.check_not_borrowed(vname, arg.span, "move (`take`)");
-            if !checker.in_contract
-                && let Some(id) = checker.locals.get(vname).map(|b| b.id)
-            {
-                checker.mark_must_moved(vname, id, arg.span);
-            }
-            ty
-        }
-        // @sace-calls check_expr_for_sink
-        (ParamMode::Take, _) => {
-            checker.push(
-                arg.span,
-                "cannot `take` from non-variable expression; bind or `take` the whole variable",
-                None,
-            );
-            checker.check_expr_for_sink(&arg.expr, expected_inner)
-        }
-        _ => checker.check_expr_for_sink(&arg.expr, expected_inner),
-    }?;
-    // @sace-calls check_own_copy
-    if arg.mode == ParamMode::Read {
-        checker.check_own_copy(&arg.expr, &payload, arg.span, false);
-    }
+    // @sace-calls check_value_sink_arg
+    let payload = checker.check_value_sink_arg(arg, expected_inner)?;
     if !checker.table.type_may_escape(&payload) {
         checker.push(
             arg.span,
@@ -260,6 +227,28 @@ pub(super) fn check_builtin_variant_call(
     }
 }
 
+/// Checks arity and `read`-only argument modes for core intrinsics; returns `false` on arity mismatch.
+pub(super) fn check_read_intrinsic_args(
+    checker: &mut FnChecker<'_>,
+    callee: &str,
+    args: &[CallArg],
+    expected_arity: usize,
+    span: Span,
+) -> bool {
+    if args.len() != expected_arity {
+        checker.push(
+            span,
+            format!("`{callee}` expects {expected_arity} argument(s), got {}", args.len()),
+            None,
+        );
+        return false;
+    }
+    for arg in args.iter().filter(|arg| arg.mode != ParamMode::Read) {
+        checker.push(arg.span, format!("`{callee}` arguments are `read`, got `{}`", arg.mode), None);
+    }
+    true
+}
+
 /// Type-check fixed-array built-in intrinsics (`arrayLength`, `arrayGet`).
 /// Returns `None` if `callee` is not an array built-in.
 pub(super) fn check_array_builtin_call(
@@ -278,16 +267,9 @@ pub(super) fn check_array_builtin_call(
         return None;
     }
     let expected_arity = if callee == "arrayLength" { 1 } else { 2 };
-    if args.len() != expected_arity {
-        checker.push(
-            span,
-            format!("`{callee}` expects {expected_arity} argument(s), got {}", args.len()),
-            None,
-        );
+    // @sace-calls check_read_intrinsic_args
+    if !check_read_intrinsic_args(checker, callee, args, expected_arity, span) {
         return Some(None);
-    }
-    for arg in args.iter().filter(|arg| arg.mode != ParamMode::Read) {
-        checker.push(arg.span, format!("`{callee}` arguments are `read`, got `{}`", arg.mode), None);
     }
     let Some(arr_ty) = checker.check_expr(&args[0].expr) else {
         return Some(None);
@@ -327,12 +309,9 @@ pub(super) fn check_assert_builtin_call(
         "assertEq" => 2,
         _ => return None,
     };
-    if args.len() != arity {
-        checker.push(span, format!("`{callee}` expects {arity} argument(s), got {}", args.len()), None);
+    // @sace-calls check_read_intrinsic_args
+    if !check_read_intrinsic_args(checker, callee, args, arity, span) {
         return Some(None);
-    }
-    for arg in args.iter().filter(|arg| arg.mode != ParamMode::Read) {
-        checker.push(arg.span, format!("`{callee}` arguments are `read`, got `{}`", arg.mode), None);
     }
     if let [cond] = args {
         let bool_ty = TypeExpr::named("Bool");

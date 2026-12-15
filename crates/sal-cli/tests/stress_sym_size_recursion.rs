@@ -10,47 +10,19 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Scratch directory removed on drop.
-struct SymScratch(PathBuf);
-
-impl Drop for SymScratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn sym_scratch(tag: &str) -> SymScratch {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("sal_stress_sym_{tag}_{}_{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("scratch dir");
-    SymScratch(dir)
-}
-
-fn sym_sal(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(dir).args(args).output().expect("run sal")
-}
-
-fn sym_text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-}
 
 /// `sal <args>` must succeed; returns its output text.
 fn sym_sal_ok(dir: &Path, args: &[&str]) -> String {
-    let out = sym_sal(dir, args);
-    assert!(out.status.success(), "sal {args:?} failed:\n{}", sym_text(&out));
-    sym_text(&out)
+    let out = common::sal(dir, args);
+    assert!(out.status.success(), "sal {args:?} failed:\n{}", common::output_text(&out));
+    common::output_text(&out)
 }
 
 /// Link `objs` with the C `main` in `driver` into `dir/exe` (the system `cc`).
 fn sym_link(dir: &Path, driver: &str, objs: &[&str]) -> PathBuf {
     fs::write(dir.join("main.c"), driver).expect("write driver");
     let out = Command::new("cc").current_dir(dir).arg("main.c").args(objs).args(["-o", "exe"]).output().expect("run cc");
-    assert!(out.status.success(), "cc {objs:?} failed:\n{}", sym_text(&out));
+    assert!(out.status.success(), "cc {objs:?} failed:\n{}", common::output_text(&out));
     dir.join("exe")
 }
 
@@ -112,14 +84,14 @@ int64_t useAll(int64_t);\nint main(void) { char *b = malloc(100); memset(b, 7, 1
 /// is renamed, so libc's allocator and `memset` keep working and the IR stays valid.
 #[test]
 fn p0_17a_reserved_c_symbols_never_hijack_libc() {
-    let dir = sym_scratch("reserved");
+    let dir = common::TempDir::new("reserved");
     let d = &dir.0;
     fs::write(d.join("res.sal"), RESERVED_SAL).expect("write");
     assert!(sym_sal_ok(d, &["run", "res.sal", "useAll", "5"]).contains("useAll([5]) = 20"), "the JIT keeps plain names");
     for mode in [&[][..], &["--release"][..]] {
         let args = [&["build", "--target", "native"][..], mode, &["res.sal", "-o", "res.o"]].concat();
-        let out = sym_sal(d, &args);
-        assert!(!out.status.success() && sym_text(&out).contains("reserved C symbol `memset`"), "{mode:?}: {}", sym_text(&out));
+        let out = common::sal(d, &args);
+        assert!(!out.status.success() && common::output_text(&out).contains("reserved C symbol `memset`"), "{mode:?}: {}", common::output_text(&out));
     }
     sym_sal_ok(d, &["build", "--target", "native", "--release", "--entry", "useAll", "res.sal", "-o", "res.o"]);
     let exe = sym_link(d, RESERVED_C, &["res.o"]);
@@ -155,7 +127,7 @@ end
 /// `__sal_eq_PtA` and `__sal_closure_0` link into one binary (Cranelift AOT and LLVM).
 #[test]
 fn p1_05_two_sal_objects_with_synthesized_helpers_link_together() {
-    let dir = sym_scratch("link");
+    let dir = common::TempDir::new("link");
     let d = &dir.0;
     fs::write(d.join("a.sal"), LINK_A_SAL).expect("write");
     let b_sal = LINK_A_SAL.replace("aEntry", "bEntry").replace("y: 2)\n  let bump", "y: 3)\n  let bump").replace("v + 1", "v + 2");
@@ -193,7 +165,7 @@ end
 /// one table entry per iteration until the function returned), natively and in the runtime.
 #[test]
 fn p1_14_decimal_loop_runs_in_constant_memory() {
-    let dir = sym_scratch("decimal");
+    let dir = common::TempDir::new("decimal");
     fs::write(dir.0.join("dec.sal"), DECIMAL_SAL).expect("write");
     let out = sym_sal_ok(&dir.0, &["run", "dec.sal", "liveAfter", "50000"]);
     assert!(out.contains("liveAfter([50000]) = 500\n"), "0 live handles and 500 (normalized) expected:\n{out}");
@@ -242,11 +214,11 @@ end
 /// kernels (the `ci_budgets` fixture) carry no guard.
 #[test]
 fn p1_22_deep_recursion_traps_cleanly() {
-    let dir = sym_scratch("recursion");
+    let dir = common::TempDir::new("recursion");
     let d = &dir.0;
     fs::write(d.join("rec.sal"), RECURSION_SAL).expect("write");
-    let out = sym_sal(d, &["test", "rec.sal"]);
-    let report = sym_text(&out);
+    let out = common::sal(d, &["test", "rec.sal"]);
+    let report = common::output_text(&out);
     assert!(out.status.code().is_some(), "the test runner itself must not die: {out:?}");
     for line in ["PASS test  shallow", "FAIL test  bottomless", "PASS test  after"] {
         assert!(report.contains(line), "missing `{line}`:\n{report}");
@@ -287,7 +259,7 @@ fn sym_helper_chain(depth: usize) -> String {
 /// multiplies into `4^depth` copies (a depth-6 chain used to time out clang).
 #[test]
 fn p2_16_repeat_literals_and_o3_inlining_stay_compact() {
-    let dir = sym_scratch("size");
+    let dir = common::TempDir::new("size");
     let d = &dir.0;
     fs::write(d.join("rep.sal"), "function rep(k: Int) returns Int effects none\ndo\n  let a = [7; 4000]\n  return a[k] + a[0]\nend\n").expect("write");
     sym_sal_ok(d, &["build", "--target", "native", "rep.sal", "-o", "rep.o"]);
@@ -336,7 +308,7 @@ end
 /// `pthread_mutex_lock` / `getrandom` (what `libsal_rt.a` links against) is a clean error.
 #[test]
 fn p1_aot_entry_objects_keep_helpers_local_and_reject_runtime_symbols() {
-    let dir = sym_scratch("aot_entry");
+    let dir = common::TempDir::new("aot_entry");
     let d = &dir.0;
     fs::write(d.join("a.sal"), ENTRY_A_SAL).expect("write");
     fs::write(d.join("b.sal"), ENTRY_A_SAL.replace("aEntry", "bEntry").replace("v + 1", "v + 2")).expect("write");
@@ -360,8 +332,10 @@ fn p1_aot_entry_objects_keep_helpers_local_and_reject_runtime_symbols() {
     for name in ["pthread_mutex_lock", "getrandom", "posix_memalign", "sigaction", "clock_gettime"] {
         fs::write(d.join("rt.sal"), format!("function {name}(n: Int) returns Int effects none\ndo\n  return n\nend\n")).expect("write");
         for mode in [&[][..], &["--release"][..]] {
-            let out = sym_sal(d, &[&["build", "--target", "native"][..], mode, &["rt.sal", "-o", "rt.o"]].concat());
-            assert!(!out.status.success() && sym_text(&out).contains(&format!("reserved C symbol `{name}`")), "{name} {mode:?}: {}", sym_text(&out));
+            let out = common::sal(d, &[&["build", "--target", "native"][..], mode, &["rt.sal", "-o", "rt.o"]].concat());
+            assert!(!out.status.success() && common::output_text(&out).contains(&format!("reserved C symbol `{name}`")), "{name} {mode:?}: {}", common::output_text(&out));
         }
     }
 }
+
+mod common;

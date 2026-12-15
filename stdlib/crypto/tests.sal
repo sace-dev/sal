@@ -1,0 +1,200 @@
+namespace stdlib.crypto
+  private function testNibble(c: UInt8) returns UInt8 effects none
+  do
+    if c >= 97
+      return c - 87
+    end
+    if c >= 65
+      return c - 55
+    end
+    return c - 48
+  end
+
+  private function testHex(text: String) returns Bytes effects [alloc]
+  do
+    let raw = bytesFromString(text)
+    var output = bytesNew()
+    let n = bytesLength(raw) / 2
+    for i in 0..n
+      let hi = testNibble(bytesGet(raw, 2 * i))
+      let lo = testNibble(bytesGet(raw, 2 * i + 1))
+      bytesPush(output, hi * 16 + lo)
+    end
+    return output
+  end
+
+  private function okBytes(r: Result<Bytes, CryptoError>) returns Bytes effects [alloc]
+  do
+    match r
+      case Ok(data)
+        return data
+      case Err(_)
+        assert(false)
+        return bytesNew()
+    end
+  end
+
+  private function errOf(r: Result<Bytes, CryptoError>) returns Option<CryptoError> effects none
+  do
+    return match r
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  private function flipFirst(data: Bytes) returns Bytes effects [alloc]
+  do
+    var output = bytesSlice(data, 0, bytesLength(data))
+    let first = bytesGet(output, 0)
+    let flipped: UInt8 = if first == 0
+      1
+    else
+      0
+    end
+    bytesSet(output, 0, flipped)
+    return output
+  end
+
+  test "sha3, shake256 and blake3 match the official vectors" effects [alloc]
+  do
+    let abc = bytesFromString("abc")
+    assert(constantTimeEq(okBytes(sha3_256(abc)), testHex("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")))
+    let want512 = testHex("b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0")
+    assert(constantTimeEq(okBytes(sha3_512(abc)), want512))
+    assert(constantTimeEq(okBytes(shake256(bytesNew(), 32)), testHex("46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f")))
+    assert(constantTimeEq(okBytes(blake3(abc)), testHex("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")))
+    assertEq(bytesLength(okBytes(shake256(abc, 100))), 100)
+    assertEq(errOf(shake256(abc, -1)), Some(CryptoError::InvalidParam))
+    assert(not constantTimeEq(okBytes(sha3_256(abc)), okBytes(sha3_256(bytesFromString("abd")))))
+  end
+
+  test "random bytes are fresh and keyed blake3 needs a 32-byte key" effects [alloc]
+  do
+    let a = okBytes(randomBytes(32))
+    let b = okBytes(randomBytes(32))
+    assertEq(bytesLength(a), 32)
+    assert(not constantTimeEq(a, b))
+    match aeadKeygen(AeadAlg::ChaCha20Poly1305)
+      case Ok(key)
+        let mac = okBytes(blake3Keyed(key, bytesFromString("msg")))
+        assertEq(bytesLength(mac), 32)
+        assert(constantTimeEq(mac, okBytes(blake3Keyed(key, bytesFromString("msg")))))
+        assert(secretEq(key, key))
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  private function checkAead(alg: AeadAlg) returns Unit effects [alloc]
+  do
+    let pt = bytesFromString("attack at dawn")
+    let aad = bytesFromString("header")
+    match aeadKeygen(alg)
+      case Ok(key)
+        match nonceNew()
+          case Ok(nonce)
+            match aeadSeal(alg, key, take nonce, pt, aad)
+              case Ok(sealed)
+                assertEq(bytesLength(sealed.nonce), 12)
+                assert(constantTimeEq(okBytes(aeadOpen(alg, key, sealed, aad)), pt))
+                assertEq(errOf(aeadOpen(alg, key, sealed, bytesFromString("other"))), Some(CryptoError::AuthFailed))
+                let bad = SealedBox(nonce: sealed.nonce, ciphertext: flipFirst(sealed.ciphertext))
+                assertEq(errOf(aeadOpen(alg, key, bad, aad)), Some(CryptoError::AuthFailed))
+                let moved = SealedBox(nonce: flipFirst(sealed.nonce), ciphertext: sealed.ciphertext)
+                assertEq(errOf(aeadOpen(alg, key, moved, aad)), Some(CryptoError::AuthFailed))
+              case Err(_)
+                assert(false)
+            end
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "aead round-trips and rejects tampered ciphertext, aad and nonce" effects [alloc]
+  do
+    checkAead(AeadAlg::ChaCha20Poly1305)
+    checkAead(AeadAlg::Aes256Gcm)
+    match nonceNew()
+      case Ok(nonce)
+        assert(isOk(nonceDiscard(take nonce)))
+      case Err(_)
+        assert(false)
+    end
+    assertEq(cryptoOpenCount(), 0)
+  end
+
+  private function checkKem(alg: KemAlg) returns Unit effects [alloc]
+  do
+    match kemKeygen(alg)
+      case Ok(kp)
+        match kemEncapsulate(alg, kp.publicKey)
+          case Ok(enc)
+            match kemDecapsulate(alg, kp.secretKey, enc.ciphertext)
+              case Ok(shared)
+                assert(secretEq(shared, enc.sharedSecret))
+              case Err(_)
+                assert(false)
+            end
+            match kemDecapsulate(alg, kp.secretKey, flipFirst(enc.ciphertext))
+              case Ok(other)
+                assert(not secretEq(other, enc.sharedSecret))
+              case Err(_)
+                assert(true)
+            end
+          case Err(_)
+            assert(false)
+        end
+        assert(isErr(kemEncapsulate(alg, bytesFromString("not a key"))))
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "ml-kem and x25519mlkem768 agree and reject tampered ciphertexts" effects [alloc]
+  do
+    checkKem(KemAlg::MlKem768)
+    checkKem(KemAlg::MlKem1024)
+    checkKem(KemAlg::X25519MlKem768)
+  end
+
+  private function checkSig(alg: SigAlg, otherAlg: SigAlg) returns Unit effects [alloc]
+  do
+    let payload = bytesFromString("release v42")
+    let context = bytesFromString("sal.release")
+    match sigKeygen(alg)
+      case Ok(kp)
+        match signEnvelope(alg, kp.secretKey, 7, payload, context)
+          case Ok(env)
+            assertEq(env.version, 1)
+            assertEq(env.keyId, 7)
+            assertEq(verifyEnvelope(alg, kp.publicKey, env, context), Ok(true))
+            assertEq(verifyEnvelope(alg, kp.publicKey, env, bytesFromString("sal.debug")), Ok(false))
+            let forged = SignedEnvelope(version: env.version, algId: env.algId, keyId: env.keyId, payload: bytesFromString("release v43"), signature: env.signature)
+            assertEq(verifyEnvelope(alg, kp.publicKey, forged, context), Ok(false))
+            let rekeyed = SignedEnvelope(version: env.version, algId: env.algId, keyId: 8, payload: env.payload, signature: env.signature)
+            assertEq(verifyEnvelope(alg, kp.publicKey, rekeyed, context), Ok(false))
+            let resigned = SignedEnvelope(version: env.version, algId: env.algId, keyId: env.keyId, payload: env.payload, signature: flipFirst(env.signature))
+            assertEq(verifyEnvelope(alg, kp.publicKey, resigned, context), Ok(false))
+            let future = SignedEnvelope(version: 2, algId: env.algId, keyId: env.keyId, payload: env.payload, signature: env.signature)
+            assertEq(verifyEnvelope(alg, kp.publicKey, future, context), Err(CryptoError::PolicyRejected))
+            assertEq(verifyEnvelope(otherAlg, kp.publicKey, env, context), Err(CryptoError::PolicyRejected))
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "ml-dsa and slh-dsa envelopes verify and reject tampering" effects [alloc]
+  do
+    checkSig(SigAlg::MlDsa65, SigAlg::MlDsa87)
+    checkSig(SigAlg::MlDsa87, SigAlg::SlhDsa128s)
+    checkSig(SigAlg::SlhDsa128s, SigAlg::MlDsa65)
+  end
+end

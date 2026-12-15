@@ -269,3 +269,30 @@ end
 "#;
     assert_eq!(eval_sal_int_entry(bytes_old_src).expect("bytes old"), EvalOutcome::Value(EvalValue::Int(1)));
 }
+
+/// SAL 1.1.5 Wave 0A: the `Bytes` <-> `String` builtins agree with the JIT, faults included
+/// (invalid UTF-8 is a `cast` fault, an out-of-range slice a `bounds` one; WASM refuses `Bytes`).
+#[test]
+fn bytes_string_builtins_agree_with_the_jit() {
+    let _guard = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cases: [(&str, Result<i64, SalFault>); 6] = [
+        ("let b = bytesFromString(\"hello\")\n let s = bytesToString(b)\n return bytesLength(b) * 10 + stringLength(s)", Ok(55)),
+        ("let b = bytesFromString(\"abcdef\")\n let p = bytesSlice(b, 1, 4)\n return bytesLength(p) * 1000 + (bytesGet(p, 2) as Int)", Ok(3100)),
+        ("let b = bytesFromString(\"ab\")\n let n = bytesAppend(b, b)\n return n * 1000 + (bytesGet(b, 3) as Int)", Ok(4098)),
+        ("let a = bytesFromString(\"ab\")\n let c = bytesFromString(\"cd\")\n let n = bytesAppend(a, c)\n return n * 1000 + (bytesGet(a, 2) as Int)", Ok(4099)),
+        ("let b = bytesFromString(\"ok\")\n let _ = bytesPush(b, 255)\n return stringLength(bytesToString(b))", Err(SalFault::CastOverflow)),
+        ("let b = bytesFromString(\"abc\")\n return bytesLength(bytesSlice(b, 2, 4))", Err(SalFault::Bounds)),
+    ];
+    for (body, want) in cases {
+        let src = format!("function entry() returns Int\n  effects [alloc]\ndo\n {body}\nend\n");
+        let value = want.as_ref().ok().copied();
+        let outcome = want.map_or_else(EvalOutcome::Fault, int);
+        assert_eq!(eval_sal_int_entry(&src).expect("interpreted source"), outcome, "{body}");
+        let native = compile_module_native(&common::check_sal(&src)).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        match (native.call_i64("entry", &[]), value) {
+            (Ok(got), Some(v)) => assert_eq!(got, v, "{body}"),
+            (got, None) => assert!(matches!(got, Err(JitError::RuntimeTrap { .. })), "{got:?}\n{body}"),
+            (got, want) => panic!("{body}: JIT {got:?}, want {want:?}"),
+        }
+    }
+}

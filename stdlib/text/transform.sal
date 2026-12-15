@@ -1,0 +1,190 @@
+namespace stdlib.text
+  function trimStart(s: String) returns String
+    effects [alloc]
+    ensures stringLength(result) <= stringLength(s)
+  do
+    let n = stringLength(s)
+    var i = 0
+    while i < n and isAsciiWhitespace(byteAt(s, i))
+      i = i + 1
+    end
+    return stringSlice(s, i, n)
+  end
+
+  function trimEnd(s: String) returns String
+    effects [alloc]
+    ensures stringLength(result) <= stringLength(s)
+  do
+    var stop = stringLength(s)
+    while stop > 0 and isAsciiWhitespace(byteAt(s, stop - 1))
+      stop = stop - 1
+    end
+    return stringSlice(s, 0, stop)
+  end
+
+  function trim(s: String) returns String
+    effects [alloc]
+    ensures stringLength(result) <= stringLength(s)
+  do
+    let n = stringLength(s)
+    var start = 0
+    while start < n and isAsciiWhitespace(byteAt(s, start))
+      start = start + 1
+    end
+    var stop = n
+    while stop > start and isAsciiWhitespace(byteAt(s, stop - 1))
+      stop = stop - 1
+    end
+    return stringSlice(s, start, stop)
+  end
+
+  function toAsciiLower(s: String) returns String
+    effects [alloc]
+    ensures stringLength(result) == stringLength(s)
+  do
+    var output = bytesFromString(s)
+    for i in 0..bytesLength(output)
+      bytesSet(output, i, asciiToLowerByte(bytesGet(output, i)))
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function toAsciiUpper(s: String) returns String
+    effects [alloc]
+    ensures stringLength(result) == stringLength(s)
+  do
+    var output = bytesFromString(s)
+    for i in 0..bytesLength(output)
+      bytesSet(output, i, asciiToUpperByte(bytesGet(output, i)))
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function split(s: String, sep: String) returns List<String>
+    effects [alloc]
+    ensures listLength(result) >= 1
+  do
+    let n = stringLength(s)
+    let m = stringLength(sep)
+    var output: List<String> = listNew()
+    if m == 0
+      listPush(output, stringSlice(s, 0, n))
+      return output
+    end
+    var start = 0
+    var next = indexOfFrom(s, sep, 0)
+    while isSome(next)
+      let at = unwrapOr(next, n)
+      listPush(output, stringSlice(s, start, at))
+      start = at + m
+      next = indexOfFrom(s, sep, start)
+    end
+    listPush(output, stringSlice(s, start, n))
+    return output
+  end
+
+  function splitLines(s: String) returns List<String>
+    effects [alloc]
+    ensures listLength(result) <= stringLength(s)
+  do
+    let n = stringLength(s)
+    var output: List<String> = listNew()
+    var start = 0
+    for i in 0..n
+      if stringByteAt(s, i) == 10
+        var stop = i
+        if stop > start and stringByteAt(s, stop - 1) == 13
+          stop = stop - 1
+        end
+        listPush(output, stringSlice(s, start, stop))
+        start = i + 1
+      end
+    end
+    if start < n
+      listPush(output, stringSlice(s, start, n))
+    end
+    return output
+  end
+
+  function join(parts: List<String>, sep: String) returns String
+    effects [alloc]
+    ensures listLength(parts) == 0 implies stringLength(result) == 0
+  do
+    let glue = bytesFromString(sep)
+    var output = bytesNew()
+    for i in 0..listLength(parts)
+      if i > 0
+        bytesAppend(output, glue)
+      end
+      bytesAppend(output, bytesFromString(listGet(parts, i)))
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function replace(s: String, from: String, to: String) returns String
+    effects [alloc]
+    ensures stringLength(from) == 0 implies stringEquals(result, s)
+  do
+    let n = stringLength(s)
+    let m = stringLength(from)
+    if m == 0
+      return stringSlice(s, 0, n)
+    end
+    let source = bytesFromString(s)
+    let replacement = bytesFromString(to)
+    var output = bytesNew()
+    var start = 0
+    var next = indexOfFrom(s, from, 0)
+    while isSome(next)
+      let at = unwrapOr(next, n)
+      bytesAppend(output, bytesSlice(source, start, at))
+      bytesAppend(output, replacement)
+      start = at + m
+      next = indexOfFrom(s, from, start)
+    end
+    bytesAppend(output, bytesSlice(source, start, n))
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function repeat(s: String, count: Int) returns String
+    effects [alloc]
+    requires count >= 0
+    ensures stringLength(result) == stringLength(s) * count
+  do
+    let piece = bytesFromString(s)
+    var output = bytesNew()
+    for i in 0..count
+      bytesAppend(output, piece)
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function padLeft(s: String, width: Int, padByte: UInt8) returns String
+    effects [alloc]
+    requires padByte < 128
+    ensures stringLength(result) == max(stringLength(s), width)
+  do
+    var output = bytesNew()
+    var missing = width - stringLength(s)
+    while missing > 0
+      bytesPush(output, padByte)
+      missing = missing - 1
+    end
+    bytesAppend(output, bytesFromString(s))
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function padRight(s: String, width: Int, padByte: UInt8) returns String
+    effects [alloc]
+    requires padByte < 128
+    ensures stringLength(result) == max(stringLength(s), width)
+  do
+    var output = bytesFromString(s)
+    var missing = width - stringLength(s)
+    while missing > 0
+      bytesPush(output, padByte)
+      missing = missing - 1
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+end

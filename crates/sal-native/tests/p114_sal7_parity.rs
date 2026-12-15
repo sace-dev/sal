@@ -10,14 +10,13 @@
 
 mod common;
 
+use common::native::{c_harness, cached_runtime_staticlib, link_object};
 use common::{TempDir, compile_and_link_aot, lock_and_reset};
 use sal_core::ast::Module;
 use sal_core::{check_module_native, parse_module};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_native::llvm::find_clang;
 use sal_native::runtime::{reset_runtime_state, sal_rt_live_allocations};
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_object, compile_module_wasm};
-use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -166,22 +165,6 @@ fn jit_runs_every_case_and_frees_every_buffer() {
     }
 }
 
-/// C driver: `argv[1]` picks a case; prints its result and the live allocations after it.
-fn harness() -> String {
-    let mut out = String::from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\nextern int64_t sal_rt_live_allocations(void);\n");
-    let mut body = String::new();
-    for (idx, (name, ..)) in CASES.iter().enumerate() {
-        let _ = writeln!(out, "extern int64_t {name}(void);");
-        let _ = writeln!(body, "    case {idx}: r = {name}(); break;");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld %lld\\n\", (long long)r, (long long)sal_rt_live_allocations());\n  return 0;\n}}\n"
-    );
-    out
-}
-
 /// Run every case of `exe` and pin `(result, live allocations)`.
 fn check_exe(label: &str, exe: &Path) {
     for (idx, (name, _, want, live)) in CASES.iter().enumerate() {
@@ -205,18 +188,16 @@ fn aot_and_llvm_o3_oz_match_the_expected_values() {
         return;
     }
     let dir = TempDir::new("p114_sal7_parity");
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = build_runtime_staticlib(&archive).unwrap_or_else(|e| panic!("libsal_rt.a: {e}"));
-    let c_main = harness();
-    let (_aot_dir, aot_exe) = compile_and_link_aot(&module, &c_main, "p114_sal7_aot", Some((archive.as_path(), flags.as_slice())));
+    let (archive, flags) = cached_runtime_staticlib();
+    let pairs: Vec<(&str, &[i64])> = CASES.iter().map(|&(n, ..)| (n, &[][..])).collect();
+    let c_main = c_harness(&pairs, true);
+    let (_aot_dir, aot_exe) = compile_and_link_aot(&module, &c_main, "p114_sal7_aot", Some((archive, flags)));
     check_exe("AOT", &aot_exe);
     for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
         let options = LlvmBuildOptions { opt, entries: None, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(&module, &options).unwrap_or_else(|e| panic!("LLVM {opt:?}: {e}"));
         assert!(art.ir.contains("@\"sal_rt_list_get_words\"(") && art.ir.contains("@\"sal_rt_queue_peek_words\"("), "LLVM {opt:?}: words reads");
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        std::fs::write(&obj, &art.object_bytes).unwrap_or_else(|e| panic!("write object: {e}"));
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, &c_main, &exe).unwrap_or_else(|e| panic!("link {opt:?}: {e}"));
+        let exe = link_object(dir.path(), &format!("{opt:?}"), &art.object_bytes, &c_main, true);
         check_exe(&format!("LLVM {opt:?}"), &exe);
     }
 }

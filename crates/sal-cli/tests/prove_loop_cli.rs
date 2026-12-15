@@ -8,26 +8,13 @@
 //! with no invariant keeps it and still traps, and a tampered facts file elides nothing).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
-
-fn lean_available() -> bool {
-    std::env::var_os("SAL_LEAN").is_some() || std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".elan/bin/lean").exists())
-}
+use std::process::{Command, ExitStatus};
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sal_prove_loop_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
-}
-
-/// Runs `sal <args>` with a private cache key in `dir`.
-fn sal(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sal")).args(args).env("SAL_CACHE_KEY_FILE", dir.join("cache.key")).output().expect("run sal")
-}
-
-fn text(out: &Output) -> String {
-    format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
 /// The human `sal prove` row of site `id` (e.g. `counted#s0`).
@@ -103,7 +90,7 @@ end
 /// Proves `LOOPS_SRC` for `entries` with facts, then builds it with `--proofs`: the prove and
 /// build output and the object (`None`: no Lean toolchain or no clang).
 fn prove_and_build(dir: &Path, entries: &[&str], tag: &str) -> Option<(String, String, PathBuf)> {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean toolchain");
         return None;
     }
@@ -113,18 +100,18 @@ fn prove_and_build(dir: &Path, entries: &[&str], tag: &str) -> Option<(String, S
     let mut args = vec!["prove", "--solver", "rust", "--lean", "--no-cache"];
     entries.iter().for_each(|e| args.extend(["--entry", e]));
     args.extend(["--emit-facts", facts.to_str().expect("utf8"), src.to_str().expect("utf8")]);
-    let proved = sal(dir, &args);
-    assert!(facts.is_file(), "{}", text(&proved));
+    let proved = common::sal_with_cache_key(dir, &args);
+    assert!(facts.is_file(), "{}", common::output_text(&proved));
     let mut args = vec!["build", "--release", "--proofs", facts.to_str().expect("utf8")];
     entries.iter().for_each(|e| args.extend(["--entry", e]));
     args.extend([src.to_str().expect("utf8"), "-o", obj.to_str().expect("utf8")]);
-    let built = sal(dir, &args);
-    if !built.status.success() && text(&built).contains("clang") {
+    let built = common::sal_with_cache_key(dir, &args);
+    if !built.status.success() && common::output_text(&built).contains("clang") {
         eprintln!("skipping the build: no clang");
         return None;
     }
-    assert!(built.status.success(), "{}", text(&built));
-    Some((text(&proved), text(&built), obj))
+    assert!(built.status.success(), "{}", common::output_text(&built));
+    Some((common::output_text(&proved), common::output_text(&built), obj))
 }
 
 #[test]
@@ -190,14 +177,14 @@ end
 
 #[test]
 fn one_unextractable_or_unprovable_function_never_poisons_the_module() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean toolchain");
         return;
     }
     let dir = scratch("isolate");
     let src = dir.join("iso.sal");
     std::fs::write(&src, ISOLATE_SRC).expect("write sal");
-    let out = text(&sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", src.to_str().expect("utf8")]));
+    let out = common::output_text(&common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", src.to_str().expect("utf8")]));
     assert!(site_row(&out, "clampSmall#s0").starts_with("PROVED  kernel"), "{out}");
     assert!(site_row(&out, "risky#s0").starts_with("UNKNOWN"), "{out}");
     assert!(site_row(&out, "swapIn#s0").starts_with("PROVED  kernel"), "{out}");
@@ -268,7 +255,7 @@ end
 
 #[test]
 fn modulo_bitwise_constant_and_u64_max_obligations_prove_in_the_kernel() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean toolchain");
         return;
     }
@@ -276,15 +263,15 @@ fn modulo_bitwise_constant_and_u64_max_obligations_prove_in_the_kernel() {
     let src = dir.join("k.sal");
     std::fs::write(&src, KERNEL_SRC).expect("write sal");
     let lean = dir.join("k.lean");
-    let emitted = sal(&dir, &["emit", "lean", "--prove", "-o", lean.to_str().expect("utf8"), src.to_str().expect("utf8")]);
-    let emitted = text(&emitted);
+    let emitted = common::sal_with_cache_key(&dir, &["emit", "lean", "--prove", "-o", lean.to_str().expect("utf8"), src.to_str().expect("utf8")]);
+    let emitted = common::output_text(&emitted);
     assert!(emitted.contains("proved ") && emitted.contains("axioms: "), "{emitted}");
     let axioms = emitted.lines().find_map(|l| l.strip_prefix("axioms: ")).unwrap_or("");
     assert!(axioms.split(", ").all(|a| ["propext", "Classical.choice", "Quot.sound"].contains(&a.trim())), "{emitted}");
     let source = std::fs::read_to_string(&lean).expect("lean written");
     assert!(!source.contains("sorry") && !source.lines().any(|l| l.trim_start().starts_with("axiom ")), "no placeholder, no axiom");
-    let out = sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", src.to_str().expect("utf8")]);
-    let out = text(&out);
+    let out = common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", src.to_str().expect("utf8")]);
+    let out = common::output_text(&out);
     assert!(out.contains(" 0 refuted, 0 unknown"), "every obligation proves:\n{out}");
     for owner in ["raiseFlag", "ringSlot", "logBound", "bumpBelowMax", "topIsMax"] {
         assert!(out.lines().any(|l| l.starts_with("PROVED  kernel") && l.contains(&format!(" {owner}#"))), "{owner}:\n{out}");
@@ -330,13 +317,13 @@ fn emit_parity(dir: &Path, src: &Path, facts: Option<&Path>) -> (String, String)
         args.extend(["--proofs", f.to_str().expect("utf8")]);
     }
     args.push(src.to_str().expect("utf8"));
-    let out = sal(dir, &args);
+    let out = common::sal_with_cache_key(dir, &args);
     (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
 }
 
 #[test]
 fn loop_body_casts_certify_by_induction_and_lose_their_runtime_check() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean toolchain");
         return;
     }
@@ -345,18 +332,18 @@ fn loop_body_casts_certify_by_induction_and_lose_their_runtime_check() {
     std::fs::write(&src, BODY_LOOP_SRC).expect("write sal");
     let (facts, obj) = (dir.join("b.facts"), dir.join("b.o"));
     let (s, f, o) = (src.to_str().expect("utf8"), facts.to_str().expect("utf8"), obj.to_str().expect("utf8"));
-    let proved = text(&sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", "--entry", "parity", "--entry", "castBroken", "--emit-facts", f, s]));
+    let proved = common::output_text(&common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", "--entry", "parity", "--entry", "castBroken", "--emit-facts", f, s]));
     assert!(kind_row(&proved, "parity", "CastOverflow in body").starts_with("PROVED  kernel"), "`x <= i` bounds the cast:\n{proved}");
     assert!(kind_row(&proved, "castBroken", "CastOverflow in body").starts_with("UNKNOWN"), "{proved}");
     let ((plain, _), (with, said)) = (emit_parity(&dir, &src, None), emit_parity(&dir, &src, Some(&facts)));
     assert!(plain.contains("@.sal.trap(i32 3)") && !with.contains("@.sal.trap(i32 3)"), "the certified cast check is gone:\n{with}");
     assert!(said.contains("proved body checks elided: ") && said.contains("parity: 1 body check(s)"), "{said}");
-    let built = sal(&dir, &["build", "--release", "--proofs", f, "--entry", "parity", "--entry", "castBroken", s, "-o", o]);
-    if !built.status.success() && text(&built).contains("clang") {
+    let built = common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", f, "--entry", "parity", "--entry", "castBroken", s, "-o", o]);
+    if !built.status.success() && common::output_text(&built).contains("clang") {
         eprintln!("skipping the build: no clang");
         return;
     }
-    assert!(built.status.success() && text(&built).contains("parity: 1 body check(s)"), "{}", text(&built));
+    assert!(built.status.success() && common::output_text(&built).contains("parity: 1 body check(s)"), "{}", common::output_text(&built));
     for (sym, arg, ok) in [("parity", "1000", true), ("castBroken", "0", true), ("castBroken", "1", false)] {
         if let Some(status) = run_driver(&dir, &obj, sym, arg) {
             assert_eq!(status.success(), ok, "{sym}({arg}): {status:?}");
@@ -364,7 +351,7 @@ fn loop_body_casts_certify_by_induction_and_lose_their_runtime_check() {
     }
     let forged = std::fs::read_to_string(&facts).expect("facts").replacen("certified", "smt", 1);
     std::fs::write(&facts, forged).expect("tamper");
-    let tampered = text(&sal(&dir, &["build", "--release", "--proofs", f, "--entry", "parity", s, "-o", o]));
+    let tampered = common::output_text(&common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", f, "--entry", "parity", s, "-o", o]));
     assert!(tampered.contains("proved body checks elided: none (facts signature verification failed)"), "{tampered}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -377,7 +364,7 @@ fn loop_body_casts_certify_by_induction_and_lose_their_runtime_check() {
 // @sace-calls run_driver
 #[test]
 fn only_inductive_field_equalities_bound_loop_casts() {
-    if !lean_available() {
+    if !common::lean_available() {
         return;
     }
     let dir = scratch("field");
@@ -411,18 +398,18 @@ end
     for changed in [false, true] {
         let source = if changed { program.replace("== c.cap", "== 0x8000000000000001").replace("cap: c.cap", "cap: 0x8000000000000001") } else { program.to_string() };
         std::fs::write(&src, source).expect("write sal");
-        let report = text(&sal(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", "--entry", "probe", "--emit-facts", f, s]));
+        let report = common::output_text(&common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--lean", "--no-cache", "--entry", "probe", "--emit-facts", f, s]));
         for kind in ["CastOverflow in body", "AddOverflow in body"] {
             assert!(kind_row(&report, "probe", kind).starts_with(if changed { "UNKNOWN" } else { "PROVED  kernel" }), "{report}");
         }
         if !changed {
-            let plain = text(&sal(&dir, &["emit", "llvm", "--entry", "probe", s]));
-            let ir = text(&sal(&dir, &["emit", "llvm", "--entry", "probe", "--proofs", f, s]));
+            let plain = common::output_text(&common::sal_with_cache_key(&dir, &["emit", "llvm", "--entry", "probe", s]));
+            let ir = common::output_text(&common::sal_with_cache_key(&dir, &["emit", "llvm", "--entry", "probe", "--proofs", f, s]));
             assert!(!plain.contains("forfast"), "{plain}");
             assert!(ir.contains("forfast") && ir.contains("forchecked") && ir.contains("with.overflow"), "{ir}");
         }
-        let built = sal(&dir, &["build", "--release", "--proofs", f, "--entry", "probe", s, "-o", o]);
-        assert!(built.status.success(), "{}", text(&built));
+        let built = common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", f, "--entry", "probe", s, "-o", o]);
+        assert!(built.status.success(), "{}", common::output_text(&built));
         for arg in ["1", "2", "9223372036854775807"] {
             if let Some(status) = run_driver(&dir, &obj, "probe", arg) {
                 assert_eq!(status.success(), arg == "1" || (!changed && arg == "2"));
@@ -431,3 +418,5 @@ end
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+mod common;

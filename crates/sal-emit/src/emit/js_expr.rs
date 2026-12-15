@@ -6,14 +6,13 @@
 
 use super::super::EmitError;
 use super::super::common::unsupported;
-use super::js_gate::{check_aliasing, is_composite};
+use super::super::mir_common::{check_mir_aliasing, is_hash_fn};
+use super::super::p112_views::render_view;
+use super::is_composite;
 use super::js_runtime::{TARGET, dec_lit, float_lit, int_bounds_args, int_lit, js_global, js_ident, js_local, js_tag, str_lit};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirPlace, MirType, ViewOp};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
 use sal_core::numeric::IntWidth;
-
-/// The structural-hash helpers `p112::attach_hash_helpers` defines natively.
-const HASH_FNS: [&str; 3] = ["sal_rt_hash_init", "sal_rt_hash_mix", "sal_rt_dec_hash"];
 
 /// `true` if `e` reads storage owned elsewhere (copying it into an owning position must clone).
 fn is_borrowed(e: &MirExpr) -> bool {
@@ -182,7 +181,8 @@ fn cast(src: &MirType, dst: &MirType, v: &str) -> Result<String, EmitError> {
 /// A user function (by its mangled name), a structural-hash helper, or a host extern (looked up
 /// by its native symbol among `globalThis`'s own properties at call time, with composite values
 /// cloned so the host never aliases SAL storage); `edit` places are passed by reference.
-// @sace-calls check_aliasing
+// @sace-calls check_mir_aliasing
+// @sace-calls is_hash_fn
 // @sace-calls place
 // @sace-calls expr
 // @sace-calls owned
@@ -195,14 +195,14 @@ fn call(callee: &str, args: &[MirArg], m: &MirModule) -> Result<String, EmitErro
         (None, Some(e)) => e.params.iter().map(|p| p.mode).collect(),
         (None, None) => return Err(unsupported(TARGET, format!("call to `{callee}`"))),
     };
-    check_aliasing(args, &modes)?;
-    let host = !HASH_FNS.contains(&callee) && m.function(callee).is_none();
+    check_mir_aliasing(args, &modes, TARGET)?;
+    let host = !is_hash_fn(callee) && m.function(callee).is_none();
     let rendered: Result<Vec<String>, EmitError> = args.iter().map(|a| match a {
         MirArg::Value(v) if host => owned(v, m),
         MirArg::Value(v) => expr(v, m),
         MirArg::Place(p) => Ok(place(p)),
     }).collect();
-    let head = if HASH_FNS.contains(&callee) {
+    let head = if is_hash_fn(callee) {
         callee.to_string()
     } else if host {
         format!("salExtern({})", str_lit(sal_mir::mir::extern_symbol(callee)))
@@ -229,10 +229,7 @@ fn builtin(name: &str, ops: &[String]) -> Option<String> {
         ("sal_rt_dec_lt", [a, b]) => format!("(salDecCmp({a}, {b}) < 0)"),
         ("sal_rt_dec_mantissa", [v]) => format!("salDecMantissa({v})"),
         ("sal_rt_dec_scale", [v]) => format!("BigInt(({v}).s)"),
-        ("AsSlice", [a]) => format!("salTagSlice(salSlice({a}))"),
-        ("SubSlice", [s, lo, hi]) => format!("salTagSlice(salSubSlice({s}, {lo}, {hi}))"),
-        ("SliceGet", [s, i]) => format!("salSliceGet({s}, {i})"),
-        ("SliceLength", [s]) => format!("BigInt(({s}).n)"),
+
         _ => return None,
     })
 }
@@ -279,7 +276,7 @@ pub(super) fn expr(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
         MirExprKind::Cast(inner) => cast(&inner.ty, &e.ty, &expr(inner, m)?)?,
         MirExprKind::Call { callee, args } => call(callee, args, m)?,
         MirExprKind::Runtime { symbol, args, .. } => builtin(symbol, &exprs(args, m)?).ok_or_else(|| unsupported(TARGET, format!("runtime builtin `{symbol}`")))?,
-        MirExprKind::View { op, args } => builtin(&format!("{op:?}"), &exprs(args, m)?).ok_or_else(|| unsupported(TARGET, format!("view operation `{op:?}`")))?,
+        MirExprKind::View { op, args } => render_view(TARGET, *op, &exprs(args, m)?, "", 0).ok_or_else(|| unsupported(TARGET, format!("view operation `{op:?}`")))?,
         MirExprKind::Record { fields, .. } => object(None, fields, m)?,
         MirExprKind::Variant { choice, tag, fields } => object(Some(variant_name(m, choice, *tag)?), fields, m)?,
         MirExprKind::ArrayLit(values) => {

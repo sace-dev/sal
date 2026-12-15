@@ -211,7 +211,8 @@ pub(super) fn holds_family(table: &SymbolTable, ty: &TypeExpr, own: &TypeExpr, s
         TypeExpr::Generic { args, .. } if args.iter().any(|a| holds_family(table, a, own, seen, depth)) => return true,
         TypeExpr::Generic { .. } | TypeExpr::Named(_) => {}
     }
-    if depth >= super::closure_rules::MAX_FN_HOLDER_DEPTH || !seen.insert(ty.to_string()) {
+    const MAX_FN_HOLDER_DEPTH: usize = 64;
+    if depth >= MAX_FN_HOLDER_DEPTH || !seen.insert(ty.to_string()) {
         return false;
     }
     let record = table.record_instance(ty).map(|(_, fields)| fields).unwrap_or_default();

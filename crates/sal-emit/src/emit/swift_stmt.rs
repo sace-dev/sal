@@ -8,49 +8,12 @@
 use super::swift_rt::swift_ident;
 use super::{TARGET, heap_error, param_sig, swift_ty, type_ident};
 use crate::emit::EmitError;
+use crate::emit::mir_common::{MirNode, walk_block};
 use crate::emit::common::unsupported;
 use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-
-/// One node visited by [`visit_block`] (pre-order).
-#[derive(Clone, Copy)]
-pub(super) enum Visit<'a> {
-    Stmt(&'a MirStmt),
-    Expr(&'a MirExpr),
-}
-
-// @sace-calls visit_expr
-pub(super) fn visit_block<'a>(body: &'a [MirStmt], f: &mut dyn FnMut(Visit<'a>)) {
-    for stmt in body {
-        f(Visit::Stmt(stmt));
-        let (exprs, blocks): (Vec<&MirExpr>, Vec<&[MirStmt]>) = match stmt {
-            MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
-            MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body.as_slice(), else_body.as_slice()]),
-            MirStmt::While { cond, body } => (vec![cond], vec![body.as_slice()]),
-            MirStmt::ForRange { start, end, body, .. } => (vec![start, end], vec![body.as_slice()]),
-            MirStmt::ArraySet { index, value, .. } => (vec![index, value], Vec::new()),
-            MirStmt::Match { scrutinee, arms } => (vec![scrutinee], arms.iter().map(|a| a.body.as_slice()).collect()),
-            MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) | MirStmt::Drop(_) => (Vec::new(), Vec::new()),
-        };
-        exprs.into_iter().for_each(|e| visit_expr(e, f));
-        blocks.into_iter().for_each(|b| visit_block(b, f));
-    }
-}
-
-pub(super) fn visit_expr<'a>(e: &'a MirExpr, f: &mut dyn FnMut(Visit<'a>)) {
-    f(Visit::Expr(e));
-    let kids: Vec<&MirExpr> = match &e.kind {
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x) | MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => vec![&**x],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
-        MirExprKind::Call { args, .. } => args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        _ => Vec::new(),
-    };
-    kids.into_iter().for_each(|k| visit_expr(k, f));
-}
 
 /// `true` for a name Swift can spell as-is (`swift_ident` back-quotes reserved words).
 fn is_plain(name: &str) -> bool {
@@ -82,21 +45,21 @@ impl<'m> FnCx<'m> {
     fn new(mir: &'m MirModule, f: &'m MirFunction) -> Self {
         let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
         let (mut mutated, mut views) = (BTreeSet::new(), BTreeMap::new());
-        visit_block(&f.body, &mut |node| match node {
-            Visit::Stmt(MirStmt::Let { name, value, .. }) => {
+        walk_block(&f.body, &mut |node| match node {
+            MirNode::Stmt(MirStmt::Let { name, value, .. }) => {
                 if let Some(root) = super::swift_view::view_root(value) {
                     views.insert(name.clone(), root);
                 }
                 locals.push(name.as_str());
             }
-            Visit::Stmt(MirStmt::ForRange { var: name, .. }) => locals.push(name.as_str()),
-            Visit::Stmt(MirStmt::Match { arms, .. }) => {
+            MirNode::Stmt(MirStmt::ForRange { var: name, .. }) => locals.push(name.as_str()),
+            MirNode::Stmt(MirStmt::Match { arms, .. }) => {
                 locals.extend(arms.iter().filter_map(|a| if let MirPattern::Variant { bindings, .. } = &a.pattern { Some(bindings) } else { None }).flatten().map(|b| b.local.as_str()));
             }
-            Visit::Stmt(MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. }) => {
+            MirNode::Stmt(MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. }) => {
                 mutated.insert(place.local.clone());
             }
-            Visit::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
+            MirNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
                 mutated.extend(args.iter().filter_map(|a| if let MirArg::Place(p) = a { Some(p.local.clone()) } else { None }));
             }
             _ => {}

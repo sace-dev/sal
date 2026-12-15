@@ -1,0 +1,87 @@
+namespace stdlib.bytes
+  private function bytesMatchAt(data: Bytes, needle: Bytes, at: Int) returns Bool effects none
+  do
+    let m = bytesLength(needle)
+    if at < 0 or at > bytesLength(data) - m
+      return false
+    end
+    for i in 0..m
+      if bytesGet(data, at + i) != bytesGet(needle, i)
+        return false
+      end
+    end
+    return true
+  end
+
+  function bytesEquals(a: Bytes, b: Bytes) returns Bool effects none
+  do
+    return bytesLength(a) == bytesLength(b) and bytesMatchAt(a, b, 0)
+  end
+
+  function bytesCompare(a: Bytes, b: Bytes) returns Int
+    effects none
+    ensures result >= -1 and result <= 1
+  do
+    let na = bytesLength(a)
+    let nb = bytesLength(b)
+    for i in 0..min(na, nb)
+      let x = bytesGet(a, i)
+      let y = bytesGet(b, i)
+      if x < y
+        return -1
+      end
+      if x > y
+        return 1
+      end
+    end
+    if na < nb
+      return -1
+    end
+    if na > nb
+      return 1
+    end
+    return 0
+  end
+
+  function bytesIndexOf(haystack: Bytes, needle: Bytes) returns Option<Int> effects none
+  do
+    let last = bytesLength(haystack) - bytesLength(needle)
+    for i in 0..last + 1
+      if bytesMatchAt(haystack, needle, i)
+        return Some(i)
+      end
+    end
+    return None
+  end
+
+  function bytesStartsWith(data: Bytes, prefix: Bytes) returns Bool effects none
+  do
+    return bytesMatchAt(data, prefix, 0)
+  end
+
+  function bytesEndsWith(data: Bytes, suffix: Bytes) returns Bool effects none
+  do
+    return bytesMatchAt(data, suffix, bytesLength(data) - bytesLength(suffix))
+  end
+
+  function bytesClone(data: Bytes) returns Bytes
+    effects [alloc]
+    ensures bytesLength(result) == bytesLength(data)
+  do
+    return bytesSlice(data, 0, bytesLength(data))
+  end
+
+  function bytesIntoString(take output: Bytes) returns String effects [alloc]
+  do
+    let result = bytesToString(output)
+    let freed = bytesDrop(output)
+    return result
+  end
+
+  function bytesPushString(edit output: Bytes, s: String) returns Unit effects [alloc]
+  do
+    for k in 0..stringLength(s)
+      bytesPush(output, stringByteAt(s, k) as UInt8)
+    end
+  end
+end

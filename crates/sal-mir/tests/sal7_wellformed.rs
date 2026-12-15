@@ -4,7 +4,7 @@
 //! stay confined to words-slot container ops.
 
 use sal_core::ast::Module;
-use sal_core::{check_module, check_module_native, parse_module};
+use sal_core::{check_module, check_module_native};
 use sal_mir::mir::container_layout::elem_slot_layout;
 use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirStmt, MirType, lower_module_to_mir, verify_mir};
 
@@ -23,8 +23,9 @@ const TYPES: &[&str] = &[
     "Array<Float64, 3>", "Array<Holder, 2>", "Array<Bytes, 2>", "Decimal", "Own<Pt>",
 ];
 
+// @sace-calls parse_sal
 fn parse(src: &str) -> Module {
-    parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"))
+    common::parse_sal(src)
 }
 
 /// The resolved `MirType` of `ty`, read back from a probe parameter.
@@ -102,36 +103,10 @@ function f() returns Int effects [alloc]\n  let ps = g<Pt>(Pt(x: 1, y: 2))\n  le
     lower_module_to_mir(&module, None).and_then(|m| verify_mir(&m)).unwrap_or_else(|e| panic!("{e}"));
 }
 
+// @sace-calls runtime_symbols_in_module
 /// Every `sal_rt_*` symbol called anywhere in `mir` (in statement order).
 fn runtime_symbols(mir: &MirModule) -> Vec<String> {
-    fn expr(e: &MirExpr, out: &mut Vec<String>) {
-        match &e.kind {
-            MirExprKind::Runtime { symbol, args, .. } => {
-                out.push(symbol.clone());
-                args.iter().for_each(|a| expr(a, out));
-            }
-            MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().for_each(|(_, v)| expr(v, out)),
-            MirExprKind::ArrayLit(items) => items.iter().for_each(|a| expr(a, out)),
-            MirExprKind::Field { base, .. } => expr(base, out),
-            _ => {}
-        }
-    }
-    fn stmts(body: &[MirStmt], out: &mut Vec<String>) {
-        for s in body {
-            match s {
-                MirStmt::Let { value, .. } | MirStmt::Assign { value, .. } | MirStmt::Expr(value) | MirStmt::Return(Some(value)) => expr(value, out),
-                MirStmt::Match { arms, .. } => arms.iter().for_each(|a| stmts(&a.body, out)),
-                MirStmt::If { then_body, else_body, .. } => {
-                    stmts(then_body, out);
-                    stmts(else_body, out);
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    mir.functions.iter().for_each(|f| stmts(&f.body, &mut out));
-    out
+    common::runtime_symbols_in_module(mir)
 }
 
 fn lowered(body: &str) -> MirModule {
@@ -192,3 +167,5 @@ fn verifier_keeps_multi_word_runtime_values_on_words_slot_ops() {
         assert!(err.contains(needle), "a `List<Int>` op carrying {:?} must fail closed: {err}", with.ty);
     }
 }
+
+mod common;

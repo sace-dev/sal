@@ -5,18 +5,17 @@
 //! Every runner returns one `Option<String>` per input `k`: the printed result, or `None` for a
 //! trap. Missing host toolchains are reported on stderr and yield `None` overall (skip).
 
-use super::common::{TempDir, compile_and_link_aot, node_available, run_aot_case, run_node_wasm};
+use super::common::{TempDir, compile_and_link_aot, node_available, run_aot_case, run_hosted_emitted, run_node_wasm};
 use sal_burnin::sal_interp::{EvalOutcome, EvalValue, eval_checked_module_with_args};
 use sal_codegen::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_codegen::llvm::find_clang;
 use sal_codegen::mir::{lower_module_to_mir, verify_mir};
-use sal_codegen::{EmitTarget, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_wasm, emit_module, monomorphize_module};
+use sal_codegen::{EmitTarget, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_wasm, monomorphize_module};
 use sal_core::ast::Module;
 use sal_core::{check_module, parse_module, pretty_print_module};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 /// Integer width of the entry function's single parameter and result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,82 +172,12 @@ pub fn wasm(module: &Module, func: &str, width: Width, want: &Expected) {
     run_node_wasm(&artifact.bytes, &script);
 }
 
-/// Writes `source` to `dir/file` and compiles it with `compiler args.. file -o prog`.
-fn build(dir: &Path, file: &str, source: &str, compiler: &str, args: &[&str]) -> PathBuf {
-    let (src, bin) = (dir.join(file), dir.join("prog"));
-    fs::write(&src, source).unwrap_or_else(|e| panic!("write {file}: {e}"));
-    let out = Command::new(compiler).args(args).arg(&src).arg("-o").arg(&bin).output().unwrap_or_else(|e| panic!("spawn {compiler}: {e}"));
-    assert!(out.status.success(), "{compiler} failed:\n{}\n{source}", String::from_utf8_lossy(&out.stderr));
-    bin
-}
-
-fn tool(name: &str) -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    [PathBuf::from(name), PathBuf::from(format!("{home}/.local/bin/{name}"))]
-        .into_iter()
-        .find(|c| Command::new(c).arg("-version").output().is_ok() || Command::new(c).arg("--version").output().is_ok())
-}
-
-fn one(mut cmd: Command) -> Option<String> {
-    let out = cmd.output().unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}"));
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
+// @sace-calls run_hosted_emitted
 /// Emits `module` for a hosted `target`, compiles it with the host toolchain and runs
 /// `func(k)` for every `k`; `None` when the toolchain is missing.
 pub fn emitted(target: EmitTarget, module: &Module, func: &str, width: Width, ks: &[i64]) -> Option<Vec<Option<String>>> {
-    let code = emit_module(module, target).unwrap_or_else(|e| panic!("emit {target:?}: {e}"));
-    let dir = TempDir::new(&format!("p113_{target:?}"));
-    let skip = |what: &str| {
-        eprintln!("SKIP p113 {target:?} `{func}`: {what} not found");
-        None
-    };
-    Some(match target {
-        EmitTarget::C => {
-            let ty = width.c();
-            let main = format!("#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {{\n  if (argc < 2) return 2;\n  printf(\"%lld\\n\", (long long){func}(({ty})atoll(argv[1])));\n  return 0;\n}}\n");
-            run_exe(&build(dir.path(), "prog.c", &format!("{code}\n{main}"), "cc", &["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]), ks)
-        }
-        EmitTarget::Rust => {
-            let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-            let ty = if width == Width::I32 { "i32" } else { "i64" };
-            let main = format!("fn main() {{\n    let k: {ty} = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{{}}\", {func}(k));\n}}\n");
-            run_exe(&build(dir.path(), "prog.rs", &format!("{code}\n{main}"), &rustc, &["-O", "-D", "warnings"]), ks)
-        }
-        EmitTarget::Swift => {
-            let Some(swiftc) = tool("swiftc") else { return skip("swiftc") };
-            let ty = if width == Width::I32 { "Int32" } else { "Int64" };
-            let main = format!("print({func}({ty}(CommandLine.arguments[1]) ?? 0))\n");
-            run_exe(&build(dir.path(), "main.swift", &format!("{code}\n{main}"), &swiftc.to_string_lossy(), &["-Onone"]), ks)
-        }
-        EmitTarget::Js => {
-            if !node_available() {
-                return skip("node");
-            }
-            fs::write(dir.path().join("mod.mjs"), code).unwrap_or_else(|e| panic!("write JS: {e}"));
-            let driver = format!("import {{ {func} }} from './mod.mjs';\nconsole.log(String({func}(BigInt(process.argv[2]))));\n");
-            fs::write(dir.path().join("run.mjs"), driver).unwrap_or_else(|e| panic!("write JS driver: {e}"));
-            ks.iter().map(|k| one({ let mut c = Command::new("node"); c.arg(dir.path().join("run.mjs")).arg(k.to_string()); c })).collect()
-        }
-        EmitTarget::Kotlin => {
-            let Some(kotlinc) = tool("kotlinc") else { return skip("kotlinc") };
-            let suffix = if width == Width::I64 { "L" } else { "" };
-            let mut main = String::from("fun main() {\n");
-            for k in ks {
-                let _ = writeln!(main, "    println(try {{ {func}({k}{suffix}).toString() }} catch (e: Throwable) {{ \"TRAP\" }})");
-            }
-            fs::write(dir.path().join("Prog.kt"), code).unwrap_or_else(|e| panic!("write Kotlin: {e}"));
-            fs::write(dir.path().join("Main.kt"), main + "}\n").unwrap_or_else(|e| panic!("write Kotlin main: {e}"));
-            let jar = dir.path().join("p113.jar");
-            let mut cmd = Command::new(&kotlinc);
-            cmd.arg(dir.path().join("Prog.kt")).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar);
-            assert!(one(cmd).is_some(), "kotlinc failed");
-            let mut java = Command::new("java");
-            java.arg("-jar").arg(&jar);
-            one(java).unwrap_or_default().lines().map(|l| (l != "TRAP").then(|| l.to_string())).collect()
-        }
-        EmitTarget::Wgsl | EmitTarget::St => panic!("{target:?} is a device target; use the per-case device runners"),
-    })
+    assert!(!matches!(target, EmitTarget::Wgsl | EmitTarget::St), "{target:?} is a device target; use the per-case device runners");
+    run_hosted_emitted(target, module, func, width == Width::I32, "p113", ks)
 }
 
 /// `emitted` compared against `want` (a missing toolchain skips with a message).

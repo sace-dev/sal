@@ -11,6 +11,7 @@
 mod common;
 
 use common::TempDir;
+use common::native::{NativeOutcome, c_harness, fn_ir_exact, link_object, run_native_case};
 use sal_core::ast::BinOp;
 use sal_core::numeric::IntWidth;
 use sal_core::parse_module;
@@ -19,10 +20,7 @@ use sal_mir::mir::{
     lower_module_to_mir,
 };
 use sal_native::LlvmOptLevel;
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_native::llvm::{compile_mir_llvm_object, emit_mir_llvm_ir, find_clang};
-use std::fmt::Write as _;
-use std::process::Command;
 
 const DECLS: &str = "record Pt\n  x: Int\n  y: Int32\nend\nrecord Holder\n  xs: List<Int>\n  n: Int\nend\n\
     choice Shape\n  Dot\n  Circle(r: Int)\n  Pair(a: Int128, b: Int)\nend\n\
@@ -201,13 +199,6 @@ fn module() -> MirModule {
     mir
 }
 
-/// IR text of function `@name` (from `define` to its closing brace).
-fn fn_ir<'a>(ir: &'a str, name: &str) -> &'a str {
-    let start = ir.find(&format!("@\"{name}\"(")).and_then(|at| ir[..at].rfind("define ")).unwrap_or_else(|| panic!("no fn {name}"));
-    let end = ir[start..].find("\n}\n").map_or(ir.len(), |e| start + e);
-    &ir[start..end]
-}
-
 /// Argument operands of every `call` of `@sym` in `body`, in order.
 fn calls(body: &str, sym: &str) -> Vec<Vec<String>> {
     let pat = format!("@\"{sym}\"(");
@@ -234,7 +225,7 @@ fn assert_zeroed(body: &str, src: &str, bytes: u32, call: &str) {
 #[test]
 fn inline_words_ops_call_exact_words_symbols() {
     let ir = emit_mir_llvm_ir(&module(), LlvmOptLevel::O3).unwrap_or_else(|e| panic!("emit: {e}"));
-    let body = fn_ir(&ir, "list_pt");
+    let body = fn_ir_exact(&ir, "list_pt");
     assert_eq!(calls(body, "sal_rt_list_new_words"), [["i64 2"]]);
     let pushes = calls(body, "sal_rt_list_push_words");
     assert_eq!(pushes.len(), 2);
@@ -248,10 +239,10 @@ fn inline_words_ops_call_exact_words_symbols() {
     assert_eq!(calls(body, "sal_rt_words_drop").len(), 1);
     assert!(!body.contains("llvm.memcpy"), "Pt has padding: pack field by field, unpack whole words in place:\n{body}");
     assert!(body.contains("sal_rt_take_arith_error"), "a words get checks the sticky error flag like `listGet`");
-    let body = fn_ir(&ir, "list_u128");
+    let body = fn_ir_exact(&ir, "list_u128");
     assert_eq!(calls(body, "sal_rt_list_new_words"), [["i64 2"]]);
     assert!(body.contains("store i128 1267650600228229401496703205381, ptr") && body.contains("load i128, ptr"), "{body}");
-    let body = fn_ir(&ir, "map_pt_holder");
+    let body = fn_ir_exact(&ir, "map_pt_holder");
     assert_eq!(calls(body, "sal_rt_map_new_words"), [["i64 2", "i64 2"]]);
     let set = &calls(body, "sal_rt_map_set_words")[0];
     assert!(set.len() == 4 && set[3].starts_with("ptr @.sal.str."), "Holder values pass a constant kinds table: {set:?}");
@@ -260,18 +251,18 @@ fn inline_words_ops_call_exact_words_symbols() {
     assert_eq!(calls(body, "sal_rt_map_get_words")[0].len(), 3);
     assert_eq!(calls(body, "sal_rt_map_key_at_words")[0][1], "i64 0");
     assert_eq!(calls(body, "sal_rt_list_push")[0].len(), 2, "the inner List<Int> keeps the single-word ABI");
-    let body = fn_ir(&ir, "set_u128");
+    let body = fn_ir_exact(&ir, "set_u128");
     assert_eq!(calls(body, "sal_rt_set_new_words"), [["i64 2"]]);
     assert!(calls(body, "sal_rt_set_insert_words").iter().all(|a| a.len() == 2), "sets never pass kinds");
     assert_eq!((calls(body, "sal_rt_set_contains_words").len(), calls(body, "sal_rt_words_len").len()), (1, 1));
-    let body = fn_ir(&ir, "pool_pt");
+    let body = fn_ir_exact(&ir, "pool_pt");
     assert_eq!(calls(body, "sal_rt_pool_new_words"), [["i64 2", "i64 -1"]]);
     assert_eq!(calls(body, "sal_rt_pool_new_bounded_words"), [["i64 2", "i64 8"]], "a bounded pool traps on a negative capacity");
     assert_eq!(calls(body, "sal_rt_pool_alloc_words")[0][2], "ptr null");
     assert_eq!(calls(body, "sal_rt_pool_get_words")[0].len(), 3);
-    let body = fn_ir(&ir, "list_holder");
+    let body = fn_ir_exact(&ir, "list_holder");
     assert!(calls(body, "sal_rt_list_push_words")[0][2].starts_with("ptr @.sal.str."), "{body}");
-    let body = fn_ir(&ir, "list_int");
+    let body = fn_ir_exact(&ir, "list_int");
     assert!(!body.contains("_words"), "List<Int> stays on the single-word path:\n{body}");
     assert_eq!((calls(body, "sal_rt_list_push").len(), calls(body, "sal_rt_list_get").len()), (1, 1));
 }
@@ -285,7 +276,7 @@ fn inline_words_ops_call_exact_words_symbols() {
 #[test]
 fn choices_pack_active_variant_and_walk_kinds() {
     let ir = emit_mir_llvm_ir(&module(), LlvmOptLevel::Oz).unwrap_or_else(|e| panic!("emit: {e}"));
-    let body = fn_ir(&ir, "queue_shape");
+    let body = fn_ir_exact(&ir, "queue_shape");
     assert_eq!(calls(body, "sal_rt_queue_new_words"), [["i64 6"]]);
     let pushes = calls(body, "sal_rt_queue_push_words");
     assert_eq!(pushes.len(), 2);
@@ -298,29 +289,14 @@ fn choices_pack_active_variant_and_walk_kinds() {
     assert_eq!(pop.len(), 2);
     let out = pop[1].trim_start_matches("ptr ");
     assert!(body.contains(&format!("ptr align 16 {out}, i64 48, i1 false)")), "Shape (align 16) is copied out by its 48-byte size:\n{body}");
-    let body = fn_ir(&ir, "list_bag");
+    let body = fn_ir_exact(&ir, "list_bag");
     let push = &calls(body, "sal_rt_list_push_words")[0];
     assert!(push[2].starts_with("ptr %t"), "Bag kinds depend on the active variant: {push:?}");
     assert!(body.contains("kinds_arm") && body.contains("store i8 1, ptr"), "{body}");
     assert_zeroed(body, &push[1], 16, &format!("{}, {}, {})", push[0], push[1], push[2]));
 }
 
-/// C `main` calling case `argv[1]` and printing its result.
-fn harness() -> String {
-    let mut out = String::from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
-    for (name, _) in CASES {
-        let _ = writeln!(out, "extern int64_t {name}(void);");
-    }
-    out.push_str("int main(int argc, char **argv) {\n  int64_t r = -999;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {\n");
-    for (idx, (name, _)) in CASES.iter().enumerate() {
-        let _ = writeln!(out, "    case {idx}: r = {name}(); break;");
-    }
-    out.push_str("    default: return 99;\n  }\n  printf(\"%lld\\n\", (long long)r);\n  return 0;\n}\n");
-    out
-}
-
 // @sace-calls module
-// @sace-calls harness
 /// The IR verifies and compiles under clang at `-O3` and `-Oz`; with the words runtime present,
 /// every case links against `libsal_rt.a` and returns its expected value at both levels.
 #[test]
@@ -340,17 +316,12 @@ fn words_ir_compiles_and_runs_at_o3_and_oz() {
         return;
     }
     let dir = TempDir::new("llvm_container_words");
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = build_runtime_staticlib(&archive).unwrap_or_else(|e| panic!("libsal_rt.a: {e}"));
+    let pairs: Vec<(&str, &[i64])> = CASES.iter().map(|&(n, _)| (n, &[][..])).collect();
+    let c_main = c_harness(&pairs, false);
     for (opt, bytes) in objects {
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        std::fs::write(&obj, bytes).unwrap_or_else(|e| panic!("write object: {e}"));
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, &harness(), &exe).unwrap_or_else(|e| panic!("link {opt:?}: {e}"));
+        let exe = link_object(dir.path(), &format!("{opt:?}"), &bytes, &c_main, true);
         for (idx, (name, want)) in CASES.iter().enumerate() {
-            let out = Command::new(&exe).arg(idx.to_string()).output().unwrap_or_else(|e| panic!("run {name}: {e}"));
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success(), "{opt:?} {name} trapped ({:?}): {}", out.status, String::from_utf8_lossy(&out.stderr));
-            assert_eq!(text.trim().parse::<i64>().ok(), Some(*want), "{opt:?} {name}");
+            assert_eq!(run_native_case(&exe, idx), NativeOutcome::Value(*want), "{opt:?} {name}");
         }
     }
 }

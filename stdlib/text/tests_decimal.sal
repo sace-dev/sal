@@ -1,0 +1,66 @@
+namespace stdlib.text
+  private function decimal34Digits() returns Decimal effects none
+  do
+    let high = decimalMul(decimalFromInt(1234567890123456789), decimalFromInt(1000000000000000))
+    return decimalAdd(high, decimalFromInt(12345678901234))
+  end
+
+  test "text decimal: integers, fractions and signs" effects none
+  do
+    assertEq(parseDecimal("0"), Ok(decimalFromInt(0)))
+    assertEq(parseDecimal("-0"), Ok(decimalFromInt(0)))
+    assertEq(parseDecimal("-0.000"), Ok(decimalFromInt(0)))
+    assertEq(parseDecimal("42"), Ok(decimalFromInt(42)))
+    assertEq(parseDecimal("+42"), Ok(decimalFromInt(42)))
+    assertEq(parseDecimal("-42"), Ok(decimalFromInt(-42)))
+    assertEq(parseDecimal("1.5"), Ok(decimalFromScaled(15, 1)))
+    assertEq(parseDecimal("-12.340"), Ok(decimalFromScaled(-1234, 2)))
+    assertEq(parseDecimal("0.001"), Ok(decimalFromScaled(1, 3)))
+    assertEq(parseDecimal("007.250"), Ok(decimalFromScaled(725, 2)))
+    assertEq(parseDecimal("9223372036854775807"), Ok(decimalFromInt(9223372036854775807)))
+  end
+
+  test "text decimal: trailing fraction zeros are normalized away" effects none
+  do
+    let parsed = unwrapOr(parseDecimal("1.50000000000000000000000000000000000000"), decimalFromInt(0))
+    assertEq(parsed, decimalFromScaled(15, 1))
+    assertEq(decimalScale(parsed), 1)
+    assertEq(decimalScale(unwrapOr(parseDecimal("2.000"), decimalFromInt(9))), 0)
+    assertEq(decimalMantissa(unwrapOr(parseDecimal("2.000"), decimalFromInt(9))), 2)
+  end
+
+  test "text decimal: 34 significant digits and scale 28 are the exact limits" effects none
+  do
+    let big = decimal34Digits()
+    assertEq(parseDecimal("1234567890123456789012345678901234"), Ok(big))
+    assertEq(parseDecimal("-1234567890123456789012345678901234"), Ok(decimalSub(decimalFromInt(0), big)))
+    assertEq(parseDecimal("0000001234567890123456789012345678901234"), Ok(big))
+    assertEq(parseDecimal("123456.7890123456789012345678901234"), Ok(decimalMul(big, decimalFromScaled(1, 28))))
+    assertEq(parseDecimal("0.0000000000000000000000000001"), Ok(decimalFromScaled(1, 28)))
+    assertEq(parseDecimal("12345678901234567890123456789012345"), Err(parseError(34, Overflow)))
+    assertEq(parseDecimal("-12345678901234567890123456789012345"), Err(parseError(35, Overflow)))
+    assertEq(parseDecimal("1.234567890123456789012345678901234"), Err(parseError(30, Overflow)))
+    assertEq(parseDecimal("0.00000000000000000000000000001"), Err(parseError(30, Overflow)))
+    assertEq(parseDecimal("0.00000000000000000000000000001000"), Err(parseError(30, Overflow)))
+  end
+
+  test "text decimal: malformed inputs never trap" effects none
+  do
+    assertEq(parseDecimal(""), Err(parseError(0, Empty)))
+    assertEq(parseDecimal("-"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseDecimal("+"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseDecimal("."), Err(parseError(0, InvalidFormat)))
+    assertEq(parseDecimal(".5"), Err(parseError(0, InvalidFormat)))
+    assertEq(parseDecimal("-.5"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseDecimal("5."), Err(parseError(2, InvalidFormat)))
+    assertEq(parseDecimal("1..2"), Err(parseError(2, InvalidFormat)))
+    assertEq(parseDecimal("1.2.3"), Err(parseError(3, InvalidFormat)))
+    assertEq(parseDecimal("1,5"), Err(parseError(1, InvalidChar)))
+    assertEq(parseDecimal("1.5x"), Err(parseError(3, InvalidChar)))
+    assertEq(parseDecimal("1e5"), Err(parseError(1, InvalidChar)))
+    assertEq(parseDecimal(" 1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseDecimal("1 "), Err(parseError(1, InvalidChar)))
+    assertEq(parseDecimal("--1"), Err(parseError(1, InvalidChar)))
+    assertEq(parseDecimal("1.é"), Err(parseError(2, InvalidChar)))
+  end
+end

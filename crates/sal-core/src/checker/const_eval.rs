@@ -105,7 +105,7 @@ pub fn check_int_literal(
         );
         return None;
     }
-    Some(TypeExpr::named("Int"))
+    Some(TypeExpr::named(default_width.type_name()))
 }
 
 pub fn check_const_int_for_type(

@@ -5,22 +5,13 @@
 //! nothing (P1-4), and `--entry` names the laws it skips (P2-1).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sal_rt3_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
-}
-
-/// Runs `sal <args>` with a private cache key in `dir`.
-fn sal(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sal")).args(args).env("SAL_CACHE_KEY_FILE", dir.join("cache.key")).output().expect("run sal")
-}
-
-fn text(out: &Output) -> String {
-    format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
 /// `true` when `sal prove --solver auto` has an SMT solver to refute with.
@@ -58,14 +49,14 @@ fn p0_mangled_entry_keeps_the_exported_requires_trap() {
         std::fs::write(&file, src).expect("write sal");
         let (facts, obj) = (dir.join(format!("w{i}.facts")), dir.join(format!("w{i}.o")));
         let (file_s, facts_s, obj_s) = (file.to_str().expect("utf8"), facts.to_str().expect("utf8"), obj.to_str().expect("utf8"));
-        let proved = sal(&dir, &["prove", "--solver", "rust", "--no-cache", "--entry", entry, "--emit-facts", facts_s, file_s]);
-        assert!(proved.status.success() && facts.is_file(), "{}", text(&proved));
-        let built = sal(&dir, &["build", "--release", "--proofs", facts_s, "--entry", entry, file_s, "-o", obj_s]);
-        if !built.status.success() && text(&built).contains("clang") {
+        let proved = common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--no-cache", "--entry", entry, "--emit-facts", facts_s, file_s]);
+        assert!(proved.status.success() && facts.is_file(), "{}", common::output_text(&proved));
+        let built = common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", facts_s, "--entry", entry, file_s, "-o", obj_s]);
+        if !built.status.success() && common::output_text(&built).contains("clang") {
             eprintln!("skipping: no clang");
             return;
         }
-        let out = text(&built);
+        let out = common::output_text(&built);
         assert!(built.status.success() && out.contains("elided: none"), "`--entry {entry}` must not elide the exported requires:\n{out}");
         assert!(out.contains(&format!("exports (C-ABI): {sym}")), "{out}");
         if let Some(status) = run_driver(&dir, &obj, sym, "5, 1000000") {
@@ -87,20 +78,20 @@ fn p1_namespaced_contracts_are_proved() {
         let mut args = vec!["prove", "--json", "--no-cache"];
         args.extend(entry.map(|e| ["--entry", e]).into_iter().flatten());
         args.push(file_s);
-        let out = sal(&dir, &args);
+        let out = common::sal_with_cache_key(&dir, &args);
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         let fee = row(&stdout, "bank::fee", "Ensures");
-        assert!(!fee.is_empty() && !stdout.contains("__sal_ensures#"), "{entry:?}: the namespaced ensures is an obligation:\n{}", text(&out));
+        assert!(!fee.is_empty() && !stdout.contains("__sal_ensures#"), "{entry:?}: the namespaced ensures is an obligation:\n{}", common::output_text(&out));
         if smt_available() {
-            assert!(fee.contains("\"status\":\"refuted\"") && !out.status.success(), "{entry:?}: `ensures result > 100` of `return 0` is refuted:\n{}", text(&out));
+            assert!(fee.contains("\"status\":\"refuted\"") && !out.status.success(), "{entry:?}: `ensures result > 100` of `return 0` is refuted:\n{}", common::output_text(&out));
         }
     }
     let ok = dir.join("withdraw.sal");
     std::fs::write(&ok, NS_SRC).expect("write sal");
-    let out = sal(&dir, &["prove", "--json", "--no-cache", "--entry", "bank::withdraw", ok.to_str().expect("utf8")]);
+    let out = common::sal_with_cache_key(&dir, &["prove", "--json", "--no-cache", "--entry", "bank::withdraw", ok.to_str().expect("utf8")]);
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let ens = row(&stdout, "bank::withdraw", "Ensures");
-    assert!(out.status.success() && !ens.is_empty() && !ens.contains("refuted"), "the valid namespaced contract proves cleanly:\n{}", text(&out));
+    assert!(out.status.success() && !ens.is_empty() && !ens.contains("refuted"), "the valid namespaced contract proves cleanly:\n{}", common::output_text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -115,19 +106,19 @@ fn p1_callee_traps_are_not_blamed_on_the_caller() {
     let dir = scratch("attr");
     let law = dir.join("law_attr.sal");
     std::fs::write(&law, LAW_ATTR_SRC).expect("write sal");
-    let out = sal(&dir, &["prove", "--json", "--no-cache", "--solver", "rust", law.to_str().expect("utf8")]);
+    let out = common::sal_with_cache_key(&dir, &["prove", "--json", "--no-cache", "--solver", "rust", law.to_str().expect("utf8")]);
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let add = row(&stdout, "sqPositive", "AddOverflow");
-    assert!(!add.is_empty() && !add.contains("refuted"), "`sq`'s MulOverflow is not the law's AddOverflow:\n{}", text(&out));
-    assert!(stdout.contains("\"soundness_errors\":0") && !out.status.success(), "no spurious soundness error, the law still fails:\n{}", text(&out));
+    assert!(!add.is_empty() && !add.contains("refuted"), "`sq`'s MulOverflow is not the law's AddOverflow:\n{}", common::output_text(&out));
+    assert!(stdout.contains("\"soundness_errors\":0") && !out.status.success(), "no spurious soundness error, the law still fails:\n{}", common::output_text(&out));
     let replay = dir.join("replay_attr.sal");
     std::fs::write(&replay, REPLAY_ATTR_SRC).expect("write sal");
-    let out = sal(&dir, &["prove", "--json", "--no-cache", replay.to_str().expect("utf8")]);
+    let out = common::sal_with_cache_key(&dir, &["prove", "--json", "--no-cache", replay.to_str().expect("utf8")]);
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let f_add = row(&stdout, "f", "AddOverflow");
-    assert!(!f_add.is_empty() && !f_add.contains("refuted"), "`g#s0`'s trap does not verify `f#s0`:\n{}", text(&out));
+    assert!(!f_add.is_empty() && !f_add.contains("refuted"), "`g#s0`'s trap does not verify `f#s0`:\n{}", common::output_text(&out));
     if smt_available() {
-        assert!(row(&stdout, "g", "MulOverflow").contains("\"status\":\"refuted\""), "the real trap is still found:\n{}", text(&out));
+        assert!(row(&stdout, "g", "MulOverflow").contains("\"status\":\"refuted\""), "the real trap is still found:\n{}", common::output_text(&out));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -140,9 +131,9 @@ fn p1_forged_facts_elide_nothing() {
     let file = dir.join("clamp.sal");
     std::fs::write(&file, CLAMP_SRC).expect("write sal");
     let (file_s, honest) = (file.to_str().expect("utf8"), dir.join("honest.facts"));
-    let proved = sal(&dir, &["prove", "--solver", "rust", "--no-cache", "--emit-facts", honest.to_str().expect("utf8"), file_s]);
+    let proved = common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--no-cache", "--emit-facts", honest.to_str().expect("utf8"), file_s]);
     let text_h = std::fs::read_to_string(&honest).unwrap_or_default();
-    assert!(proved.status.success() && text_h.starts_with("sal-proved-facts/1\nfn clampSmall "), "{}", text(&proved));
+    assert!(proved.status.success() && text_h.starts_with("sal-proved-facts/1\nfn clampSmall "), "{}", common::output_text(&proved));
     let before_prover = text_h.find("prover ").unwrap_or(text_h.len());
     let forged = [
         ("appended", format!("{text_h}site 0 certified\n")),
@@ -152,24 +143,24 @@ fn p1_forged_facts_elide_nothing() {
     ];
     let other_key = scratch("forge_key");
     let foreign = dir.join("foreign.facts");
-    let _ = sal(&other_key, &["prove", "--solver", "rust", "--no-cache", "--emit-facts", foreign.to_str().expect("utf8"), file_s]);
+    let _ = common::sal_with_cache_key(&other_key, &["prove", "--solver", "rust", "--no-cache", "--emit-facts", foreign.to_str().expect("utf8"), file_s]);
     let foreign_text = std::fs::read_to_string(&foreign).unwrap_or_default().replace("prover ", "site 0 certified\nprover ");
     for (tag, body) in forged.into_iter().chain([("foreign-key", foreign_text)]) {
         let (facts, obj) = (dir.join(format!("{tag}.facts")), dir.join(format!("{tag}.o")));
         std::fs::write(&facts, &body).expect("write forged facts");
-        let built = sal(&dir, &["build", "--release", "--proofs", facts.to_str().expect("utf8"), file_s, "-o", obj.to_str().expect("utf8")]);
-        if !built.status.success() && text(&built).contains("clang") {
+        let built = common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", facts.to_str().expect("utf8"), file_s, "-o", obj.to_str().expect("utf8")]);
+        if !built.status.success() && common::output_text(&built).contains("clang") {
             eprintln!("skipping: no clang");
             return;
         }
-        let out = text(&built);
+        let out = common::output_text(&built);
         assert!(out.contains("elided: none") && out.contains("signature verification"), "{tag}: forged facts must be rejected:\n{out}");
         if let Some(status) = run_driver(&dir, &obj, "clampSmall", "5000") {
             assert!(!status.success(), "{tag}: clampSmall(5000) must abort on its false ensures, not return 1000");
         }
     }
-    let ok = sal(&dir, &["build", "--release", "--proofs", honest.to_str().expect("utf8"), file_s, "-o", dir.join("h.o").to_str().expect("utf8")]);
-    assert!(!text(&ok).contains("signature verification"), "honest signed facts verify:\n{}", text(&ok));
+    let ok = common::sal_with_cache_key(&dir, &["build", "--release", "--proofs", honest.to_str().expect("utf8"), file_s, "-o", dir.join("h.o").to_str().expect("utf8")]);
+    assert!(!common::output_text(&ok).contains("signature verification"), "honest signed facts verify:\n{}", common::output_text(&ok));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other_key);
 }
@@ -179,9 +170,11 @@ fn p2_entry_names_the_laws_it_skips() {
     let dir = scratch("laws");
     let file = dir.join("laws.sal");
     std::fs::write(&file, "function f(x: Int32) returns Int32\n  return x\nend\nlaw brokenLaw(x: UInt8)\n  ensures x < 200\nend\n").expect("write sal");
-    let out = sal(&dir, &["prove", "--solver", "rust", "--no-cache", "--entry", "f", file.to_str().expect("utf8")]);
-    assert!(text(&out).contains("skipped 1 law(s) not named by --entry") && text(&out).contains("brokenLaw"), "{}", text(&out));
-    let all = sal(&dir, &["prove", "--solver", "rust", "--no-cache", file.to_str().expect("utf8")]);
-    assert!(!text(&all).contains("not named by --entry") && !all.status.success(), "without --entry the law is proved (and refuted):\n{}", text(&all));
+    let out = common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--no-cache", "--entry", "f", file.to_str().expect("utf8")]);
+    assert!(common::output_text(&out).contains("skipped 1 law(s) not named by --entry") && common::output_text(&out).contains("brokenLaw"), "{}", common::output_text(&out));
+    let all = common::sal_with_cache_key(&dir, &["prove", "--solver", "rust", "--no-cache", file.to_str().expect("utf8")]);
+    assert!(!common::output_text(&all).contains("not named by --entry") && !all.status.success(), "without --entry the law is proved (and refuted):\n{}", common::output_text(&all));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod common;

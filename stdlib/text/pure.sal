@@ -1,0 +1,146 @@
+namespace stdlib.text
+  function isAsciiWhitespace(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b == 32 or b == 9 or b == 10 or b == 13)
+  do
+    return b == 32 or b == 9 or b == 10 or b == 13
+  end
+
+  function isAsciiDigit(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 48 and b <= 57)
+  do
+    return b >= 48 and b <= 57
+  end
+
+  function isAsciiUpper(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 65 and b <= 90)
+  do
+    return b >= 65 and b <= 90
+  end
+
+  function isAsciiLower(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 97 and b <= 122)
+  do
+    return b >= 97 and b <= 122
+  end
+
+  function isAsciiHexDigit(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 48 and b <= 57 or b >= 97 and b <= 102 or b >= 65 and b <= 70)
+  do
+    return isAsciiDigit(b) or b >= 97 and b <= 102 or b >= 65 and b <= 70
+  end
+
+  function isAsciiAlpha(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 65 and b <= 90 or b >= 97 and b <= 122)
+  do
+    return isAsciiUpper(b) or isAsciiLower(b)
+  end
+
+  function isAsciiAlnum(b: UInt8) returns Bool
+    effects none
+    ensures result implies b < 128
+    ensures result == (b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122)
+  do
+    return isAsciiDigit(b) or isAsciiAlpha(b)
+  end
+
+  function asciiToLowerByte(b: UInt8) returns UInt8
+    effects none
+    ensures not (result >= 65 and result <= 90)
+    ensures b < 65 or b > 90 implies result == b
+    ensures b >= 65 and b <= 90 implies result >= 97 and result <= 122
+  do
+    if b >= 65 and b <= 90
+      return b + 32
+    end
+    return b
+  end
+
+  function asciiToUpperByte(b: UInt8) returns UInt8
+    effects none
+    ensures not (result >= 97 and result <= 122)
+    ensures b < 97 or b > 122 implies result == b
+    ensures b >= 97 and b <= 122 implies result >= 65 and result <= 90
+  do
+    if b >= 97 and b <= 122
+      return b - 32
+    end
+    return b
+  end
+
+  function digitValue(b: UInt8) returns Option<UInt8>
+    effects none
+    ensures isSome(result) == (b >= 48 and b <= 57)
+    ensures unwrapOr(result, 0) <= 9
+  do
+    if b >= 48 and b <= 57
+      return Some(b - 48)
+    end
+    return None
+  end
+
+  function hexValue(b: UInt8) returns Option<UInt8>
+    effects none
+    ensures isSome(result) == (b >= 48 and b <= 57 or b >= 97 and b <= 102 or b >= 65 and b <= 70)
+    ensures unwrapOr(result, 0) <= 15
+  do
+    if b >= 48 and b <= 57
+      return Some(b - 48)
+    end
+    if b >= 97 and b <= 102
+      return Some(b - 87)
+    end
+    if b >= 65 and b <= 70
+      return Some(b - 55)
+    end
+    return None
+  end
+
+  law asciiToLowerByteIdempotent(b: UInt8)
+    ensures asciiToLowerByte(asciiToLowerByte(b)) == asciiToLowerByte(b)
+  end
+
+  law asciiToUpperByteIdempotent(b: UInt8)
+    ensures asciiToUpperByte(asciiToUpperByte(b)) == asciiToUpperByte(b)
+  end
+
+  law asciiCaseRoundTrip(b: UInt8)
+    ensures asciiToLowerByte(asciiToUpperByte(b)) == asciiToLowerByte(b)
+    ensures asciiToUpperByte(asciiToLowerByte(b)) == asciiToUpperByte(b)
+  end
+
+  law asciiCaseKeepsNonLetters(b: UInt8)
+    requires not isAsciiAlpha(b)
+    ensures asciiToLowerByte(b) == b
+    ensures asciiToUpperByte(b) == b
+  end
+
+  law digitValueExactRange(b: UInt8)
+    ensures isSome(digitValue(b)) == isAsciiDigit(b)
+    ensures isAsciiDigit(b) implies digitValue(b) == Some(b - 48)
+  end
+
+  law hexValueExtendsDigitValue(b: UInt8)
+    ensures isSome(hexValue(b)) == isAsciiHexDigit(b)
+    ensures isAsciiDigit(b) implies hexValue(b) == digitValue(b)
+    ensures isAsciiHexDigit(b) implies unwrapOr(hexValue(b), 16) <= 15
+  end
+
+  law asciiClassesAreConsistent(b: UInt8)
+    ensures isAsciiAlnum(b) == (isAsciiAlpha(b) or isAsciiDigit(b))
+    ensures isAsciiAlpha(b) == (isAsciiUpper(b) or isAsciiLower(b))
+    ensures not (isAsciiWhitespace(b) and isAsciiAlnum(b))
+    ensures isAsciiDigit(b) implies isAsciiHexDigit(b)
+  end
+end

@@ -238,14 +238,29 @@ impl FnCx<'_> {
         Ok((Expr::Call { callee: apply, args: out, span, type_args: Vec::new() }, canon(ret)))
     }
 
-    /// `receiver.name(args)`: a call through a `Fn`-typed record field, else an interface
-    /// method call.
+        /// `receiver.name(args)`: built-in method, type-namespace UFCS function, `Fn`-typed record
+    /// field, or interface method call.
+    // @sace-calls try_lower_method_call
     // @sace-calls expr
     // @sace-calls field_call
+    // @sace-calls try_lower_method_for_ty
     // @sace-calls method_call
-    pub(crate) fn member_call(&mut self, receiver: &Expr, method: &str, args: &[CallArg], span: Span) -> MonoResult<Typed> {
+    pub(crate) fn member_call(
+        &mut self,
+        receiver: &Expr,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+        exp: Option<&TypeExpr>,
+    ) -> MonoResult<Typed> {
+        if let Some(out) = self.try_lower_method_call(receiver, method, args, span, exp)? {
+            return Ok(out);
+        }
         let (r, rt) = self.expr(receiver, None)?;
         if let Some(out) = self.field_call(&r, &rt, method, args, span)? {
+            return Ok(out);
+        }
+        if let Some(out) = self.try_lower_method_for_ty(&rt, receiver, method, args, span, exp)? {
             return Ok(out);
         }
         self.method_call(r, &rt, method, args, span)

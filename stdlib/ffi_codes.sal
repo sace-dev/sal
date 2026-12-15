@@ -1,0 +1,81 @@
+namespace stdlib
+  function errOk() returns Int32 effects none
+  do
+    return 0
+  end
+
+  function errInvalidHandle() returns Int32 effects none
+  do
+    return 1
+  end
+
+  function errInvalidArg() returns Int32 effects none
+  do
+    return 2
+  end
+
+  function errIo() returns Int32 effects none
+  do
+    return 3
+  end
+
+  function errNotFound() returns Int32 effects none
+  do
+    return 4
+  end
+
+  function errPermission() returns Int32 effects none
+  do
+    return 5
+  end
+
+  function errTimeout() returns Int32 effects none
+  do
+    return 6
+  end
+
+  function errEof() returns Int32 effects none
+  do
+    return 7
+  end
+
+  function errCrypto() returns Int32 effects none
+  do
+    return 8
+  end
+
+  function errPolicy() returns Int32 effects none
+  do
+    return 9
+  end
+
+  function errSql() returns Int32 effects none
+  do
+    return 10
+  end
+
+  function errLimit() returns Int32 effects none
+  do
+    return 11
+  end
+
+  function errHttpInvalidUrl() returns Int32 effects none
+  do
+    return 20
+  end
+
+  function errHttpConnect() returns Int32 effects none
+  do
+    return 21
+  end
+
+  function errHttpTls() returns Int32 effects none
+  do
+    return 22
+  end
+
+  function errHttpProtocol() returns Int32 effects none
+  do
+    return 23
+  end
+end

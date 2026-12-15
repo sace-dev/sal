@@ -23,7 +23,6 @@ use sal_mir::facts::fir_callees;
 use sal_mir::fir::{FirExpr, FirFn, FirLit, FirModule, SitePart, print_fir_fn};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 /// Version of the key derivation (bumped whenever its inputs change).
 pub const KEY_SCHEMA: &str = "sal-proof-key/2";
@@ -46,14 +45,11 @@ pub fn lean_prelude_id(prelude: &str) -> String {
 pub struct ProofKey(pub [u8; 32]);
 
 impl ProofKey {
-    /// Lower-case hex of the key.
+        /// Lower-case hex of the key.
+    // @sace-calls encode_hex
     #[must_use]
     pub fn hex(&self) -> String {
-        let mut out = String::with_capacity(64);
-        for b in &self.0 {
-            let _ = write!(out, "{b:02x}");
-        }
-        out
+        super::hmac::encode_hex(&self.0)
     }
 }
 

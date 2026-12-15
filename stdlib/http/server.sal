@@ -1,0 +1,100 @@
+namespace stdlib.http
+  private function wrapServer(r: Result<Int64, Int32>) returns Result<HttpServer, HttpError>
+    effects none
+  do
+    match r
+      case Ok(h)
+        return Ok(HttpServer(handle: h))
+      case Err(code)
+        return Err(httpError(code))
+    end
+  end
+
+  function serverBind(addr: String) returns Result<HttpServer, HttpError> effects [io, net]
+  do
+    return wrapServer(sal_std_http_server_bind(addr))
+  end
+
+  function serverBindTls(
+    addr: String,
+    certPem: String,
+    keyPem: String,
+    policy: TlsPolicy
+  ) returns Result<HttpServer, HttpError>
+    effects [io, net]
+  do
+    return wrapServer(sal_std_http_server_bind_tls(addr, certPem, keyPem, policyCode(policy)))
+  end
+
+  function serverPort(edit server: HttpServer) returns Result<Int64, HttpError>
+    effects [io, net]
+  do
+    return httpInt(sal_std_http_server_port(server.handle))
+  end
+
+  private function openExchange(ex: Int64) returns Result<HttpExchange, HttpError>
+    effects [alloc, io, net]
+  do
+    match sal_std_http_exchange_request(ex)
+      case Err(code)
+        sal_std_http_exchange_close(ex)
+        return Err(httpError(code))
+      case Ok(msg)
+        match readRequest(msg)
+          case Ok(r)
+            return Ok(HttpExchange(handle: ex, method: r.method, path: r.path, headers: r.headers, body: r.body, tls: r.tls))
+          case Err(e)
+            sal_std_http_exchange_close(ex)
+            return Err(e)
+        end
+    end
+  end
+
+  function serverAccept(
+    edit server: HttpServer,
+    timeoutMs: Int64
+  ) returns Result<HttpExchange, HttpError>
+    effects [alloc, io, net]
+  do
+    match sal_std_http_server_accept(server.handle, timeoutMs)
+      case Ok(ex)
+        return openExchange(ex)
+      case Err(code)
+        return Err(httpError(code))
+    end
+  end
+
+  function respond(
+    take ex: HttpExchange,
+    status: Int32,
+    headers: List<Header>,
+    body: Bytes
+  ) returns Result<Unit, HttpError>
+    effects [alloc, io, net]
+  do
+    let HttpExchange(handle: h, method: m, path: p, headers: hs, body: b, tls: t) = take ex
+    match headerList(headers)
+      case Ok(list)
+        let code = sal_std_http_respond(h, status as Int64, list, body)
+        sal_std_http_headers_free(list)
+        return httpUnit(code)
+      case Err(e)
+        sal_std_http_exchange_close(h)
+        return Err(e)
+    end
+  end
+
+  function exchangeClose(take ex: HttpExchange) returns Result<Unit, HttpError>
+    effects [io, net]
+  do
+    let HttpExchange(handle: h, method: m, path: p, headers: hs, body: b, tls: t) = take ex
+    return httpUnit(sal_std_http_exchange_close(h))
+  end
+
+  function serverClose(take server: HttpServer) returns Result<Unit, HttpError>
+    effects [io, net]
+  do
+    let HttpServer(handle: h) = take server
+    return httpUnit(sal_std_http_server_close(h))
+  end
+end

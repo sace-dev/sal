@@ -1,0 +1,84 @@
+namespace stdlib.log
+  private record TestFieldPair
+    firstKey: String
+    firstValue: String
+    secondKey: String
+    secondValue: String
+  end
+
+  private function logTestFields2(pair: TestFieldPair) returns List<LogField> effects [alloc]
+  do
+    var fields: List<LogField> = listNew()
+    listPush(fields, field(pair.firstKey, pair.firstValue))
+    listPush(fields, field(pair.secondKey, pair.secondValue))
+    return fields
+  end
+
+  test "levels are ordered and named" effects none
+  do
+    assertEq(levelOrder(Trace), 0)
+    assertEq(levelOrder(Debug), 1)
+    assertEq(levelOrder(Info), 2)
+    assertEq(levelOrder(Warn), 3)
+    assertEq(levelOrder(Error), 4)
+    assertEq(levelName(Trace), "trace")
+    assertEq(levelName(Warn), "warn")
+    assertEq(levelName(Error), "error")
+    let lg = loggerNew(Warn, false)
+    assert(not enabled(lg, Info))
+    assert(enabled(lg, Warn))
+    assert(enabled(lg, Error))
+    assert(enabled(loggerNew(Trace, true), Trace))
+  end
+
+  test "text lines are logfmt with quoting only when needed" effects [alloc]
+  do
+    let noFields: List<LogField> = listNew()
+    assertEq(formatTextLine(Info, "started", noFields), "level=info msg=started")
+    assertEq(formatTextLine(Error, "disk full", logTestFields2(TestFieldPair(firstKey: "path", firstValue: "/var/x", secondKey: "free", secondValue: "0"))), "level=error msg=\"disk full\" path=/var/x free=0")
+    assertEq(formatTextLine(Debug, "", logTestFields2(TestFieldPair(firstKey: "empty", firstValue: "", secondKey: "eq", secondValue: "a=b"))), "level=debug msg=\"\" empty=\"\" eq=\"a=b\"")
+    assertEq(formatTextLine(Warn, "line1\nline2\t\"q\" \\", noFields), "level=warn msg=\"line1\\nline2\\t\\\"q\\\" \\\\\"")
+    assertEq(formatTextLine(Trace, "héllo", logTestFields2(TestFieldPair(firstKey: "level", firstValue: "x", secondKey: "msg", secondValue: "y"))), "level=trace msg=héllo field.level=x field.msg=y")
+  end
+
+  test "JSON lines escape every control byte" effects [alloc]
+  do
+    let noFields: List<LogField> = listNew()
+    assertEq(formatJsonLine(Info, "started", noFields), "{\"level\":\"info\",\"msg\":\"started\"}")
+    assertEq(formatJsonLine(Warn, "a\"b\\c", logTestFields2(TestFieldPair(firstKey: "user", firstValue: "bob", secondKey: "n", secondValue: "42"))), "{\"level\":\"warn\",\"msg\":\"a\\\"b\\\\c\",\"user\":\"bob\",\"n\":\"42\"}")
+    let ctl = stringConcat(stringConcat("\r\n\t", bytesToString(logTestCtl())), "é")
+    assertEq(formatJsonLine(Error, ctl, noFields), "{\"level\":\"error\",\"msg\":\"\\r\\n\\t\\b\\f\\u0000\\u001f\\u0001é\"}")
+    assertEq(formatJsonLine(Debug, "", logTestFields2(TestFieldPair(firstKey: "msg", firstValue: "", secondKey: "k\n", secondValue: "v"))), "{\"level\":\"debug\",\"msg\":\"\",\"field.msg\":\"\",\"k\\n\":\"v\"}")
+  end
+
+  private function logTestCtl() returns Bytes effects [alloc]
+  do
+    var output = bytesNew()
+    bytesPush(output, 8)
+    bytesPush(output, 12)
+    bytesPush(output, 0)
+    bytesPush(output, 31)
+    bytesPush(output, 1)
+    return output
+  end
+
+  test "logger filters by level and writes exact lines" effects [alloc, log]
+  do
+    captureStart()
+    let noFields: List<LogField> = listNew()
+    let text = loggerNew(Info, false)
+    trace(text, "hidden", noFields)
+    debug(text, "hidden", noFields)
+    info(text, "visible", logTestFields2(TestFieldPair(firstKey: "a", firstValue: "1", secondKey: "b", secondValue: "two words")))
+    warn(text, "careful", noFields)
+    error(text, "boom", noFields)
+    assertEq(captureTake(), "level=info msg=visible a=1 b=\"two words\"\nlevel=warn msg=careful\nlevel=error msg=boom\n")
+    assertEq(captureTake(), "")
+    let json = loggerNew(Trace, true)
+    trace(json, "t", noFields)
+    log(json, Debug, "d", logTestFields2(TestFieldPair(firstKey: "k", firstValue: "v", secondKey: "x", secondValue: "\"y\"")))
+    assertEq(captureTake(), "{\"level\":\"trace\",\"msg\":\"t\"}\n{\"level\":\"debug\",\"msg\":\"d\",\"k\":\"v\",\"x\":\"\\\"y\\\"\"}\n")
+    captureStop()
+    assertEq(captureTake(), "")
+  end
+end

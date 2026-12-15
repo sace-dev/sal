@@ -9,7 +9,7 @@
 
 use super::JitError;
 use super::lower::FnLowerer;
-use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType, ScalarRepr, TRAP_BOUNDS};
+use sal_mir::mir::{MirExpr, MirPlace, MirType, ScalarRepr, TRAP_BOUNDS};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, types};
 use cranelift_module::Module as ClifModule;
@@ -36,14 +36,10 @@ const fn clif_int_type(bytes: u32) -> Type {
 /// instructions, as in the WASM and LLVM backends).
 const CLIF_UNROLL_MAX: usize = 8;
 
+// @sace-calls uniform_fill_slot
 /// The one literal or local every slot of `elems` repeats, if the literal is long enough to loop.
 fn clif_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
-    let (first, rest) = elems.split_first()?;
-    let atom = matches!(
-        first.kind,
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero | MirExprKind::Local(_)
-    );
-    (atom && CLIF_UNROLL_MAX < elems.len() && rest.iter().all(|e| e == first)).then_some(first)
+    crate::plan::uniform_fill_slot(elems, CLIF_UNROLL_MAX + 1)
 }
 
 /// In-memory byte width of a scalar of type `ty` (one byte for a `Bool`).
@@ -301,52 +297,47 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls rt
     // @sace-calls for_each_index
     // @sace-calls clif_load_tag
+        // @sace-calls walk_decimal_slots
+    // @sace-calls for_each_index
+    // @sace-calls index_addr
+    // @sace-calls clif_load_tag
     /// Mark every `Decimal128` handle stored at `addr` (a `ty` value) as surviving this frame.
     pub fn keep_frame_decimals(&mut self, addr: Value, ty: &MirType) -> Result<(), JitError> {
-        let mir = self.mir();
-        match ty {
-            MirType::Decimal => {
-                let h = self.load_word(addr, 0);
-                self.rt("sal_rt_dec_keep", &[h])?;
-            }
-            MirType::Array(elem, len) if mir.contains_decimal(elem) => {
-                let stride = mir.size_of(elem);
-                let n = self.b.ins().iconst(types::I64, i64::try_from(*len).unwrap_or(i64::MAX));
-                self.for_each_index(n, |l, i| {
-                    let at = l.index_addr(addr, i, stride);
-                    l.keep_frame_decimals(at, elem)
-                })?;
-            }
-            MirType::Record(n) => {
-                for field in mir.records.get(n).into_iter().flat_map(|r| &r.fields) {
-                    if mir.contains_decimal(&field.ty) {
-                        let at = self.at(addr, field.offset);
-                        self.keep_frame_decimals(at, &field.ty)?;
+        use crate::plan::WalkStep;
+        fn emit<M: ClifModule>(l: &mut FnLowerer<'_, '_, '_, M>, addr: Value, steps: &[WalkStep]) -> Result<(), JitError> {
+            for step in steps {
+                match step {
+                    WalkStep::Slot { offset } => {
+                        let at = l.at(addr, *offset);
+                        let h = l.load_word(at, 0);
+                        l.rt("sal_rt_dec_keep", &[h])?;
+                    }
+                    WalkStep::Choice { offset, tag_ty, arms } => {
+                        let tag_at = l.at(addr, *offset);
+                        let tag = l.clif_load_tag(tag_ty, tag_at);
+                        for (vtag, body) in arms {
+                            let hit = l.b.ins().icmp_imm_s(IntCC::Equal, tag, *vtag);
+                            let (keep, next) = (l.b.create_block(), l.b.create_block());
+                            l.b.ins().brif(hit, keep, &[], next, &[]);
+                            l.b.switch_to_block(keep);
+                            emit(l, addr, body)?;
+                            l.b.ins().jump(next, &[]);
+                            l.b.switch_to_block(next);
+                        }
+                    }
+                    WalkStep::Array { offset, len, stride, elem } => {
+                        let base = l.at(addr, *offset);
+                        let n = l.b.ins().iconst(types::I64, i64::try_from(*len).unwrap_or(i64::MAX));
+                        l.for_each_index(n, |l, i| {
+                            let at = l.index_addr(base, i, *stride);
+                            emit(l, at, elem)
+                        })?;
                     }
                 }
             }
-            MirType::Choice(n) => {
-                let variants = mir.choices.get(n).into_iter().flat_map(|c| &c.variants);
-                let with_dec: Vec<_> = variants.filter(|v| v.fields.iter().any(|f| mir.contains_decimal(&f.ty))).collect();
-                if with_dec.is_empty() {
-                    return Ok(());
-                }
-                let tag = self.clif_load_tag(ty, addr);
-                for v in with_dec {
-                    let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, v.tag);
-                    let (keep, next) = (self.b.create_block(), self.b.create_block());
-                    self.b.ins().brif(hit, keep, &[], next, &[]);
-                    self.b.switch_to_block(keep);
-                    for field in v.fields.iter().filter(|f| mir.contains_decimal(&f.ty)) {
-                        let at = self.at(addr, field.offset);
-                        self.keep_frame_decimals(at, &field.ty)?;
-                    }
-                    self.b.ins().jump(next, &[]);
-                    self.b.switch_to_block(next);
-                }
-            }
-            _ => {}
+            Ok(())
         }
-        Ok(())
+        let steps = crate::plan::walk_decimal_slots(self.mir(), ty);
+        emit(self, addr, &steps)
     }
 }

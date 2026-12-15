@@ -53,18 +53,6 @@ pub(super) const fn int_lean(w: IntWidth) -> &'static str {
     }
 }
 
-/// The bit width of a width.
-#[must_use]
-pub(super) const fn int_bits(w: IntWidth) -> u32 {
-    match w {
-        IntWidth::Int8 | IntWidth::UInt8 => 8,
-        IntWidth::Int16 | IntWidth::UInt16 => 16,
-        IntWidth::Int32 | IntWidth::UInt32 => 32,
-        IntWidth::Int64 | IntWidth::UInt64 => 64,
-        IntWidth::Int128 | IntWidth::UInt128 => 128,
-    }
-}
-
 /// How a `FIR` choice is rendered.
 pub(super) enum ChoiceKind<'a> {
     /// `__sal_opt_<T>`: `None` (tag 0) / `Some { value }` (tag 1) → `Option T`.

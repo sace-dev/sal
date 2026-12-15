@@ -1,0 +1,37 @@
+namespace stdlib.hash
+  function crc32(data: Bytes) returns UInt32 effects none
+  do
+    var c: UInt32 = 4294967295
+    for i in 0..bytesLength(data)
+      c = crc32Update(c, bytesGet(data, i))
+    end
+    return c ^ 4294967295
+  end
+
+  function crc32String(text: String) returns UInt32 effects none
+  do
+    var c: UInt32 = 4294967295
+    for i in 0..stringLength(text)
+      c = crc32Update(c, hashTextByte(text, i))
+    end
+    return c ^ 4294967295
+  end
+
+  function fnv1a64(data: Bytes) returns UInt64 effects none
+  do
+    var h: UInt64 = 14695981039346656037
+    for i in 0..bytesLength(data)
+      h = fnv1a64Step(h, bytesGet(data, i))
+    end
+    return h
+  end
+
+  function fnv1a64String(text: String) returns UInt64 effects none
+  do
+    var h: UInt64 = 14695981039346656037
+    for i in 0..stringLength(text)
+      h = fnv1a64Step(h, hashTextByte(text, i))
+    end
+    return h
+  end
+end

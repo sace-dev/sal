@@ -3,7 +3,7 @@ use super::{Item, Lookup, NameIndex, Resolver, Scope, Span, diag, own_name};
 impl NameIndex {
     pub(super) fn index_declarations<'a>(items: impl IntoIterator<Item = &'a Item>) -> Self {
         let mut index = Self::default();
-        for item in items.into_iter().filter(|item| !matches!(item, Item::Test(_) | Item::Law(_))) {
+        for item in items.into_iter().filter(|item| !matches!(item, Item::Test(_) | Item::Law(_) | Item::Use(_))) {
             let namespace = item.namespace_path();
             let scope = Scope { namespace: namespace.to_vec(), visibility: item.visibility() };
             let mut names = vec![item.name()];

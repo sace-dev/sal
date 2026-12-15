@@ -7,16 +7,14 @@
 
 mod common;
 
+use common::native::{c_harness, cached_runtime_staticlib, fn_ir_exact, link_object};
 use common::{TempDir, check_sal, compile_and_link_aot, lock_and_reset};
 use sal_core::ast::Module;
 use sal_mir::mir::lower_module_to_mir;
 use sal_mir::mir::own_pass::DIRECT_RT_SYMBOLS;
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_native::llvm::{emit_module_llvm_ir_with, find_clang};
 use sal_native::runtime::sal_rt_live_allocations;
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_object};
-use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 
@@ -302,15 +300,6 @@ fn call_of(symbol: &str) -> String {
     format!("@\"{symbol}\"(")
 }
 
-/// The body of `define ... @"<name>"(` in `ir`.
-fn ir_function<'a>(ir: &'a str, name: &str) -> &'a str {
-    let symbol = call_of(name);
-    let head = ir.lines().find(|l| l.starts_with("define") && l.contains(&symbol)).unwrap_or_else(|| panic!("no `{name}` in\n{ir}"));
-    let start = ir.find(head).unwrap_or(0);
-    let end = ir[start..].find("\n}").map_or(ir.len(), |e| start + e);
-    &ir[start..end]
-}
-
 fn module() -> Module {
     check_sal(&format!("{UNIQUE_SRC}{COW_SRC}{NOOP_SRC}"))
 }
@@ -337,7 +326,7 @@ fn llvm_ir_lowers_exclusive_locals_direct_and_keeps_cow_on_shared_handles() {
             assert!(ir.lines().any(|l| l == decl), "{opt:?}: missing `{decl}`");
         }
         for (name, directs) in UNIQUE_FNS {
-            let body = ir_function(&ir, name);
+            let body = fn_ir_exact(&ir, name);
             for direct in *directs {
                 assert!(body.contains(&call_of(direct)), "{opt:?} `{name}` must call `{direct}`:\n{body}");
             }
@@ -346,12 +335,12 @@ fn llvm_ir_lowers_exclusive_locals_direct_and_keeps_cow_on_shared_handles() {
             }
         }
         for (name, cows) in COW_FNS {
-            let body = ir_function(&ir, name);
+            let body = fn_ir_exact(&ir, name);
             for cow in *cows {
                 assert!(body.contains(&call_of(cow)), "{opt:?} `{name}` must keep `{cow}`:\n{body}");
             }
         }
-        let cloned = ir_function(&ir, "cloned");
+        let cloned = fn_ir_exact(&ir, "cloned");
         assert!(cloned.contains(&call_of("sal_rt_list_push_unique")), "the clone source is unique again after its CoW write");
     }
 }
@@ -387,27 +376,6 @@ fn jit_runs_every_case_and_frees_every_buffer() {
     }
 }
 
-/// C driver: `argv[1]` picks a case; prints its result and the live allocation count after it.
-fn harness() -> String {
-    let mut out = String::from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\nextern int64_t sal_rt_live_allocations(void);\n");
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in CASES.iter().enumerate() {
-        decls.insert(*name, if args.is_empty() { "void".to_string() } else { vec!["int64_t"; args.len()].join(", ") });
-        let call: Vec<String> = args.iter().map(|a| format!("{a}LL")).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    for (name, params) in decls {
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld %lld\\n\", (long long)r, (long long)sal_rt_live_allocations());\n  return 0;\n}}\n"
-    );
-    out
-}
-
 /// Run every case of `exe` and pin `(result, live allocations)` to `(expected, 0)`.
 fn check_exe(label: &str, exe: &Path) {
     for (idx, (name, args, want)) in CASES.iter().enumerate() {
@@ -426,18 +394,16 @@ fn aot_and_llvm_o3_oz_match_the_jit_with_zero_leaks() {
         return;
     }
     let dir = TempDir::new("p114_direct_own");
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = build_runtime_staticlib(&archive).expect("build libsal_rt.a");
-    let c_main = harness();
-    let (_aot_dir, aot_exe) = compile_and_link_aot(&module, &c_main, "p114_direct_own_aot", Some((archive.as_path(), flags.as_slice())));
+    let (archive, flags) = cached_runtime_staticlib();
+    let pairs: Vec<(&str, &[i64])> = CASES.iter().map(|&(n, a, _)| (n, a)).collect();
+    let c_main = c_harness(&pairs, true);
+    let (_aot_dir, aot_exe) = compile_and_link_aot(&module, &c_main, "p114_direct_own_aot", Some((archive, flags)));
     check_exe("AOT", &aot_exe);
     for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
         let options = LlvmBuildOptions { opt, entries: None, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(&module, &options).unwrap_or_else(|e| panic!("LLVM {opt:?}: {e}"));
         assert!(art.ir.contains(&call_of("sal_rt_list_push_unique")), "LLVM {opt:?} artifact IR is direct");
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        fs::write(&obj, &art.object_bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, &c_main, &exe).unwrap_or_else(|e| panic!("link {opt:?}: {e}\n{}", art.ir));
+        let exe = link_object(dir.path(), &format!("{opt:?}"), &art.object_bytes, &c_main, true);
         check_exe(&format!("LLVM {opt:?}"), &exe);
     }
 }

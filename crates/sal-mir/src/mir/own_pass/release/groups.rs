@@ -2,7 +2,8 @@
 //!
 //! A flow-insensitive union-find joins every two locals that may hold the same handle without a
 //! runtime `rc` bump: plain copies, field / element loads and stores, constructor fields, match
-//! bindings and their scrutinee, user-call arguments with each other and with the call result,
+//! bindings and their scrutinee, user-call arguments with each other and with the call result
+//! (never those of a trusted `sal_std_*` extern, whose results are fresh),
 //! views and `Own` payloads. Runtime builtins never join (a container write retains its child,
 //! R1; every other builtin copies or returns a fresh handle). A group is *pinned* (never
 //! released) when one member is a parameter, an `Own` holder or the `Drop` target of an `Own`
@@ -14,7 +15,9 @@
 //! the members declared in that outermost block are released when it ends (members declared
 //! in nested blocks die first and only alias the same handles or leak, never dangle).
 
-use super::{fresh_result, handle_leaf, releasable_type};
+use super::super::links::AliasGroups;
+use super::{fresh_result, handle_leaf, releasable_type, std_extern_call};
+use crate::mir::refs::expr_children;
 use crate::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirStmt, MirType, ViewOp};
 use sal_core::builtins::slot_rules::SlotLeaf;
 use sal_core::builtins::{lookup_builtin_by_rt, types};
@@ -26,6 +29,11 @@ pub(in crate::mir::own_pass) struct Plan {
     pub(in crate::mir::own_pass) releasable: BTreeSet<String>,
     /// Released single-handle locals alone in their group: an overwrite releases the old handle.
     pub(in crate::mir::own_pass) reassign: BTreeSet<String>,
+    /// Released locals that alone hold every value they ever hold: the rest of their group is
+    /// single-use staging moves (`$new` / `$rel`) of fresh values, and nothing flowing into the
+    /// group carries another local. A scrub `Drop` of one ends its value, so the value is
+    /// released right there (an overwrite in a loop frees the old value each iteration).
+    pub(in crate::mir::own_pass) lone: BTreeSet<String>,
 }
 
 /// What a value expression may carry: the locals whose handles it may hold, and whether it
@@ -38,43 +46,59 @@ struct Carried {
 
 struct Facts<'m> {
     module: &'m MirModule,
-    parent: BTreeMap<String, String>,
+    groups: AliasGroups,
     pinned: BTreeSet<String>,
     /// Declaring block of each `Let` local (`None` once declared in two blocks).
     decl: BTreeMap<String, Option<usize>>,
     types: BTreeMap<String, MirType>,
     /// Enclosing block of each block (the function body has none).
     parents: Vec<Option<usize>>,
+    /// Locals carried by each value stored into a local (whole or in part).
+    inflow: BTreeMap<String, BTreeSet<String>>,
 }
 
-// @sace-calls rel_block
-// @sace-calls rel_root
-// @sace-calls releasable_type
-// @sace-calls handle_leaf
-// @sace-calls rel_outermost
+/// A compiler staging move (`$new` overwrite value, hoisted `$rel` fresh value): read once,
+/// right where it is declared, then dead.
+fn staging(name: &str) -> bool {
+    name.starts_with("$new") || name.starts_with("$rel")
+}
+
+// @sace-calls groups
 /// Analyse `body` (the hoisted body of `f`).
 pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Plan {
-    let mut facts = Facts { module, parent: BTreeMap::new(), pinned: BTreeSet::new(), decl: BTreeMap::new(), types: BTreeMap::new(), parents: Vec::new() };
+    let mut facts = Facts {
+        module,
+        groups: AliasGroups::default(),
+        pinned: BTreeSet::new(),
+        decl: BTreeMap::new(),
+        types: BTreeMap::new(),
+        parents: Vec::new(),
+        inflow: BTreeMap::new(),
+    };
     facts.pinned.extend(f.params.iter().map(|p| p.name.clone()));
     facts.rel_block(body, None);
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let all: BTreeSet<String> = facts.parent.keys().chain(facts.parent.values()).chain(facts.decl.keys()).chain(facts.pinned.iter()).cloned().collect();
-    for name in all {
-        groups.entry(facts.rel_root(&name)).or_default().push(name);
-    }
-    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeSet::new() };
+    let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned));
+    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeSet::new(), lone: BTreeSet::new() };
     for members in groups.values() {
+        let fed_fresh = |m: &String| facts.inflow.get(m).is_none_or(|from| from.iter().all(|n| staging(n)));
+        let lone = members.iter().filter(|m| !staging(m)).count() == 1 && members.iter().all(fed_fresh);
         let blocks: Option<BTreeSet<usize>> = members.iter().filter_map(|m| facts.decl.get(m).copied()).collect();
         let outer = blocks.and_then(|b| facts.rel_outermost(&b));
         let Some(outer) = outer.filter(|_| !members.iter().any(|m| facts.pinned.contains(m))) else { continue };
+        let released = |m: &String| facts.types.get(m).filter(|ty| facts.decl.get(m) == Some(&Some(outer)) && releasable_type(module, ty));
+        // A released `lone` local releases every value its staging moves hand it.
+        let owner = members.iter().find(|m| !staging(m)).filter(|m| lone && released(m).is_some());
         for m in members {
-            let Some(ty) = facts.types.get(m).filter(|_| facts.decl.get(m) == Some(&Some(outer))) else { continue };
-            if !releasable_type(module, ty) {
+            let Some(ty) = released(m) else { continue };
+            if owner.is_some() && staging(m) {
                 continue;
             }
             out.releasable.insert(m.clone());
             if members.len() == 1 && handle_leaf(ty) && !m.starts_with('$') {
                 out.reassign.insert(m.clone());
+            }
+            if owner == Some(m) {
+                out.lone.insert(m.clone());
             }
         }
     }
@@ -82,70 +106,39 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
 }
 
 /// `true` if a value of `ty` may hold any runtime handle (owned, borrowed or viewed).
-fn holds_any(module: &MirModule, ty: &MirType, depth: usize) -> bool {
-    if depth > 32 {
-        return true;
-    }
-    match ty {
-        MirType::Container(family, _) => family != "Id",
-        MirType::String | MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => true,
-        MirType::Array(elem, _) => holds_any(module, elem, depth + 1),
-        MirType::Record(n) => module.records.get(n).is_some_and(|r| r.fields.iter().any(|f| holds_any(module, &f.ty, depth + 1))),
-        MirType::Choice(n) => module.choices.get(n).is_some_and(|c| c.variants.iter().any(|v| v.fields.iter().any(|f| holds_any(module, &f.ty, depth + 1)))),
-        _ => false,
-    }
+fn holds_any(module: &MirModule, ty: &MirType) -> bool {
+    module.type_any(ty, 32, true, &|t| match t {
+        MirType::Container(family, _) => Some(family != "Id"),
+        MirType::String | MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => Some(true),
+        _ => None,
+    })
 }
 
 /// `true` if a container slot of `ty` stores a handle the runtime does not retain (anything but
 /// a child `List` / `Map` / `Set` / `Queue`, e.g. a `String` word).
-pub(super) fn holds_unretained(module: &MirModule, ty: &MirType, depth: usize) -> bool {
-    if depth > 32 {
-        return true;
-    }
-    match ty {
-        MirType::Container(family, _) => !matches!(types::slot_leaf(family), Some(SlotLeaf::CowChild | SlotLeaf::PoolId)),
-        MirType::String | MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => true,
-        MirType::Array(elem, _) => holds_unretained(module, elem, depth + 1),
-        MirType::Record(n) => module.records.get(n).is_some_and(|r| r.fields.iter().any(|f| holds_unretained(module, &f.ty, depth + 1))),
-        MirType::Choice(n) => module.choices.get(n).is_some_and(|c| c.variants.iter().any(|v| v.fields.iter().any(|f| holds_unretained(module, &f.ty, depth + 1)))),
-        _ => false,
-    }
+pub(super) fn holds_unretained(module: &MirModule, ty: &MirType) -> bool {
+    module.type_any(ty, 32, true, &|t| match t {
+        MirType::Container(family, _) => Some(!matches!(types::slot_leaf(family), Some(SlotLeaf::CowChild | SlotLeaf::PoolId))),
+        MirType::String | MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => Some(true),
+        _ => None,
+    })
 }
 
 /// A runtime container op (`List` / `Map` / `Set` / `Queue` / `Pool`, incl. direct twins).
-// @sace-calls lookup_builtin_by_rt
 fn container_op(symbol: &str) -> bool {
     lookup_builtin_by_rt(symbol).is_some_and(|spec| spec.container.is_some())
 }
 
-// @sace-calls holds_unretained
 /// `$al` is the fresh `R5` alias `poly.rs` builds from a borrowed `$rd` read: copying the read
 /// in first (then replacing each live child by its own alias) does not share a handle. Only a
 /// copy straight from `$rd` seeds (never `$al = $al.N`, which shares the alias), and only for a
 /// value with no un-retained word: a `String` copied out of the container stays borrowed, so
 /// the alias is pinned with the read (Neon B P0-1).
 fn alias_seed(module: &MirModule, target: &str, value: &MirExpr) -> bool {
-    target.starts_with("$al") && matches!(&value.kind, MirExprKind::Local(src) if src.starts_with("$rd")) && !holds_unretained(module, &value.ty, 0)
+    target.starts_with("$al") && matches!(&value.kind, MirExprKind::Local(src) if src.starts_with("$rd")) && !holds_unretained(module, &value.ty)
 }
 
 impl Facts<'_> {
-    fn rel_root(&self, name: &str) -> String {
-        let mut cur = name;
-        while let Some(next) = self.parent.get(cur) {
-            cur = next;
-        }
-        cur.to_string()
-    }
-
-    // @sace-calls rel_root
-    fn rel_union(&mut self, a: &str, b: &str) {
-        let (ra, rb) = (self.rel_root(a), self.rel_root(b));
-        if ra != rb {
-            self.parent.insert(ra, rb);
-        }
-    }
-
-    // @sace-calls rel_stmt
     fn rel_block(&mut self, stmts: &[MirStmt], parent: Option<usize>) {
         let id = self.parents.len();
         self.parents.push(parent);
@@ -169,12 +162,6 @@ impl Facts<'_> {
         blocks.iter().copied().find(|&o| blocks.iter().all(|&b| encloses(o, b)))
     }
 
-    // @sace-calls rel_block
-    // @sace-calls rel_flow
-    // @sace-calls rel_scan
-    // @sace-calls rel_carried
-    // @sace-calls rel_union
-    // @sace-calls holds_any
     fn rel_stmt(&mut self, stmt: &MirStmt, block: usize) {
         match stmt {
             MirStmt::Let { name, ty, value } => {
@@ -186,11 +173,11 @@ impl Facts<'_> {
                 if self.module.needs_drop(ty) {
                     self.pinned.insert(name.clone());
                 }
-                self.rel_flow(name, holds_any(self.module, ty, 0), value);
+                self.rel_flow(name, holds_any(self.module, ty), value);
                 self.rel_scan(value);
             }
             MirStmt::Assign { place, value } => {
-                let holds = !place.fields.is_empty() || holds_any(self.module, &place.ty, 0);
+                let holds = !place.fields.is_empty() || holds_any(self.module, &place.ty);
                 self.rel_flow(&place.local, holds, value);
                 self.rel_scan(value);
             }
@@ -218,8 +205,8 @@ impl Facts<'_> {
                 let src = self.rel_carried(scrutinee);
                 for arm in arms {
                     if let MirPattern::Variant { bindings, .. } = &arm.pattern {
-                        for b in bindings.iter().filter(|b| holds_any(self.module, &b.ty, 0)) {
-                            src.names.iter().for_each(|n| self.rel_union(&b.local, n));
+                        for b in bindings.iter().filter(|b| holds_any(self.module, &b.ty)) {
+                            src.names.iter().for_each(|n| self.groups.union(&b.local, n));
                             if src.borrowed {
                                 self.pinned.insert(b.local.clone());
                             }
@@ -242,10 +229,8 @@ impl Facts<'_> {
         }
     }
 
-    // @sace-calls alias_seed
-    // @sace-calls rel_carried
-    // @sace-calls rel_union
-    /// `target` (holding handles if `holds`) receives `value`.
+    // @sace-calls union
+/// `target` (holding handles if `holds`) receives `value`.
     fn rel_flow(&mut self, target: &str, holds: bool, value: &MirExpr) {
         if !holds || alias_seed(self.module, target, value) {
             return;
@@ -254,24 +239,21 @@ impl Facts<'_> {
         if c.borrowed {
             self.pinned.insert(target.to_string());
         }
+        self.inflow.entry(target.to_string()).or_default().extend(c.names.iter().cloned());
         for n in &c.names {
-            self.rel_union(target, n);
+            self.groups.union(target, n);
         }
     }
 
-    // @sace-calls holds_any
-    // @sace-calls fresh_result
-    // @sace-calls carry_into
     /// What value `e` may carry (empty for a value of a handle-free type).
     fn rel_carried(&self, e: &MirExpr) -> Carried {
         let mut out = Carried::default();
-        if holds_any(self.module, &e.ty, 0) {
+        if holds_any(self.module, &e.ty) {
             self.carry_into(e, &mut out);
         }
         out
     }
 
-    // @sace-calls rel_carried
     fn carry_into(&self, e: &MirExpr, out: &mut Carried) {
         let add = |c: Carried, out: &mut Carried| {
             out.names.extend(c.names);
@@ -286,6 +268,8 @@ impl Facts<'_> {
             // A slice element is borrowed from the viewed storage, like a container read (P0-4).
             MirExprKind::View { op: ViewOp::SliceGet, .. } => out.borrowed = true,
             MirExprKind::ArrayLit(items) | MirExprKind::View { args: items, .. } => items.iter().for_each(|v| add(self.rel_carried(v), out)),
+            // A trusted `sal_std_*` extern returns fresh handles, never one of its arguments.
+            MirExprKind::Call { callee, .. } if std_extern_call(self.module, callee) => {}
             MirExprKind::Call { args, .. } => {
                 for a in args {
                     match a {
@@ -304,15 +288,15 @@ impl Facts<'_> {
         }
     }
 
-    // @sace-calls rel_carried
-    // @sace-calls rel_union
-    // @sace-calls container_op
-    // @sace-calls holds_unretained
     /// Joins and pins caused anywhere inside `e`: the arguments of a user call share handles
     /// (a callee may store one in an `edit` argument or return it); an un-retained handle
     /// written into a container, or a value boxed by `own`, outlives every local.
     fn rel_scan(&mut self, e: &MirExpr) {
         match &e.kind {
+            // Nor does it keep one: its arguments join no group.
+            MirExprKind::Call { callee, args } if std_extern_call(self.module, callee) => {
+                args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).for_each(|v| self.rel_scan(v));
+            }
             MirExprKind::Call { args, .. } => {
                 let mut group = Carried::default();
                 for a in args {
@@ -326,11 +310,7 @@ impl Facts<'_> {
                         MirArg::Place(p) => group.names.push(p.local.clone()),
                     }
                 }
-                for pair in group.names.windows(2) {
-                    if let [a, b] = pair {
-                        self.rel_union(a, b);
-                    }
-                }
+                self.groups.union_all(&group.names);
                 if group.borrowed {
                     self.pinned.extend(group.names);
                 }
@@ -338,7 +318,7 @@ impl Facts<'_> {
             MirExprKind::Runtime { symbol, args, .. } => {
                 let store = container_op(symbol);
                 for (idx, a) in args.iter().enumerate() {
-                    if store && idx > 0 && holds_unretained(self.module, &a.ty, 0) {
+                    if store && idx > 0 && holds_unretained(self.module, &a.ty) {
                         let c = self.rel_carried(a);
                         self.pinned.extend(c.names);
                     }
@@ -350,16 +330,7 @@ impl Facts<'_> {
                 self.pinned.extend(c.names);
                 self.rel_scan(x);
             }
-            MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x)
-            | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => self.rel_scan(x),
-            MirExprKind::Binary { lhs, rhs, .. } | MirExprKind::Wrapping { lhs, rhs, .. } | MirExprKind::ArrayGet { array: lhs, index: rhs }
-            | MirExprKind::Rotate { value: lhs, count: rhs, .. } => {
-                self.rel_scan(lhs);
-                self.rel_scan(rhs);
-            }
-            MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().for_each(|(_, v)| self.rel_scan(v)),
-            MirExprKind::ArrayLit(items) | MirExprKind::View { args: items, .. } => items.iter().for_each(|v| self.rel_scan(v)),
-            _ => {}
+            _ => expr_children(e).into_iter().for_each(|c| self.rel_scan(c)),
         }
     }
 }

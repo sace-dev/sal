@@ -4,6 +4,7 @@
 pub mod aot;
 pub mod jit;
 pub mod llvm;
+pub(crate) mod plan;
 pub mod runtime;
 pub mod wasm;
 

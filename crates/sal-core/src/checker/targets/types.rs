@@ -32,22 +32,22 @@ fn heap_backed(ty: &TypeExpr, table: &SymbolTable, seen: &mut BTreeSet<String>) 
 
 // @sace-calls heap_backed
 fn named_heap_backed(name: &str, table: &SymbolTable, seen: &mut BTreeSet<String>) -> bool {
-    match name {
-        "Bool" | "Unit" | "Float" | "Float32" | "Float64" | "Decimal" => false,
-        _ if crate::numeric::IntWidth::from_type_name(name).is_some() => false,
-        _ if !seen.insert(name.to_string()) => false,
-        _ => {
-            if let Some(unit) = table.units.get(name) {
-                return heap_backed(&unit.base, table, seen);
-            }
-            if let Some(record) = table.records.get(name) {
-                return record.fields.iter().any(|f| heap_backed(&f.ty, table, seen));
-            }
-            match table.choices.get(name) {
-                Some(choice) => choice.variants.iter().flat_map(|v| &v.fields).any(|f| heap_backed(&f.ty, table, seen)),
-                None => true,
-            }
-        }
+    use crate::builtins::types::{self, HEAP, SCALAR, VIEW};
+    if types::builtin_type(name).is_some_and(|t| t.flags & SCALAR != 0 && t.flags & (HEAP | VIEW) == 0) {
+        return false;
+    }
+    if !seen.insert(name.to_string()) {
+        return false;
+    }
+    if let Some(unit) = table.units.get(name) {
+        return heap_backed(&unit.base, table, seen);
+    }
+    if let Some(record) = table.records.get(name) {
+        return record.fields.iter().any(|f| heap_backed(&f.ty, table, seen));
+    }
+    match table.choices.get(name) {
+        Some(choice) => choice.variants.iter().flat_map(|v| &v.fields).any(|f| heap_backed(&f.ty, table, seen)),
+        None => true,
     }
 }
 

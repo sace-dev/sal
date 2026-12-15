@@ -321,6 +321,15 @@ impl FnLower<'_, '_> {
         }
         let x = self.spill_at(mark, x);
         let (l, r) = if swap { (y, x) } else { (x, y) };
+        if op == BinOp::Add && l.ty == MirType::String && r.ty == MirType::String {
+            return Ok(MirExpr::new(
+                MirType::String,
+                MirExprKind::Call {
+                    callee: "stringConcat".to_string(),
+                    args: vec![MirArg::Value(l), MirArg::Value(r)],
+                },
+            ));
+        }
         if op.is_bitwise() {
             return self.bitwise_binary(op, l, r);
         }

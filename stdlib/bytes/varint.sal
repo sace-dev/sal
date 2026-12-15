@@ -1,0 +1,73 @@
+namespace stdlib.bytes
+  private function varintDecode(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  do
+    var acc: UInt64 = 0
+    var shift: UInt32 = 0
+    while shift <= 63
+      let b = try readU8(edit r)
+      let group = b & 127
+      if not varintFits(group, shift)
+        return Err(VarintOverflow)
+      end
+      if b < 128
+        if group == 0 and shift > 0
+          return Err(InvalidVarint)
+        end
+        return Ok(varintAccumulate(acc, b, shift))
+      end
+      acc = varintAccumulate(acc, b, shift)
+      shift = shift + 7
+    end
+    return Err(VarintOverflow)
+  end
+
+  function readVarintU64(edit r: ByteReader) returns Result<UInt64, BufError> effects none
+  do
+    let start = r.pos
+    let result = varintDecode(edit r)
+    if isErr(result)
+      r.pos = start
+    end
+    return result
+  end
+
+  private function lengthPrefixedBody(edit r: ByteReader, maxLen: Int) returns Result<Bytes, BufError>
+    effects [alloc]
+  do
+    let len = try readVarintU64(edit r)
+    if len > maxLen as UInt64
+      return Err(LengthTooLarge)
+    end
+    return readExact(edit r, len as Int)
+  end
+
+  function readLengthPrefixed(edit r: ByteReader, maxLen: Int) returns Result<Bytes, BufError>
+    effects [alloc]
+  do
+    if maxLen < 0
+      return Err(OutOfBounds)
+    end
+    let start = r.pos
+    let result = lengthPrefixedBody(edit r, maxLen)
+    if isErr(result)
+      r.pos = start
+    end
+    return result
+  end
+
+  function writeVarintU64(edit w: ByteWriter, v: UInt64) returns Unit effects [alloc]
+  do
+    var x = v
+    while x >= 128
+      writeU8(edit w, varintGroup(x, true))
+      x = x >> 7
+    end
+    writeU8(edit w, varintGroup(x, false))
+  end
+
+  function writeLengthPrefixed(edit w: ByteWriter, data: Bytes) returns Unit effects [alloc]
+  do
+    writeVarintU64(edit w, bytesLength(data) as UInt64)
+    writeBytes(edit w, data)
+  end
+end

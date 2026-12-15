@@ -18,30 +18,23 @@ pub fn st_fault_execution_available() -> bool {
     })
 }
 
-use crate::diff_exec::{
-    JVM_COMPILE_TIMEOUT, SUBPROCESS_TIMEOUT, cc_available, kotlin_bins, node_available,
-    rustc_available, st_validator_tool, swiftc_bin, wgsl_runner_bin,
-};
-use crate::telemetry::{TargetCounter, TelemetrySink, record_target_exec};
-use diff_validators::{
-    ExecutionCheck, NativeSpec, check_process, compile_and_run_kotlin_exec, compile_and_run_native,
-    compile_and_run_swift_exec, execute_wgsl_exec, run_tool_cmd, validate_st_maybe_run,
-    wrap_c_entry, wrap_rust_entry,
-};
+use crate::diff_exec::{SUBPROCESS_TIMEOUT, st_validator_tool};
+use crate::telemetry::TelemetrySink;
+use diff_validators::{ExecutionCheck, check_process, run_tool_cmd, validate_st_maybe_run};
 use sal_codegen::{EmitError, EmitTarget, emit_module};
-use sal_core::{Module, check_module, parse_module};
+use sal_core::Module;
 
 #[path = "diff_wgsl.rs"]
 mod diff_wgsl;
 
 pub use diff_wgsl::verify_wgsl_value;
 pub(crate) use diff_wgsl::validate_wgsl_parity;
-use diff_wgsl::validate_wgsl_naga;
 
 #[path = "diff_emit_parity.rs"]
 mod diff_emit_parity;
 
 pub(crate) use diff_emit_parity::{EntryInput, SourceExpectation, check_source_backends};
+use diff_emit_parity::run_emitted_host;
 use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,16 +42,6 @@ pub enum EmitCheckKind {
     AllTargets,
     HostTargets,
     ScalarEditTargets,
-}
-
-#[derive(Default)]
-struct EmittedSources {
-    c: Option<String>,
-    js: Option<String>,
-    rs: Option<String>,
-    swift: Option<String>,
-    kotlin: Option<String>,
-    st: Option<String>,
 }
 
 struct EmitProfile {
@@ -92,7 +75,7 @@ const SCALAR_EDIT_PROFILE: EmitProfile = EmitProfile {
     sig_prefix: "emit_scalar_edit", unsupported_reason: "scalar edit/Decimal", count: 6,
 };
 
-fn is_placeholder_output(code: &str) -> bool {
+pub(crate) fn is_placeholder_output(code: &str) -> bool {
     code.is_empty() || code.contains("/* match */") || code.contains("unsupported")
 }
 
@@ -105,43 +88,24 @@ fn run_emitted_js(js_code: &str, arg: &str, expected: ExecutionCheck) -> Result<
     check_process(&out, expected, "emit_js", "JS")
 }
 
-// @sace-calls c11
-// @sace-calls rust
-// @sace-calls wrap_c_entry
-// @sace-calls wrap_rust_entry
+// @sace-calls run_emitted_host
+// @sace-calls validate_st_maybe_run
 fn run_compiled_emit_checks(
-    src: &EmittedSources, expected: i64, tag: &str, sink: TelemetrySink<'_>,
+    emitted: &[(EmitTarget, String)], expected: i64, tag: &str, sink: TelemetrySink<'_>,
 ) -> Result<(), (String, String)> {
     std::thread::scope(|s| {
-        let c_h = src.c.as_deref().filter(|_| cc_available()).map(|code| {
-            s.spawn(move || {
-                let spec = NativeSpec::c11(SUBPROCESS_TIMEOUT);
-                compile_and_run_native(&wrap_c_entry(code, ""), expected, &format!("{tag}_c"), &spec, TargetCounter::C, sink)
+        let handles: Vec<_> = emitted.iter().map(|(target, code)| {
+            let (target, code) = (*target, code.as_str());
+            s.spawn(move || match target {
+                EmitTarget::St => match st_validator_tool() {
+                    Some((kind, bin)) => validate_st_maybe_run(code, Some(expected), kind, bin, SUBPROCESS_TIMEOUT, &format!("{tag}_st"), sink),
+                    None => Ok(()),
+                },
+                EmitTarget::Wgsl => Ok(()),
+                _ => run_emitted_host(target, code, expected, tag, sink),
             })
-        });
-        let js_h = src.js.as_deref().filter(|_| node_available()).map(|js| {
-            s.spawn(move || {
-                run_emitted_js(js, "", ExecutionCheck::Value(expected))?;
-                record_target_exec(TargetCounter::Js, 1, sink);
-                Ok(())
-            })
-        });
-        let rs_h = src.rs.as_deref().filter(|_| rustc_available()).map(|code| {
-            s.spawn(move || {
-                let spec = NativeSpec::rust(SUBPROCESS_TIMEOUT);
-                compile_and_run_native(&wrap_rust_entry(code, ""), expected, &format!("{tag}_rs"), &spec, TargetCounter::Rust, sink)
-            })
-        });
-        let sw_h = src.swift.as_deref().and_then(|sw| {
-            swiftc_bin().map(|swiftc| s.spawn(move || compile_and_run_swift_exec(sw, expected, swiftc, SUBPROCESS_TIMEOUT, &format!("{tag}_swift"), sink)))
-        });
-        let kt_h = src.kotlin.as_deref().and_then(|kt| {
-            kotlin_bins().map(|(kotlinc, java)| s.spawn(move || compile_and_run_kotlin_exec(kt, expected, kotlinc, java, JVM_COMPILE_TIMEOUT, &format!("{tag}_kt"), sink)))
-        });
-        let st_h = src.st.as_deref().and_then(|st| {
-            st_validator_tool().map(|(kind, bin)| s.spawn(move || validate_st_maybe_run(st, Some(expected), kind, bin, SUBPROCESS_TIMEOUT, &format!("{tag}_st"), sink)))
-        });
-        for h in [c_h, js_h, rs_h, sw_h, kt_h, st_h].into_iter().flatten() {
+        }).collect();
+        for h in handles {
             match h.join() {
                 Ok(res) => res?,
                 Err(_) => return Err(("emit_worker_panic".to_string(), "target compiler thread panicked".to_string())),
@@ -152,25 +116,18 @@ fn run_compiled_emit_checks(
 }
 
 // @sace-calls is_placeholder_output
+// @sace-calls run_compiled_emit_checks
 fn verify_emit_profile(
     module: &Module, expected: i64, run_compilers: bool, tag: &str, profile: &EmitProfile,
 ) -> Result<u64, (String, String)> {
-    let mut srcs = EmittedSources::default();
+    let mut emitted = Vec::with_capacity(profile.emit_targets.len());
     let prefix = profile.sig_prefix;
     for &(target, name) in profile.emit_targets {
         let code = emit_module(module, target).map_err(|e| (format!("{prefix}_{name}_failed"), format!("{e}")))?;
         if is_placeholder_output(&code) {
             return Err((format!("{prefix}_{name}_placeholder"), format!("target `{name}` emitted placeholder output")));
         }
-        match target {
-            EmitTarget::C => srcs.c = Some(code),
-            EmitTarget::Js => srcs.js = Some(code),
-            EmitTarget::Rust => srcs.rs = Some(code),
-            EmitTarget::Swift => srcs.swift = Some(code),
-            EmitTarget::Kotlin => srcs.kotlin = Some(code),
-            EmitTarget::St => srcs.st = Some(code),
-            EmitTarget::Wgsl => {}
-        }
+        emitted.push((target, code));
     }
     for &(target, name) in profile.unsupported_targets {
         match emit_module(module, target) {
@@ -183,13 +140,14 @@ fn verify_emit_profile(
     }
     if run_compilers {
         let sink = if tag.starts_with("shrink_") { TelemetrySink::None } else { TelemetrySink::Global };
-        run_compiled_emit_checks(&srcs, expected, tag, sink)?;
+        run_compiled_emit_checks(&emitted, expected, tag, sink)?;
     }
     Ok(profile.count)
 }
 
-/// Emit all 6 host+PLC targets (`C`, `Rust`, `JS`, `Swift`, `Kotlin`, `ST`) and optionally
-/// compile/validate C11, JS, Rust, Swift, Kotlin, and ST against `expected`.
+/// Emit a SAL module to all 6 host+PLC targets (`C`, `Rust`, `JS`, `Swift`, `Kotlin`, `ST`),
+/// verify non-empty placeholder-free output, and when `run_compilers` is true validate/execute with
+/// installed host toolchains (`cc`, `node`, `rustc`, `swiftc`, `kotlinc`+`java`, `iec2c`/`plc`).
 // @sace-calls verify_emit_profile
 pub fn verify_emitted_targets(
     module: &Module, expected: i64, run_compilers: bool, tag: &str,
@@ -197,8 +155,8 @@ pub fn verify_emitted_targets(
     verify_emit_profile(module, expected, run_compilers, tag, &ALL_TARGETS_PROFILE)
 }
 
-/// Emit all 5 host targets (`C`, `Rust`, `JS`, `Swift`, `Kotlin`) for rich Wave 1 modules,
-/// assert `ST` and `WGSL` fail closed, and optionally compile/execute available toolchains.
+/// Emit a rich SAL module (including `Decimal128` + payload `Choice`) to all 5 host targets
+/// (`C`, `Rust`, `JS`, `Swift`, `Kotlin`), assert `ST` and `WGSL` fail closed, and compile/run.
 // @sace-calls verify_emit_profile
 pub fn verify_emitted_host_targets(
     module: &Module, expected: i64, run_compilers: bool, tag: &str,
@@ -206,8 +164,8 @@ pub fn verify_emitted_host_targets(
     verify_emit_profile(module, expected, run_compilers, tag, &HOST_TARGETS_PROFILE)
 }
 
-/// Emit scalar `edit` modules to `C`, `Rust`, and `Swift`, verify `JS`/`ST`/`WGSL` fail closed,
-/// and compile/execute C11, Rust, and Swift binaries against `expected`.
+/// Emit a scalar-`edit` SAL module (incl. `edit x: Int`, `edit d: Decimal`, `edit a.inner.v`) to
+/// `C11`, `Rust`, and `Swift`, assert `JS`, `ST`, and `WGSL` fail closed, and compile/execute.
 // @sace-calls verify_emit_profile
 pub fn verify_scalar_edit_emit_targets(
     module: &Module, expected: i64, run_compilers: bool, tag: &str,
@@ -215,45 +173,24 @@ pub fn verify_scalar_edit_emit_targets(
     verify_emit_profile(module, expected, run_compilers, tag, &SCALAR_EDIT_PROFILE)
 }
 
-/// Exact-signature classifier for emitter shrinker predicates (returns `None` on parse/check fail).
-pub fn classify_emit_failure(
-    src: &str, expected: i64, run_compilers: bool, kind: EmitCheckKind,
+pub(crate) fn classify_emit_module(
+    m: &Module, expected: i64, run_compilers: bool, kind: EmitCheckKind,
 ) -> Option<String> {
-    if !crate::diff_wave1::has_int_entry(src) {
-        return None;
-    }
-    let m = parse_module(src).ok()?;
-    check_module(&m).ok()?;
     let res = match kind {
-        EmitCheckKind::AllTargets => verify_emitted_targets(&m, expected, run_compilers, "shrink_emit"),
-        EmitCheckKind::HostTargets => verify_emitted_host_targets(&m, expected, run_compilers, "shrink_host"),
-        EmitCheckKind::ScalarEditTargets => verify_scalar_edit_emit_targets(&m, expected, run_compilers, "shrink_se"),
+        EmitCheckKind::AllTargets => verify_emitted_targets(m, expected, run_compilers, "shrink_emit"),
+        EmitCheckKind::HostTargets => verify_emitted_host_targets(m, expected, run_compilers, "shrink_host"),
+        EmitCheckKind::ScalarEditTargets => verify_scalar_edit_emit_targets(m, expected, run_compilers, "shrink_se"),
     };
     res.err().map(|(sig, _)| sig)
 }
 
-/// Validate already-emitted WGSL source with `naga` and execute on `sal-wgsl-runner` when available.
-/// Without a module there is no oracle, so execution checks only `sal_fault`; use
-/// `verify_wgsl_value` to compare the returned value with the interpreter.
-// @sace-calls validate_wgsl_naga
-pub fn validate_wgsl_source(wgsl_code: &str, run_compilers: bool, tag: &str) -> Result<(), (String, String)> {
-    if !run_compilers {
-        return Ok(());
-    }
-    validate_wgsl_naga(wgsl_code, tag)?;
-    if let Some(runner) = wgsl_runner_bin() {
-        let entry = if wgsl_code.contains("fn entry(") {
-            Some("entry")
-        } else if wgsl_code.contains("fn kernelEval(") {
-            Some("kernelEval")
-        } else {
-            None
-        };
-        if entry.is_some() {
-            execute_wgsl_exec(wgsl_code, entry, None, runner, SUBPROCESS_TIMEOUT, tag, TelemetrySink::Global)?;
-        }
-    }
-    Ok(())
+/// Exact-signature classifier for emitter shrinker predicates (returns `None` on parse/check fail).
+// @sace-calls classify_emit_module
+pub fn classify_emit_failure(
+    src: &str, expected: i64, run_compilers: bool, kind: EmitCheckKind,
+) -> Option<String> {
+    let m = crate::diff_wave1::parse_checked_int_entry(src)?;
+    classify_emit_module(&m, expected, run_compilers, kind)
 }
 
 /// Emit a valid GPU-admissible kernel to `EmitTarget::Wgsl`, verify structural tokens, and

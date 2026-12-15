@@ -12,6 +12,7 @@ use super::fn_types::{fn_value_sig, is_once};
 use super::resolve::Resolver;
 use super::slices::SliceBorrow;
 use super::{FnChecker, LocalBinding, check_sig};
+use crate::ast::AstChild;
 use crate::ast::{
     CallArg, EffectSet, Expr, FnParamType, FnSig, MatchArm, Param, ParamMode, Pattern, Span, Stmt, TypeExpr,
     Visibility, qualify,
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Every free name of a closure body (outer locals, but also functions and variants) with
 /// the strongest mode the body uses it in. Callers keep only the names of outer locals.
 // @sace-calls stmts
-pub(super) fn syntactic_captures(params: &[Param], body: &[Stmt]) -> BTreeMap<String, ParamMode> {
+pub fn syntactic_captures(params: &[Param], body: &[Stmt]) -> BTreeMap<String, ParamMode> {
     let mut scan = CaptureScan { bound: params.iter().map(|p| p.name.clone()).collect(), out: BTreeMap::new() };
     scan.stmts(body);
     scan.out
@@ -51,6 +52,7 @@ impl CaptureScan {
     }
 
     // @sace-calls mark, expr, scoped, arms
+        // @sace-calls mark, expr, scoped, arms
     fn stmts(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
             match stmt {
@@ -65,15 +67,6 @@ impl CaptureScan {
                     self.expr(target);
                     self.expr(value);
                 }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.scoped([], then_body);
-                    self.scoped([], else_body);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond);
-                    self.scoped([], body);
-                }
                 Stmt::ForRange { var, start, end, body, .. } => {
                     self.expr(start);
                     self.expr(end);
@@ -83,9 +76,10 @@ impl CaptureScan {
                     self.expr(scrutinee);
                     self.arms(arms);
                 }
-                Stmt::Return { value: Some(value), .. } | Stmt::Expr { expr: value, .. } => self.expr(value),
-                Stmt::Defer { body, .. } => self.scoped([], body),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+                _ => stmt.visit_children(|child| match child {
+                    AstChild::Expr(e) => self.expr(e),
+                    AstChild::Block(b) => self.scoped([], b),
+                }),
             }
         }
     }
@@ -117,6 +111,8 @@ impl CaptureScan {
 
     // @sace-calls is_handle_mutator
     // @sace-calls mark, arg, scoped, arms
+        // @sace-calls is_handle_mutator
+    // @sace-calls mark, expr, arg, scoped, arms
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Var(name, _) => self.mark(name, ParamMode::Read),
@@ -133,27 +129,14 @@ impl CaptureScan {
                 args.iter().for_each(|a| self.arg(a));
             }
             Expr::Closure { params, body, .. } => self.scoped(params.iter().map(|p| p.name.clone()), body),
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.scoped([], then_body);
-                self.scoped([], else_body);
-            }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
                 self.arms(arms);
             }
-            Expr::ArrayLit { elements, .. } => elements.iter().for_each(|e| self.expr(e)),
-            Expr::UnitWrap { expr: inner, .. }
-            | Expr::Cast { expr: inner, .. }
-            | Expr::Unary { expr: inner, .. }
-            | Expr::FieldAccess { base: inner, .. }
-            | Expr::Old { expr: inner, .. }
-            | Expr::Try { expr: inner, .. } => self.expr(inner),
-            Expr::Binary { lhs, rhs, .. } => {
-                self.expr(lhs);
-                self.expr(rhs);
-            }
-            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
+            _ => expr.visit_children(|child| match child {
+                AstChild::Expr(e) => self.expr(e),
+                AstChild::Block(b) => self.scoped([], b),
+            }),
         }
     }
 }
@@ -220,7 +203,7 @@ impl FnChecker<'_> {
                         self.push(
                             span,
                             format!("cannot capture immutable binding `{name}` by `edit` in a closure"),
-                            Some(format!("declare `{name}` as `let mut` or an `edit` parameter")),
+                            Some(format!("declare `{name}` as `var` or an `edit` parameter")),
                         );
                     }
                     self.check_not_borrowed(name, span, "capture by `edit`");

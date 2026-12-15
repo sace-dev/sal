@@ -2,7 +2,7 @@
 
 use super::match_stmt::check_block_local_must_leaks;
 use super::{FnChecker, LocalBinding, ScopeState};
-use crate::ast::{Expr, Pattern, Span, Stmt, TypeExpr};
+use crate::ast::{AstChild, Expr, Pattern, Span, Stmt, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default)]
@@ -15,71 +15,33 @@ pub(crate) struct DeferFrame {
 
 /// Rejects forbidden control flow (`return`, `break`, `continue`, `defer`, `try`) in `defer`.
 fn check_defer_expr(checker: &mut FnChecker<'_>, expr: &Expr) {
-    match expr {
-        Expr::Try { expr: e, span: tspan } => {
-            checker.push(*tspan, "`try` is not allowed inside `defer`", None);
-            check_defer_expr(checker, e);
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            check_defer_expr(checker, cond);
-            check_defer_stmts(checker, then_body);
-            check_defer_stmts(checker, else_body);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            check_defer_expr(checker, scrutinee);
-            arms.iter().for_each(|arm| check_defer_stmts(checker, &arm.body));
-        }
-        // Closure literals establish their own function boundary; control flow inside them does not exit `defer`.
-        Expr::Closure { .. } => {}
-        Expr::UnitWrap { expr: e, .. } | Expr::Cast { expr: e, .. } | Expr::Unary { expr: e, .. }
-        | Expr::FieldAccess { base: e, .. } | Expr::Old { expr: e, .. } => {
-            check_defer_expr(checker, e);
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            check_defer_expr(checker, lhs);
-            check_defer_expr(checker, rhs);
-        }
-        Expr::Call { args, .. } => args.iter().for_each(|a| check_defer_expr(checker, &a.expr)),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            check_defer_expr(checker, receiver);
-            args.iter().for_each(|a| check_defer_expr(checker, &a.expr));
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(|e| check_defer_expr(checker, e)),
-        _ => {}
+    if let Expr::Try { span: tspan, .. } = expr {
+        checker.push(*tspan, "`try` is not allowed inside `defer`", None);
     }
+    // Closure literals establish their own function boundary; `visit_children` stops at them.
+    expr.visit_children(|child| match child {
+        AstChild::Expr(e) => check_defer_expr(checker, e),
+        AstChild::Block(b) => check_defer_stmts(checker, b),
+    });
 }
 
 fn check_defer_stmts(checker: &mut FnChecker<'_>, stmts: &[Stmt]) {
     for stmt in stmts {
         match stmt {
-            Stmt::Defer { span, .. } => checker.push(*span, "nested `defer` is not allowed inside `defer`", None),
+            Stmt::Defer { span, .. } => {
+                checker.push(*span, "nested `defer` is not allowed inside `defer`", None);
+                continue;
+            }
             Stmt::Return { span, .. } | Stmt::Break(span) | Stmt::Continue(span) => {
                 checker.push(*span, "control flow (`return`, `break`, `continue`) is not allowed inside `defer`", None);
+                continue;
             }
-            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } => check_defer_expr(checker, e),
-            Stmt::Assign { target, value, .. } => {
-                check_defer_expr(checker, target);
-                check_defer_expr(checker, value);
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                check_defer_expr(checker, cond);
-                check_defer_stmts(checker, then_body);
-                check_defer_stmts(checker, else_body);
-            }
-            Stmt::While { cond, body, .. } => {
-                check_defer_expr(checker, cond);
-                check_defer_stmts(checker, body);
-            }
-            Stmt::ForRange { start, end, body, .. } => {
-                check_defer_expr(checker, start);
-                check_defer_expr(checker, end);
-                check_defer_stmts(checker, body);
-            }
-            Stmt::Match { scrutinee, arms, .. } => {
-                check_defer_expr(checker, scrutinee);
-                arms.iter().for_each(|arm| check_defer_stmts(checker, &arm.body));
-            }
+            _ => {}
         }
+        stmt.visit_children(|child| match child {
+            AstChild::Expr(e) => check_defer_expr(checker, e),
+            AstChild::Block(b) => check_defer_stmts(checker, b),
+        });
     }
 }
 
@@ -90,15 +52,6 @@ fn collect_used_expr(
         Expr::Var(n, _) => {
             if !shadowed.iter().any(|s| s.contains(n)) && let Some(b) = outer.get(n) { out.insert(b.id); }
         }
-        Expr::UnitWrap { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { expr, .. }
-        | Expr::FieldAccess { base: expr, .. } | Expr::Try { expr, .. } | Expr::Old { expr, .. } => {
-            collect_used_expr(expr, outer, shadowed, out);
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_used_expr(lhs, outer, shadowed, out);
-            collect_used_expr(rhs, outer, shadowed, out);
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(|x| collect_used_expr(x, outer, shadowed, out)),
         Expr::Call { callee, args, .. } => {
             // A call of a local `Fn` / `FnOnce` binding uses that binding.
             if !shadowed.iter().any(|s| s.contains(callee)) && let Some(b) = outer.get(callee) { out.insert(b.id); }
@@ -112,30 +65,21 @@ fn collect_used_expr(
                 }
             }
         }
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            collect_used_expr(receiver, outer, shadowed, out);
-            args.iter().for_each(|a| collect_used_expr(&a.expr, outer, shadowed, out));
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            collect_used_expr(cond, outer, shadowed, out);
-            collect_used_block(then_body, &[], outer, shadowed, out);
-            collect_used_block(else_body, &[], outer, shadowed, out);
-        }
         Expr::Match { scrutinee, arms, .. } => {
             collect_used_expr(scrutinee, outer, shadowed, out);
             for arm in arms {
-                let binds = match &arm.pattern {
-                    Pattern::Variant { bindings, .. } => bindings.as_slice(),
-                    _ => &[],
-                };
+                let binds = match &arm.pattern { Pattern::Variant { bindings, .. } => bindings.as_slice(), _ => &[] };
                 collect_used_block(&arm.body, binds, outer, shadowed, out);
             }
         }
         Expr::Closure { params, body, .. } => {
-            let names: Vec<_> = params.iter().map(|p| p.name.clone()).collect();
-            collect_used_block(body, &names, outer, shadowed, out);
+            let binds: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+            collect_used_block(body, &binds, outer, shadowed, out);
         }
-        _ => {}
+        _ => e.visit_children(|child| match child {
+            AstChild::Expr(sub) => collect_used_expr(sub, outer, shadowed, out),
+            AstChild::Block(b) => collect_used_block(b, &[], outer, shadowed, out),
+        }),
     }
 }
 
@@ -144,24 +88,11 @@ fn collect_used_block(
     shadowed: &mut Vec<BTreeSet<String>>, out: &mut BTreeSet<u64>,
 ) {
     shadowed.push(binds.iter().cloned().collect());
-    for s in stmts {
-        match s {
+    for stmt in stmts {
+        match stmt {
             Stmt::Let { name, value, .. } => {
                 collect_used_expr(value, outer, shadowed, out);
                 if let Some(top) = shadowed.last_mut() { top.insert(name.clone()); }
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_used_expr(target, outer, shadowed, out);
-                collect_used_expr(value, outer, shadowed, out);
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                collect_used_expr(cond, outer, shadowed, out);
-                collect_used_block(then_body, &[], outer, shadowed, out);
-                collect_used_block(else_body, &[], outer, shadowed, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_used_expr(cond, outer, shadowed, out);
-                collect_used_block(body, &[], outer, shadowed, out);
             }
             Stmt::ForRange { var, start, end, body, .. } => {
                 collect_used_expr(start, outer, shadowed, out);
@@ -175,9 +106,10 @@ fn collect_used_block(
                     collect_used_block(&arm.body, binds, outer, shadowed, out);
                 }
             }
-            Stmt::Defer { body, .. } => collect_used_block(body, &[], outer, shadowed, out),
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => collect_used_expr(e, outer, shadowed, out),
-            _ => {}
+            _ => stmt.visit_children(|child| match child {
+                AstChild::Expr(e) => collect_used_expr(e, outer, shadowed, out),
+                AstChild::Block(b) => collect_used_block(b, &[], outer, shadowed, out),
+            }),
         }
     }
     shadowed.pop();

@@ -1,36 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct CliTempDir(PathBuf);
-
-impl Drop for CliTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn new_cli_temp_dir(tag: &str) -> CliTempDir {
-    let n = CLI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "sal_cli_build_{}_{}_{}",
-        tag,
-        std::process::id(),
-        n
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    CliTempDir(dir)
-}
 
 #[test]
 fn cli_builds_native_object_and_wasm_bundle() {
     let sal_bin = env!("CARGO_BIN_EXE_sal");
     let bank_sal = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bank.sal");
-    let tmp = new_cli_temp_dir("both");
+    let tmp = common::TempDir::new("both");
 
     let native_out = tmp.0.join("bank.o");
     let native_run = Command::new(sal_bin)
@@ -113,7 +89,7 @@ fn cli_emit_c_header_and_fault_modes_and_hooks() {
         .expect("run sal emit rust --header");
     assert!(!bad_target.status.success(), "--header must fail on non-c target");
 
-    let tmp = new_cli_temp_dir("hooks");
+    let tmp = common::TempDir::new("hooks");
     let reach_sal = tmp.0.join("reach.sal");
     fs::write(
         &reach_sal,
@@ -171,7 +147,7 @@ fn run_sal(args: &[&str], paths: &[&std::path::Path]) -> std::process::Output {
 
 #[test]
 fn cli_release_size_entry_builds_and_emit_llvm() {
-    let tmp = new_cli_temp_dir("llvm");
+    let tmp = common::TempDir::new("llvm");
     let reach_sal = tmp.0.join("reach.sal");
     fs::write(
         &reach_sal,
@@ -218,7 +194,7 @@ fn cli_release_size_entry_builds_and_emit_llvm() {
     assert!(bank.status.success(), "release bank.sal: {}", String::from_utf8_lossy(&bank.stderr));
     assert!(String::from_utf8_lossy(&bank.stdout).contains("transferDemo"));
 
-    let rt_dir = new_cli_temp_dir("llvm_rt");
+    let rt_dir = common::TempDir::new("llvm_rt");
     let alloc_sal = rt_dir.0.join("alloc.sal");
     fs::write(
         &alloc_sal,
@@ -232,7 +208,7 @@ fn cli_release_size_entry_builds_and_emit_llvm() {
 
 #[test]
 fn cli_emit_source_targets_support_entry_tree_shaking() {
-    let tmp = new_cli_temp_dir("emit_entry");
+    let tmp = common::TempDir::new("emit_entry");
     let mixed_sal = tmp.0.join("mixed_tier.sal");
     fs::write(
         &mixed_sal,
@@ -321,7 +297,7 @@ fn cli_release_entry_internalizes_non_entry_helpers() {
         eprintln!("skipping `sal build --release --entry` internalization: no clang found");
         return;
     }
-    let tmp = new_cli_temp_dir("internal");
+    let tmp = common::TempDir::new("internal");
     let src = tmp.0.join("helpers.sal");
     fs::write(
         &src,
@@ -357,7 +333,7 @@ fn cli_release_entry_internalizes_non_entry_helpers() {
 
 #[test]
 fn aggregate_slice_header_links_to_release_object() {
-    let tmp = new_cli_temp_dir("aggregate_views");
+    let tmp = common::TempDir::new("aggregate_views");
     let src = tmp.0.join("views.sal");
     fs::write(&src, r"
 record Row
@@ -427,3 +403,5 @@ int main(void) {
     assert!(link.status.success(), "{}\n{}", String::from_utf8_lossy(&header.stdout), String::from_utf8_lossy(&link.stderr));
     assert!(Command::new(exe).status().expect("run C caller").success());
 }
+
+mod common;

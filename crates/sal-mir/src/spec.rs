@@ -291,20 +291,11 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
 fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr) -> FnDecl {
     let params = params.iter().map(|p| Param { mode: ParamMode::Read, ..p.clone() }).collect();
     let span = of.span;
-    FnDecl {
-        sig: FnSig {
-            name,
-            type_params: Vec::new(),
-            params,
-            ret: TypeExpr::Named("Bool".to_string()),
-            effects: EffectSet::default(),
-            namespace: of.namespace.clone(),
-            visibility: of.visibility,
-            span,
-        },
-        contracts: Vec::new(),
-        body: vec![Stmt::Return { value: Some(body), span }],
-    }
+    let sig = FnSig {
+        name, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
+        effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
+    };
+    FnDecl { sig, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }] }
 }
 
 // @sace-calls spec_rename_vars
@@ -355,33 +346,27 @@ fn spec_rename_vars(e: &mut Expr, renames: &BTreeMap<String, String>) -> Result<
 
 /// Rejects a `let` / `for` / `match` binder of a renamed name directly inside `e`'s blocks.
 fn spec_check_binders(e: &Expr, renames: &BTreeMap<String, String>) -> Result<(), String> {
-    let blocks: Vec<&Vec<Stmt>> = match e {
-        Expr::If { then_body, else_body, .. } => vec![then_body, else_body],
-        Expr::Match { arms, .. } => arms.iter().map(|a| &a.body).collect(),
-        Expr::Closure { body, .. } => vec![body],
-        _ => return Ok(()),
-    };
-    let arm_binders = match e {
-        Expr::Match { arms, .. } => arms.iter().flat_map(|a| match &a.pattern {
-            Pattern::Variant { bindings, .. } => bindings.clone(),
-            _ => Vec::new(),
-        }).collect(),
-        _ => Vec::new(),
-    };
-    let mut names: Vec<String> = arm_binders;
-    let mut stack: Vec<&Stmt> = blocks.into_iter().flatten().collect();
+    use sal_core::ast::AstChild;
+    let (mut names, mut stack) = (Vec::new(), Vec::new());
+    match e {
+        Expr::Match { arms, .. } => {
+            for a in arms {
+                if let Pattern::Variant { bindings, .. } = &a.pattern { names.extend(bindings.iter().cloned()); }
+                stack.extend(&a.body);
+            }
+        }
+        Expr::Closure { body, .. } => stack.extend(body),
+        _ => e.visit_children(|c| if let AstChild::Block(b) = c { stack.extend(b); }),
+    }
     while let Some(stmt) = stack.pop() {
         match stmt {
-            Stmt::Let { name, .. } => names.push(name.clone()),
-            Stmt::ForRange { var, body, .. } => {
-                names.push(var.clone());
-                stack.extend(body);
-            }
-            Stmt::If { then_body, else_body, .. } => stack.extend(then_body.iter().chain(else_body)),
-            Stmt::While { body, .. } => stack.extend(body),
-            Stmt::Match { arms, .. } => stack.extend(arms.iter().flat_map(|a| &a.body)),
+            Stmt::Let { name, .. } | Stmt::ForRange { var: name, .. } => names.push(name.clone()),
+            Stmt::Match { arms, .. } => for a in arms {
+                if let Pattern::Variant { bindings, .. } = &a.pattern { names.extend(bindings.iter().cloned()); }
+            },
             _ => {}
         }
+        stmt.visit_children(|c| if let AstChild::Block(b) = c { stack.extend(b); });
     }
     match names.iter().find(|n| renames.contains_key(*n)) {
         Some(n) => Err(format!("a binding of `{n}` inside `old(...)` shadows an `edit` parameter")),

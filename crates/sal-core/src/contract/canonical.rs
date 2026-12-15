@@ -8,7 +8,7 @@
 //! the return type and the sorted effects. Spans never appear. Symbols without function types
 //! keep their historical surface and hash.
 
-use crate::ast::{ContractClause, Expr, FnSig, Item, Stmt, TypeExpr};
+use crate::ast::{AstChild, ContractClause, Expr, Item, Stmt, TypeExpr};
 
 /// `ty` with every function return type parenthesized and every parameter mode spelled out.
 fn canonical_type(ty: &TypeExpr) -> String {
@@ -49,23 +49,14 @@ pub(super) fn fn_type_suffix(item: &Item) -> String {
 /// Types the contract surface prints: declarations, signatures and contract clauses, never a
 /// function body.
 // @sace-calls expr_types
-fn hashed_types<'a>(item: &'a Item) -> Vec<&'a TypeExpr> {
-    let sig_types = |sig: &'a FnSig| sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
+fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
     let mut types = Vec::new();
-    match item {
-        Item::Unit(u) => types.push(&u.base),
-        Item::Record(r) => types.extend(r.fields.iter().map(|f| &f.ty)),
-        Item::Choice(c) => types.extend(c.variants.iter().flat_map(|v| &v.fields).map(|f| &f.ty)),
-        Item::Interface(i) => i.methods.iter().for_each(|m| types.extend(sig_types(m))),
-        Item::ExternFn(sig) => types.extend(sig_types(sig)),
-        Item::Fn(f) => {
-            types.extend(sig_types(&f.sig));
-            for clause in &f.contracts {
-                let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
-                expr_types(e, &mut types);
-            }
+    item.visit_signature_types(|ty| types.push(ty));
+    if let Item::Fn(f) = item {
+        for clause in &f.contracts {
+            let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+            expr_types(e, &mut types);
         }
-        Item::Test(_) | Item::Law(_) => {}
     }
     types
 }
@@ -74,75 +65,29 @@ fn hashed_types<'a>(item: &'a Item) -> Vec<&'a TypeExpr> {
 /// annotated `let`s of closure bodies.
 // @sace-calls stmt_types
 fn expr_types<'a>(expr: &'a Expr, out: &mut Vec<&'a TypeExpr>) {
-    let mut bodies: Vec<&'a [Stmt]> = Vec::new();
-    let children: Vec<&'a Expr> = match expr {
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => Vec::new(),
-        Expr::Cast { expr, ty, .. } => {
-            out.push(ty);
-            vec![expr]
-        }
-        Expr::UnitWrap { expr, .. }
-        | Expr::Unary { expr, .. }
-        | Expr::Old { expr, .. }
-        | Expr::Try { expr, .. }
-        | Expr::FieldAccess { base: expr, .. } => vec![expr],
-        Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
-        Expr::Call { args, type_args, .. } => {
-            out.extend(type_args);
-            args.iter().map(|a| &a.expr).collect()
-        }
-        Expr::MethodCall { receiver: callee, args, .. } | Expr::CallExpr { callee, args, .. } => {
-            std::iter::once(callee.as_ref()).chain(args.iter().map(|a| &a.expr)).collect()
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            bodies.extend([then_body.as_slice(), else_body.as_slice()]);
-            vec![cond]
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            bodies.extend(arms.iter().map(|arm| arm.body.as_slice()));
-            vec![scrutinee]
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().collect(),
+    match expr {
+        Expr::Cast { ty, .. } => out.push(ty),
+        Expr::Call { type_args, .. } => out.extend(type_args),
         Expr::Closure { params, ret_type, body, .. } => {
             out.extend(params.iter().map(|p| &p.ty).chain([ret_type.as_ref()]));
-            bodies.push(body);
-            Vec::new()
+            body.iter().for_each(|stmt| stmt_types(stmt, out));
+            return;
         }
-    };
-    children.into_iter().for_each(|child| expr_types(child, out));
-    bodies.into_iter().flatten().for_each(|stmt| stmt_types(stmt, out));
+        _ => {}
+    }
+    expr.visit_children(|child| match child {
+        AstChild::Expr(e) => expr_types(e, out),
+        AstChild::Block(b) => b.iter().for_each(|s| stmt_types(s, out)),
+    });
 }
 
 // @sace-calls expr_types
 fn stmt_types<'a>(stmt: &'a Stmt, out: &mut Vec<&'a TypeExpr>) {
-    let mut bodies: Vec<&'a [Stmt]> = Vec::new();
-    let exprs: Vec<&'a Expr> = match stmt {
-        Stmt::Let { ty, value, .. } => {
-            out.extend(ty);
-            vec![value]
-        }
-        Stmt::Assign { target, value, .. } => vec![target, value],
-        Stmt::If { cond, then_body, else_body, .. } => {
-            bodies.extend([then_body.as_slice(), else_body.as_slice()]);
-            vec![cond]
-        }
-        Stmt::While { cond, body, .. } => {
-            bodies.push(body);
-            vec![cond]
-        }
-        Stmt::ForRange { start, end, body, .. } => {
-            bodies.push(body);
-            vec![start, end]
-        }
-        Stmt::Match { scrutinee, arms, .. } => {
-            bodies.extend(arms.iter().map(|arm| arm.body.as_slice()));
-            vec![scrutinee]
-        }
-        Stmt::Return { value, .. } => value.iter().collect(),
-        Stmt::Expr { expr, .. } => vec![expr],
-        Stmt::Defer { body, .. } => { bodies.push(body); Vec::new() }
-        Stmt::Break(_) | Stmt::Continue(_) => Vec::new(),
-    };
-    exprs.into_iter().for_each(|expr| expr_types(expr, out));
-    bodies.into_iter().flatten().for_each(|stmt| stmt_types(stmt, out));
+    if let Stmt::Let { ty, .. } = stmt {
+        out.extend(ty);
+    }
+    stmt.visit_children(|child| match child {
+        AstChild::Expr(e) => expr_types(e, out),
+        AstChild::Block(b) => b.iter().for_each(|s| stmt_types(s, out)),
+    });
 }

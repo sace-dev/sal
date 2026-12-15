@@ -17,19 +17,21 @@
 //! [`redteam`] adds the Neon red-team regressions (`unbox(take ..)`, `arraySet`, `if` joins,
 //! C11 fail-closed gates, small-aggregate returns, by-value `read` choices).
 
+use std::process::Command;
+
 mod backend_parity;
 
 #[path = "secret_scrub_verify/redteam.rs"]
 mod redteam;
 
 use backend_parity::{Case, checked, run_backends, run_object, temp_dir};
+use common::extract_ir_fn as ir_fn;
 use sal_codegen::llvm::find_clang;
 use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_object, compile_module_wasm, lower_module_to_mir};
 use sal_mir::mir::secret_scrub::{ScrubTable, drop_scrub};
 use sal_mir::mir::{MirFunction, MirModule, MirStmt};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 const STACK_TYPES: &str = "record Cred\n  key: Secret<UInt64>\n  tag: Int\nend\nrecord Cell\n  v: Int\nend
 choice MaybeKey\n  Empty\n  Key(k: Secret<UInt64>)\nend
@@ -96,19 +98,6 @@ fn expected_barriers(src: &str) -> BTreeMap<String, usize> {
     mir.functions.iter().map(|f| (f.name.clone(), zeroing_drops(&mir, f, &f.body))).collect()
 }
 
-/// Every `define` of `name` in LLVM IR text (quoted or not, plus its `.sal.body.` twin), joined.
-fn ir_fn(ir: &str, name: &str) -> String {
-    let heads = [format!("@\"{name}\"("), format!("@{name}("), format!("@\".sal.body.{name}\"("), format!("@.sal.body.{name}(")];
-    let bodies: Vec<&str> = ir
-        .split("\ndefine ")
-        .skip(1)
-        .filter(|d| d.lines().next().is_some_and(|l| heads.iter().any(|h| l.contains(h.as_str()))))
-        .map(|d| d.split("\n}").next().unwrap_or(d))
-        .collect();
-    assert!(!bodies.is_empty(), "no `{name}` in IR");
-    bodies.join("\n")
-}
-
 /// The body of `name:` up to its `.Lfunc_end` / `.cfi_endproc` in assembly text.
 fn asm_fn<'a>(asm: &'a str, name: &str) -> &'a str {
     let start = asm.find(&format!("\n{name}:")).unwrap_or_else(|| panic!("no `{name}` in asm"));
@@ -146,9 +135,9 @@ fn heap_secrets_scrub_natively_and_wasm_fails_closed() {
     }
     let ir = sal_codegen::llvm::emit_module_llvm_ir(&module, None).expect("LLVM IR");
     for (name, symbol) in [("stringKey", "sal_rt_secret_scrub_str"), ("bytesKey", "sal_rt_secret_scrub_bytes"), ("boxedKey", "sal_rt_own_scrub")] {
-        assert!(ir_fn(&ir, name).contains(&format!("call void @\"{symbol}\"(i64")), "{name} calls `{symbol}`");
+        assert!(common::extract_ir_fn(&ir, name).contains(&format!("call void @\"{symbol}\"(i64")), "{name} calls `{symbol}`");
     }
-    let boxed = ir_fn(&ir, "boxedKey");
+    let boxed = common::extract_ir_fn(&ir, "boxedKey");
     let (scrub, release) = (boxed.find("@\"sal_rt_own_scrub\"("), boxed.find("@\"sal_rt_own_drop\"("));
     assert!(matches!((scrub, release), (Some(s), Some(r)) if s < r), "the box is scrubbed before its release:\n{boxed}");
     if find_clang().is_some() {
@@ -178,7 +167,7 @@ fn every_zeroing_scrub_is_one_volatile_memset_and_barrier_in_llvm_ir() {
     let total: usize = expected.values().sum();
     assert!(total >= 20, "the fixture exercises every exit path: {expected:?}");
     for (name, want) in &expected {
-        let body = ir_fn(&ir, name);
+        let body = common::extract_ir_fn(&ir, name);
         assert_eq!(body.matches("asm sideeffect \"\", \"r,~{memory}\"").count(), *want, "{name}: one barrier per zeroing `Drop`");
         assert!(body.matches(", i1 true)").count() >= *want, "{name}: volatile memsets");
     }
@@ -207,7 +196,7 @@ fn volatile_scrubs_survive_clang_o3_and_oz_dead_store_elimination() {
     for opt in ["-O3", "-Oz"] {
         let opt_ir = run_clang(&clang, &dir, &ir, &[opt, "-S", "-emit-llvm"]);
         for (name, want) in expected.iter().filter(|(_, w)| **w > 0) {
-            let body = ir_fn(&opt_ir, name);
+            let body = common::extract_ir_fn(&opt_ir, name);
             let barriers = body.matches("asm sideeffect \"\", \"r,~{memory}\"").count();
             let volatile = body.matches(", i1 true)").count() + body.matches("store volatile").count();
             eprintln!("{opt} IR {name}: {barriers} barrier(s), {volatile} volatile zeroing(s), {want} scrub drop(s)");
@@ -267,3 +256,5 @@ fn modules_without_secrets_reach_the_backends_unchanged() {
     let ir = sal_codegen::llvm::emit_module_llvm_ir(&module, None).expect("LLVM IR");
     assert!(!ir.contains("asm sideeffect") && !ir.contains(", i1 true)"), "no scrub code without secrets");
 }
+
+mod common;

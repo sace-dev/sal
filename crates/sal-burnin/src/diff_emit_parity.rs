@@ -11,9 +11,9 @@ use super::diff_wgsl::verify_wgsl_fault;
 use super::run_emitted_js;
 use crate::diff_exec::{JVM_COMPILE_TIMEOUT, SUBPROCESS_TIMEOUT, cc_available, kotlin_bins, node_available, rustc_available, swiftc_bin};
 use crate::telemetry::{TargetCounter, TelemetrySink, record_target_exec};
-use sal_codegen::{EmitError, EmitTarget, emit_module};
 use sal_core::ast::Item;
 use sal_core::Module;
+use sal_codegen::{EmitTarget, emit_module};
 use std::path::Path;
 
 pub(crate) use super::diff_validators::ExecutionCheck as SourceExpectation;
@@ -35,6 +35,30 @@ enum Tool<'a> {
     Kotlin(&'a Path, &'a Path),
 }
 
+fn host_tool(target: EmitTarget) -> Option<(&'static str, &'static str, Tool<'static>, TargetCounter)> {
+    match target {
+        EmitTarget::C => cc_available().then_some(("c11", "c", Tool::C, TargetCounter::C)),
+        EmitTarget::Rust => rustc_available().then_some(("rust", "rs", Tool::Rust, TargetCounter::Rust)),
+        EmitTarget::Js => node_available().then_some(("js", "js", Tool::Js, TargetCounter::Js)),
+        EmitTarget::Swift => swiftc_bin().map(|b| ("swift", "swift", Tool::Swift(b), TargetCounter::Swift)),
+        EmitTarget::Kotlin => kotlin_bins().map(|(kc, java)| ("kotlin", "kt", Tool::Kotlin(kc, java), TargetCounter::Kotlin)),
+        EmitTarget::St | EmitTarget::Wgsl => None,
+    }
+}
+
+/// Compile and run one already-emitted host source against `expected`, recording telemetry.
+// @sace-calls host_tool
+// @sace-calls check_host_source
+pub(super) fn run_emitted_host(
+    target: EmitTarget, code: &str, expected: i64, tag: &str, sink: TelemetrySink<'_>,
+) -> Result<(), (String, String)> {
+    let Some((_, suffix, tool, counter)) = host_tool(target) else { return Ok(()); };
+    check_host_source(tool, code, EntryInput::None, ExecutionCheck::Value(expected), &format!("{tag}_{suffix}"))?;
+    record_target_exec(counter, 1, sink);
+    Ok(())
+}
+
+// @sace-calls host_tool
 // @sace-calls check_host_source
 pub(crate) fn check_source_backends(
     module: &Module, input: EntryInput, expected: ExecutionCheck, tag: &str,
@@ -43,37 +67,44 @@ pub(crate) fn check_source_backends(
     if module.items.iter().any(|item| matches!(item, Item::ExternFn(_))) {
         return Vec::new();
     }
-    let hosts = [
-        (EmitTarget::C, "c11", cc_available().then_some(Tool::C), TargetCounter::C),
-        (EmitTarget::Rust, "rust", rustc_available().then_some(Tool::Rust), TargetCounter::Rust),
-        (EmitTarget::Js, "js", node_available().then_some(Tool::Js), TargetCounter::Js),
-        (EmitTarget::Swift, "swift", swiftc_bin().map(Tool::Swift), TargetCounter::Swift),
-        (EmitTarget::Kotlin, "kotlin", kotlin_bins().map(|(kc, java)| Tool::Kotlin(kc, java)), TargetCounter::Kotlin),
-    ];
+    let hosts = [EmitTarget::C, EmitTarget::Rust, EmitTarget::Js, EmitTarget::Swift, EmitTarget::Kotlin];
+    let emitted: Vec<_> = hosts.into_iter().filter_map(|target| {
+        let (name, suffix, tool, counter) = host_tool(target)?;
+        let code = emit_module(module, target).ok()?;
+        Some((name, suffix, tool, counter, code))
+    }).collect();
+    let wgsl_code = (matches!(input, EntryInput::None) && matches!(expected, ExecutionCheck::Trap))
+        .then(|| emit_module(module, EmitTarget::Wgsl).ok())
+        .flatten();
     let mut errors = Vec::new();
-    for (target, name, tool, counter) in hosts {
-        let Some(tool) = tool else { continue; };
-        let Ok(code) = emit_module(module, target) else { continue; };
-        match check_host_source(tool, &code, input, expected, tag) {
-            Ok(true) => {
-                record_target_exec(counter, 1, sink);
-                verified(name);
+    std::thread::scope(|s| {
+        let host_handles: Vec<_> = emitted.iter().map(|(name, suffix, tool, counter, code)| {
+            let (name, suffix, tool, counter, code) = (*name, *suffix, *tool, *counter, code.as_str());
+            s.spawn(move || (name, counter, check_host_source(tool, code, input, expected, &format!("{tag}_{suffix}"))))
+        }).collect();
+        let wgsl_handle = wgsl_code.as_deref().map(|code| {
+            s.spawn(move || verify_wgsl_fault(code, "entry", tag, sink))
+        });
+        for h in host_handles {
+            match h.join() {
+                Ok((name, counter, Ok(true))) => {
+                    record_target_exec(counter, 1, sink);
+                    verified(name);
+                }
+                Ok((_, _, Ok(false))) => {}
+                Ok((name, _, Err((sig, detail)))) => errors.push(format!("{name} [{sig}]: {detail}")),
+                Err(_) => errors.push("host_parity [emit_worker_panic]: target compiler thread panicked".to_string()),
             }
-            Ok(false) => {}
-            Err((sig, detail)) => errors.push(format!("{name} [{sig}]: {detail}")),
         }
-    }
-    if !matches!(input, EntryInput::None) || !matches!(expected, ExecutionCheck::Trap) {
-        return errors;
-    }
-    match emit_module(module, EmitTarget::Wgsl) {
-        Ok(code) => match verify_wgsl_fault(&code, "entry", tag, sink) {
-            Ok(true) => verified("wgsl"),
-            Ok(false) => {}
-            Err((sig, detail)) => errors.push(format!("wgsl [{sig}]: {detail}")),
-        },
-        Err(EmitError::Unsupported { .. }) => {}
-    }
+        if let Some(h) = wgsl_handle {
+            match h.join() {
+                Ok(Ok(true)) => verified("wgsl"),
+                Ok(Ok(false)) => {}
+                Ok(Err((sig, detail))) => errors.push(format!("wgsl [{sig}]: {detail}")),
+                Err(_) => errors.push("wgsl [emit_worker_panic]: wgsl thread panicked".to_string()),
+            }
+        }
+    });
     errors
 }
 

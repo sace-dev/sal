@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fixtures;
+pub mod native;
 pub mod range_cases;
 
 use sal_native::aot::{link_c_harness, link_c_harness_with_libs};

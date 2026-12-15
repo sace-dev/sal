@@ -7,6 +7,7 @@
 //! [`slot_rules`] the container slot limits and [`poly`] the polymorphic helpers.
 
 pub mod effects;
+pub mod methods;
 pub mod poly;
 pub mod slot_rules;
 pub mod types;
@@ -318,6 +319,10 @@ const LIFECYCLE: &[BuiltinSpec] = &[
     b("bytesDrop", "sal_rt_bytes_drop", &[("data", "Bytes")], "Bool", ALLOC).role(DROP).writes(),
     b("bytesPush", "sal_rt_bytes_push", &[("data", "Bytes"), ("byte", "UInt8")], "Int", ALLOC).role(MUT).stores(0b10).writes(),
     b("bytesSet", "sal_rt_bytes_set", &[("data", "Bytes"), ("index", "Int"), ("byte", "UInt8")], "Bool", ALLOC).role(MUT).stores(0b100).writes(),
+    b("bytesFromString", "sal_rt_bytes_from_str", &[("text", "String")], "Bytes", ALLOC).role(FRESH),
+    b("bytesToString", "sal_rt_bytes_to_str", &[("data", "Bytes")], "String", ALLOC).role(FRESH).traps(),
+    b("bytesSlice", "sal_rt_bytes_slice", &[("data", "Bytes"), ("start", "Int"), ("end", "Int")], "Bytes", ALLOC).role(FRESH).traps(),
+    b("bytesAppend", "sal_rt_bytes_append", &[("dst", "Bytes"), ("src", "Bytes")], "Int", ALLOC).role(MUT).writes(),
     b("listNew", "sal_rt_list_new", &[], "Int", ALLOC).role(FRESH).on(List, &[], C),
     b("listClone", "sal_rt_list_clone", &[("list", "Int")], "Int", ALLOC).role(CLONE).on(List, &[C], C),
     b("listDrop", "sal_rt_list_drop", &[("list", "Int")], "Bool", ALLOC).role(DROP).on(List, &[C], B).direct("sal_rt_list_drop_direct").releases().writes(),

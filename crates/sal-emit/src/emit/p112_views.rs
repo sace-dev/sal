@@ -1,31 +1,24 @@
-//! Phase 1.1.2 zero-copy `Slice<T>` views over fixed-size arrays for the C11, Rust, Swift,
-//! Kotlin and JavaScript emitters (WGSL / Structured Text reject views in [`super::p112::gate`]).
-//!
-//! Each target maps a view onto its native borrowed range, and every operation is bounds
-//! checked exactly like the native backends (`subSlice` traps unless `0 <= lo <= hi <= len`,
-//! `sliceGet` traps unless `0 <= i < len`):
-//! * C11: a per-element `struct { const T *base; int64_t len; }` with inline helpers;
-//! * Rust: `&[T]`; Swift: `ArraySlice<T>` (indices offset by `startIndex`);
-//! * Kotlin: the `List<T>` view of `Array.asList()` / `subList`;
-//! * JavaScript: `{ b, o, n }` (backing array, offset, length).
+//! Zero-copy `Slice<T>` views over fixed-size arrays for the C11, Rust, Swift, Kotlin, and
+//! JavaScript emitters (WGSL / Structured Text reject views in [`super::mir_gate::gate_mir`]).
 
 #![forbid(unsafe_code)]
 
 use super::EmitError;
 use super::common::unsupported;
-use sal_core::ast::Expr;
+use super::p111_walk::Node;
+use super::p112::walk_fn;
+use sal_core::ast::{Expr, Item, Module, Stmt};
+use sal_mir::mir::ViewOp;
 
-/// The slice builtins every view-capable emitter lowers.
-pub(super) const VIEW_CALLS: [&str; 4] = ["asSlice", "subSlice", "sliceGet", "sliceLength"];
-
-/// Fails closed unless `asSlice` borrows a variable or field (`x`, `x.a`), exactly the operands
-/// the checker admits: a view over an rvalue array would dangle once its C11 compound literal's
-/// block ends, or drop a Rust temporary while borrowed (`E0716`) when assigned inside a branch.
+/// Fails closed unless `asSlice` borrows a variable or field (`x`, `x.a`).
 pub(super) fn require_view_place(target: &'static str, array: &Expr) -> Result<(), EmitError> {
     if array.root_var().is_some() {
         return Ok(());
     }
-    Err(unsupported(target, "`asSlice` over a temporary array (bind it with `let` and borrow the variable)"))
+    Err(unsupported(
+        target,
+        "`asSlice` over a temporary array (bind it with `let` and borrow the variable)",
+    ))
 }
 
 /// Rust view helpers (they diverge through the emitted `sal_trap`).
@@ -92,9 +85,15 @@ pub(super) fn view_type(target: &str, elem: &str) -> String {
     }
 }
 
-/// A view builtin over rendered operands (`ops`: the array for `asSlice`, else the view then
-/// its integer operands); C11 names its per-element helpers after `c_slice`.
-pub(super) fn render_view(target: &str, callee: &str, ops: &[String], c_slice: &str, len: usize) -> Option<String> {
+/// A `Slice<T>` view operation over rendered operands (`ops`: the array for `AsSlice`, else the
+/// view then its integer operands); C11 names its per-element helpers after `c_slice`.
+pub(super) fn render_view(
+    target: &str,
+    op: ViewOp,
+    ops: &[String],
+    c_slice: &str,
+    len: usize,
+) -> Option<String> {
     let wide = |x: &String| match target {
         "rust" => format!("(({x}) as i64)"),
         "swift" => format!("Int64({x})"),
@@ -107,17 +106,20 @@ pub(super) fn render_view(target: &str, callee: &str, ops: &[String], c_slice: &
         "c" => (format!("{c_slice}_sub"), format!("{c_slice}_get")),
         _ => ("salSubSlice".to_string(), "salSliceGet".to_string()),
     };
-    Some(match (callee, ops) {
-        ("asSlice", [a]) => match target {
+    Some(match (op, ops) {
+        (ViewOp::AsSlice, [a]) => match target {
             "rust" => format!("&({a})[..]"),
             "swift" => format!("({a})[...]"),
             "kotlin" => format!("({a}).asList()"),
             "c" => format!("(({c_slice}){{ ({a}), {len} }})"),
-            _ => format!("salSlice({a})"),
+            _ => format!("salTagSlice(salSlice({a}))"),
         },
-        ("subSlice", [s, lo, hi]) => format!("{sub}({s}, {}, {})", wide(lo), wide(hi)),
-        ("sliceGet", [s, i]) => format!("{get}({s}, {})", wide(i)),
-        ("sliceLength", [s]) => match target {
+        (ViewOp::SubSlice, [s, lo, hi]) => match target {
+            "js" => format!("salTagSlice({sub}({s}, {lo}, {hi}))"),
+            _ => format!("{sub}({s}, {}, {})", wide(lo), wide(hi)),
+        },
+        (ViewOp::SliceGet, [s, i]) => format!("{get}({s}, {})", wide(i)),
+        (ViewOp::SliceLength, [s]) => match target {
             "rust" => format!("(({s}).len() as i64)"),
             "swift" => format!("Int64(({s}).count)"),
             "kotlin" => format!("({s}).size.toLong()"),
@@ -128,11 +130,43 @@ pub(super) fn render_view(target: &str, callee: &str, ops: &[String], c_slice: &
     })
 }
 
-/// Rejects `asSlice` over a temporary array when the slice escapes into a `let`, assignment,
-/// `return`, or branch result (while allowing non-escaping call arguments that `SAL-MIR`
-/// spills into a local backing array).
+/// Rejects every `asSlice(...)` over a temporary array across all functions of `module`.
+// @sace-calls walk_fn
 // @sace-calls require_view_place
-pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[sal_core::ast::Stmt]) -> Result<(), EmitError> {
+pub(super) fn check_module_view_places(module: &Module, target: &'static str) -> Result<(), EmitError> {
+    let mut found = Ok(());
+    for item in &module.items {
+        let Item::Fn(f) = item else { continue };
+        walk_fn(f, &mut |node| {
+            if let (Ok(()), Node::Expr(Expr::Call { callee, args, .. })) = (&found, node)
+                && callee == "asSlice"
+                && let Some(array) = args.first()
+            {
+                found = require_view_place(target, &array.expr);
+            }
+        });
+    }
+    found
+}
+
+/// Rejects escaping `asSlice` over a temporary array across every function of `module`.
+// @sace-calls check_escaping_temp_views
+pub(super) fn check_module_escaping_temp_views(
+    module: &Module,
+    target: &'static str,
+) -> Result<(), EmitError> {
+    for item in &module.items {
+        if let Item::Fn(f) = item {
+            check_escaping_temp_views(target, &f.body)?;
+        }
+    }
+    Ok(())
+}
+
+/// Rejects `asSlice` over a temporary array when the slice escapes into a `let`, assignment,
+/// `return`, or branch result.
+// @sace-calls require_view_place
+pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[Stmt]) -> Result<(), EmitError> {
     fn check_val(target: &'static str, e: &Expr) -> Result<(), EmitError> {
         match e {
             Expr::Call { callee, args, .. } if callee == "asSlice" => {
@@ -155,24 +189,24 @@ pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[sal_core:
             _ => Ok(()),
         }
     }
-    fn check_tail(target: &'static str, body: &[sal_core::ast::Stmt]) -> Result<(), EmitError> {
+    fn check_tail(target: &'static str, body: &[Stmt]) -> Result<(), EmitError> {
         check_escaping_temp_views(target, body)?;
-        if let Some(sal_core::ast::Stmt::Expr { expr, .. }) = body.last() {
+        if let Some(Stmt::Expr { expr, .. }) = body.last() {
             check_val(target, expr)?;
         }
         Ok(())
     }
     for s in stmts {
         match s {
-            sal_core::ast::Stmt::Let { value, .. } | sal_core::ast::Stmt::Assign { value, .. } => check_val(target, value)?,
-            sal_core::ast::Stmt::Return { value: Some(v), .. } => check_val(target, v)?,
-            sal_core::ast::Stmt::If { then_body, else_body, .. } => {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => check_val(target, value)?,
+            Stmt::Return { value: Some(v), .. } => check_val(target, v)?,
+            Stmt::If { then_body, else_body, .. } => {
                 check_escaping_temp_views(target, then_body)?;
                 check_escaping_temp_views(target, else_body)?;
             }
-            sal_core::ast::Stmt::While { body, .. } | sal_core::ast::Stmt::ForRange { body, .. } => check_escaping_temp_views(target, body)?,
-            sal_core::ast::Stmt::Match { arms, .. } => arms.iter().try_for_each(|a| check_escaping_temp_views(target, &a.body))?,
-            sal_core::ast::Stmt::Defer { body, .. } => check_escaping_temp_views(target, body)?,
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => check_escaping_temp_views(target, body)?,
+            Stmt::Match { arms, .. } => arms.iter().try_for_each(|a| check_escaping_temp_views(target, &a.body))?,
+            Stmt::Defer { body, .. } => check_escaping_temp_views(target, body)?,
             _ => {}
         }
     }

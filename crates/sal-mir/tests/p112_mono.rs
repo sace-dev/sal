@@ -2,9 +2,9 @@
 //! that passes `check_module`, with every generic declaration, `Option` / `Result` type,
 //! `try`, `Option` / `Result` helper, aggregate comparison and `hash` call lowered away.
 
-use sal_mir::{MonoError, monomorphize_module};
-use sal_core::ast::{Expr, Item, Module, Pattern, Stmt, TypeExpr};
+use sal_core::ast::{AstChild, Expr, Item, Module, Pattern, Stmt, TypeExpr};
 use sal_core::{check_module, parse_module, pretty_print_module};
+use sal_mir::{MonoError, monomorphize_module};
 
 const LOWERED_CALLS: [&str; 12] =
     ["isSome", "isNone", "isOk", "isErr", "unwrapOr", "okOr", "withContext", "hash", "Some", "None", "Ok", "Err"];
@@ -28,43 +28,20 @@ fn check_type(ty: &TypeExpr, generic_decls: &[String]) {
 fn check_expr(expr: &Expr, g: &[String]) {
     match expr {
         Expr::Try { .. } => panic!("`try` survived"),
+        Expr::Closure { .. } => panic!("closure survived monomorphization"),
         Expr::Var(name, _) => assert!(name != "None", "bare `None` survived"),
-        Expr::Call { callee, args, type_args, .. } => {
+        Expr::Call { callee, type_args, .. } => {
             assert!(!LOWERED_CALLS.contains(&callee.as_str()), "call `{callee}` survived");
             type_args.iter().for_each(|t| check_type(t, g));
-            args.iter().for_each(|a| check_expr(&a.expr, g));
         }
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            check_expr(receiver, g);
-            args.iter().for_each(|a| check_expr(&a.expr, g));
-        }
-        Expr::Cast { expr, ty, .. } => {
-            check_type(ty, g);
-            check_expr(expr, g);
-        }
-        Expr::UnitWrap { expr, .. } | Expr::Unary { expr, .. } | Expr::Old { expr, .. } | Expr::FieldAccess { base: expr, .. } => {
-            check_expr(expr, g);
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            check_expr(lhs, g);
-            check_expr(rhs, g);
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            check_expr(cond, g);
-            check_stmts(then_body, g);
-            check_stmts(else_body, g);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            check_expr(scrutinee, g);
-            for arm in arms {
-                check_pattern(&arm.pattern);
-                check_stmts(&arm.body, g);
-            }
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(|e| check_expr(e, g)),
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
-        Expr::Closure { .. } => panic!("closure survived monomorphization"),
+        Expr::Cast { ty, .. } => check_type(ty, g),
+        Expr::Match { arms, .. } => arms.iter().for_each(|arm| check_pattern(&arm.pattern)),
+        _ => {}
     }
+    expr.visit_children(|child| match child {
+        AstChild::Expr(e) => check_expr(e, g),
+        AstChild::Block(b) => check_stmts(b, g),
+    });
 }
 
 fn check_pattern(pattern: &Pattern) {
@@ -76,40 +53,14 @@ fn check_pattern(pattern: &Pattern) {
 fn check_stmts(stmts: &[Stmt], g: &[String]) {
     for stmt in stmts {
         match stmt {
-            Stmt::Let { ty, value, .. } => {
-                ty.iter().for_each(|t| check_type(t, g));
-                check_expr(value, g);
-            }
-            Stmt::Assign { target, value, .. } => {
-                check_expr(target, g);
-                check_expr(value, g);
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                check_expr(cond, g);
-                check_stmts(then_body, g);
-                check_stmts(else_body, g);
-            }
-            Stmt::While { cond, body, .. } => {
-                check_expr(cond, g);
-                check_stmts(body, g);
-            }
-            Stmt::ForRange { start, end, body, .. } => {
-                check_expr(start, g);
-                check_expr(end, g);
-                check_stmts(body, g);
-            }
-            Stmt::Match { scrutinee, arms, .. } => {
-                check_expr(scrutinee, g);
-                for arm in arms {
-                    check_pattern(&arm.pattern);
-                    check_stmts(&arm.body, g);
-                }
-            }
-            Stmt::Return { value, .. } => value.iter().for_each(|v| check_expr(v, g)),
-            Stmt::Expr { expr, .. } => check_expr(expr, g),
-            Stmt::Defer { body, .. } => check_stmts(body, g),
-            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Let { ty, .. } => ty.iter().for_each(|t| check_type(t, g)),
+            Stmt::Match { arms, .. } => arms.iter().for_each(|arm| check_pattern(&arm.pattern)),
+            _ => {}
         }
+        stmt.visit_children(|child| match child {
+            AstChild::Expr(e) => check_expr(e, g),
+            AstChild::Block(b) => check_stmts(b, g),
+        });
     }
 }
 
@@ -133,7 +84,7 @@ fn assert_concrete(out: &Module, generic_decls: &[String]) {
             }
             Item::ExternFn(sig) => sig.params.iter().for_each(|p| check_type(&p.ty, generic_decls)),
             Item::Test(t) => check_stmts(&t.body, generic_decls),
-            Item::Law(_) => panic!("monomorphization drops laws"),
+            Item::Law(_) | Item::Use(_) => panic!("monomorphization drops laws and uses"),
             Item::Unit(_) | Item::Interface(_) => {}
         }
     }
@@ -141,8 +92,7 @@ fn assert_concrete(out: &Module, generic_decls: &[String]) {
 
 /// Parses and checks `src`, monomorphizes it, and checks and audits the output.
 fn mono(src: &str) -> Module {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    check_module(&module).unwrap_or_else(|e| panic!("input check: {:?}\n{src}", e.diagnostics));
+    let module = common::check_sal(src);
     let generic_decls: Vec<String> = module
         .items
         .iter()
@@ -270,3 +220,5 @@ fn unannotated_option_joins_and_generic_variant_comparisons_lower() {
     check_module(&out).unwrap_or_else(|e| panic!("output check: {:?}\n{}", e.diagnostics, pretty_print_module(&out)));
     assert!(has(&out, "__sal_m_Maybe_LInt_R") && has(&out, "__sal_opt_Int"), "{:?}", names(&out));
 }
+
+mod common;

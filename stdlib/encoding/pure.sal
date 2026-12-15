@@ -1,0 +1,136 @@
+namespace stdlib.encoding
+  choice DecodeErrorKind
+    InvalidChar
+    InvalidLength
+    InvalidPadding
+    NonCanonicalBits
+  end
+
+  record DecodeError
+    offset: Int
+    kind: DecodeErrorKind
+  end
+
+  function hexNibbleLower(n: UInt8) returns UInt8
+    effects none
+    requires n < 16
+    ensures result >= 48 and result <= 57 or result >= 97 and result <= 102
+  do
+    if n < 10
+      return n + 48
+    end
+    return n + 87
+  end
+
+  function hexNibbleUpper(n: UInt8) returns UInt8
+    effects none
+    requires n < 16
+    ensures result >= 48 and result <= 57 or result >= 65 and result <= 70
+  do
+    if n < 10
+      return n + 48
+    end
+    return n + 55
+  end
+
+  function hexDigitVal(b: UInt8) returns Option<UInt8>
+    effects none
+    ensures unwrapOr(result, 0) < 16
+  do
+    if b >= 48 and b <= 57
+      return Some(b - 48)
+    end
+    if b >= 97 and b <= 102
+      return Some(b - 87)
+    end
+    if b >= 65 and b <= 70
+      return Some(b - 55)
+    end
+    return None
+  end
+
+  function b64Char(v: UInt8, urlSafe: Bool) returns UInt8
+    effects none
+    requires v < 64
+    ensures result >= 43 and result <= 122 and result != 61
+  do
+    if v < 26
+      return v + 65
+    end
+    if v < 52
+      return v + 71
+    end
+    if v < 62
+      return v - 4
+    end
+    if v == 62
+      return if urlSafe
+        45
+      else
+        43
+      end
+    end
+    return if urlSafe
+      95
+    else
+      47
+    end
+  end
+
+  function b64Val(b: UInt8, urlSafe: Bool) returns Option<UInt8>
+    effects none
+    ensures unwrapOr(result, 0) < 64
+  do
+    if b >= 65 and b <= 90
+      return Some(b - 65)
+    end
+    if b >= 97 and b <= 122
+      return Some(b - 71)
+    end
+    if b >= 48 and b <= 57
+      return Some(b + 4)
+    end
+    if urlSafe
+      if b == 45
+        return Some(62)
+      end
+      if b == 95
+        return Some(63)
+      end
+    else
+      if b == 43
+        return Some(62)
+      end
+      if b == 47
+        return Some(63)
+      end
+    end
+    return None
+  end
+
+  law hexLowerRoundTrip(n: UInt8)
+    requires n < 16
+    ensures hexDigitVal(hexNibbleLower(n)) == Some(n)
+  end
+
+  law hexUpperRoundTrip(n: UInt8)
+    requires n < 16
+    ensures hexDigitVal(hexNibbleUpper(n)) == Some(n)
+  end
+
+  law hexDigitValInverse(b: UInt8)
+    requires isSome(hexDigitVal(b))
+    let v = unwrapOr(hexDigitVal(b), 0)
+    ensures hexNibbleLower(v) == b or hexNibbleUpper(v) == b
+  end
+
+  law b64StdRoundTrip(v: UInt8)
+    requires v < 64
+    ensures b64Val(b64Char(v, false), false) == Some(v)
+  end
+
+  law b64UrlRoundTrip(v: UInt8)
+    requires v < 64
+    ensures b64Val(b64Char(v, true), true) == Some(v)
+  end
+end

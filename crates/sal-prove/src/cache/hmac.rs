@@ -1,4 +1,5 @@
-//! HMAC-SHA256 (RFC 2104) over `sha2`, and the per-user proof-cache key.
+//! HMAC-SHA256 (RFC 2104) over `sha2`, canonical MAC text framing, symlink-safe atomic file
+//! writes, and the per-user proof-cache key.
 //!
 //! Every cache entry carries a MAC under a 32-byte key private to the user
 //! (`$SAL_CACHE_KEY_FILE`, else `~/.config/sal/cache.key`, created with fresh OS randomness and
@@ -8,11 +9,26 @@
 //! world-accessible key file is refused.
 
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// SHA-256 block size.
 const HMAC_BLOCK: usize = 64;
+
+/// Distinguishes temp files of concurrent writers in one process.
+static ATOMIC_TMP: AtomicU64 = AtomicU64::new(0);
+
+/// Lower-case hexadecimal encoding of `bytes`.
+#[must_use]
+pub fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 
 /// `HMAC-SHA256(key, msg)`.
 #[must_use]
@@ -39,6 +55,80 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[must_use]
 pub fn hmac_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+// @sace-calls hmac_sha256
+// @sace-calls encode_hex
+/// Hex HMAC-SHA256 of `domain || body` under `key`.
+#[must_use]
+pub fn domain_mac_hex(domain: &[u8], key: &[u8; 32], body: &str) -> String {
+    let mut msg = Vec::with_capacity(domain.len() + body.len());
+    msg.extend_from_slice(domain);
+    msg.extend_from_slice(body.as_bytes());
+    encode_hex(&hmac_sha256(key, &msg))
+}
+
+// @sace-calls domain_mac_hex
+/// Appends a trailing `mac <hex>\n` line authenticating `domain || body` under `key`.
+#[must_use]
+pub fn sign_mac_text(domain: &[u8], key: &[u8; 32], body: &str) -> String {
+    format!("{body}mac {}\n", domain_mac_hex(domain, key, body))
+}
+
+// @sace-calls domain_mac_hex
+// @sace-calls hmac_eq
+/// Verifies the trailing `mac <hex>\n` line of `text` under `domain` and `key`, returning
+/// the authenticated body (including its trailing newline).
+///
+/// # Errors
+/// Missing/malformed `mac` line, missing key, or MAC mismatch.
+pub fn verify_mac_text(domain: &[u8], key: Option<&[u8; 32]>, text: &str) -> Result<String, String> {
+    let Some((body, mac_line)) = text.strip_suffix('\n').and_then(|t| t.rsplit_once('\n')) else {
+        return Err("unsigned or truncated text (no `mac` line)".to_string());
+    };
+    let Some(mac) = mac_line.strip_prefix("mac ") else {
+        return Err("unauthenticated text (no `mac` line)".to_string());
+    };
+    let Some(k) = key else {
+        return Err("no cache key to authenticate the entry".to_string());
+    };
+    let body = format!("{body}\n");
+    if !hmac_eq(mac.as_bytes(), domain_mac_hex(domain, k, &body).as_bytes()) {
+        return Err("MAC mismatch (tampered, forged, or signed with another key)".to_string());
+    }
+    Ok(body)
+}
+
+/// Refuses `path` when it or any directory from `root` down to it is a symlink (a missing
+/// component is fine: nothing to follow).
+pub(crate) fn check_no_symlinks(root: &Path, path: &Path) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    let rest = path.strip_prefix(root).map_err(|_| format!("{} is outside the cache", path.display()))?;
+    for part in std::iter::once(None).chain(rest.components().map(Some)) {
+        if let Some(c) = part {
+            at.push(c);
+        }
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a symlink (refused)", at.display()));
+        }
+    }
+    Ok(())
+}
+
+// @sace-calls check_no_symlinks
+/// Atomically writes `bytes` to `path` under `root`, refusing symlinks before and after
+/// creating parent directories.
+pub(crate) fn atomic_write_no_symlinks(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("cache path has no parent")?;
+    check_no_symlinks(root, path)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    check_no_symlinks(root, path)?;
+    let n = ATOMIC_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp{}-{n}", std::process::id()));
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// Where the per-user key lives.

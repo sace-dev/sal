@@ -1,0 +1,153 @@
+namespace stdlib.crypto
+  extern function sal_std_crypto_open_count() returns Int effects [alloc]
+
+  extern function sal_std_crypto_random_bytes(n: Int) returns Result<Bytes, Int32> effects [alloc]
+
+  extern function sal_std_crypto_sha3_256(data: Bytes) returns Result<Bytes, Int32> effects [alloc]
+
+  extern function sal_std_crypto_sha3_512(data: Bytes) returns Result<Bytes, Int32> effects [alloc]
+
+  extern function sal_std_crypto_shake256(data: Bytes, n: Int) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_blake3(data: Bytes) returns Result<Bytes, Int32> effects [alloc]
+
+  extern function sal_std_crypto_blake3_keyed(key: Secret<Bytes>, data: Bytes) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_ct_eq(a: Bytes, b: Bytes) returns Int effects [alloc]
+
+  extern function sal_std_crypto_secret_eq(a: Secret<Bytes>, b: Secret<Bytes>) returns Int
+    effects [alloc]
+
+  extern function sal_std_crypto_nonce_new() returns Result<Int, Int32> effects [alloc]
+
+  extern function sal_std_crypto_nonce_discard(h: Int64) returns Int32 effects [alloc]
+
+  extern function sal_std_crypto_nonce_open_count() returns Int effects [alloc]
+
+  extern function sal_std_crypto_aead_keygen(alg: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_aead_seal(
+    alg: Int,
+    key: Secret<Bytes>,
+    nonce: Int64,
+    plaintext: Bytes,
+    aad: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_aead_open(
+    alg: Int,
+    key: Secret<Bytes>,
+    nonce: Bytes,
+    sealed: Bytes,
+    aad: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_keygen(alg: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_public_key(
+    alg: Int,
+    secretKey: Secret<Bytes>
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_coins(alg: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_encap_ciphertext(
+    alg: Int,
+    publicKey: Bytes,
+    coins: Secret<Bytes>
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_encap_secret(
+    alg: Int,
+    publicKey: Bytes,
+    coins: Secret<Bytes>
+  ) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_kem_decapsulate(
+    alg: Int,
+    secretKey: Secret<Bytes>,
+    ciphertext: Bytes
+  ) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_sig_keygen(alg: Int) returns Result<Secret<Bytes>, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_sig_public_key(
+    alg: Int,
+    secretKey: Secret<Bytes>
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_sign_envelope(
+    alg: Int,
+    secretKey: Secret<Bytes>,
+    keyId: UInt64,
+    payload: Bytes,
+    context: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_verify_envelope(
+    alg: Int,
+    publicKey: Bytes,
+    version: UInt32,
+    algId: UInt32,
+    keyId: UInt64,
+    payload: Bytes,
+    context: Bytes,
+    signature: Bytes
+  ) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_new(policy: Int, alg: Int) returns Result<Int, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_rotate(ring: Int64) returns Result<Int, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_retire(ring: Int64, keyId: UInt64) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_revoke(ring: Int64, keyId: UInt64) returns Int32
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_active_id(ring: Int64) returns Result<Int, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_key_status(ring: Int64, keyId: UInt64) returns Int
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_seal(
+    ring: Int64,
+    nonce: Int64,
+    plaintext: Bytes,
+    context: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_open(
+    ring: Int64,
+    version: UInt32,
+    algId: UInt32,
+    keyId: UInt64,
+    nonce: Bytes,
+    ciphertext: Bytes,
+    context: Bytes
+  ) returns Result<Bytes, Int32>
+    effects [alloc]
+
+  extern function sal_std_crypto_keyring_close(ring: Int64) returns Int32 effects [alloc]
+
+  extern function sal_std_crypto_keyring_open_count() returns Int effects [alloc]
+end

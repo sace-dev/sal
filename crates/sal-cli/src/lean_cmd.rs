@@ -9,6 +9,7 @@
 //! demotes only the theorems Lean rejects to unproved obligations, keeping every proved one.
 
 use crate::lean_check::lean_check_run;
+use crate::flags::{ArgCursor, require_inputs};
 use crate::load_and_check;
 use sal_codegen::emit::{LeanEmitOptions, LeanEmitted, emit_lean, emit_lean_from_module};
 use sal_core::Module;
@@ -44,32 +45,45 @@ struct LeanRequest {
     input: Vec<String>,
 }
 
+// @sace-calls require_inputs
 fn lean_flags(args: &[String]) -> Result<LeanRequest, ExitCode> {
     let mut req = LeanRequest { prove: LeanProveMode::Off, allow_unproved: false, entries: Vec::new(), out: None, input: Vec::new() };
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--prove" | "--prove=kernel" => req.prove = LeanProveMode::Kernel,
-            "--prove=native" => req.prove = LeanProveMode::Native,
-            "--allow-unproved" => req.allow_unproved = true,
-            "--entry" | "-o" => {
-                let Some(v) = it.next() else {
-                    eprintln!("`{arg}` needs a value");
-                    return Err(ExitCode::FAILURE);
-                };
-                if arg == "-o" { req.out = Some(v.clone()) } else { req.entries.push(v.clone()) }
+    let mut cur = ArgCursor::new(args);
+    while let Some((flag, inline)) = cur.next_arg() {
+        match cur.take_entry(flag, inline, &mut req.entries) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(ExitCode::FAILURE);
             }
-            flag if flag.starts_with('-') => {
-                eprintln!("unknown `sal emit lean` flag `{flag}`");
+        }
+        match flag {
+            "--prove" => match inline {
+                None | Some("kernel") => req.prove = LeanProveMode::Kernel,
+                Some("native") => req.prove = LeanProveMode::Native,
+                Some(v) => {
+                    eprintln!("unknown `sal emit lean` flag `--prove={v}`");
+                    return Err(ExitCode::FAILURE);
+                }
+            },
+            "--allow-unproved" if inline.is_none() => req.allow_unproved = true,
+            "-o" => {
+                let val = cur.value(flag, inline).map_err(|e| {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                })?;
+                req.out = Some(val.to_owned());
+            }
+            other if other.starts_with('-') => {
+                let shown = crate::flags::format_flag(other, inline);
+                eprintln!("unknown `sal emit lean` flag `{shown}`");
                 return Err(ExitCode::FAILURE);
             }
             path => req.input.push(path.to_owned()),
         }
     }
-    if req.input.is_empty() {
-        eprintln!("usage: sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...");
-        return Err(ExitCode::FAILURE);
-    }
+    require_inputs(&req.input, Some("usage: sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>..."))?;
     Ok(req)
 }
 
@@ -193,16 +207,17 @@ fn lean_partial_fir(module: &Module, entries: Option<&[&str]>, opts: &LeanEmitOp
     Ok(kept)
 }
 
+// @sace-calls lean_write_out
 /// Writes `source` to `out`, or prints it.
 fn lean_write_or_print(out: Option<&str>, source: &str) -> ExitCode {
-    let Some(path) = out else {
+    if out.is_none() {
         crate::output::write(format_args!("{source}"));
         return ExitCode::SUCCESS;
-    };
-    match std::fs::write(path, source) {
+    }
+    match lean_write_out(out, source) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("cannot write {path}: {e}");
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }

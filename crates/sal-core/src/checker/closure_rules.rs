@@ -20,43 +20,8 @@ use super::fn_types::{erased_closure_type, holds_family};
 use super::slices::SliceBorrow;
 use super::generic_calls::poly_builtin_sig;
 use super::{FnChecker, LocalBinding, SymbolTable, builtin_fn_sig};
-use crate::ast::{CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Stmt, TypeExpr};
+use crate::ast::{AstChild, CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Stmt, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Nested record / choice expansions `holds_fn` follows along one path before assuming a
-/// function inside (only an ever-growing polymorphic recursion gets that deep).
-pub(super) const MAX_FN_HOLDER_DEPTH: usize = 64;
-
-/// `ty` is or contains a function type (`Fn() returns Int`, `Option<Fn() returns Int>`, a
-/// record or choice with a function-typed field): a value of it may hold a closure and
-/// whatever storage that closure borrows.
-// @sace-calls holds_fn_in
-pub(super) fn holds_fn(table: &SymbolTable, ty: &TypeExpr) -> bool {
-    holds_fn_in(table, ty, &mut BTreeSet::new(), 0)
-}
-
-/// `holds_fn` expanding each record / choice instantiation once (`seen` guards cycles) at
-/// nesting `depth`; an ever-growing polymorphic recursion is taken to hold a function.
-// @sace-calls record_instance
-// @sace-calls choice_instance
-fn holds_fn_in(table: &SymbolTable, ty: &TypeExpr, seen: &mut BTreeSet<String>, depth: usize) -> bool {
-    match ty {
-        TypeExpr::Fn { .. } => return true,
-        TypeExpr::Array { elem, .. } => return holds_fn_in(table, elem, seen, depth),
-        TypeExpr::Generic { args, .. } if args.iter().any(|a| holds_fn_in(table, a, seen, depth)) => return true,
-        TypeExpr::Generic { .. } | TypeExpr::Named(_) => {}
-    }
-    if !seen.insert(ty.to_string()) {
-        return false;
-    }
-    if depth >= MAX_FN_HOLDER_DEPTH {
-        return true;
-    }
-    let record = table.record_instance(ty).map(|(_, fields)| fields).unwrap_or_default();
-    let choice = table.choice_instance(ty).map(|(_, variants)| variants).unwrap_or_default();
-    let mut fields = record.into_iter().chain(choice.into_iter().flat_map(|v| v.fields));
-    fields.any(|f| holds_fn_in(table, &f.ty, seen, depth + 1))
-}
 
 /// Adds `origins` to the borrow recorded for binding `id` (creating it, even empty). A
 /// re-binding never drops what the binding may still hold on another path: an `if` that
@@ -70,55 +35,17 @@ pub(super) fn merge_borrow(map: &mut BTreeMap<u64, SliceBorrow>, id: u64, name: 
     }
 }
 
-/// Direct sub-expressions and nested blocks of a statement (match arms excluded).
-pub(super) fn stmt_parts(stmt: &Stmt) -> (Vec<&Expr>, Vec<&[Stmt]>) {
-    match stmt {
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-            (vec![e], Vec::new())
-        }
-        Stmt::Assign { target, value, .. } => (vec![target, value], Vec::new()),
-        Stmt::If { cond, then_body, else_body, .. } => (vec![cond], vec![then_body, else_body]),
-        Stmt::While { cond, body, .. } => (vec![cond], vec![body]),
-        Stmt::ForRange { start, end, body, .. } => (vec![start, end], vec![body]),
-        Stmt::Match { scrutinee, arms, .. } => (vec![scrutinee], arms.iter().map(|a| a.body.as_slice()).collect()),
-        Stmt::Defer { body, .. } => (Vec::new(), vec![body]),
-        Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => (Vec::new(), Vec::new()),
-    }
-}
-
-/// Direct sub-expressions and nested blocks of an expression (closure bodies excluded).
-pub(super) fn expr_parts(expr: &Expr) -> (Vec<&Expr>, Vec<&[Stmt]>) {
-    match expr {
-        Expr::UnitWrap { expr: e, .. }
-        | Expr::Cast { expr: e, .. }
-        | Expr::Unary { expr: e, .. }
-        | Expr::FieldAccess { base: e, .. }
-        | Expr::Old { expr: e, .. }
-        | Expr::Try { expr: e, .. } => (vec![e], Vec::new()),
-        Expr::Binary { lhs, rhs, .. } => (vec![lhs, rhs], Vec::new()),
-        Expr::Call { args, .. } => (args.iter().map(|a| &a.expr).collect(), Vec::new()),
-        Expr::MethodCall { receiver: r, args, .. } | Expr::CallExpr { callee: r, args, .. } => {
-            (std::iter::once(r.as_ref()).chain(args.iter().map(|a| &a.expr)).collect(), Vec::new())
-        }
-        Expr::If { cond, then_body, else_body, .. } => (vec![cond], vec![then_body, else_body]),
-        Expr::Match { scrutinee, arms, .. } => (vec![scrutinee], arms.iter().map(|a| a.body.as_slice()).collect()),
-        Expr::ArrayLit { elements, .. } => (elements.iter().collect(), Vec::new()),
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) | Expr::Closure { .. } => {
-            (Vec::new(), Vec::new())
-        }
-    }
-}
-
 /// Value-producing tail expressions of an `if` / `match` expression's branches.
 pub(super) fn branch_tails(expr: &Expr) -> Vec<&Expr> {
-    let (_, blocks) = expr_parts(expr);
-    blocks
-        .into_iter()
-        .filter_map(|b| match b.last() {
-            Some(Stmt::Expr { expr, .. }) => Some(expr),
-            _ => None,
-        })
-        .collect()
+    let mut tails = Vec::new();
+    expr.visit_children(|child| {
+        if let AstChild::Block(b) = child
+            && let Some(Stmt::Expr { expr, .. }) = b.last()
+        {
+            tails.push(expr);
+        }
+    });
+    tails
 }
 
 impl SymbolTable {
@@ -154,7 +81,7 @@ impl FnChecker<'_> {
     // @sace-calls is_own_param
     // @sace-calls holds_fn
     fn is_borrowed_fn_param(&self, name: &str, binding: &LocalBinding) -> bool {
-        holds_fn(self.table, &binding.ty)
+        self.table.holds_fn(&binding.ty)
             && self.is_own_param(name, binding)
             && !self.sig.params.iter().any(|p| p.name == name && p.mode == ParamMode::Take && !super::fn_types::is_ho_param(p))
     }
@@ -209,7 +136,7 @@ impl FnChecker<'_> {
                 (None, _) => None,
             },
             Expr::Var(name, _) => {
-                let b = self.locals.get(name).filter(|b| holds_fn(self.table, &b.ty))?;
+                let b = self.locals.get(name).filter(|b| self.table.holds_fn(&b.ty))?;
                 if let Some(borrow) = self.slice_borrows.get(&b.id) {
                     let why = "borrows local storage through an `edit` or borrowed-view capture".to_string();
                     return Some((why, borrow.origins.clone()));
@@ -268,8 +195,13 @@ impl FnChecker<'_> {
                 {
                     return decl.methods.iter().find(|m| m.name == *method).map(|m| m.ret.clone());
                 }
-                let (_, fields) = self.table.record_instance(&recv)?;
-                fields.iter().find(|f| f.name == *method).and_then(|f| fn_ret(&f.ty))
+                if let Some((_, fields)) = self.table.record_instance(&recv)
+                    && let Some(ty) = fields.iter().find(|f| f.name == *method).and_then(|f| fn_ret(&f.ty))
+                {
+                    return Some(ty);
+                }
+                // @sace-calls method_result_type
+                super::methods::method_result_type(self.table, &recv, method)
             }
             _ => None,
         }
@@ -283,7 +215,7 @@ impl FnChecker<'_> {
     // @sace-calls holds_fn
     fn call_result_borrows(&self, expr: &Expr) -> Option<(String, Vec<(String, u64)>)> {
         let ret = self.call_result_type(expr)?;
-        if !(ret.has_type_param() || holds_fn(self.table, &ret)) {
+        if !(ret.has_type_param() || self.table.holds_fn(&ret)) {
             return None;
         }
         let args = match expr {
@@ -302,7 +234,7 @@ impl FnChecker<'_> {
     // @sace-calls merge_borrow
     pub(super) fn note_closure_binding(&mut self, name: &str, value: &Expr) {
         self.note_closure_edits(name, value);
-        let Some(id) = self.locals.get(name).filter(|b| holds_fn(self.table, &b.ty)).map(|b| b.id) else { return };
+        let Some(id) = self.locals.get(name).filter(|b| self.table.holds_fn(&b.ty)).map(|b| b.id) else { return };
         let Some((_, origins)) = self.closure_borrows(value) else { return };
         merge_borrow(&mut self.slice_borrows, id, name, origins);
     }
@@ -310,18 +242,16 @@ impl FnChecker<'_> {
     /// Before a loop body is checked, records each closure re-binding inside it: a later
     /// iteration runs the body with the closure the previous iteration bound.
     // @sace-calls note_closure_binding
-    // @sace-calls stmt_parts
     pub(super) fn note_loop_rebindings(&mut self, body: &[Stmt]) {
         for stmt in body {
             if let Stmt::Assign { target: Expr::Var(root, _), value, .. } = stmt {
                 self.note_closure_binding(root, value);
             }
-            for nested in stmt_parts(stmt).1 {
-                self.note_loop_rebindings(nested);
-            }
-            if let Stmt::Match { arms, .. } = stmt {
-                arms.iter().for_each(|arm| self.note_loop_rebindings(&arm.body));
-            }
+            stmt.visit_children(|child| {
+                if let AstChild::Block(nested) = child {
+                    self.note_loop_rebindings(nested);
+                }
+            });
         }
     }
 
@@ -392,7 +322,11 @@ impl FnChecker<'_> {
             }
             Expr::Try { expr: inner, .. } => self.scan_closure_sites(inner, site),
             // Branch tails escape with the branch (checked above); `check_stmts` visits them.
-            _ => expr_parts(expr).0.into_iter().for_each(|e| self.scan_closure_sites(e, None)),
+            _ => expr.visit_children(|child| {
+                if let AstChild::Expr(e) = child {
+                    self.scan_closure_sites(e, None);
+                }
+            }),
         }
     }
 
@@ -410,7 +344,7 @@ impl FnChecker<'_> {
     pub(super) fn check_closure_stmt(&mut self, stmt: &Stmt) {
         // Re-assigning a function local makes it a first-class `Fn` value, before and after.
         if let Stmt::Assign { target: Expr::Var(root, _), value, .. } = stmt
-            && let Some(id) = self.locals.get(root).filter(|b| holds_fn(self.table, &b.ty)).map(|b| b.id)
+            && let Some(id) = self.locals.get(root).filter(|b| self.table.holds_fn(&b.ty)).map(|b| b.id)
         {
             let held = self.closure_edits.get(&id).and_then(|e| e.origins.first()).map(|(name, _)| name.clone());
             match held {
@@ -431,10 +365,17 @@ impl FnChecker<'_> {
             _ => None,
         };
         // Only the stored value escapes (an assignment's target and conditions do not).
-        let (exprs, _) = stmt_parts(stmt);
-        let last = exprs.len().saturating_sub(1);
-        for (i, expr) in exprs.into_iter().enumerate() {
-            self.scan_closure_sites(expr, site.filter(|_| i == last));
+        match stmt {
+            Stmt::Return { value: Some(expr), .. } => self.scan_closure_sites(expr, site),
+            Stmt::Assign { target, value, .. } => {
+                self.scan_closure_sites(target, None);
+                self.scan_closure_sites(value, site);
+            }
+            _ => stmt.visit_children(|child| {
+                if let AstChild::Expr(e) = child {
+                    self.scan_closure_sites(e, None);
+                }
+            }),
         }
     }
 }

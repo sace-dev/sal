@@ -30,7 +30,7 @@ pub extern "C" fn sal_rt_own_scrub(handle: i64) {
 mod tests {
     use super::{sal_rt_own_scrub, sal_rt_secret_scrub_bytes, sal_rt_secret_scrub_str};
     use crate::runtime::collections::sal_rt_live_allocations;
-    use crate::runtime::decimal::{sal_rt_bytes_drop, sal_rt_bytes_get, sal_rt_bytes_new, sal_rt_bytes_push};
+    use crate::runtime::bytes::{sal_rt_bytes_drop, sal_rt_bytes_get, sal_rt_bytes_new, sal_rt_bytes_push};
     use crate::runtime::{insert_string, reset_runtime_state, runtime_symbols, secret, with_state};
     use std::collections::BTreeSet;
 

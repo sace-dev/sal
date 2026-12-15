@@ -1,49 +1,26 @@
-//! Checked C entry points for Cranelift AOT objects, mirroring `llvm/slice_entry.rs`: an export
-//! that takes a slice, or a writable by-address argument next to another span, is emitted as a
-//! guard under the public symbol that validates every foreign view and then calls the private
-//! `.sal.body.<symbol>` implementation. SAL-to-SAL calls target that body directly: they already
-//! obey MVS. A hostile C caller (NULL or wrapping views, negative lengths, `List` handles, or
-//! a writable span overlapping any other span) gets a clean `TRAP_OVERFLOW` trap instead of a
-//! segfault or a silent write into its read-only input.
+//! Checked C entry points for Cranelift AOT objects, driven by the shared
+//! [`crate::plan::entry::EntryGuardPlan`] (identical to `llvm/slice_entry.rs`).
 
 use crate::jit::JitError;
 use crate::jit::driver::{Declared, declare_mir, mir_signature};
+use crate::plan::entry::{EntryAddr, EntrySpan, EntryTarget, entry_guard_plan, entry_needs_checks};
+use crate::plan::linkage::{internal_fn_symbol, reserved_export_error};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Type, Value, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module as ClifModule};
-use sal_core::ast::ParamMode;
-use sal_mir::mir::{MirFunction, MirLinkage, MirModule, MirType, mangle_symbol};
-
-/// `true` if the parameter is passed by address (as in the LLVM backend's `by_pointer`).
-fn aot_by_pointer(mode: ParamMode, ty: &MirType) -> bool {
-    mode == ParamMode::Edit || ty.is_aggregate()
-}
-
-// @sace-calls aot_by_pointer
-/// LLVM's `checked` rule: a writable by-address argument among two or more spans, or any view.
-pub(super) fn aot_needs_entry_checks(f: &MirFunction) -> bool {
-    let mut writable = f.ret.is_aggregate();
-    let mut spans = usize::from(writable);
-    for p in f.params.iter().filter(|p| aot_by_pointer(p.mode, &p.ty)) {
-        writable |= p.mode == ParamMode::Edit;
-        spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
-    }
-    (writable && spans >= 2) || f.params.iter().any(|p| matches!(p.ty, MirType::Slice(_) | MirType::StrSlice))
-}
+use sal_mir::mir::{EntryExports, MirFunction, MirLinkage, MirModule, mangle_symbol};
 
 // @sace-calls declare_mir
 // @sace-calls mir_signature
 // @sace-calls mangle_symbol
-// @sace-calls aot_needs_entry_checks
+// @sace-calls entry_needs_checks
 // @sace-calls internal_fn_symbol
 // @sace-calls reserved_export_error
 /// Declare every extern and function; checked exports get a `Local` body under
-/// `.sal.body.<symbol>` (what SAL calls resolve to) plus an `Export` guard, returned with the
-/// index of its function. Every [`MirLinkage::Internal`] function (synthesized helpers and
-/// `--proofs` clones) and, with `entries`, every non-entry function is `Local` (two SAL objects link into one binary; a reserved name is
-/// renamed `.sal.fn.<symbol>`); exporting a reserved C symbol (`memset`, `malloc`) is an error.
+/// `.sal.body.<symbol>` plus an `Export` guard. Non-entry and [`MirLinkage::Internal`] functions
+/// are `Local` (reserved names become `.sal.fn.<symbol>`); exporting a reserved C symbol errors.
 pub(super) fn declare_aot<M: ClifModule>(module: &mut M, mir: &MirModule, ptr_ty: Type, entries: Option<&[&str]>) -> Result<(Declared, Vec<(usize, FuncId)>), JitError> {
     let externs_only = MirModule {
         units: mir.units.clone(),
@@ -54,6 +31,7 @@ pub(super) fn declare_aot<M: ClifModule>(module: &mut M, mir: &MirModule, ptr_ty
         scrubs: mir.scrubs.clone(),
     };
     let mut declared = declare_mir(module, &externs_only, ptr_ty, |_| true)?;
+    let exported = entries.map(|roots| EntryExports::from_entries(roots, mir.functions.iter().map(|f| f.name.as_str())));
     let mut guards = Vec::new();
     for (idx, f) in mir.functions.iter().enumerate() {
         let sig = mir_signature(module.make_signature(), &f.params, &f.ret, false, ptr_ty);
@@ -61,16 +39,16 @@ pub(super) fn declare_aot<M: ClifModule>(module: &mut M, mir: &MirModule, ptr_ty
         let declare = |module: &mut M, name: &str, linkage: Linkage| {
             module.declare_function(name, linkage, &sig).map_err(|e| JitError::Module(format!("declare `{}`: {e}", f.name)))
         };
-        let root = entries.is_none_or(|roots| roots.iter().any(|&r| r == f.name || r == symbol));
-        if f.linkage == MirLinkage::Internal || !root {
-            let local = declare(module, &crate::aot::internal_fn_symbol(symbol), Linkage::Local)?;
+        let is_internal = f.linkage == MirLinkage::Internal || exported.as_ref().is_some_and(|x| x.fn_is_internal(&f.name));
+        if is_internal {
+            let local = declare(module, &internal_fn_symbol(symbol), Linkage::Local)?;
             declared.func_ids.insert(f.name.clone(), local);
             continue;
         }
-        if let Some(message) = crate::aot::reserved_export_error(&f.name) {
+        if let Some(message) = reserved_export_error(&f.name) {
             return Err(JitError::Lower { function: f.name.clone(), message });
         }
-        let body = if aot_needs_entry_checks(f) {
+        let body = if entry_needs_checks(f, EntryTarget::Native) {
             guards.push((idx, declare(module, &symbol, Linkage::Export)?));
             declare(module, &format!(".sal.body.{symbol}"), Linkage::Local)?
         } else {
@@ -87,31 +65,37 @@ struct AotSpan {
     start: Value,
     end: Value,
     nonempty: Option<Value>,
-    edit: bool,
 }
 
 /// Trap (`TRAP_OVERFLOW`, an `INTEGER_OVERFLOW` hardware trap) when `cond` is non-zero.
 fn aot_trap_if(b: &mut FunctionBuilder<'_>, cond: Value) {
-    b.ins().trapnz(cond, TrapCode::INTEGER_OVERFLOW);
+    let (fail, ok) = (b.create_block(), b.create_block());
+    b.ins().brif(cond, fail, &[], ok, &[]);
+    b.switch_to_block(fail);
+    b.seal_block(fail);
+    b.ins().trap(TrapCode::INTEGER_OVERFLOW);
+    b.switch_to_block(ok);
+    b.seal_block(ok);
 }
 
 // @sace-calls aot_trap_if
-/// A fixed object of `size` bytes at `addr`: non-NULL and not wrapping the address space.
-fn aot_fixed_span(b: &mut FunctionBuilder<'_>, addr: Value, size: u32, edit: bool) -> AotSpan {
+/// A fixed object of `size` bytes at `addr` must be non-null and not wrap the address space.
+fn aot_fixed_span(b: &mut FunctionBuilder<'_>, addr: Value, size: u32) -> AotSpan {
     let null = b.ins().icmp_imm_s(IntCC::Equal, addr, 0);
     aot_trap_if(b, null);
-    let end = b.ins().iadd_imm_u(addr, i64::from(size));
+    let end = b.ins().iadd_imm_s(addr, i64::from(size));
     let wrapped = b.ins().icmp(IntCC::UnsignedLessThan, end, addr);
     aot_trap_if(b, wrapped);
-    AotSpan { start: addr, end, nonempty: None, edit }
+    AotSpan { start: addr, end, nonempty: None }
 }
 
 // @sace-calls aot_trap_if
-/// The `{ base, len, list }` view at `addr`: no runtime `List` handle, `len <= i64::MAX /
-/// stride` (negative lengths included), no NULL base with a non-zero length, no wrapping end.
-fn aot_slice_span(b: &mut FunctionBuilder<'_>, addr: Value, stride: u32, edit: bool) -> AotSpan {
-    let word = |b: &mut FunctionBuilder<'_>, off: i32| b.ins().load(types::I64, MemFlagsData::new(), addr, off);
-    let (base, len, list) = (word(b, 0), word(b, 8), word(b, 16));
+/// The `{ base, len, list }` view at `addr`: no `List` handle, `len` in `0..=i64::MAX / stride`,
+/// non-null when non-empty, and `base + len * stride` not wrapping.
+fn aot_slice_span(b: &mut FunctionBuilder<'_>, addr: Value, stride: u32) -> AotSpan {
+    let base = b.ins().load(types::I64, MemFlagsData::new(), addr, 0);
+    let len = b.ins().load(types::I64, MemFlagsData::new(), addr, 8);
+    let list = b.ins().load(types::I64, MemFlagsData::new(), addr, 16);
     let foreign_list = b.ins().icmp_imm_s(IntCC::NotEqual, list, 0);
     aot_trap_if(b, foreign_list);
     let limit = i64::MAX / i64::from(stride.max(1));
@@ -125,7 +109,7 @@ fn aot_slice_span(b: &mut FunctionBuilder<'_>, addr: Value, stride: u32, edit: b
     let end = b.ins().iadd(base, bytes);
     let wrapped = b.ins().icmp(IntCC::UnsignedLessThan, end, base);
     aot_trap_if(b, wrapped);
-    AotSpan { start: base, end, nonempty: Some(nonempty), edit }
+    AotSpan { start: base, end, nonempty: Some(nonempty) }
 }
 
 // @sace-calls aot_trap_if
@@ -153,37 +137,39 @@ fn aot_reject_overlap(b: &mut FunctionBuilder<'_>, x: &AotSpan, y: &AotSpan) {
     aot_trap_if(b, overlap);
 }
 
-// @sace-calls aot_by_pointer
+// @sace-calls entry_guard_plan
 // @sace-calls aot_fixed_span
 // @sace-calls aot_slice_span
 // @sace-calls aot_check_string
 // @sace-calls aot_reject_overlap
-/// Validate every foreign view of `f` (block params `args`) and collect the spans to compare.
-fn aot_guard_views(b: &mut FunctionBuilder<'_>, mir: &MirModule, f: &MirFunction, args: &[Value]) -> Vec<AotSpan> {
-    let mut spans = Vec::new();
-    for (p, &addr) in f.params.iter().zip(args).filter(|(p, _)| aot_by_pointer(p.mode, &p.ty)) {
-        let edit = p.mode == ParamMode::Edit;
-        let size = mir.size_of(&p.ty);
-        if let MirType::Slice(elem) = &p.ty {
-            // Validate the descriptor address before loading any of its words.
-            spans.push(aot_fixed_span(b, addr, size, false));
-            spans.push(aot_slice_span(b, addr, mir.size_of(elem), edit));
-        } else {
-            spans.push(aot_fixed_span(b, addr, size, edit));
-            if p.ty == MirType::StrSlice {
-                aot_check_string(b, addr);
+/// Validate every foreign view of `f` (block params `args`) and reject forbidden overlaps.
+fn aot_guard_views(b: &mut FunctionBuilder<'_>, mir: &MirModule, f: &MirFunction, args: &[Value]) {
+    let plan = entry_guard_plan(mir, f, EntryTarget::Native);
+    let mut spans = Vec::with_capacity(plan.spans.len());
+    for spec in &plan.spans {
+        let span = match *spec {
+            EntrySpan::Fixed { at, size, .. } => {
+                let idx = match at { EntryAddr::Param(i) => i, EntryAddr::Sret => f.params.len() };
+                let Some(&addr) = args.get(idx) else { continue };
+                aot_fixed_span(b, addr, size)
             }
+            EntrySpan::Slice { param, stride, .. } => {
+                let Some(&addr) = args.get(param) else { continue };
+                aot_slice_span(b, addr, stride)
+            }
+        };
+        spans.push(span);
+    }
+    for &idx in &plan.strings {
+        if let Some(&addr) = args.get(idx) {
+            aot_check_string(b, addr);
         }
     }
-    if let (true, Some(&sret)) = (f.ret.is_aggregate(), args.get(f.params.len())) {
-        spans.push(aot_fixed_span(b, sret, mir.size_of(&f.ret), true));
-    }
-    for (i, x) in spans.iter().enumerate() {
-        for y in spans.iter().take(i).filter(|y| x.edit || y.edit) {
+    for &(i, j) in &plan.overlaps {
+        if let (Some(x), Some(y)) = (spans.get(i), spans.get(j)) {
             aot_reject_overlap(b, x, y);
         }
     }
-    spans
 }
 
 // @sace-calls mir_signature

@@ -1,18 +1,10 @@
+mod common;
+
 use sal_core::{
     CapabilityTier, ModuleTargetReport, SymbolContract, SymbolTargetReport, TargetId,
     TargetIncompatibilityReason as Why, analyze_module_targets, check_module, extract_contract,
     extract_module_contracts, parse_module,
 };
-
-const CPU_AND_HOSTED: [TargetId; 7] = [
-    TargetId::Native,
-    TargetId::Wasm,
-    TargetId::C11,
-    TargetId::Rust,
-    TargetId::Swift,
-    TargetId::Kotlin,
-    TargetId::Js,
-];
 
 fn analyze(src: &str) -> ModuleTargetReport {
     let module = parse_module(src).expect("parse");
@@ -70,7 +62,7 @@ end
         let symbol = function(&report, name);
         assert_eq!(symbol.facts.capability_tier, CapabilityTier::Core64);
         assert!(symbol.facts.uses_decimal);
-        assert_eq!(symbol.facts.compatible_targets, CPU_AND_HOSTED.to_vec(), "{symbol}");
+        assert_eq!(symbol.facts.compatible_targets, common::CPU_AND_HOSTED.to_vec(), "{symbol}");
         assert!(symbol.reasons(TargetId::Wgsl).contains(&Why::UsesDecimal));
         assert_eq!(symbol.reasons(TargetId::St), [Why::UsesDecimal]);
         assert!(symbol.to_string().ends_with("PLC ✗ (UsesDecimal)"), "{symbol}");
@@ -220,7 +212,7 @@ end
             assert!(symbol.reasons(target).contains(&Why::UsesPayloadChoice), "{symbol}");
         }
         assert!(symbol.reasons(TargetId::Wgsl).contains(&Why::UsesChoiceOrMatch));
-        assert_eq!(symbol.facts.compatible_targets, CPU_AND_HOSTED.to_vec(), "{symbol}");
+        assert_eq!(symbol.facts.compatible_targets, common::CPU_AND_HOSTED.to_vec(), "{symbol}");
     }
 }
 
@@ -333,7 +325,7 @@ fn fixed_arrays_lower_everywhere_and_option_result_reject_only_device_targets() 
     // Monomorphized `Option` / `Result` are payload choices: WGSL and ST reject those.
     for (name, ty) in [("takeOpt", "Option"), ("takeRes", "Result")] {
         let sym = function(&report, name);
-        assert_eq!(sym.facts.compatible_targets, CPU_AND_HOSTED.to_vec(), "{name}: {sym}");
+        assert_eq!(sym.facts.compatible_targets, common::CPU_AND_HOSTED.to_vec(), "{name}: {sym}");
         assert_eq!(sym.reasons(TargetId::St), [Why::UsesGenericType(ty.to_string())]);
         assert_eq!(sym.reasons(TargetId::Wgsl), [Why::UsesGenericType(ty.to_string())]);
     }

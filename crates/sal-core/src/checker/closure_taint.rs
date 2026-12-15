@@ -15,11 +15,10 @@
 //! Only flow-derived tainted names (no `Secret` type of their own) are carried into a nested
 //! scan, minus the nested parameters that shadow them. Each leak is reported once.
 
-use super::closure_rules::{expr_parts, stmt_parts};
 use super::exprs::collect_expr_root_vars;
 use super::{FnChecker, SymbolTable, builtin_fn_sig};
 use crate::builtins::effects::SECRET_SINK_EFFECTS;
-use crate::ast::{CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Pattern, Span, Stmt, TypeExpr, qualify};
+use crate::ast::{AstChild, CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Pattern, Span, Stmt, TypeExpr, qualify};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// First name in `tainted` that `expr` mentions.
@@ -102,9 +101,18 @@ impl Taint<'_> {
     // @sace-calls bind
     // @sace-calls leaked
     // @sace-calls closure_type
+        // @sace-calls expr
+    // @sace-calls block
+    // @sace-calls bind
+    // @sace-calls leaked
+    // @sace-calls closure_type
     fn stmts(&mut self, ret: &TypeExpr, stmts: &[Stmt]) {
         for stmt in stmts {
-            stmt_parts(stmt).0.into_iter().for_each(|e| self.expr(ret, e));
+            stmt.visit_children(|child| {
+                if let AstChild::Expr(e) = child {
+                    self.expr(ret, e);
+                }
+            });
             match stmt {
                 Stmt::Let { name, ty, value, .. } => {
                     let declared = ty.as_ref().is_some_and(|t| self.table.contains_secret(t));
@@ -125,11 +133,6 @@ impl Taint<'_> {
                         self.scope.typed.remove(root);
                     }
                 }
-                Stmt::If { then_body, else_body, .. } => {
-                    self.block(ret, &[], false, then_body);
-                    self.block(ret, &[], false, else_body);
-                }
-                Stmt::While { body, .. } => self.block(ret, &[], false, body),
                 Stmt::ForRange { var, body, .. } => self.block(ret, std::slice::from_ref(var), false, body),
                 Stmt::Match { scrutinee, arms, .. } => {
                     let tainted = self.leaked(scrutinee).is_some();
@@ -148,19 +151,21 @@ impl Taint<'_> {
                         self.leaks.push((*span, format!("closure exposes secret `{name}` through its `{ret}` result; it must stay wrapped in `Secret<T>`")));
                     }
                 }
-                Stmt::Defer { body, .. } => self.block(ret, &[], false, body),
-                Stmt::Expr { .. } | Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+                _ => stmt.visit_children(|child| {
+                    if let AstChild::Block(b) = child {
+                        self.block(ret, &[], false, b);
+                    }
+                }),
             }
         }
     }
 
-    /// The first tainted name whose secret `expr` reads. Field-sensitive for a name tainted only
+        /// The first tainted name whose secret `expr` reads. Field-sensitive for a name tainted only
     /// by its own `Secret`-carrying type (P2-17b): a field path whose type carries no secret
     /// (`a.id` of `record Acct { id: Int, key: Secret<Int> }`) reads nothing secret, and neither
     /// does a call that only receives such fields. Block-shaped expressions stay conservative.
     // @sace-calls tainted_root
     // @sace-calls place_type
-    // @sace-calls expr_parts
     fn leaked(&self, expr: &Expr) -> Option<String> {
         let names = &self.scope.names;
         match expr {
@@ -173,8 +178,13 @@ impl Taint<'_> {
             }
             Expr::Var(..) | Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } => tainted_root(expr, names),
             _ => {
-                let (exprs, blocks) = expr_parts(expr);
-                if blocks.is_empty() { exprs.into_iter().find_map(|e| self.leaked(e)) } else { tainted_root(expr, names) }
+                let mut found = None;
+                expr.visit_children(|child| {
+                    if found.is_none() && let AstChild::Expr(e) = child {
+                        found = self.leaked(e);
+                    }
+                });
+                found
             }
         }
     }
@@ -214,8 +224,13 @@ impl Taint<'_> {
                 {
                     return decl.methods.iter().find(|m| m.name == *method).map(|m| m.effects.clone());
                 }
-                let (_, fields) = self.table.record_instance(&recv)?;
-                fields.iter().find(|f| f.name == *method).and_then(|f| fn_effects(&f.ty))
+                if let Some((_, fields)) = self.table.record_instance(&recv)
+                    && let Some(eff) = fields.iter().find(|f| f.name == *method).and_then(|f| fn_effects(&f.ty))
+                {
+                    return Some(eff);
+                }
+                // @sace-calls method_effects
+                super::methods::method_effects(self.table, &recv, method)
             }
             _ => None,
         }
@@ -262,6 +277,12 @@ impl Taint<'_> {
     // @sace-calls call
     // @sace-calls nested
     // @sace-calls expr_parts
+        // @sace-calls builtin_fn_sig
+    // @sace-calls qualify
+    // @sace-calls callee_effects
+    // @sace-calls method_receiver_mode
+    // @sace-calls call
+    // @sace-calls nested
     fn expr(&mut self, ret: &TypeExpr, expr: &Expr) {
         match expr {
             Expr::Closure { params, ret_type, body, .. } => return self.nested(params, ret_type, body),
@@ -276,12 +297,21 @@ impl Taint<'_> {
                 self.call(callee, effects, args, *span);
             }
             Expr::CallExpr { args, span, .. } => self.call("closure value", self.callee_effects(expr), args, *span),
-            Expr::MethodCall { method, args, span, .. } => self.call(method, self.callee_effects(expr), args, *span),
+            Expr::MethodCall { receiver, method, args, span } => {
+                let recv_mode = self
+                    .place_type(receiver)
+                    .map_or(ParamMode::Read, |ty| super::methods::method_receiver_mode(self.table, &ty, method));
+                let mut all_args = Vec::with_capacity(args.len() + 1);
+                all_args.push(CallArg { mode: recv_mode, name: None, expr: (**receiver).clone(), span: receiver.span() });
+                all_args.extend(args.iter().cloned());
+                self.call(method, self.callee_effects(expr), &all_args, *span);
+            }
             _ => {}
         }
-        let (exprs, blocks) = expr_parts(expr);
-        exprs.into_iter().for_each(|e| self.expr(ret, e));
-        blocks.into_iter().for_each(|b| self.block(ret, &[], false, b));
+        expr.visit_children(|child| match child {
+            AstChild::Expr(e) => self.expr(ret, e),
+            AstChild::Block(b) => self.block(ret, &[], false, b),
+        });
     }
 }
 

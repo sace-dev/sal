@@ -2,7 +2,6 @@
 
 use super::FnChecker;
 use super::alias::record_copy_out_call;
-use super::closure_rules::holds_fn;
 use crate::ast::{CallArg, Expr, ParamMode, Span, TypeExpr};
 
 /// Index types accepted by `arrayGet` / `arraySet`.
@@ -84,7 +83,7 @@ pub(super) fn check_array_lit(
 /// closure (each would be aliased `count` times).
 fn check_repeat_elem(checker: &mut FnChecker<'_>, elem: &TypeExpr, span: Span) -> bool {
     let table = checker.table;
-    if table.holds_heap_handle(elem) || table.is_must_type(elem) || holds_fn(table, elem) {
+    if table.holds_heap_handle(elem) || table.is_must_type(elem) || table.holds_fn(elem) {
         checker.push(
             span,
             format!("`[value; count]` cannot repeat `{elem}`: it owns storage a copy would alias"),
@@ -135,7 +134,7 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
         Some((root, Some(false))) => checker.push(
             array.span,
             format!("cannot pass immutable binding `{root}` as `edit`"),
-            Some(format!("declare `{root}` as `var`, `let mut` or `edit`")),
+            Some(format!("declare `{root}` as `var` or `edit`")),
         ),
         _ => checker.push(array.span, "`arraySet` array must be a mutable variable or field", None),
     }
@@ -147,7 +146,7 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
     // @sace-calls holds_heap_handle
     let arr_ty = checker.check_expr(&array.expr);
     let copy_out = matches!(&arr_ty, Some(TypeExpr::Array { elem, .. })
-        if !checker.table.holds_heap_handle(elem) && !checker.table.is_must_type(elem) && !holds_fn(checker.table, elem));
+        if !checker.table.holds_heap_handle(elem) && !checker.table.is_must_type(elem) && !checker.table.holds_fn(elem));
     let mut operands: Vec<_> = path.iter().filter_map(|step| match step {
         crate::ast::ArrayProjection::Index(arg) => Some(*arg),
         crate::ast::ArrayProjection::Field(_) => None,
@@ -157,7 +156,7 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
     } else {
         // Reserve the entire indexed root, including while computing outer indices.
         let target = CallArg { expr: base.clone(), mode: ParamMode::Edit, name: None, span: array.span };
-        if checker.probe_type(base).is_some_and(|ty| checker.table.is_must_type(&ty) || checker.table.holds_heap_handle(&ty) || holds_fn(checker.table, &ty)) {
+        if checker.probe_type(base).is_some_and(|ty| checker.table.is_must_type(&ty) || checker.table.holds_heap_handle(&ty) || checker.table.holds_fn(&ty)) {
             checker.push(array.span, "indexed arraySet requires a plain-data root", None);
         }
         operands.extend([index, value]);

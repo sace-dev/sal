@@ -35,7 +35,7 @@ pub(crate) fn returns_fn_value(item: &Item) -> bool {
     match item {
         Item::Fn(decl) => matches!(decl.sig.ret, TypeExpr::Fn { .. }),
         Item::ExternFn(sig) => matches!(sig.ret, TypeExpr::Fn { .. }),
-        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::Test(_) | Item::Law(_) => false,
+        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) => false,
     }
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
             walker.stmts(&law.as_check_fn().body);
             BTreeSet::new()
         }
-        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) => {
+        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {
             extract_refs(item)
         }
     };

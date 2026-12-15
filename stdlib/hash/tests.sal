@@ -1,0 +1,209 @@
+namespace stdlib.hash
+  private function hashTestSeq(n: Int) returns Bytes
+    effects [alloc]
+    requires n >= 0 and n <= 256
+  do
+    var output = bytesNew()
+    for i in 0..n
+      bytesPush(output, i as UInt8)
+    end
+    return output
+  end
+
+  private function hashTestSanityBuffer(n: Int) returns Bytes
+    effects [alloc]
+    requires n >= 0
+  do
+    var output = bytesNew()
+    var gen: UInt32 = 2654435761
+    for i in 0..n
+      bytesPush(output, (gen >> 24) as UInt8)
+      gen = wrappingMul(gen, gen)
+    end
+    return output
+  end
+
+  private function hashTestAscii(n: Int) returns String
+    effects [alloc]
+    requires n >= 0
+  do
+    var output = bytesNew()
+    for i in 0..n
+      bytesPush(output, (32 + (7 * i + n) % 95) as UInt8)
+    end
+    return bytesToString(output)
+  end
+
+  test "xxHash64 official empty-input vectors" effects none
+  do
+    assertEq(xxHash64String("", 0), 17241709254077376921)
+    assertEq(xxHash64String("", 2654435761), 12427117621484918767)
+    assertEq(xxHash64String("", 11400714785074694791), 7982296497641744295)
+  end
+
+  test "xxHash64 xxhsum sanity-buffer vectors" effects [alloc]
+  do
+    assertEq(xxHash64(hashTestSanityBuffer(1), 0), 5750596776143442648)
+    assertEq(xxHash64(hashTestSanityBuffer(1), 2654435761), 8329478753618994979)
+    assertEq(xxHash64(hashTestSanityBuffer(1), 11400714785074694791), 18382070793416398226)
+    assertEq(xxHash64(hashTestSanityBuffer(4), 0), 10544867961147469553)
+    assertEq(xxHash64(hashTestSanityBuffer(4), 2654435761), 708753852729961291)
+    assertEq(xxHash64(hashTestSanityBuffer(4), 11400714785074694791), 2097650109189261173)
+    assertEq(xxHash64(hashTestSanityBuffer(8), 0), 17819812735965378767)
+    assertEq(xxHash64(hashTestSanityBuffer(8), 2654435761), 11260326727588709061)
+    assertEq(xxHash64(hashTestSanityBuffer(8), 11400714785074694791), 6406704333493259998)
+    assertEq(xxHash64(hashTestSanityBuffer(14), 0), 14986446533618842173)
+    assertEq(xxHash64(hashTestSanityBuffer(14), 2654435761), 6599481375206459851)
+    assertEq(xxHash64(hashTestSanityBuffer(14), 11400714785074694791), 16578455881329317179)
+    assertEq(xxHash64(hashTestSanityBuffer(31), 0), 12468736352824711239)
+    assertEq(xxHash64(hashTestSanityBuffer(31), 2654435761), 11281756595863933760)
+    assertEq(xxHash64(hashTestSanityBuffer(31), 11400714785074694791), 12827718600347961528)
+    assertEq(xxHash64(hashTestSanityBuffer(32), 0), 12634659447753010670)
+    assertEq(xxHash64(hashTestSanityBuffer(32), 2654435761), 15900963660202933007)
+    assertEq(xxHash64(hashTestSanityBuffer(32), 11400714785074694791), 7709717417041535292)
+    assertEq(xxHash64(hashTestSanityBuffer(33), 0), 7426941412794677928)
+    assertEq(xxHash64(hashTestSanityBuffer(33), 2654435761), 7415685650686273308)
+    assertEq(xxHash64(hashTestSanityBuffer(33), 11400714785074694791), 14328185651332395002)
+    assertEq(xxHash64(hashTestSanityBuffer(63), 0), 18393845338736762618)
+    assertEq(xxHash64(hashTestSanityBuffer(63), 2654435761), 9183225920187686992)
+    assertEq(xxHash64(hashTestSanityBuffer(63), 11400714785074694791), 15428881419559415670)
+    assertEq(xxHash64(hashTestSanityBuffer(64), 0), 1798405813525258380)
+    assertEq(xxHash64(hashTestSanityBuffer(64), 2654435761), 5160686484195024928)
+    assertEq(xxHash64(hashTestSanityBuffer(64), 11400714785074694791), 13156259846917092763)
+    assertEq(xxHash64(hashTestSanityBuffer(100), 0), 9053351918841522114)
+    assertEq(xxHash64(hashTestSanityBuffer(100), 2654435761), 7625272960912473122)
+    assertEq(xxHash64(hashTestSanityBuffer(100), 11400714785074694791), 7828845229733942754)
+    assertEq(xxHash64(hashTestSanityBuffer(101), 0), 1057031117799454893)
+    assertEq(xxHash64(hashTestSanityBuffer(101), 2654435761), 14602456943956008481)
+    assertEq(xxHash64(hashTestSanityBuffer(101), 11400714785074694791), 10902196125570667690)
+  end
+
+  test "xxHash64 known string vectors" effects none
+  do
+    assertEq(xxHash64String("a", 0), 15154266338359012955)
+    assertEq(xxHash64String("abc", 0), 4952883123889572249)
+    assertEq(xxHash64String("The quick brown fox jumps over the lazy dog", 0), 802816344064684476)
+  end
+
+  test "xxHash64 bytes and string variants agree on every tail length" effects [alloc]
+  do
+    for n in 0..130
+      let text = hashTestAscii(n)
+      let seed = n as UInt64 * 72340172838076673
+      assertEq(xxHash64(bytesFromString(text), seed), xxHash64String(text, seed))
+    end
+  end
+
+  private function hashTestSipVectors() returns Array<UInt64, 64> effects none
+  do
+    return [8246050544436514353, 8428550223375919101, 967288799772626778, 9612764727700323885, 14927063180398135223, 1762690195596617357, 14684345499771659214, 12322412585038238007, 10661697595502699618, 11385243752477615280, 8817410102741809651, 17632488944357322151, 8439340791604635131, 1507111754042457488, 17808300073767596782, 11613035633349379557, 4551675220716592091, 7609651759622801300, 5458842069249151900, 13505671986754970045, 13751280707121114776, 15056320461803317191, 10615942640109305480, 12109057401368137416, 13307381289415454612, 13610321033394764010, 1718182323771086323, 3399761846665465773, 16018647108141566373, 12007247957814764913, 12504142468843433768, 3663839902933566274, 8153574914611379406, 12102055411412728035, 1360280716319199800, 1576317954979633070, 3552776872709694388, 178333021418699137, 14617792573217180749, 11150869205492134748, 1026444043506460624, 12469414959406143890, 1761759337908409769, 15322946588829625237, 17957335083907161586, 12201253063246567303, 15824186602498598160, 15018546865153603051, 16578493273242052945, 14368424742064336790, 17177928935062830706, 11642602692479882842, 758724319039419570, 9346067901451639663, 9198639672290634986, 2618616414355072153, 13226438439979549629, 16869029984879647243, 6982299211676602387, 7351800817158466451, 7828642298779898337, 11484862539558692339, 16508850846422949719, 10775480364379293042]
+  end
+
+  test "SipHash-2-4 Appendix A vectors for lengths 0 through 63" effects [alloc]
+  do
+    let expected = hashTestSipVectors()
+    for n in 0..64
+      assertEq(sipHash24(506097522914230528, 1084818905618843912, hashTestSeq(n)), arrayGet(expected, n))
+    end
+  end
+
+  test "SipHash-2-4 spot vectors and little-endian output bytes" effects [alloc]
+  do
+    let k0: UInt64 = 506097522914230528
+    let k1: UInt64 = 1084818905618843912
+    assertEq(sipHash24(k0, k1, hashTestSeq(0)), 8246050544436514353)
+    assertEq(sipHash24(k0, k1, hashTestSeq(15)), 11613035633349379557)
+    let last = sipHash24(k0, k1, hashTestSeq(63))
+    assertEq(last & 255, 114)
+    assertEq(last >> 8 & 255, 69)
+    assertEq(last >> 56, 149)
+    assertEq(sipHash24(0, 0, bytesNew()), 2202906307356721367)
+  end
+
+  test "SipHash-2-4 bytes and string variants agree" effects [alloc]
+  do
+    for n in 0..80
+      let text = hashTestAscii(n)
+      let k0 = wrappingMul(n as UInt64, 11400714819323198485)
+      assertEq(sipHash24(k0, 18446744073709551615, bytesFromString(text)), sipHash24String(k0, 18446744073709551615, text))
+    end
+    assertEq(sipHash24String(506097522914230528, 1084818905618843912, "abc"), 6754548778392356773)
+  end
+
+  test "CRC32 IEEE check values" effects [alloc]
+  do
+    assertEq(crc32String(""), 0)
+    assertEq(crc32String("123456789"), 3421780262)
+    assertEq(crc32String("a"), 3904355907)
+    assertEq(crc32String("The quick brown fox jumps over the lazy dog"), 1095738169)
+    assertEq(crc32(bytesFromString("123456789")), 3421780262)
+    assertEq(crc32(bytesNew()), 0)
+    assertEq(crc32(hashTestSeq(256)), 688229491)
+  end
+
+  test "FNV-1a 64 reference vectors" effects [alloc]
+  do
+    assertEq(fnv1a64String(""), 14695981039346656037)
+    assertEq(fnv1a64String("a"), 12638187200555641996)
+    assertEq(fnv1a64String("foobar"), 9625390261332436968)
+    assertEq(fnv1a64(bytesFromString("foobar")), 9625390261332436968)
+    assertEq(fnv1a64(bytesNew()), 14695981039346656037)
+    assertEq(fnv1a64(hashTestSeq(256)), 4774620800949106213)
+  end
+
+  test "CRC32 and FNV-1a bytes and string variants agree" effects [alloc]
+  do
+    for n in 0..64
+      let text = hashTestAscii(n)
+      assertEq(crc32(bytesFromString(text)), crc32String(text))
+      assertEq(fnv1a64(bytesFromString(text)), fnv1a64String(text))
+    end
+  end
+
+  law rotl64Inverse(x: UInt64, r: UInt64)
+    requires r > 0 and r < 64
+    ensures rotl64(rotl64(x, r), 64 - r) == x
+    proof tested
+  end
+
+  law rotl64Zero(x: UInt64)
+    ensures rotl64(x, 0) == x
+    proof tested
+  end
+
+  law xxhAvalancheInjective(a: UInt64, b: UInt64)
+    requires a != b
+    ensures xxhAvalanche(a) != xxhAvalanche(b)
+    proof tested
+  end
+
+  law xxhRoundInjective(acc: UInt64, a: UInt64, b: UInt64)
+    requires a != b
+    ensures xxhRound(acc, a) != xxhRound(acc, b)
+    proof tested
+  end
+
+  law xxhMix1Injective(a: UInt64, b: UInt64, x: UInt8)
+    requires a != b
+    ensures xxhMix1(a, x) != xxhMix1(b, x)
+    proof tested
+  end
+
+  law fnv1a64StepInjective(h: UInt64, a: UInt8, b: UInt8)
+    requires a != b
+    ensures fnv1a64Step(h, a) != fnv1a64Step(h, b)
+    proof tested
+  end
+
+  law crc32UpdateInjective(a: UInt32, b: UInt32, x: UInt8)
+    requires a != b
+    ensures crc32Update(a, x) != crc32Update(b, x)
+    proof tested
+  end
+
+  law sipRoundInjective(a: UInt64, b: UInt64, c: UInt64)
+    requires a != b
+    ensures sipRound(SipState(v0: a, v1: c, v2: c, v3: c)) != sipRound(SipState(v0: b, v1: c, v2: c, v3: c))
+    proof tested
+  end
+end

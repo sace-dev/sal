@@ -43,6 +43,12 @@ pub const VIEW: u16 = 1 << 6;
 /// A binary floating-point type.
 pub const FLOAT: u16 = 1 << 7;
 
+/// A primitive numeric type (`Int*`, `UInt*`, `Float*`, `Decimal`).
+pub const NUMERIC: u16 = 1 << 8;
+
+/// A non-`Decimal`, non-`Unit` scalar viewable through a C11 / WASM `Slice<T>`.
+pub const VIEW_SCALAR: u16 = 1 << 9;
+
 /// One built-in type name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinType {
@@ -63,14 +69,16 @@ const TWO: Arity = Arity::Fixed(2);
 const KEY: SlotLeaf = SlotLeaf::KeyWord;
 const VAL: SlotLeaf = SlotLeaf::Value;
 const AGG: SlotLeaf = SlotLeaf::Aggregate;
+const INT_F: u16 = SCALAR | NUMERIC | VIEW_SCALAR;
+const FLT_F: u16 = SCALAR | FLOAT | NUMERIC | VIEW_SCALAR;
 
 /// Every built-in type name.
 pub const BUILTIN_TYPES: &[BuiltinType] = &[
-    t("Int", P, SCALAR, KEY), t("Int8", P, SCALAR, KEY), t("Int16", P, SCALAR, KEY), t("Int32", P, SCALAR, KEY),
-    t("Int64", P, SCALAR, KEY), t("Int128", P, SCALAR, KEY), t("UInt8", P, SCALAR, KEY), t("UInt16", P, SCALAR, KEY),
-    t("UInt32", P, SCALAR, KEY), t("UInt64", P, SCALAR, KEY), t("UInt128", P, SCALAR, KEY),
-    t("Float", P, SCALAR | FLOAT, VAL), t("Float32", P, SCALAR | FLOAT, VAL), t("Float64", P, SCALAR | FLOAT, VAL),
-    t("Decimal", P, SCALAR, SlotLeaf::Decimal), t("Bool", P, SCALAR, KEY), t("Unit", P, SCALAR, VAL),
+    t("Int", P, INT_F, KEY), t("Int8", P, INT_F, KEY), t("Int16", P, INT_F, KEY), t("Int32", P, INT_F, KEY),
+    t("Int64", P, INT_F, KEY), t("Int128", P, INT_F, KEY), t("UInt8", P, INT_F, KEY), t("UInt16", P, INT_F, KEY),
+    t("UInt32", P, INT_F, KEY), t("UInt64", P, INT_F, KEY), t("UInt128", P, INT_F, KEY),
+    t("Float", P, FLT_F, VAL), t("Float32", P, FLT_F, VAL), t("Float64", P, FLT_F, VAL),
+    t("Decimal", P, SCALAR | NUMERIC, SlotLeaf::Decimal), t("Bool", P, SCALAR | VIEW_SCALAR, KEY), t("Unit", P, SCALAR, VAL),
     t("String", P, SCALAR | HEAP, VAL), t("Bytes", Arity::Permissive, SCALAR | HEAP | MUTABLE, SlotLeaf::Opaque),
     t("StrSlice", P, SCALAR | VIEW, SlotLeaf::View),
     t("Option", ONE, 0, AGG), t("Result", TWO, 0, AGG), t("Secret", ONE, 0, AGG), t("Array", Arity::Permissive, 0, AGG),
@@ -151,7 +159,7 @@ pub fn container_role_type(role: ContainerRole, container: &TypeExpr) -> TypeExp
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILTIN_TYPES, CONTAINER, COW_CHILD, has_flag, is_builtin_generic};
+    use super::{BUILTIN_TYPES, CONTAINER, COW_CHILD, NUMERIC, VIEW_SCALAR, has_flag, is_builtin_generic};
     use crate::builtins::ContainerFamily;
 
     #[test]
@@ -165,5 +173,7 @@ mod tests {
             assert_eq!(has_flag(family.name(), COW_CHILD), family.is_cow(), "{family:?}");
         }
         assert!(is_builtin_generic("Own") && is_builtin_generic("Slice") && !is_builtin_generic("Fn"));
+        assert!(has_flag("Decimal", NUMERIC) && !has_flag("Decimal", VIEW_SCALAR));
+        assert!(has_flag("Bool", VIEW_SCALAR) && !has_flag("Bool", NUMERIC));
     }
 }

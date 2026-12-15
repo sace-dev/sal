@@ -12,8 +12,7 @@
 use sal_codegen::jit::compile_module_native;
 use sal_codegen::runtime::{reset_runtime_state, sal_rt_live_allocations, sal_rt_live_strings};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
+use common::{TempDir, build_and_link_c, cc_available};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
@@ -349,23 +348,6 @@ fn jit_releases_every_leak_class() {
     reset_runtime_state();
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("sal_stress_leaks_{tag}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// C driver: `argv[1]` picks a case, `argv[2]` is its argument; prints `result live strings flag`.
 fn harness() -> String {
     let mut c = String::from(
@@ -392,36 +374,18 @@ fn harness() -> String {
     c
 }
 
-/// Build the module (`release`: LLVM -O3) and link it with the driver.
-fn build(dir: &Path, release: bool) -> PathBuf {
-    let (src, obj) = (dir.join("leaks.sal"), dir.join("leaks.o"));
-    fs::write(&src, source()).expect("write source");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sal"));
-    cmd.current_dir(dir).args(["build", "--target", "native"]);
-    if release {
-        cmd.arg("--release");
-    }
-    let out = cmd.arg(&src).arg("-o").arg(&obj).output().expect("sal build");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "sal build: {}{text}", String::from_utf8_lossy(&out.stderr));
-    let flags = text.split_once("(link flags: ").and_then(|(_, rest)| rest.split_once(')')).map_or("", |(f, _)| f);
-    let (main_c, exe) = (dir.join("main.c"), dir.join("leaks"));
-    fs::write(&main_c, harness()).expect("write driver");
-    let link = Command::new("cc").arg(&main_c).arg(&obj).arg(dir.join("libsal_rt.a")).args(flags.split_whitespace())
-        .arg("-lpthread").arg("-o").arg(&exe).output().expect("cc");
-    assert!(link.status.success(), "link: {}", String::from_utf8_lossy(&link.stderr));
-    exe
-}
-
+// @sace-calls cc_available
+// @sace-calls build_and_link_c
 #[test]
 fn aot_and_llvm_o3_release_every_leak_class() {
-    if !Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    if !cc_available() {
         eprintln!("skipping native execution: no C compiler");
         return;
     }
     for (label, release) in [("aot", false), ("o3", true)] {
         let dir = TempDir::new(label);
-        let exe = build(&dir.0, release);
+        let src = dir.write("leaks.sal", &source());
+        let exe = build_and_link_c(&dir.0, "leaks", &src, &harness(), release);
         for (idx, &(name, arg, want, strings)) in CASES.iter().enumerate() {
             let out = Command::new(&exe).arg(idx.to_string()).arg(arg.to_string()).output().expect("run driver");
             let words: Vec<i64> = String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|w| w.parse().ok()).collect();
@@ -437,3 +401,5 @@ fn aot_and_llvm_o3_release_every_leak_class() {
         }
     }
 }
+
+mod common;

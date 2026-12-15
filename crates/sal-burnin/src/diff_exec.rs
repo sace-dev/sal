@@ -1,7 +1,7 @@
 //! External execution helpers for WASM 1.0 (Node), compilers, and AOT native binaries (`cc` + `libsal_rt.a`).
 
 use crate::telemetry::{TargetCounter, TelemetrySink, record_target_exec};
-use sal_codegen::aot::{build_runtime_staticlib, link_c_harness, link_c_harness_with_libs};
+use sal_codegen::aot::build_runtime_staticlib;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -306,41 +306,31 @@ fn spawn_node_script(script: &str, stdin_payload: &str) -> Result<String, String
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn encode_wasm_batch(modules: &[(&str, &str, &[u8])]) -> Result<String, String> {
-    let mut buf = String::new();
+fn run_wasm_batch<T>(
+    modules: &[(&str, &str, &[u8])],
+    preamble: &str,
+    eval_js: &str,
+    kind: &str,
+    parse: fn(&str) -> Result<T, std::num::ParseIntError>,
+) -> Result<BTreeMap<String, Option<T>>, String> {
+    let mut payload = String::new();
     for (name, fn_name, bytes) in modules {
         if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err(format!("{name}: invalid WASM 1.0 magic header")); }
-        let _ = write!(buf, "{name}:{fn_name}:");
-        for byte in *bytes { let _ = write!(buf, "{byte:02x}"); }
-        buf.push('\n');
+        let _ = write!(payload, "{name}:{fn_name}:");
+        for byte in *bytes { let _ = write!(payload, "{byte:02x}"); }
+        payload.push('\n');
     }
-    Ok(buf)
-}
-
-/// Execute a batch of WASM 1.0 modules exporting `() -> i64` via Node (`None` = trap).
-pub fn run_wasm_i64_batch(modules: &[(&str, &str, &[u8])]) -> Result<BTreeMap<String, Option<i64>>, String> {
-    let payload = encode_wasm_batch(modules)?;
-    let script = "\
-const fs = require('fs');\n\
-const lines = fs.readFileSync(0, 'utf8').trim().split('\\n').filter(Boolean);\n\
-(async () => {\n\
-  const out = [];\n\
-  for (const line of lines) {\n\
-    const [name, fnName, hex] = line.split(':');\n\
-    const { instance } = await WebAssembly.instantiate(Uint8Array.from(Buffer.from(hex, 'hex')), {});\n\
-    try { out.push(name + '=ok:' + instance.exports[fnName]().toString()); }\n\
-    catch (e) { if (e instanceof WebAssembly.RuntimeError) out.push(name + '=trap'); else throw e; }\n\
-  }\n\
-  process.stdout.write(out.join('\\n') + '\\n');\n\
-})().catch((err) => { console.error(err); process.exit(1); });\n";
-    let stdout = spawn_node_script(script, &payload)?;
+    let script = format!(
+        "const fs = require('fs');\nconst lines = fs.readFileSync(0, 'utf8').trim().split('\\n').filter(Boolean);\n{preamble}(async () => {{\n  const out = [];\n  for (const line of lines) {{\n    const [name, fnName, hex] = line.split(':');\n    const {{ instance }} = await WebAssembly.instantiate(Uint8Array.from(Buffer.from(hex, 'hex')), {{}});\n    try {{ {eval_js} }}\n    catch (e) {{ if (e instanceof WebAssembly.RuntimeError) out.push(name + '=trap'); else throw e; }}\n  }}\n  process.stdout.write(out.join('\\n') + '\\n');\n}})().catch((err) => {{ console.error(err); process.exit(1); }});\n"
+    );
+    let stdout = spawn_node_script(&script, &payload)?;
     let mut results = BTreeMap::new();
     for line in stdout.lines() {
         let Some((name, val)) = line.split_once('=') else { continue };
         let parsed = if let Some(num) = val.strip_prefix("ok:") {
-            Some(num.parse::<i64>().map_err(|e| format!("{name}: parse i64 `{num}`: {e}"))?)
+            Some(parse(num).map_err(|e| format!("{name}: parse {kind} `{num}`: {e}"))?)
         } else if val == "trap" { None } else {
-            return Err(format!("{name}: unexpected WASM result `{val}`"));
+            return Err(format!("{name}: unexpected WASM {kind} result `{val}`"));
         };
         results.insert(name.to_string(), parsed);
     }
@@ -348,36 +338,26 @@ const lines = fs.readFileSync(0, 'utf8').trim().split('\\n').filter(Boolean);\n\
     Ok(results)
 }
 
+/// Execute a batch of WASM 1.0 modules exporting `() -> i64` via Node (`None` = trap).
+pub fn run_wasm_i64_batch(modules: &[(&str, &str, &[u8])]) -> Result<BTreeMap<String, Option<i64>>, String> {
+    run_wasm_batch(
+        modules,
+        "",
+        "out.push(name + '=ok:' + instance.exports[fnName]().toString());",
+        "i64",
+        str::parse::<i64>,
+    )
+}
+
 /// Execute a batch of WASM 1.0 modules exporting `() -> f64`, returning exact IEEE-754 bit patterns.
 pub fn run_wasm_f64_batch(modules: &[(&str, &str, &[u8])]) -> Result<BTreeMap<String, Option<u64>>, String> {
-    let payload = encode_wasm_batch(modules)?;
-    let script = "\
-const fs = require('fs');\n\
-const lines = fs.readFileSync(0, 'utf8').trim().split('\\n').filter(Boolean);\n\
-const f64 = new Float64Array(1); const u64 = new BigUint64Array(f64.buffer);\n\
-(async () => {\n\
-  const out = [];\n\
-  for (const line of lines) {\n\
-    const [name, fnName, hex] = line.split(':');\n\
-    const { instance } = await WebAssembly.instantiate(Uint8Array.from(Buffer.from(hex, 'hex')), {});\n\
-    try { f64[0] = Number(instance.exports[fnName]()); out.push(name + '=ok:' + u64[0].toString()); }\n\
-    catch (e) { if (e instanceof WebAssembly.RuntimeError) out.push(name + '=trap'); else throw e; }\n\
-  }\n\
-  process.stdout.write(out.join('\\n') + '\\n');\n\
-})().catch((err) => { console.error(err); process.exit(1); });\n";
-    let stdout = spawn_node_script(script, &payload)?;
-    let mut results = BTreeMap::new();
-    for line in stdout.lines() {
-        let Some((name, val)) = line.split_once('=') else { continue };
-        let parsed = if let Some(bits) = val.strip_prefix("ok:") {
-            Some(bits.parse::<u64>().map_err(|e| format!("{name}: parse f64 bits `{bits}`: {e}"))?)
-        } else if val == "trap" { None } else {
-            return Err(format!("{name}: unexpected WASM float result `{val}`"));
-        };
-        results.insert(name.to_string(), parsed);
-    }
-    record_target_exec(TargetCounter::Wasm, u64::try_from(results.len()).unwrap_or(0), TelemetrySink::Global);
-    Ok(results)
+    run_wasm_batch(
+        modules,
+        "const f64 = new Float64Array(1); const u64 = new BigUint64Array(f64.buffer);\n",
+        "f64[0] = Number(instance.exports[fnName]()); out.push(name + '=ok:' + u64[0].toString());",
+        "f64 bits",
+        str::parse::<u64>,
+    )
 }
 
 fn check_aot_prerequisites(obj_bytes: &[u8]) -> Result<(), AotVerifyError> {
@@ -400,33 +380,24 @@ fn exec_aot_stdout(exe_path: &Path, label: &str) -> Result<String, AotVerifyErro
 }
 
 /// Link and execute an AOT object exporting `entry() -> i64`; fails honestly if `cc` is absent.
+// @sace-calls link_and_run_aot_nums
 pub fn verify_aot_i64_binary(obj_bytes: &[u8], expected: i64, tag: &str) -> Result<(), AotVerifyError> {
-    check_aot_prerequisites(obj_bytes)?;
-    let tmp = new_scratch_dir(tag).map_err(|e| aot_err("aot_scratch_fail", e))?;
-    let (obj_path, exe_path) = (tmp.0.join("mod.o"), tmp.0.join("runner"));
-    fs::write(&obj_path, obj_bytes).map_err(|e| aot_err("aot_write_fail", format!("write aot object: {e}")))?;
     let c_main = "#include <stdint.h>\n#include <stdio.h>\nextern int64_t entry(void);\nint main(void) { printf(\"%lld\", (long long)entry()); return 0; }\n";
-    link_c_harness(&obj_path, c_main, &exe_path).map_err(|e| aot_err("aot_link_fail", format!("link AOT harness: {e}")))?;
-    let got_str = exec_aot_stdout(&exe_path, "aot_binary")?;
-    let got = got_str.trim().parse::<i64>().map_err(|e| aot_err("aot_stdout_parse", format!("parse AOT stdout `{got_str}`: {e}")))?;
-    if got != expected { return Err(aot_err("aot_output_mismatch", format!("AOT output mismatch: got {got}, expected {expected}"))); }
+    let nums = diff_aot_parity::link_and_run_aot_nums(obj_bytes, c_main, None, tag, "aot_binary", 1, ("aot_link_fail", "aot_stdout_parse"))?;
+    if nums[0] != expected { return Err(aot_err("aot_output_mismatch", format!("AOT output mismatch: got {}, expected {expected}", nums[0]))); }
     Ok(())
 }
 
 /// Link and execute a `DecimalCase` AOT object with `libsal_rt.a`, verifying parity and zero leaks.
+// @sace-calls link_and_run_aot_nums
 pub fn verify_aot_decimal_binary(
     obj_bytes: &[u8], expected_m: i64, expected_s: i64, expected_lt: i64, rt_cache: &mut AotRtCache, tag: &str,
 ) -> Result<(), AotVerifyError> {
-    check_aot_prerequisites(obj_bytes)?;
-    let (rt_lib, flags) = ensure_rt_archive(rt_cache)?;
-    let tmp = new_scratch_dir(tag).map_err(|e| aot_err("aot_scratch_fail", e))?;
-    let (obj_path, exe_path) = (tmp.0.join("mod.o"), tmp.0.join("runner"));
-    fs::write(&obj_path, obj_bytes).map_err(|e| aot_err("aot_write_fail", format!("write decimal aot object: {e}")))?;
     let c_main = "#include <stdint.h>\n#include <stdio.h>\nextern int64_t evalMantissa(void); extern int64_t evalScale(void); extern int64_t evalEq(void); extern int64_t evalLt(void); extern int64_t sal_rt_live_allocations(void);\nint main(void) { printf(\"%lld %lld %lld %lld %lld\", (long long)evalMantissa(), (long long)evalScale(), (long long)evalEq(), (long long)evalLt(), (long long)sal_rt_live_allocations()); return 0; }\n";
-    link_c_harness_with_libs(&obj_path, &[rt_lib], flags, c_main, &exe_path).map_err(|e| aot_err("aot_decimal_link_fail", format!("link AOT decimal harness: {e}")))?;
-    let text = exec_aot_stdout(&exe_path, "aot_decimal_binary")?;
-    let nums: Vec<i64> = text.split_whitespace().map(|tok| tok.parse::<i64>().map_err(|e| aot_err("aot_decimal_stdout_parse", format!("parse `{tok}`: {e}")))).collect::<Result<Vec<_>, _>>()?;
-    if nums.len() != 5 { return Err(aot_err("aot_decimal_stdout_parse", format!("AOT decimal stdout malformed: `{text}`"))); }
+    let nums = diff_aot_parity::link_and_run_aot_nums(
+        obj_bytes, c_main, Some(rt_cache), tag, "aot_decimal_binary", 5,
+        ("aot_decimal_link_fail", "aot_decimal_stdout_parse"),
+    )?;
     if nums[0] != expected_m || nums[1] != expected_s || nums[2] != 1 || nums[3] != expected_lt {
         return Err(aot_err("aot_decimal_mismatch", format!(
             "AOT decimal mismatch: expected ({expected_m}, {expected_s}, 1, {expected_lt}), got ({}, {}, {}, {})",

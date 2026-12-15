@@ -60,51 +60,52 @@ impl FnEmitter<'_> {
     // @sace-calls visit_own_slot
     // @sace-calls counted_loop
     // @sace-calls ll_load_tag
+        // @sace-calls walk_own_slots
+    // @sace-calls word_plus
+    // @sace-calls visit_own_slot
+    // @sace-calls counted_loop
+    // @sace-calls ll_load_tag
     /// Apply `op` to every inline `Own` slot of the `ty` value at `addr`, whose first word is
     /// word `word` of its box.
     fn walk_own(&mut self, ty: &MirType, addr: &str, word: &str, op: OwnVisit<'_>) {
-        let mir = self.mir;
-        match ty {
-            MirType::Own(_) => self.visit_own_slot(addr, word, op),
-            MirType::Record(n) => {
-                for f in mir.records.get(n).into_iter().flat_map(|r| &r.fields).filter(|f| mir.needs_drop(&f.ty)) {
-                    let at = self.gep(addr, f.offset);
-                    let w = word_plus(self, word, f.offset / 8);
-                    self.walk_own(&f.ty, &at, &w, op);
-                }
-            }
-            MirType::Choice(n) => {
-                let owning = mir.choices.get(n).into_iter().flat_map(|c| &c.variants);
-                let owning: Vec<_> = owning.filter(|v| v.fields.iter().any(|f| mir.needs_drop(&f.ty))).collect();
-                if owning.is_empty() {
-                    return;
-                }
-                let tag = self.ll_load_tag(ty, addr);
-                for v in owning {
-                    let hit = self.assign(&format!("icmp eq i64 {tag}, {}", v.tag));
-                    let (yes, next) = (self.label("own_arm"), self.label("own_next"));
-                    self.emit(&format!("br i1 {hit}, label %{yes}, label %{next}"));
-                    self.start_block(&yes);
-                    for f in v.fields.iter().filter(|f| mir.needs_drop(&f.ty)) {
-                        let at = self.gep(addr, f.offset);
-                        let w = word_plus(self, word, f.offset / 8);
-                        self.walk_own(&f.ty, &at, &w, op);
+        use crate::plan::WalkStep;
+        fn emit(e: &mut FnEmitter<'_>, addr: &str, word: &str, op: OwnVisit<'_>, steps: &[WalkStep]) {
+            for step in steps {
+                match step {
+                    WalkStep::Slot { offset } => {
+                        let at = e.gep(addr, *offset);
+                        let w = word_plus(e, word, *offset / 8);
+                        e.visit_own_slot(&at, &w, op);
                     }
-                    self.emit(&format!("br label %{next}"));
-                    self.start_block(&next);
+                    WalkStep::Choice { offset, tag_ty, arms } => {
+                        let tag_at = e.gep(addr, *offset);
+                        let tag = e.ll_load_tag(tag_ty, &tag_at);
+                        for (vtag, body) in arms {
+                            let hit = e.assign(&format!("icmp eq i64 {tag}, {vtag}"));
+                            let (yes, next) = (e.label("own_arm"), e.label("own_next"));
+                            e.emit(&format!("br i1 {hit}, label %{yes}, label %{next}"));
+                            e.start_block(&yes);
+                            emit(e, addr, word, op, body);
+                            e.emit(&format!("br label %{next}"));
+                            e.start_block(&next);
+                        }
+                    }
+                    WalkStep::Array { offset, len, stride, elem } => {
+                        let base = e.gep(addr, *offset);
+                        let base_w = word_plus(e, word, *offset / 8);
+                        let step_w = *stride / 8;
+                        e.counted_loop(&len.to_string(), |e, i| {
+                            let at = e.assign(&format!("getelementptr inbounds [{stride} x i8], ptr {base}, i64 {i}"));
+                            let off = e.assign(&format!("mul i64 {i}, {step_w}"));
+                            let w = e.assign(&format!("add i64 {off}, {base_w}"));
+                            emit(e, &at, &w, op, elem);
+                        });
+                    }
                 }
             }
-            MirType::Array(elem, len) if mir.needs_drop(elem) => {
-                let stride = mir.size_of(elem);
-                self.counted_loop(&len.to_string(), |e, i| {
-                    let at = e.assign(&format!("getelementptr inbounds [{stride} x i8], ptr {addr}, i64 {i}"));
-                    let off = e.assign(&format!("mul nuw nsw i64 {i}, {}", stride / 8));
-                    let w = e.assign(&format!("add nuw nsw i64 {off}, {word}"));
-                    e.walk_own(elem, &at, &w, op);
-                });
-            }
-            _ => {}
         }
+        let steps = crate::plan::walk_own_slots(self.mir, ty);
+        emit(self, addr, word, op, &steps);
     }
 
     fn visit_own_slot(&mut self, addr: &str, word: &str, op: OwnVisit<'_>) {

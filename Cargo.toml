@@ -10,6 +10,7 @@ members = [
   "crates/sal-codegen",
   "crates/sal-sace",
   "crates/sal-cli",
+  "crates/sal-stdlib-ffi",
   "crates/sal-burnin",
 ]
 
@@ -38,5 +39,6 @@ sal-emit = { path = "crates/sal-emit" }
 sal-native = { path = "crates/sal-native" }
 sal-codegen = { path = "crates/sal-codegen" }
 sal-sace = { path = "crates/sal-sace" }
+sal-stdlib-ffi = { path = "crates/sal-stdlib-ffi" }
 sace-model = { git = "https://github.com/sace-dev/sace.git", branch = "main" }
 sace-engine = { git = "https://github.com/sace-dev/sace.git", branch = "main" }

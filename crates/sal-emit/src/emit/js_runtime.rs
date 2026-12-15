@@ -9,9 +9,9 @@
 #![forbid(unsafe_code)]
 
 use super::super::EmitError;
-use super::super::common::unsupported;
+use super::super::common::parse_decimal_lit;
 use super::super::mir_common::mir_ident_mangle;
-use sal_core::numeric::{Decimal128, IntWidth};
+use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
 
 pub(super) const TARGET: &str = "js";
@@ -103,8 +103,8 @@ pub(super) fn str_lit(s: &str) -> String {
 }
 
 /// An exact, normalized Decimal128 literal `({ m, s })`.
-// @sace-calls unsupported
+// @sace-calls parse_decimal_lit
 pub(super) fn dec_lit(text: &str) -> Result<String, EmitError> {
-    let dec = Decimal128::parse_str(text).map_err(|e| unsupported(TARGET, format!("Decimal literal `{text}`: {e}")))?.normalize();
+    let dec = parse_decimal_lit(text, false, TARGET)?.normalize();
     Ok(format!("({{ m: {}n, s: {} }})", dec.mantissa(), dec.scale()))
 }

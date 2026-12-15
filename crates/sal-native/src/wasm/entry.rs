@@ -1,6 +1,6 @@
 //! Export-boundary code for WebAssembly 1.0: the shadow-stack frame helpers every module defines
-//! right after its SAL functions, and the checked export wrappers that validate hostile host
-//! views before entering an MVS body (the `llvm/slice_entry.rs` contract).
+//! right after its SAL functions, and the checked export wrappers driven by the shared
+//! [`crate::plan::entry::EntryGuardPlan`] (the `llvm/slice_entry.rs` contract).
 //!
 //! Frame ownership: global `$top` holds the incoming `$sp` of the outermost live SAL frame (0
 //! when idle). `$enter` records it, `$leave` clears it when that frame returns, and both a SAL
@@ -10,9 +10,9 @@
 //! swallows the inner trap finds the outer frames zeroed (fail-secure, not fail-open).
 
 use super::encode::{CodeBuf, FuncType, RawFuncBody, SP_GLOBAL_IDX, STACK_INIT_BYTES, TOP_GLOBAL_IDX, ValType, intern_func_type};
-use super::layout::{RetShape, is_mem};
-use sal_core::ast::ParamMode;
-use sal_mir::mir::{MirFunction, MirModule, MirType};
+use super::layout::RetShape;
+use crate::plan::entry::{EntryAddr, EntrySpan, EntryTarget, entry_guard_plan, entry_needs_checks};
+use sal_mir::mir::{MirFunction, MirModule};
 
 /// Frame helper offsets from `ModCtx::helper_base` (in definition order).
 pub(crate) const SP_GET: u32 = 0;
@@ -30,6 +30,39 @@ pub(crate) const WIPE_LEAVE: u32 = 5;
 /// Bytes of the single linear-memory page (memory is declared `min = max = 1`).
 const MEM_BYTES: i64 = STACK_INIT_BYTES as i64;
 
+/// Zero `[$sp, $top)` byte by byte while `$top != 0`, optionally rewind `$sp = $top`, and clear
+/// `$top = 0`. Shared by `__sal_sp_set` and the `$fail` exit of checked export wrappers.
+fn emit_wipe_live_frames(c: &mut CodeBuf, cursor: u32, rewind_to_top: bool) {
+    c.global_get(TOP_GLOBAL_IDX);
+    c.if_void();
+    c.global_get(SP_GLOBAL_IDX);
+    c.local_set(cursor);
+    c.block_void();
+    c.loop_void();
+    c.local_get(cursor);
+    c.global_get(TOP_GLOBAL_IDX);
+    c.op(0x4F); // i32.ge_u
+    c.br_if(1);
+    c.local_get(cursor);
+    c.i32_const(0);
+    c.wasm_store_mem(ValType::I32, 1, 0);
+    c.local_get(cursor);
+    c.i32_const(1);
+    c.op(0x6A);
+    c.local_set(cursor);
+    c.br(0);
+    c.end();
+    c.end();
+    if rewind_to_top {
+        c.global_get(TOP_GLOBAL_IDX);
+        c.global_set(SP_GLOBAL_IDX);
+    }
+    c.i32_const(0);
+    c.global_set(TOP_GLOBAL_IDX);
+    c.end();
+}
+
+// @sace-calls emit_wipe_live_frames
 // @sace-calls wipe_leave_body
 /// `(type index, body)` of `__sal_sp_get`, `__sal_sp_set`, `$leave`, `$enter`, `$trap_wipe`,
 /// `$wipe_leave`.
@@ -39,34 +72,10 @@ pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32) -> Vec<(u32, R
     let t_void = intern_func_type(types, FuncType { params: Vec::new(), results: Vec::new() });
     let mut get = CodeBuf::new();
     get.global_get(SP_GLOBAL_IDX);
-    // sp_set(x): zero [$sp, $top) byte by byte while a frame is live, clear `$top`, `$sp = x`.
     let mut set = CodeBuf::new();
-    set.global_get(TOP_GLOBAL_IDX);
-    set.if_void();
-    set.global_get(SP_GLOBAL_IDX);
-    set.local_set(1);
-    set.block_void();
-    set.loop_void();
-    set.local_get(1);
-    set.global_get(TOP_GLOBAL_IDX);
-    set.op(0x4F); // i32.ge_u
-    set.br_if(1);
-    set.local_get(1);
-    set.i32_const(0);
-    set.wasm_store_mem(ValType::I32, 1, 0);
-    set.local_get(1);
-    set.i32_const(1);
-    set.op(0x6A);
-    set.local_set(1);
-    set.br(0);
-    set.end();
-    set.end();
-    set.i32_const(0);
-    set.global_set(TOP_GLOBAL_IDX);
-    set.end();
+    emit_wipe_live_frames(&mut set, 1, false);
     set.local_get(0);
     set.global_set(SP_GLOBAL_IDX);
-    // leave(saved): the outermost frame returns -> `$top = 0`; always `$sp = saved`.
     let mut leave = CodeBuf::new();
     leave.global_get(TOP_GLOBAL_IDX);
     leave.local_get(0);
@@ -77,7 +86,6 @@ pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32) -> Vec<(u32, R
     leave.end();
     leave.local_get(0);
     leave.global_set(SP_GLOBAL_IDX);
-    // enter(saved): the first framed function of a call records the caller's `$sp`.
     let mut enter = CodeBuf::new();
     enter.global_get(TOP_GLOBAL_IDX);
     enter.op(0x45);
@@ -85,7 +93,6 @@ pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32) -> Vec<(u32, R
     enter.local_get(0);
     enter.global_set(TOP_GLOBAL_IDX);
     enter.end();
-    // trap_wipe(): `sp_set($top)` when a frame is live (zeroes it and rewinds `$sp`).
     let mut wipe = CodeBuf::new();
     wipe.global_get(TOP_GLOBAL_IDX);
     wipe.if_void();
@@ -129,30 +136,18 @@ fn wipe_leave_body(base: u32) -> CodeBuf {
     c
 }
 
-/// `true` for a parameter the host passes as a linear-memory address.
-fn wasm_by_address(mode: ParamMode, ty: &MirType) -> bool {
-    mode == ParamMode::Edit || is_mem(ty)
-}
-
-// @sace-calls wasm_by_address
+// @sace-calls entry_needs_checks
 /// LLVM's `checked` rule: a writable by-address argument among two or more spans, or any slice.
 pub(crate) fn needs_entry_checks(f: &MirFunction, ret: &RetShape) -> bool {
-    let mut writable = *ret == RetShape::Sret;
-    let mut spans = usize::from(writable);
-    for p in f.params.iter().filter(|p| wasm_by_address(p.mode, &p.ty)) {
-        writable |= p.mode == ParamMode::Edit;
-        spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
-    }
-    (writable && spans >= 2) || f.params.iter().any(|p| matches!(p.ty, MirType::Slice(_)))
+    entry_needs_checks(f, EntryTarget::Wasm { sret: *ret == RetShape::Sret })
 }
 
-/// One host-supplied byte range: `i64` locals `[start, end)`, an `i32` non-empty flag local
-/// (`None` = fixed object, never empty) and whether the callee may write it.
+/// One host-supplied byte range: `i64` locals `[start, end)` and an optional `i32` non-empty
+/// flag local (`None` = fixed object, never empty).
 struct WasmSpan {
     start: u32,
     end: u32,
     nonempty: Option<u32>,
-    edit: bool,
 }
 
 struct EntryGuard {
@@ -184,7 +179,7 @@ impl EntryGuard {
     // @sace-calls trap_if
     /// A fixed object of `size` bytes at address parameter `param` must fit linear memory.
     /// Address 0 is ordinary linear memory here (no segfault), so unlike native code it is valid.
-    fn fixed(&mut self, param: u32, size: u32, edit: bool) -> WasmSpan {
+    fn fixed(&mut self, param: u32, size: u32) -> WasmSpan {
         let (start, end) = (self.fresh(ValType::I64), self.fresh(ValType::I64));
         self.code.local_get(param);
         self.code.op(0xAD); // i64.extend_i32_u
@@ -197,14 +192,14 @@ impl EntryGuard {
         self.code.i64_const(i64::from(size));
         self.code.op(0x7C);
         self.code.local_set(end);
-        WasmSpan { start, end, nonempty: None, edit }
+        WasmSpan { start, end, nonempty: None }
     }
 
     // @sace-calls fresh
     // @sace-calls trap_if
     /// The `{ base, len, list }` view at `param`: no `List` handle, `len` in `0..=MEM / stride`,
     /// no NULL base with a non-zero length, and `base + len * stride` inside linear memory.
-    fn slice(&mut self, param: u32, stride: u32, edit: bool) -> WasmSpan {
+    fn slice(&mut self, param: u32, stride: u32) -> WasmSpan {
         let (base, len, bytes, end) = (self.fresh(ValType::I64), self.fresh(ValType::I64), self.fresh(ValType::I64), self.fresh(ValType::I64));
         let nonempty = self.fresh(ValType::I32);
         self.code.local_get(param);
@@ -244,7 +239,7 @@ impl EntryGuard {
         self.code.local_get(bytes);
         self.code.op(0x7C);
         self.code.local_set(end);
-        WasmSpan { start: base, end, nonempty: Some(nonempty), edit }
+        WasmSpan { start: base, end, nonempty: Some(nonempty) }
     }
 
     // @sace-calls trap_if
@@ -264,79 +259,45 @@ impl EntryGuard {
     }
 }
 
+// @sace-calls entry_guard_plan
 // @sace-calls fixed
 // @sace-calls slice
 // @sace-calls reject_overlap
-// @sace-calls wasm_by_address
 // @sace-calls fresh
-// @sace-calls entry_trap_wipe
+// @sace-calls emit_wipe_live_frames
 /// The exported twin of `f` (defined index `body`): validate every host view, reject any
 /// overlap involving a writable span, then tail into the MVS body with the same arguments.
 pub(crate) fn entry_wrapper(mir: &MirModule, f: &MirFunction, body: u32, ret: &RetShape) -> RawFuncBody {
     let sret = *ret == RetShape::Sret;
     let arg_count = u32::try_from(f.params.len()).unwrap_or(u32::MAX) + u32::from(sret);
+    let plan = entry_guard_plan(mir, f, EntryTarget::Wasm { sret });
     let mut g = EntryGuard { code: CodeBuf::new(), next_local: arg_count, locals: Vec::new(), fail_depth: 0 };
     g.code.block_void();
     g.code.block_void();
     g.fail_depth = g.code.depth();
-    let mut spans = Vec::new();
-    for (idx, p) in (0u32..).zip(&f.params).filter(|(_, p)| wasm_by_address(p.mode, &p.ty)) {
-        let edit = p.mode == ParamMode::Edit;
-        if let MirType::Slice(elem) = &p.ty {
-            spans.push(g.fixed(idx, mir.size_of(&p.ty), false));
-            spans.push(g.slice(idx, mir.size_of(elem), edit));
-        } else {
-            spans.push(g.fixed(idx, mir.size_of(&p.ty), edit));
-        }
+    let mut spans = Vec::with_capacity(plan.spans.len());
+    for spec in &plan.spans {
+        let span = match *spec {
+            EntrySpan::Fixed { at: EntryAddr::Param(i), size, .. } => g.fixed(u32::try_from(i).unwrap_or(u32::MAX), size),
+            EntrySpan::Fixed { at: EntryAddr::Sret, size, .. } => g.fixed(arg_count - 1, size),
+            EntrySpan::Slice { param, stride, .. } => g.slice(u32::try_from(param).unwrap_or(u32::MAX), stride),
+        };
+        spans.push(span);
     }
-    if sret {
-        spans.push(g.fixed(arg_count - 1, mir.size_of(&f.ret), true));
-    }
-    for (i, a) in spans.iter().enumerate() {
-        for b in spans.iter().take(i).filter(|b| a.edit || b.edit) {
+    for &(i, j) in &plan.overlaps {
+        if let (Some(a), Some(b)) = (spans.get(i), spans.get(j)) {
             g.reject_overlap(a, b);
         }
     }
     g.code.br(1);
     g.code.end();
     let cursor = g.fresh(ValType::I32);
-    entry_trap_wipe(&mut g.code, cursor);
+    emit_wipe_live_frames(&mut g.code, cursor, true);
+    g.code.unreachable();
     g.code.end();
     for idx in 0..arg_count {
         g.code.local_get(idx);
     }
     g.code.call_defined(body);
     RawFuncBody { locals: g.locals, code: g.code }
-}
-
-/// The `$fail` exit of an entry wrapper: inline `$trap_wipe` (zero `[$sp, $top)` byte by byte
-/// while a SAL frame is live, `$sp = $top`, `$top = 0`), then `unreachable`. A host import
-/// that re-enters SAL with a hostile view finds the outer frames zeroed (V2 App 3 B3).
-fn entry_trap_wipe(c: &mut CodeBuf, cursor: u32) {
-    c.global_get(TOP_GLOBAL_IDX);
-    c.if_void();
-    c.global_get(SP_GLOBAL_IDX);
-    c.local_set(cursor);
-    c.block_void();
-    c.loop_void();
-    c.local_get(cursor);
-    c.global_get(TOP_GLOBAL_IDX);
-    c.op(0x4F); // i32.ge_u
-    c.br_if(1);
-    c.local_get(cursor);
-    c.i32_const(0);
-    c.wasm_store_mem(ValType::I32, 1, 0);
-    c.local_get(cursor);
-    c.i32_const(1);
-    c.op(0x6A);
-    c.local_set(cursor);
-    c.br(0);
-    c.end();
-    c.end();
-    c.global_get(TOP_GLOBAL_IDX);
-    c.global_set(SP_GLOBAL_IDX);
-    c.i32_const(0);
-    c.global_set(TOP_GLOBAL_IDX);
-    c.end();
-    c.unreachable();
 }

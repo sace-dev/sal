@@ -13,7 +13,7 @@ SAL compiles one typed, symbol-addressed core to 10 execution targets plus kerne
 | Stage A · Stress-suite sweep | Complete | Closed all 8 P0 and targeted P1/P2 GPU/WGSL, keyword-escaping, contract, and OOB trap bugs across 5 hardware platforms. |
 | 1.0 · `SAL-MIR`, tiers & models | Complete | Structured typed `SAL-MIR`, LLVM IR `--release`/`--size`, capability profiles, `SalStore v1` additive fields, and Quint/Lean closure/region/crypto models. |
 | Verification · Phases 0–4B | Complete | `FIR` v2.5, standalone `sal prove` (Tier 0 + Z3/Bitwuzla + HMAC cache), `sal emit lean --prove`, `sal test`/`law`, and `--proofs` certified check elision. |
-| 1.1 · Real programs & Stdlib v1 | In progress | Language ergonomics, views, generics, closures, proofs, direct ownership, `SAL-7` multi-word containers, `Secret<T>` zeroization, `sal fmt`, `-g`, and CI budgets shipped; only Stdlib v1 remains. |
+| 1.1 · Real programs & Stdlib v1 | Complete | Language ergonomics, views, generics, closures, proofs, direct ownership, `SAL-7` multi-word containers, `Secret<T>` zeroization, `sal fmt`, `-g`, CI budgets, and Stdlib v1 (15 `stdlib::*` namespaces with PQ-first TLS 1.3 and SQLite, 1.1.5). |
 | 2 · Daily-driver tooling, SACE & bootstrap | Planned | Integrated SACE LSP/manifest, refined bounded integers (`UInt24`/`Int24`), `target(...)` overrides, symbol packages, SACE Core in SAL, and **self-hosted SAL compiler bootstrap immediately after Phase 2.1**. |
 | 3 · Concurrency & platform hosts | Planned | Lightweight fibers + DST, `Char`, hardware/memory-space/SIMD/AI types, 4-backend GPU compute, `guarantees`, hot-swap, and packaged hosts. |
 | 4+ · Optimization & public v0.1 | Planned | Matrix-unit lowering, async HBM→SRAM pipelining, static GPU graphs, certified kernel fusion, `sal build --inspect`, and v0.1 packages. |
@@ -38,7 +38,7 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 | AI / ML & quantization | `Float32`, `Float64` | `Float16`, `BFloat16`, `Float8E4M3`/`E5M2`, `Float6`, `Float4`, `PackedInt4`/`PackedInt2`, `BlockQuant<Elem, Scale, GroupSize>`, mixed-precision accumulators |
 | 256-bit+ / crypto / DSP | `Array<UInt8, 32>` & `record`s | Stdlib value `record`s (`UInt256`, `Hash256`, `Complex<T>`) |
 
-## Phase 1.1 · Real programs, Stdlib v1 & native PQC
+## Phase 1.1 · Real programs, Stdlib v1 & native PQC (complete)
 
 ### Shipped in Phase 1.1
 
@@ -50,15 +50,13 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **`Secret<T>` volatile zeroization (1.1.4):** Mandatory volatile scrub-on-drop of `Secret<T>` storage in native codegen, matching `proofs/SAL/Phase1/CryptoSecret.lean` and `models/sal_crypto_*.qnt`.
 - **Tooling & debugging (1.1.4):** Canonical, byte-deterministic `sal fmt` (`--check` / `--stdout`, comment-safe refusal), DWARF v5 `-g` with located traps (`fn@file:line:col: <fault>`), and typed `extern` C ABI calls behind `effects [ffi]`. [Design](design/SAL_1_1_4_SECRET_AND_TOOLING.md)
 - **Performance & size budgets (1.1.4):** CI gates for binary size (`< 2 KB` WASM, `< 1.5 KB` MCU `-Oz` `.text`) and the `--release` 10k-symbol compile speed (`crates/sal-cli/tests/ci_budgets.rs`).
-
-### Remaining in Phase 1.1
-
-- **Stdlib v1:**
-  - *CLI, OS & filesystem:* `args()`, `envVar()`, `cwd()`, `exit`, stdio, pollable shutdown flag, directory walk, atomic write-then-rename, and `flock`.
-  - *IPC & subprocesses:* POSIX `must record UnixListener`/`UnixStream` (`effects [io, net]`) and deadlock-free `must record ChildProcess` (`effects [io]`).
-  - *Data, text & logging:* `ByteBuf`, fallible UTF-8, `hex`/`base64`, `xxHash`/`SipHash`, string formatting/parsing, deterministic JSON, monotonic `Time`, and `stdlib::log`.
-  - *Networking, PQC & storage:* HTTP + PQ-first TLS (`X25519MLKEM768`), vendor-neutral `stdlib::crypto` (`CryptoPolicy.PostQuantumStrict`), and SQLite (`must record Transaction`). [Planned PQC design](design/FUTURE_ARCHITECTURE.md)
-  - *Fast SAL-only dev loop (`stdlib_sal`):* Run `sal check` and `sal test` on `stdlib/` against the prebuilt `sal` binary and prebuilt FFI shim static library (`libsal_stdlib_ffi.a`) so pure `.sal` edits skip Cargo completely until `.rs` files actually change.
+- **Stdlib v1 (1.1.5):** 15 `stdlib::*` namespaces (77 `.sal` files, 398 public functions, 179 tests + 70 laws) loaded with `--stdlib[=<dir>]`, backed by 166 `sal_std_*` C-ABI exports in `sal-stdlib-ffi` (JIT symbols in `sal`, `libsal_stdlib_ffi.a` for linked objects). [Design](design/SAL_1_1_5_STDLIB.md)
+  - *Data, text & logging:* `bytes` (`ByteWriter`/`ByteReader`, endian ints, varints), fallible `utf8`, `encoding` (hex, base64/base64url), `hash` (xxHash64, SipHash-2-4, CRC32, FNV-1a), `text` (format/parse/split/trim), deterministic canonical `json`, monotonic `time`, and structured `log`.
+  - *CLI, OS & filesystem:* `os` (`args()`, `envVar()`, `cwd()`, `exit`, stdio, pollable shutdown flag) and `fs` (atomic write-then-rename, `walkDir`, linear `FileLock` over `flock`).
+  - *IPC & subprocesses:* linear `UnixListener`/`UnixStream` (`effects [io, net]`) and deadlock-free `ChildProcess` / `runCapture` (`effects [io]`).
+  - *Networking, PQC & storage:* `stdlib::crypto` (ML-KEM, ML-DSA, SLH-DSA, SHA-3, BLAKE3, AEAD, linear `EphemeralNonce`/`KeyRing`, `CryptoPolicy::PostQuantumStrict`), quarantined `stdlib::crypto::compat`, HTTP + PQ-first TLS 1.3 (`X25519MLKEM768`), and bundled SQLite (linear `Connection`/`Transaction`); zero AWS-LC and zero OpenSSL. [PQC design](design/FUTURE_ARCHITECTURE.md)
+  - *Fast SAL-only dev loop:* `burnin/stdlib_sal.sh` runs `sal check` + `sal test` over `stdlib/` with a prebuilt `sal`, so `.sal` edits skip Cargo.
+  - *Flagship gate:* `crates/sal-cli/tests/s115_stdlib_flagship.rs` runs one program over all 15 namespaces in the Cranelift JIT and as a standalone LLVM `-O3` executable linked with `libsal_stdlib_ffi.a` + `libsal_rt.a`.
 
 ## Phase 2 · Daily-driver tooling and native SACE
 

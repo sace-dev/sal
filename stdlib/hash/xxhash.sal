@@ -1,0 +1,59 @@
+namespace stdlib.hash
+  function xxHash64(data: Bytes, seed: UInt64) returns UInt64 effects none
+  do
+    let n = bytesLength(data)
+    let stripes = n / 32
+    var h = wrappingAdd(seed, xxhPrime5())
+    if stripes > 0
+      var lanes = xxhLanesInit(seed)
+      for s in 0..stripes
+        let p = 32 * s
+        lanes = xxhStripe(lanes, hashLoad64(data, p), hashLoad64(data, p + 8), hashLoad64(data, p + 16), hashLoad64(data, p + 24))
+      end
+      h = xxhLanesFold(lanes)
+    end
+    h = wrappingAdd(h, n as UInt64)
+    var p = 32 * stripes
+    for w in 0..(n - p) / 8
+      h = xxhMix8(h, hashLoad64(data, p + 8 * w))
+    end
+    p = p + 8 * ((n - p) / 8)
+    if n - p >= 4
+      h = xxhMix4(h, hashLoad32(data, p))
+      p = p + 4
+    end
+    for i in p..n
+      h = xxhMix1(h, bytesGet(data, i))
+    end
+    return xxhAvalanche(h)
+  end
+
+  function xxHash64String(text: String, seed: UInt64) returns UInt64 effects none
+  do
+    let n = stringLength(text)
+    let stripes = n / 32
+    var h = wrappingAdd(seed, xxhPrime5())
+    if stripes > 0
+      var lanes = xxhLanesInit(seed)
+      for s in 0..stripes
+        let p = 32 * s
+        lanes = xxhStripe(lanes, hashLoad64Text(text, p), hashLoad64Text(text, p + 8), hashLoad64Text(text, p + 16), hashLoad64Text(text, p + 24))
+      end
+      h = xxhLanesFold(lanes)
+    end
+    h = wrappingAdd(h, n as UInt64)
+    var p = 32 * stripes
+    for w in 0..(n - p) / 8
+      h = xxhMix8(h, hashLoad64Text(text, p + 8 * w))
+    end
+    p = p + 8 * ((n - p) / 8)
+    if n - p >= 4
+      h = xxhMix4(h, hashLoad32Text(text, p))
+      p = p + 4
+    end
+    for i in p..n
+      h = xxhMix1(h, hashTextByte(text, i))
+    end
+    return xxhAvalanche(h)
+  end
+end

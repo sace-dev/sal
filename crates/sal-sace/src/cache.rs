@@ -7,41 +7,19 @@
 //! - Contract-changing edits (including additions/deletions) plan `edited` union direct callers.
 //! - Cache hits reuse cached pass or rejection outcomes with zero re-parse / zero re-typecheck.
 
+use crate::refs::symbol_refs;
+use crate::validate::{ClosureEvent, choice_variant_names, expand_symbol_closure, ref_candidates};
 use crate::{LANGUAGE, validate};
 use sace_model::{Diagnostic, EdgeKind, Snapshot, SymbolId, SymbolVersion};
-use crate::refs::symbol_refs;
-use crate::validate::ref_candidates;
 use sal_core::{Item, parse_item};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
-const ALT_HASH_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
-
-fn fnv1a_update(mut state: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        state ^= u64::from(byte);
-        state = state.wrapping_mul(FNV1A_PRIME);
-    }
-    state
-}
-
-fn splitmix64(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-fn hash_bytes_fnv1a(bytes: &[u8]) -> u64 {
-    fnv1a_update(FNV1A_OFFSET_BASIS, bytes)
-}
-
-fn dual_hash_str(lanes: &mut [u64; 2], s: &str) {
-    let len_bytes = (s.len() as u64).to_le_bytes();
-    lanes[0] = fnv1a_update(lanes[0], &len_bytes);
-    lanes[0] = fnv1a_update(lanes[0], s.as_bytes());
-    lanes[1] = splitmix64(fnv1a_update(lanes[1], &len_bytes));
-    lanes[1] = splitmix64(fnv1a_update(lanes[1], s.as_bytes()));
+fn sha256_u64_prefix(bytes: &[u8]) -> u64 {
+    let digest = Sha256::digest(bytes);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(head)
 }
 
 fn compute_key_digest(
@@ -50,22 +28,25 @@ fn compute_key_digest(
     contract_hash: &str,
     callee_contract_hashes: &[(SymbolId, String)],
 ) -> [u64; 2] {
-    let mut lanes = [FNV1A_OFFSET_BASIS, ALT_HASH_SEED];
-    dual_hash_str(&mut lanes, symbol_id);
-    dual_hash_str(&mut lanes, body);
-    dual_hash_str(&mut lanes, contract_hash);
-
-    let count_bytes = (callee_contract_hashes.len() as u64).to_le_bytes();
-    lanes[0] = fnv1a_update(lanes[0], &count_bytes);
-    lanes[1] = splitmix64(fnv1a_update(lanes[1], &count_bytes));
-
+    let mut h = Sha256::new();
+    let push_str = |h: &mut Sha256, s: &str| {
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    h.update(b"SAL-SACE-KEY\0");
+    push_str(&mut h, symbol_id);
+    push_str(&mut h, body);
+    push_str(&mut h, contract_hash);
+    h.update((callee_contract_hashes.len() as u64).to_le_bytes());
     for (callee_id, callee_hash) in callee_contract_hashes {
-        dual_hash_str(&mut lanes, callee_id);
-        dual_hash_str(&mut lanes, callee_hash);
+        push_str(&mut h, callee_id);
+        push_str(&mut h, callee_hash);
     }
-
-    lanes[1] = splitmix64(lanes[1] ^ lanes[0]);
-    lanes
+    let digest = h.finalize();
+    let (mut lo, mut hi) = ([0u8; 8], [0u8; 8]);
+    lo.copy_from_slice(&digest[..8]);
+    hi.copy_from_slice(&digest[8..16]);
+    [u64::from_le_bytes(lo), u64::from_le_bytes(hi)]
 }
 
 fn live_contract_hash<'a>(snapshot: &'a Snapshot, id: &SymbolId) -> Option<&'a str> {
@@ -76,19 +57,22 @@ fn live_contract_hash<'a>(snapshot: &'a Snapshot, id: &SymbolId) -> Option<&'a s
         .map(|sv| sv.contract.contract_hash.as_str())
 }
 
-fn symbol_display_name<'a>(snapshot: &'a Snapshot, id: &SymbolId) -> Option<&'a str> {
-    snapshot
-        .symbols
-        .get(id)
-        .filter(|sv| sv.language == LANGUAGE)
-        .map(|sv| sv.display_name.as_str())
+// @sace-calls choice_variant_names
+fn symbol_target_names(snapshot: &Snapshot, id: &SymbolId) -> Vec<String> {
+    let Some(sv) = snapshot.symbols.get(id).filter(|sv| sv.language == LANGUAGE) else {
+        return Vec::new();
+    };
+    let mut names = vec![sv.display_name.clone()];
+    names.extend(choice_variant_names(sv));
+    names
 }
 
 // @sace-calls symbol_refs
+// @sace-calls ref_candidates
 fn add_direct_callers(
     snapshot: &Snapshot,
     target_id: &SymbolId,
-    target_names: &BTreeSet<&str>,
+    target_names: &BTreeSet<String>,
     work_set: &mut BTreeSet<SymbolId>,
     next_frontier: &mut BTreeSet<SymbolId>,
 ) {
@@ -106,9 +90,10 @@ fn add_direct_callers(
         }
         work_set.insert(caller_id.clone());
 
-        // @sace-calls ref_candidates
         let names_target = |item: &Item, name: &str| {
-            ref_candidates(item.namespace_path(), name).iter().any(|c| target_names.contains(c.as_str()))
+            ref_candidates(item.namespace_path(), name)
+                .iter()
+                .any(|c| target_names.contains(c))
         };
         let exposes_target = sv.namespace == "type"
             || match parse_item(&sv.body) {
@@ -124,6 +109,40 @@ fn add_direct_callers(
             };
         if exposes_target {
             next_frontier.insert(caller_id.clone());
+        }
+    }
+}
+
+/// Enqueues the contract-exposed dependencies of `dep` (type definitions in full, function
+/// signatures only) for transitive cache-key computation.
+// @sace-calls symbol_refs
+// @sace-calls ref_candidates
+fn enqueue_exposed_deps(
+    dep: &SymbolVersion,
+    ids: &mut BTreeSet<SymbolId>,
+    names: &mut BTreeSet<String>,
+) {
+    names.insert(dep.display_name.clone());
+    let parsed = parse_item(&dep.body).ok().map(|item| {
+        let item = match item {
+            Item::Fn(f) => Item::ExternFn(f.sig),
+            other => other,
+        };
+        symbol_refs(&item)
+            .into_iter()
+            .flat_map(|r| ref_candidates(item.namespace_path(), &r.name))
+            .collect::<BTreeSet<String>>()
+    });
+    if let Some(exposed) = &parsed {
+        names.extend(exposed.iter().cloned());
+    }
+    for e in &dep.refs {
+        if dep.namespace == "type" || (parsed.is_none() && e.kind != EdgeKind::Calls) {
+            if e.kind == EdgeKind::Unresolved {
+                names.insert(e.to.clone());
+            } else {
+                ids.insert(e.to.clone());
+            }
         }
     }
 }
@@ -193,84 +212,69 @@ impl SalValidationCache {
         self.misses = 0;
     }
 
-    /// Compute the canonical [`ContentKey`] for a live SAL symbol in `snapshot`.
+        /// Compute the canonical [`ContentKey`] for a live SAL symbol in `snapshot`.
     ///
-    /// Walks the full transitive contract-exposed dependency closure so type and signature
-    /// changes at arbitrary depth invalidate cached validation outcomes deterministically.
+    /// Walks the full transitive contract-exposed dependency closure (including choices
+    /// referenced solely by unqualified variant name) so type and signature changes at
+    /// arbitrary depth invalidate cached validation outcomes deterministically.
     /// Returns `None` if `symbol_id` is absent, deleted (`!alive`), or not a SAL symbol.
     #[must_use]
     // @sace-calls symbol_refs
+    // @sace-calls expand_symbol_closure
+    // @sace-calls enqueue_exposed_deps
+    // @sace-calls sha256_u64_prefix
+    // @sace-calls compute_key_digest
     pub fn compute_key(&self, snapshot: &Snapshot, symbol_id: &SymbolId) -> Option<ContentKey> {
-        let sv = snapshot.symbols.get(symbol_id).filter(|s| s.alive && s.language == LANGUAGE)?;
-
-        let enqueue_exposed = |dep: &SymbolVersion, ids: &mut BTreeSet<SymbolId>, names: &mut BTreeSet<String>| {
-            names.insert(dep.display_name.clone());
-            let parsed = parse_item(&dep.body).ok().map(|item| {
-                let item = match item {
-                    Item::Fn(f) => Item::ExternFn(f.sig),
-                    other => other,
-                };
-                symbol_refs(&item)
-                    .into_iter()
-                    .flat_map(|r| ref_candidates(item.namespace_path(), &r.name))
-                    .collect::<BTreeSet<String>>()
-            });
-            if let Some(exposed) = &parsed {
-                names.extend(exposed.iter().cloned());
-            }
-            for e in &dep.refs {
-                if dep.namespace == "type" || (parsed.is_none() && e.kind != EdgeKind::Calls) {
-                    if e.kind == EdgeKind::Unresolved { names.insert(e.to.clone()); } else { ids.insert(e.to.clone()); }
-                }
-            }
-        };
+        let sv = snapshot
+            .symbols
+            .get(symbol_id)
+            .filter(|s| s.alive && s.language == LANGUAGE)?;
 
         let mut callees: BTreeMap<SymbolId, String> = BTreeMap::new();
         let mut visited_ids: BTreeSet<SymbolId> = BTreeSet::from([symbol_id.clone()]);
-        let mut visited_names: BTreeSet<String> = BTreeSet::new();
         let mut frontier_ids: BTreeSet<SymbolId> = BTreeSet::new();
         let mut frontier_names: BTreeSet<String> = BTreeSet::from([sv.display_name.clone()]);
         for e in &sv.refs {
-            if e.kind == EdgeKind::Unresolved { frontier_names.insert(e.to.clone()); } else { frontier_ids.insert(e.to.clone()); }
+            if e.kind == EdgeKind::Unresolved {
+                frontier_names.insert(e.to.clone());
+            } else {
+                frontier_ids.insert(e.to.clone());
+            }
         }
         if let Ok(item) = parse_item(&sv.body) {
-            frontier_names.extend(symbol_refs(&item).into_iter().flat_map(|r| ref_candidates(item.namespace_path(), &r.name)));
+            frontier_names.extend(
+                symbol_refs(&item)
+                    .into_iter()
+                    .flat_map(|r| ref_candidates(item.namespace_path(), &r.name)),
+            );
         }
 
-        while !frontier_ids.is_empty() || !frontier_names.is_empty() {
-            let (mut next_ids, mut next_names) = (BTreeSet::new(), BTreeSet::new());
-            for dep_id in frontier_ids {
-                if !visited_ids.insert(dep_id.clone()) { continue; }
-                if let Some(c) = snapshot.symbols.get(&dep_id).filter(|c| c.alive && c.language == LANGUAGE) {
-                    callees.insert(dep_id, c.contract.contract_hash.clone());
-                    enqueue_exposed(c, &mut next_ids, &mut next_names);
-                } else {
-                    callees.insert(dep_id, "<missing>".to_string());
+        expand_symbol_closure(
+            snapshot,
+            &mut visited_ids,
+            (frontier_ids, frontier_names),
+            |event| match event {
+                ClosureEvent::Live(dep_id, dep_sv, next_ids, next_names) => {
+                    callees.insert(dep_id.clone(), dep_sv.contract.contract_hash.clone());
+                    enqueue_exposed_deps(dep_sv, next_ids, next_names);
                 }
-            }
-            let unseen: BTreeSet<String> = frontier_names.into_iter().filter(|n| visited_names.insert(n.clone())).collect();
-            if !unseen.is_empty() {
-                let mut matched = BTreeSet::new();
-                for (cid, csv) in snapshot.live_symbols() {
-                    if csv.language == LANGUAGE && unseen.contains(&csv.display_name) {
-                        matched.insert(csv.display_name.clone());
-                        if visited_ids.insert(cid.clone()) {
-                            callees.insert(cid.clone(), csv.contract.contract_hash.clone());
-                            enqueue_exposed(csv, &mut next_ids, &mut next_names);
-                        }
-                    }
+                ClosureEvent::MissingId(missing_id) => {
+                    callees.insert(missing_id, "<missing>".to_string());
                 }
-                for name in unseen {
-                    if !matched.contains(&name) { callees.insert(name, "<unresolved>".to_string()); }
+                ClosureEvent::UnresolvedName(unresolved_name) => {
+                    callees.insert(unresolved_name, "<unresolved>".to_string());
                 }
-            }
-            frontier_ids = next_ids;
-            frontier_names = next_names;
-        }
+            },
+        );
 
         let callee_contract_hashes: Vec<(SymbolId, String)> = callees.into_iter().collect();
-        let body_hash = hash_bytes_fnv1a(sv.body.as_bytes());
-        let key_digest = compute_key_digest(symbol_id, &sv.body, &sv.contract.contract_hash, &callee_contract_hashes);
+        let body_hash = sha256_u64_prefix(sv.body.as_bytes());
+        let key_digest = compute_key_digest(
+            symbol_id,
+            &sv.body,
+            &sv.contract.contract_hash,
+            &callee_contract_hashes,
+        );
         Some(ContentKey {
             symbol_id: symbol_id.clone(),
             body_hash,
@@ -342,6 +346,8 @@ impl SalValidationCache {
 /// Includes `edited` plus the transitive contract-exposed reverse-dependency closure for every
 /// edited symbol whose live contract hash changed (including additions, deletions, and renames).
 #[must_use]
+// @sace-calls symbol_target_names
+// @sace-calls add_direct_callers
 pub fn plan_work_set(
     old_snapshot: &Snapshot,
     new_snapshot: &Snapshot,
@@ -361,13 +367,27 @@ pub fn plan_work_set(
             if !propagated.insert(target_id.clone()) {
                 continue;
             }
-            let new_name = symbol_display_name(new_snapshot, &target_id);
-            let old_name = symbol_display_name(old_snapshot, &target_id);
-            let target_names: BTreeSet<&str> = new_name.into_iter().chain(old_name).collect();
+            let new_names = symbol_target_names(new_snapshot, &target_id);
+            let old_names = symbol_target_names(old_snapshot, &target_id);
+            let changed_names = new_names != old_names;
+            let target_names: BTreeSet<String> =
+                new_names.into_iter().chain(old_names).collect();
 
-            add_direct_callers(new_snapshot, &target_id, &target_names, &mut work_set, &mut next_frontier);
-            if live_contract_hash(new_snapshot, &target_id).is_none() || old_name != new_name {
-                add_direct_callers(old_snapshot, &target_id, &target_names, &mut work_set, &mut next_frontier);
+            add_direct_callers(
+                new_snapshot,
+                &target_id,
+                &target_names,
+                &mut work_set,
+                &mut next_frontier,
+            );
+            if live_contract_hash(new_snapshot, &target_id).is_none() || changed_names {
+                add_direct_callers(
+                    old_snapshot,
+                    &target_id,
+                    &target_names,
+                    &mut work_set,
+                    &mut next_frontier,
+                );
             }
         }
         frontier = next_frontier;

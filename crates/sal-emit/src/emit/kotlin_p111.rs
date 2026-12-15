@@ -9,33 +9,11 @@
 use super::kotlin_expr::{expr, kt_to_method, owned};
 use super::kotlin_stmt::FnCx;
 use super::{TARGET, kt_type};
+use crate::emit::mir_common::mir_place_path;
+use crate::emit::p112_views::render_view;
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirExpr, MirExprKind, MirType, ViewOp};
+use sal_mir::mir::{MirExpr, MirType, ViewOp};
 use sal_core::ast::BinOp;
-
-/// Runtime helpers appended to the checked-arithmetic runtime.
-pub const KT_P111_RT: &str = "\
-private fun salCount(n: Long, bits: Int): Int {
-    if (n < 0L || n >= bits.toLong()) throw ArithmeticException(\"SAL shift count out of range\")
-    return n.toInt()
-}
-private fun salShl(a: Long, n: Long, bits: Int): Long = a shl salCount(n, bits)
-private fun salShr(a: Long, n: Long, bits: Int, signed: Boolean): Long {
-    val c = salCount(n, bits)
-    return if (signed) a shr c else a ushr c
-}
-private fun salRot(a: Long, n: Long, bits: Int, left: Boolean): Long {
-    val c = salCount(n, bits)
-    val u = if (bits == 64) a else a and ((1L shl bits) - 1L)
-    val back = (bits - c) % bits
-    return if (left) (u shl c) or (u ushr back) else (u ushr c) or (u shl back)
-}
-private fun salIdx(i: Long, n: Int): Int {
-    if (i < 0L || i >= n.toLong()) throw IndexOutOfBoundsException(\"SAL array index out of bounds\")
-    return i.toInt()
-}
-
-";
 
 /// The `(element, length)` of an array type.
 pub fn array_parts(ty: &MirType) -> Result<(&MirType, usize), EmitError> {
@@ -109,28 +87,15 @@ pub fn array_get(array: &MirExpr, index: &MirExpr, cx: &FnCx<'_>) -> Result<Stri
     Ok(format!("({})[salIdx(({}).toLong(), {len})]", expr(array, cx)?, expr(index, cx)?))
 }
 
-/// `true` for a local or a field path of one (`x`, `x.a.b`): the only operands `asSlice` borrows.
-fn is_var_path(e: &MirExpr) -> bool {
-    match &e.kind {
-        MirExprKind::Local(_) => true,
-        MirExprKind::Field { base, .. } => is_var_path(base),
-        _ => false,
-    }
-}
-
 /// A `Slice<T>` view operation (bounds checked by the `salSubSlice` / `salSliceGet` helpers);
 /// `asSlice` over a temporary array fails closed like on every other target.
-// @sace-calls is_var_path
+// @sace-calls mir_place_path
+// @sace-calls render_view
 pub fn view(op: ViewOp, args: &[MirExpr], cx: &FnCx<'_>) -> Result<String, EmitError> {
-    if op == ViewOp::AsSlice && !args.first().is_some_and(is_var_path) {
+    if op == ViewOp::AsSlice && args.first().and_then(mir_place_path).is_none() {
         return Err(unsupported(TARGET, "`asSlice` over a temporary array (bind it with `let` and borrow the variable)"));
     }
     let ops = args.iter().map(|a| expr(a, cx)).collect::<Result<Vec<String>, EmitError>>()?;
-    Ok(match (op, ops.as_slice()) {
-        (ViewOp::AsSlice, [a]) => format!("({a}).asList()"),
-        (ViewOp::SubSlice, [s, lo, hi]) => format!("salSubSlice({s}, ({lo}).toLong(), ({hi}).toLong())"),
-        (ViewOp::SliceGet, [s, i]) => format!("salSliceGet({s}, ({i}).toLong())"),
-        (ViewOp::SliceLength, [s]) => format!("({s}).size.toLong()"),
-        _ => return Err(unsupported(TARGET, format!("view `{op:?}`: StrSlice views need the SAL heap runtime"))),
-    })
+    render_view(TARGET, op, &ops, "", 0)
+        .ok_or_else(|| unsupported(TARGET, format!("view `{op:?}`: StrSlice views need the SAL heap runtime")))
 }

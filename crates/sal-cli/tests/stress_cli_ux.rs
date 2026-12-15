@@ -7,25 +7,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static UX_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct UxTempDir(PathBuf);
-
-impl Drop for UxTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn ux_temp_dir(tag: &str) -> UxTempDir {
-    let n = UX_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("sal_stress_cli_ux_{tag}_{}_{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    UxTempDir(dir)
-}
 
 fn ux_write(dir: &Path, name: &str, src: &str) -> PathBuf {
     let path = dir.join(name);
@@ -55,7 +36,7 @@ fn ux_str(path: &Path) -> &str {
 
 #[test]
 fn multi_file_replay_names_every_input_and_reproduces_the_failure() {
-    let tmp = ux_temp_dir("replay");
+    let tmp = common::TempDir::new("replay");
     let a = ux_write(&tmp.0, "a.sal", "function helperOne() returns Int\n  return 1\nend\n");
     let b = ux_write(&tmp.0, "b.sal", "law brokenMulti(a: UInt16)\n  ensures a < 100\nend\n");
     let (out, text) = ux_sal(&["test", "--no-prop-cache", ux_str(&a), ux_str(&b)]);
@@ -76,7 +57,7 @@ law sparseNoBounds(x: Int64)\n  requires x % 200 == 7\n  ensures true\nend\n";
 
 #[test]
 fn requires_bounds_guide_generation_and_mostly_discarded_laws_never_pass() {
-    let tmp = ux_temp_dir("narrow");
+    let tmp = common::TempDir::new("narrow");
     let file = ux_write(&tmp.0, "narrow.sal", NARROW_LAWS);
     for seed in ["1", "2", "0x5eed"] {
         let (out, text) = ux_sal(&["test", "--no-prop-cache", "--prop-seed", seed, ux_str(&file)]);
@@ -114,7 +95,7 @@ fn ux_relocated_build(bin: &Path, work: &Path) -> (Output, String) {
 
 #[test]
 fn relocated_sal_stages_a_prebuilt_runtime_or_leaves_no_stray_object() {
-    let tmp = ux_temp_dir("relocated");
+    let tmp = common::TempDir::new("relocated");
     let (bin_dir, lib_dir, work) = (tmp.0.join("bin"), tmp.0.join("lib"), tmp.0.join("work"));
     for d in [&bin_dir, &lib_dir, &work] {
         fs::create_dir_all(d).expect("mkdir");
@@ -158,7 +139,7 @@ fn ux_run_result(text: &str) -> &str {
 
 #[test]
 fn sal_run_treats_unsigned_parameters_and_results_as_unsigned() {
-    let tmp = ux_temp_dir("unsigned");
+    let tmp = common::TempDir::new("unsigned");
     let file = ux_write(&tmp.0, "unsigned.sal", UNSIGNED_SAL);
     let f = ux_str(&file);
     let max = u64::MAX.to_string();
@@ -179,7 +160,7 @@ fn sal_run_treats_unsigned_parameters_and_results_as_unsigned() {
 
 #[test]
 fn utf8_bom_sources_check_and_run() {
-    let tmp = ux_temp_dir("bom");
+    let tmp = common::TempDir::new("bom");
     let file = ux_write(&tmp.0, "bom.sal", "\u{FEFF}function answer() returns Int\n  return 41 + 1\nend\n");
     let (out, text) = ux_sal(&["check", ux_str(&file)]);
     assert!(out.status.success(), "a UTF-8 BOM must not be a lexer error:\n{text}");
@@ -192,7 +173,7 @@ fn utf8_bom_sources_check_and_run() {
 
 #[test]
 fn multi_file_bound_at_line_is_file_local() {
-    let tmp = ux_temp_dir("bound");
+    let tmp = common::TempDir::new("bound");
     let a = ux_write(&tmp.0, "a.sal", "must record Lease\n  id: Int\nend\n\nfunction padOne() returns Int\n  return 1\nend\n");
     let b = ux_write(&tmp.0, "b.sal", "function padTwo() returns Int\n  return 2\nend\n\nfunction leak(take l: Lease) returns Int\n  return 0\nend\n");
     let (out, text) = ux_sal(&["check", ux_str(&a), ux_str(&b)]);
@@ -217,7 +198,7 @@ law spinIsFinite(x: UInt8)\n  ensures spin(x) >= 0\nend\n";
 /// law with too few completed cases fails the run instead of being skipped.
 #[test]
 fn one_runaway_input_never_skips_a_false_law() {
-    let tmp = ux_temp_dir("runaway");
+    let tmp = common::TempDir::new("runaway");
     let start = std::time::Instant::now();
     let file = ux_write(&tmp.0, "slow.sal", RUNAWAY_AT_ZERO);
     let (out, text) = ux_sal(&["test", "--no-prop-cache", ux_str(&file)]);
@@ -232,3 +213,5 @@ fn one_runaway_input_never_skips_a_false_law() {
     assert!(text.contains("counted as a failure") && text.contains("0 passed, 1 failed"), "{text}");
     assert!(start.elapsed().as_secs() < 30, "runaway cases must stay bounded: {:?}", start.elapsed());
 }
+
+mod common;

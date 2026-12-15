@@ -23,21 +23,6 @@ pub struct WidthCase {
     pub expected: Option<i64>,
 }
 
-const fn width_name(w: IntWidth) -> &'static str {
-    match w {
-        IntWidth::Int8 => "Int8",
-        IntWidth::UInt8 => "UInt8",
-        IntWidth::Int16 => "Int16",
-        IntWidth::UInt16 => "UInt16",
-        IntWidth::Int32 => "Int32",
-        IntWidth::UInt32 => "UInt32",
-        IntWidth::Int64 => "Int",
-        IntWidth::Int128 => "Int128",
-        IntWidth::UInt64 => "UInt64",
-        IntWidth::UInt128 => "UInt128",
-    }
-}
-
 fn pick_width_operand(rng: &mut Rng, w: IntWidth, high_bit: bool) -> i128 {
     match w {
         IntWidth::Int8 => i128::from(rng.range_i64(-120, 120)),
@@ -58,7 +43,7 @@ fn pick_width_operand(rng: &mut Rng, w: IntWidth, high_bit: bool) -> i128 {
 
 pub fn generate_width_case(rng: &mut Rng, seed: u64) -> WidthCase {
     let w = WIDTHS[rng.range(WIDTHS.len())];
-    let ty = width_name(w);
+    let ty = w.type_name();
     let div_by = i128::from(rng.range_i64(2, 9));
     let mut out = format!(
         "function pickDiv(x: {ty}, y: {ty}) returns {ty}\n  effects none\ndo\n  if x > y\n    return x / {div_by}\n  else\n    return y / {div_by}\n  end\nend\n\nfunction entry() returns Int\n  effects none\ndo\n"

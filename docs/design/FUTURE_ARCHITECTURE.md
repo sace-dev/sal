@@ -5,47 +5,54 @@
 
 # Future architecture: cryptography, UI, and industrial HMI
 
-> **Planned Design Notes (Not Yet Shipped).** This document captures architectural designs planned for **Phase 1.1–2** (`stdlib::crypto` and signed symbol packages) and **Phase 3** (UI and industrial HMI host integration). None of the planned library APIs below are shipped yet; see the **Live today** notes in each part and [Roadmap](../ROADMAP.md) for current scope.
+> **Design notes: Part 1 shipped, Part 2 planned.** Part 1 (`stdlib::crypto`, `stdlib::crypto::compat` and PQ-first TLS 1.3 in `stdlib::http`) **shipped in SAL 1.1.5**; signed symbol packages remain Phase 2. Part 2 (UI and industrial HMI host integration) is **planned for Phase 3** and none of its APIs exist yet. See the **Live today** notes in each part and the [Roadmap](../ROADMAP.md).
 
 ---
 
-## Part 1 — Post-quantum cryptography and `stdlib::crypto` (Phase 1.1–2)
+## Part 1 — Post-quantum cryptography and `stdlib::crypto` (shipped in 1.1.5; packages Phase 2)
 
 ### What is live today
 
-`sal-core` already enforces the static language foundations that `stdlib::crypto` builds on:
+**Shipped in SAL 1.1.5** ([Stdlib v1 design](SAL_1_1_5_STDLIB.md)):
+- **`stdlib::crypto`:** ML-KEM-768/1024 and `X25519MlKem768` KEMs, ML-DSA-65/87 and SLH-DSA-128s signatures, SHA3-256/512, SHAKE256, BLAKE3 (plain and keyed), ChaCha20-Poly1305 and AES-256-GCM, linear `must record EphemeralNonce` / `KeyRing` (rotate, retire, revoke fail-closed), `SealedEnvelope` / `SignedEnvelope`, and `CryptoPolicy::PostQuantumStrict` (default) / `HybridPreferred`. Key material crosses the FFI as `Secret<Bytes>`, marked for zeroization before SAL sees it.
+- **`stdlib::crypto::compat`:** Ed25519, P-256 (sign, verify, ECDH), RSA-PSS verify and SHA-256, each returning `PolicyRejected` under `PostQuantumStrict`.
+- **`stdlib::http` PQ-first TLS 1.3:** `rustls` with SAL's own `libcrux` `CryptoProvider` (no AWS-LC, no OpenSSL). `PostQuantumStrict` requires `X25519MLKEM768` and fails closed (`PolicyRejected`) against a classical-only server; `HybridPreferred` falls back to `X25519` and reports it. Every response and request carries `TlsInfo` (`isTls`, `isPostQuantum`, `negotiatedGroup`, `cipherSuite`).
+- **Runtime volatile zeroization:** `Secret<T>` scrub-on-drop in native codegen (1.1.4).
+- **End-to-end gate:** `crates/sal-cli/tests/s115_stdlib_flagship.rs` seals, rotates and revokes a `KeyRing`, signs with ML-DSA-65, rejects `compat::sha256` under `PostQuantumStrict`, and completes a loopback `X25519MLKEM768` exchange in the JIT and in a standalone LLVM `-O3` executable.
+
+`sal-core` enforces the static language foundations that `stdlib::crypto` builds on:
 - **`Secret<T>` flow restrictions:** rejects covered secret flows into `log`, `net`, `io`, `ffi`, and `hw` calls ([Language specification](../reference/SPEC.md)).
 - **Linear `must` obligations:** enforces single-use consumption of `must record` values at compile time.
 - **Formal models and checker oracle:** scrub-on-drop, `CryptoPolicy` non-downgrade, keyring rotation, and nonce linearity are verified in [CryptoSecret.lean](../../proofs/SAL/Phase1/CryptoSecret.lean), `models/sal_crypto_*.qnt` (policy, keyring, machine, invariants, types, and 3 planted bug models: [sal_crypto_downgrade_bug.qnt](../../models/sal_crypto_downgrade_bug.qnt), [sal_crypto_keyring_bug.qnt](../../models/sal_crypto_keyring_bug.qnt), [sal_crypto_nonce_bug.qnt](../../models/sal_crypto_nonce_bug.qnt)), and [lean_checker_oracle.rs](../../crates/sal-burnin/tests/lean_checker_oracle.rs).
 
-### Provider boundary and default algorithms (planned)
+### Provider boundary and default algorithms (shipped)
 
-SAL programs will call `stdlib::crypto`, which delegates to one internal `CryptoProvider` trait so implementations swap cleanly without changing source or contracts. No default path may require a commercial library, cloud KMS, account, or network service; AWS-LC and OpenSSL are excluded as required dependencies ([Design philosophy](../explanation/PHILOSOPHY.md)).
+SAL programs call `stdlib::crypto`, whose `sal_std_crypto_*` exports delegate to one internal provider module so implementations swap cleanly without changing source or contracts. No default path may require a commercial library, cloud KMS, account, or network service; AWS-LC and OpenSSL are excluded as required dependencies ([Design philosophy](../explanation/PHILOSOPHY.md)).
 
-| Purpose | Planned algorithms | Planned default backing |
+| Purpose | Algorithms | Default backing (1.1.5) |
 | --- | --- | --- |
 | Key encapsulation | ML-KEM-768, ML-KEM-1024 (FIPS 203) | `libcrux` |
 | Signatures | ML-DSA-65, ML-DSA-87 (FIPS 204) | `libcrux` |
-| Hash-based signatures | SLH-DSA (FIPS 205) | Pure-Rust crate (audit required) |
+| Hash-based signatures | SLH-DSA-128s (FIPS 205) | `slh-dsa` (pure Rust) |
 | Hybrid classical half | X25519 | `libcrux` |
 | Hashes and XOF | SHA-3, SHAKE256 | `libcrux` |
-| Fast content hashing | BLAKE3 | Pure-Rust crate (audit required) |
-| Authenticated encryption | ChaCha20-Poly1305 / AES-256-GCM | `libcrux` / pure-Rust crate (audit required) |
-| Transport | TLS 1.3 preferring `X25519MLKEM768` | `rustls` configured with SAL's provider (never stock AWS-LC) |
+| Fast content hashing | BLAKE3 | `blake3` |
+| Authenticated encryption | ChaCha20-Poly1305 / AES-256-GCM | `libcrux` / `aes-gcm` (pure Rust) |
+| Transport | TLS 1.3 preferring `X25519MLKEM768` | `rustls` with SAL's `libcrux` provider (`default-features = false`, never AWS-LC) |
 
-`libcrux` ships open-source machine-checked proofs for parts of its code, though SAL's Lean proofs do not cover external crates; every dependency requires a pinned version and recorded audit/proof scope before Phase 1.1 ships.
+`libcrux` ships open-source machine-checked proofs for parts of its code, though SAL's Lean proofs do not cover external crates; every dependency is pinned in `crates/sal-stdlib-ffi/Cargo.toml` (table in the [Stdlib v1 design](SAL_1_1_5_STDLIB.md#3-dependency-policy)).
 
-### Policy, envelopes, and key lifecycle (planned)
+### Policy, envelopes, and key lifecycle (shipped)
 
 | Policy | Key establishment | Classical-only peer | `stdlib::crypto::compat` |
 | --- | --- | --- | --- |
 | `PostQuantumStrict` (default) | Requires ML-KEM alone or in `X25519MLKEM768` | Fails closed | Rejected |
 | `HybridPreferred` | Offers `X25519MLKEM768` first | Falls back to X25519 | Allowed |
 
-- **Fail closed and report.** `PostQuantumStrict` never downgrades silently on unavailable algorithms, unknown identifiers, or classical-only peers. Established TLS sessions expose `TlsInfo.isPostQuantum` (covering key establishment, not peer certificate chains; whether `PostQuantumStrict` should also require PQ certificate chains remains an open Phase 1.1 question for public web interoperability).
-- **Quarantined classical compatibility.** `stdlib::crypto::compat` isolates legacy interoperability (`Ed25519` sign/verify, `P-256` sign/verify/key agreement, `RSA-PSS` verify-only, `SHA-256` hash) under an explicit import rejected by `PostQuantumStrict`.
+- **Fail closed and report.** `PostQuantumStrict` never downgrades silently on unavailable algorithms, unknown identifiers, or classical-only peers. Established TLS sessions expose `TlsInfo.isPostQuantum` (covering key establishment, not peer certificate chains, which are still Ed25519 / P-256 / RSA; requiring PQ certificate chains under `PostQuantumStrict` remains open for public web interoperability).
+- **Quarantined classical compatibility.** `stdlib::crypto::compat` isolates legacy interoperability (`Ed25519` sign/verify, `P-256` sign/verify/key agreement, `RSA-PSS` verify-only, `SHA-256` hash) in its own namespace; every call is rejected by `PostQuantumStrict`.
 
-| Planned type | Design guarantee |
+| Type | Design guarantee |
 | --- | --- |
 | `Secret<T>` volatile zeroization | Scrubs key material with volatile writes on every drop/exit path; targets that cannot prevent dead-store elimination reject the program. |
 | `must record EphemeralNonce` | Linear single-use consumption by exactly one seal call (preventing reuse/drop; distinct bytes still rely on a sound RNG or persisted counter). |
@@ -59,7 +66,7 @@ SAL programs will call `stdlib::crypto`, which delegates to one internal `Crypto
 | --- | --- | --- |
 | Reject covered `Secret<T>` flows to `log`, `net`, `io`, `ffi`, `hw` and enforce `must` linearity | Live | `sal-core` · [Language specification](../reference/SPEC.md) |
 | Formal proofs & Quint models for `Secret` scrub, non-downgrade, `KeyRing`, and `EphemeralNonce` | Live | [CryptoSecret.lean](../../proofs/SAL/Phase1/CryptoSecret.lean) · [sal_crypto_policy.qnt](../../models/sal_crypto_policy.qnt) · [lean_checker_oracle.rs](../../crates/sal-burnin/tests/lean_checker_oracle.rs) |
-| Runtime volatile zeroization, `stdlib::crypto`, envelopes, and PQ-first TLS | Phase 1.1 (planned) | [Roadmap](../ROADMAP.md) |
+| Runtime volatile zeroization, `stdlib::crypto`, `stdlib::crypto::compat`, envelopes, and PQ-first TLS 1.3 (`X25519MLKEM768`) | Live (1.1.5) | [Stdlib v1 design](SAL_1_1_5_STDLIB.md) · `stdlib/crypto/tests*.sal` · `stdlib/http/tests.sal` · [s115_stdlib_flagship.rs](../../crates/sal-cli/tests/s115_stdlib_flagship.rs) |
 | Cryptographic `ContentKey` (BLAKE3/SHA3-256) and ML-DSA-65/SLH-DSA signed symbol packages | Phase 2 (planned) | [Symbol-store contract](../reference/SYMBOL_STORE_CONTRACT.md#signed-package-certificates-phase-2-planned) (current `sal-sace` `ContentKey` is a non-cryptographic cache key) |
 
 ---

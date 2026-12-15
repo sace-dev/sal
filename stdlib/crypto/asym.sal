@@ -1,0 +1,106 @@
+namespace stdlib.crypto
+  function kemKeygen(alg: KemAlg) returns Result<KemKeypair, CryptoError> effects [alloc]
+  do
+    let id = kemAlgId(alg)
+    match sal_std_crypto_kem_keygen(id)
+      case Ok(secretKey)
+        return match sal_std_crypto_kem_public_key(id, secretKey)
+          case Ok(publicKey)
+            Ok(KemKeypair(publicKey: publicKey, secretKey: secretKey))
+          case Err(code)
+            Err(cryptoError(code))
+        end
+      case Err(code)
+        return Err(cryptoError(code))
+    end
+  end
+
+  function kemPublicKey(alg: KemAlg, secretKey: Secret<Bytes>) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_kem_public_key(kemAlgId(alg), secretKey))
+  end
+
+  function kemEncapsulate(alg: KemAlg, publicKey: Bytes) returns Result<KemEncap, CryptoError>
+    effects [alloc]
+  do
+    let id = kemAlgId(alg)
+    match sal_std_crypto_kem_coins(id)
+      case Ok(coins)
+        match sal_std_crypto_kem_encap_ciphertext(id, publicKey, coins)
+          case Ok(ciphertext)
+            return match sal_std_crypto_kem_encap_secret(id, publicKey, coins)
+              case Ok(shared)
+                Ok(KemEncap(ciphertext: ciphertext, sharedSecret: shared))
+              case Err(code)
+                Err(cryptoError(code))
+            end
+          case Err(code)
+            return Err(cryptoError(code))
+        end
+      case Err(code)
+        return Err(cryptoError(code))
+    end
+  end
+
+  function kemDecapsulate(
+    alg: KemAlg,
+    secretKey: Secret<Bytes>,
+    ciphertext: Bytes
+  ) returns Result<Secret<Bytes>, CryptoError>
+    effects [alloc]
+  do
+    return secretResult(sal_std_crypto_kem_decapsulate(kemAlgId(alg), secretKey, ciphertext))
+  end
+
+  function sigKeygen(alg: SigAlg) returns Result<SigKeypair, CryptoError> effects [alloc]
+  do
+    let id = sigAlgId(alg)
+    match sal_std_crypto_sig_keygen(id)
+      case Ok(secretKey)
+        return match sal_std_crypto_sig_public_key(id, secretKey)
+          case Ok(publicKey)
+            Ok(SigKeypair(publicKey: publicKey, secretKey: secretKey))
+          case Err(code)
+            Err(cryptoError(code))
+        end
+      case Err(code)
+        return Err(cryptoError(code))
+    end
+  end
+
+  function sigPublicKey(alg: SigAlg, secretKey: Secret<Bytes>) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_sig_public_key(sigAlgId(alg), secretKey))
+  end
+
+  function signEnvelope(
+    alg: SigAlg,
+    secretKey: Secret<Bytes>,
+    keyId: UInt64,
+    payload: Bytes,
+    context: Bytes
+  ) returns Result<SignedEnvelope, CryptoError>
+    effects [alloc]
+  do
+    let id = sigAlgId(alg)
+    return match sal_std_crypto_sign_envelope(id, secretKey, keyId, payload, context)
+      case Ok(signature)
+        Ok(SignedEnvelope(version: envelopeVersion(), algId: id as UInt32, keyId: keyId, payload: payload, signature: signature))
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function verifyEnvelope(
+    alg: SigAlg,
+    publicKey: Bytes,
+    envelope: SignedEnvelope,
+    context: Bytes
+  ) returns Result<Bool, CryptoError>
+    effects [alloc]
+  do
+    return verdict(sal_std_crypto_verify_envelope(sigAlgId(alg), publicKey, envelope.version, envelope.algId, envelope.keyId, envelope.payload, context, envelope.signature))
+  end
+end

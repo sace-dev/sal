@@ -1,6 +1,6 @@
 //! Red-team regressions for `sal-prop`: deterministic boundary coverage on every seed, no
-//! enumeration of overflowing domains, corruption-tolerant regression files, and SAL literal
-//! names that keep user underscores (only real mono mangling is stripped).
+//! enumeration of overflowing domains, corruption-tolerant regression files, symlink refusal,
+//! and SAL literal names that keep user underscores (only real mono mangling is stripped).
 
 use sal_core::numeric::IntWidth;
 use sal_prop::{
@@ -97,6 +97,32 @@ fn corrupt_regression_lines_keep_the_valid_tapes() {
     assert_eq!(store.load(&law).len(), 3);
     let names: Vec<String> = std::fs::read_dir(&dir).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     assert_eq!(names.len(), 1, "an atomic save leaves no temp files: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn regression_store_refuses_symlinked_files_and_dirs() {
+    let dir = std::env::temp_dir().join(format!("sal_prop_redteam_symlink_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let ps = ints(&["x"], IntWidth::UInt64);
+    let law = PropLaw { name: "sym", params: &ps };
+    let target = dir.join("outside.txt");
+    std::fs::write(&target, "# sal-prop regressions\nlaw sym(x:UInt64)\ntape 42\n").unwrap_or_else(|e| panic!("write: {e}"));
+
+    let store_dir = dir.join("store");
+    std::fs::create_dir_all(&store_dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let store = RegressionStore::new(&store_dir);
+    std::os::unix::fs::symlink(&target, store.path_for(&law)).unwrap_or_else(|e| panic!("symlink: {e}"));
+    assert!(store.load(&law).is_empty(), "symlinked entry must not be read");
+    assert!(store.save(&law, &ChoiceTape::from_draws(vec![7])).is_err(), "symlinked entry must not be written");
+
+    let link_dir = dir.join("link_store");
+    std::os::unix::fs::symlink(&store_dir, &link_dir).unwrap_or_else(|e| panic!("symlink dir: {e}"));
+    let link_store = RegressionStore::new(&link_dir);
+    assert!(link_store.load(&law).is_empty(), "symlinked store dir must not be read");
+    assert!(link_store.save(&law, &ChoiceTape::from_draws(vec![7])).is_err(), "symlinked store dir must not be written");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

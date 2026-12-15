@@ -12,7 +12,7 @@
 mod capture;
 
 use super::super::{Bindings, Exit, Flow, Frame, Interpreter, Types};
-use capture::CaptureWalk;
+use capture::closure_captures;
 use crate::sal_interp::value::{Closure, ClosureCode};
 use crate::sal_interp::{SalFault, Value, runtime};
 use sal_core::ast::{CallArg, Param};
@@ -42,30 +42,33 @@ impl Interpreter<'_> {
 
     /// Captures the body's free variables that the current frame binds: `edit` and read
     /// captures are copied, `take` captures are moved out (and make the closure single-use).
-    // @sace-calls stmts
+    // @sace-calls closure_captures
     // @sace-calls scope_slot
     // @sace-calls alloc_frame_id
     fn make_closure(&mut self, frame: &mut Frame, params: &[Param], ret: &TypeExpr, body: &[Stmt], hint: Option<&TypeExpr>) -> Value {
-        let mut walk = CaptureWalk::new(self.module, params);
-        walk.stmts(body);
+        let captures = closure_captures(self.module, params, body);
         let mut env = Bindings::new();
         let mut types = Types::new();
-        for name in walk.reads.iter().chain(&walk.edits).chain(&walk.takes) {
-            if env.contains_key(name) {
-                continue;
-            }
+        let mut edits = Vec::new();
+        let mut takes_any = false;
+        for (name, mode) in captures {
             // Names the frame does not bind are functions or constants, not captures.
-            let Some(slot) = scope_slot(frame, name) else { continue };
-            let value = if walk.takes.contains(name) { std::mem::replace(slot, Value::Unit) } else { slot.clone() };
+            let Some(slot) = scope_slot(frame, &name) else { continue };
+            let value = if mode == ParamMode::Take {
+                takes_any = true;
+                std::mem::replace(slot, Value::Unit)
+            } else {
+                if mode == ParamMode::Edit { edits.push(name.clone()); }
+                slot.clone()
+            };
             env.insert(name.clone(), value);
-            if let Some(ty) = frame.types.get(name) {
-                types.insert(name.clone(), ty.clone());
+            if let Some(ty) = frame.types.get(&name) {
+                types.insert(name, ty.clone());
             }
         }
-        let once = matches!(hint, Some(TypeExpr::Fn { once: true, .. })) || walk.takes.iter().any(|name| env.contains_key(name));
+        let once = matches!(hint, Some(TypeExpr::Fn { once: true, .. })) || takes_any;
         // Copies of the closure share this id, so the single use is shared too.
         let once_id = once.then(|| self.alloc_frame_id());
-        let edits = walk.edits.into_iter().filter(|name| env.contains_key(name)).collect();
         let code = ClosureCode {
             params: params.to_vec(),
             body: body.to_vec(),

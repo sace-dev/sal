@@ -1,0 +1,51 @@
+namespace stdlib.utf8
+  function fromBytes(data: Bytes) returns Result<String, Utf8Error> effects [alloc]
+  do
+    try validate(data)
+    return Ok(bytesToString(data))
+  end
+
+  function toBytes(text: String) returns Bytes
+    effects [alloc]
+    ensures bytesLength(result) == stringLength(text)
+  do
+    return bytesFromString(text)
+  end
+
+  function encodeCodepoint(cp: UInt32, edit dst: Bytes) returns Result<Int, Utf8Error>
+    effects [alloc]
+  do
+    let u = encodeUnits(cp)
+    if u.len == 0
+      if cp >= 55296 and cp <= 57343
+        return Err(Utf8Error(offset: bytesLength(dst), kind: Surrogate))
+      end
+      return Err(Utf8Error(offset: bytesLength(dst), kind: OutOfRange))
+    end
+    bytesPush(dst, u.b0)
+    if u.len >= 2
+      bytesPush(dst, u.b1)
+    end
+    if u.len >= 3
+      bytesPush(dst, u.b2)
+    end
+    if u.len == 4
+      bytesPush(dst, u.b3)
+    end
+    return Ok(u.len)
+  end
+
+  function codepointCount(text: String) returns Int
+    effects none
+    ensures result >= 0
+  do
+    var count = 0
+    for i in 0..stringLength(text)
+      let b = stringByteAt(text, i)
+      if b < 128 or b >= 192
+        count = count + 1
+      end
+    end
+    return count
+  end
+end

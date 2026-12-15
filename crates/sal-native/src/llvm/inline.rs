@@ -105,15 +105,6 @@ impl LlCallGraph<'_> {
     }
 }
 
-// @sace-calls ll_call_graph
-// @sace-calls reaches_itself
-/// Functions that can call themselves through some chain of calls: the LLVM and Cranelift
-/// backends give each one a stack guard (`llvm/linkage.rs`, `jit/stack_guard.rs`).
-pub(crate) fn mir_recursive_fns(mir: &MirModule) -> BTreeSet<String> {
-    let graph = ll_call_graph(mir);
-    mir.functions.iter().map(|f| f.name.as_str()).filter(|n| graph.reaches_itself(n)).map(str::to_string).collect()
-}
-
 /// Effective size of force-inline candidate `f` (memoized), or `None` when it exceeds
 /// [`LL_INLINE_EFF_MAX`] and is dropped. Candidates never reach themselves, so the walk ends.
 fn ll_inline_eff<'m>(graph: &LlCallGraph<'m>, cands: &BTreeSet<&'m str>, f: &'m str, memo: &mut BTreeMap<&'m str, Option<usize>>) -> Option<usize> {

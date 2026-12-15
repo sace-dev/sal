@@ -307,41 +307,36 @@ pub fn emit_checked_wasm_int_neg(
     Ok(WasmScalar::Int(w))
 }
 
-/// `(lower bound, lower bound exclusive, upper bound exclusive)` of the floats
-/// `iN.trunc_fM_{s,u}` accepts (`wide` = 64-bit destination; NaN fails every compare).
-fn trunc_bounds(f64_src: bool, wide: bool, signed: bool) -> (f64, bool, f64) {
-    match (signed, wide) {
-        (true, false) if f64_src => (-2_147_483_649.0, true, 2_147_483_648.0),
-        (true, false) => (-2_147_483_648.0, false, 2_147_483_648.0),
-        (true, true) => (-9_223_372_036_854_775_808.0, false, 9_223_372_036_854_775_808.0),
-        (false, false) => (-1.0, true, 4_294_967_296.0),
-        (false, true) => (-1.0, true, 18_446_744_073_709_551_616.0),
-    }
-}
-
 // @sace-calls trap_exit
-// @sace-calls trunc_bounds
+// @sace-calls float_to_int_bounds_f32
+// @sace-calls float_to_int_bounds_f64
 // @sace-calls trap_if_top
 /// With a float on the stack, before `iN.trunc_fM_{s,u}`: trap through the frame cleanup
-/// (`$trap_wipe`) on NaN or an out-of-range value, so the engine's own truncation trap (which
-/// skips the wipe, even through raw exports) can never fire (V2 App 3 B3). Leaves the float.
-#[allow(clippy::cast_possible_truncation)]
-pub fn emit_float_to_int_guard(emitter: &mut WasmEmitter<'_>, f64_src: bool, wide: bool, signed: bool) {
+/// (`$trap_wipe`) on NaN or an out-of-range value for `dw`, using the exact shared
+/// [`sal_core::numeric`] bounds so the engine's own truncation trap can never fire and narrow
+/// integer targets (`Int8`/`Int16`/`UInt8`/`UInt16`) need no second check. Leaves the float.
+pub fn emit_float_to_int_guard(emitter: &mut WasmEmitter<'_>, f64_src: bool, dw: IntWidth) {
+    use sal_core::numeric::{float_to_int_bounds_f32, float_to_int_bounds_f64};
     let x = emitter.fresh_local(if f64_src { ValType::F64 } else { ValType::F32 });
     let t = emitter.trap_exit();
-    let (lo, lo_strict, hi) = trunc_bounds(f64_src, wide, signed);
     let c = &mut emitter.code;
     c.local_set(x);
-    let lo_ops = if lo_strict { (0x64, 0x5E) } else { (0x66, 0x60) };
-    for (bound, (op64, op32)) in [(lo, lo_ops), (hi, (0x63, 0x5D))] {
+    if f64_src {
+        let b = float_to_int_bounds_f64(dw);
         c.local_get(x);
-        if f64_src {
-            c.f64_const(bound);
-            c.op(op64);
-        } else {
-            c.f32_const(bound as f32);
-            c.op(op32);
-        }
+        c.f64_const(b.lo);
+        c.op(if b.lo_inclusive { 0x66 } else { 0x64 }); // f64.ge / f64.gt
+        c.local_get(x);
+        c.f64_const(b.hi);
+        c.op(0x63); // f64.lt
+    } else {
+        let b = float_to_int_bounds_f32(dw);
+        c.local_get(x);
+        c.f32_const(b.lo);
+        c.op(if b.lo_inclusive { 0x60 } else { 0x5E }); // f32.ge / f32.gt
+        c.local_get(x);
+        c.f32_const(b.hi);
+        c.op(0x5D); // f32.lt
     }
     c.op(0x71); // i32.and: both bounds hold
     c.op(0x45); // i32.eqz

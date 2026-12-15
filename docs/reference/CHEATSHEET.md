@@ -129,6 +129,36 @@ law addCommutes(a: Int32, b: Int32)
 end
 ```
 
+## Stdlib v1 and `--stdlib`
+
+Every command but `fmt` takes `--stdlib[=<dir>]` (bare: `$SAL_STDLIB_DIR`, then `./stdlib`), which adds every `.sal` file under the stdlib root. Call it as `stdlib::<ns>::f(...)`; types and variants are qualified the same way (`stdlib::log::LogField`, `stdlib::log::Info`). Hosted modules call `sal_std_*` exports of `sal-stdlib-ffi`; each `must record` handle is closed with `take`. See [Stdlib v1](../design/SAL_1_1_5_STDLIB.md).
+
+| Namespace | Highlights |
+| --- | --- |
+| `bytes` · `utf8` · `encoding` | `writerNew`/`writeU32Be`/`writeVarintU64`/`writerFinish`, `readerNew`/`readU32Be` · `toBytes`/`fromBytes` · `hexEncodeLower`, `base64UrlEncodeNoPad`/`DecodeNoPad` |
+| `hash` · `text` · `json` | `xxHash64String`, `sipHash24`, `crc32String` · `formatInt64`, `parseInt64`, `trim`, `split` · `docNew`/`addObject`/`objectSet`, `stringifyCanonical`, `parse` |
+| `time` · `log` · `os` | `nowMonotonic`/`elapsed`, `formatRfc3339Utc` · `loggerNew`, `info`, `captureStart`/`captureTake` · `args`, `envVar`, `cwd`, `shutdownRequested` |
+| `fs` · `ipc` · `proc` | `writeTextAtomic`, `readText`, `walkDir`, `lockFile` → `unlock(take l)` · `unixBind`/`unixConnect`/`unixAccept` → `unixStreamClose(take s)` · `runCapture`, `spawn` → `close(take c)` |
+| `crypto` (+ `compat`) | `blake3`, `sigKeygen` + `signEnvelope`/`verifyEnvelope` (ML-DSA), `keyringNew` + `keyringSeal(edit ring, take nonce, ..)` / `keyringOpen` / `keyringRotate` / `keyringRevoke`; `compat::*` fails under `PostQuantumStrict` |
+| `sqlite` · `http` | `open` → `begin` → `txExec` → `commit(take tx)` / `rollback(take tx)`, `query`, `close(take conn)` · `serverBindTls`, `requestStart`/`requestFinish`, `TlsInfo.negotiatedGroup == "X25519MLKEM768"` |
+
+```sal
+function digest(text: String) returns String effects [alloc]
+  return match stdlib::crypto::blake3(bytesFromString(text))
+    case Ok(d)
+      stdlib::encoding::hexEncodeLower(d)
+    case Err(_)
+      ""
+  end
+end
+```
+
+| Task | Command |
+| --- | --- |
+| Check / test the whole stdlib | `sal check --stdlib` · `sal test --stdlib [--filter json]` · `bash burnin/stdlib_sal.sh` |
+| Run an app on the stdlib | `sal run --stdlib=stdlib app.sal entry` · `sal test --stdlib=stdlib app.sal` |
+| Standalone native binary | `cargo build -p sal-stdlib-ffi` → `sal build --release --stdlib=stdlib --entry appMain app.sal -o app.o` → `cc main.c app.o libsal_stdlib_ffi.a libsal_rt.a -lpthread -ldl -lm -o app` |
+
 ## CLI reference
 
 Run from the workspace with `cargo run -q -p sal-cli -- <subcommand>`. Multi-path commands accept files or directories (each directory contributes its immediate `.sal` files in canonical order; no file imports).
@@ -140,7 +170,7 @@ Run from the workspace with `cargo run -q -p sal-cli -- <subcommand>`. Multi-pat
 | `bench` | `sal bench <path> <functionName> [intArgs...]` — Time 1,000,000 native JIT calls. |
 | `test` | `sal test [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex\|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...` — Run `test` items and `law` property tests natively. |
 | `prove` | `sal prove [--solver auto\|rust\|bitwuzla\|z3\|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...` — Discharge obligations and optionally emit signed `sal-proved-facts/1`. |
-| `build` | `sal build [--target native\|wasm] [--release] [--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>` — Compile native `.o` (Cranelift or LLVM `--release`) or `.wasm`. |
+| `build` | `sal build [--target native\|wasm] [--release] [--size] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib_or_path>]... [--stdlib[=<dir>]] <path>... -o <out_path>` — Compile native `.o` (Cranelift or LLVM `--release`) or `.wasm`; stages `libsal_rt.a` / `libsal_stdlib_ffi.a` beside it. |
 | `emit <target>` | `sal emit <c\|rust\|swift\|kotlin\|js\|st\|wgsl> [--header] [--fault=abort\|flag] [--entry <fn>]... <path>...` — Emit target source (`--header` and `--fault` apply to `c` only). |
 | `emit llvm` | `sal emit llvm [--size] [--entry <fn>]... <path>...` — Emit optimized LLVM IR to stdout. |
 | `emit lean` | `sal emit lean [--prove[=kernel\|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...` — Emit Lean 4 extraction and optionally check proofs. |

@@ -227,3 +227,99 @@ pub fn assert_emit_unsupported(
         }
     }
 }
+
+// @sace-calls build_hosted_prog
+// @sace-calls find_host_tool
+// @sace-calls node_available
+/// Emits `module` for a hosted target (C11, Rust, Swift, JS, or Kotlin), compiles it with the
+/// host toolchain, and runs `func(k)` for every `k` (`None` per case = trap; `None` overall
+/// when the host toolchain is unavailable or target is device-only).
+pub fn run_hosted_emitted(
+    target: EmitTarget,
+    module: &Module,
+    func: &str,
+    i32_arg: bool,
+    label: &str,
+    ks: &[i64],
+) -> Option<Vec<Option<String>>> {
+    let code = emit_module(module, target).unwrap_or_else(|e| panic!("emit {target:?}: {e}"));
+    let dir = TempDir::new(&format!("{label}_{target:?}"));
+    let one = |mut cmd: Command| {
+        let out = cmd.output().unwrap_or_else(|e| panic!("run {target:?}: {e}"));
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let native = |bin: PathBuf| -> Vec<Option<String>> {
+        ks.iter().map(|k| {
+            let mut c = Command::new(&bin);
+            c.arg(k.to_string());
+            one(c)
+        }).collect()
+    };
+    Some(match target {
+        EmitTarget::C => {
+            let ty = if i32_arg { "int32_t" } else { "int64_t" };
+            let main = format!("#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {{\n  if (argc < 2) return 2;\n  printf(\"%lld\\n\", (long long){func}(({ty})atoll(argv[1])));\n  return 0;\n}}\n");
+            native(build_hosted_prog(dir.path(), "prog.c", &format!("{code}\n{main}"), "cc", &["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]))
+        }
+        EmitTarget::Rust => {
+            let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+            let ty = if i32_arg { "i32" } else { "i64" };
+            let main = format!("fn main() {{\n    let k: {ty} = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{{}}\", {func}(k));\n}}\n");
+            native(build_hosted_prog(dir.path(), "prog.rs", &format!("{code}\n{main}"), &rustc, &["-O", "-D", "warnings"]))
+        }
+        EmitTarget::Swift => {
+            let swiftc = find_host_tool("swiftc")?;
+            let ty = if i32_arg { "Int32" } else { "Int64" };
+            let main = format!("print({func}({ty}(CommandLine.arguments[1]) ?? 0))\n");
+            native(build_hosted_prog(dir.path(), "main.swift", &format!("{code}\n{main}"), &swiftc.to_string_lossy(), &["-Onone"]))
+        }
+        EmitTarget::Js => {
+            if !node_available() {
+                return None;
+            }
+            fs::write(dir.path().join("mod.mjs"), code).unwrap_or_else(|e| panic!("write JS: {e}"));
+            let driver = format!("import {{ {func} }} from './mod.mjs';\nconsole.log(String({func}(BigInt(process.argv[2]))));\n");
+            fs::write(dir.path().join("run.mjs"), driver).unwrap_or_else(|e| panic!("write JS driver: {e}"));
+            ks.iter().map(|k| {
+                let mut c = Command::new("node");
+                c.arg(dir.path().join("run.mjs")).arg(k.to_string());
+                one(c)
+            }).collect()
+        }
+        EmitTarget::Kotlin => {
+            let kotlinc = find_host_tool("kotlinc")?;
+            let suffix = if i32_arg { "" } else { "L" };
+            let mut main = String::from("fun main() {\n");
+            for k in ks {
+                let _ = writeln!(main, "    println(try {{ {func}({k}{suffix}).toString() }} catch (e: Throwable) {{ \"TRAP\" }})");
+            }
+            fs::write(dir.path().join("Prog.kt"), code).unwrap_or_else(|e| panic!("write Kotlin: {e}"));
+            fs::write(dir.path().join("Main.kt"), main + "}\n").unwrap_or_else(|e| panic!("write Kotlin main: {e}"));
+            let jar = dir.path().join(format!("{label}.jar"));
+            let mut kc = Command::new(&kotlinc);
+            kc.arg(dir.path().join("Prog.kt")).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar);
+            assert!(one(kc).is_some(), "kotlinc failed");
+            let mut java = Command::new("java");
+            java.arg("-jar").arg(&jar);
+            one(java).unwrap_or_default().lines().map(|l| (l != "TRAP").then(|| l.to_string())).collect()
+        }
+        EmitTarget::Wgsl | EmitTarget::St => return None,
+    })
+}
+
+/// Writes `source` to `dir/file` and compiles it with `compiler args.. file -o prog`.
+pub fn build_hosted_prog(dir: &Path, file: &str, source: &str, compiler: &str, args: &[&str]) -> PathBuf {
+    let (src, bin) = (dir.join(file), dir.join("prog"));
+    fs::write(&src, source).unwrap_or_else(|e| panic!("write {file}: {e}"));
+    let out = Command::new(compiler).args(args).arg(&src).arg("-o").arg(&bin).output().unwrap_or_else(|e| panic!("spawn {compiler}: {e}"));
+    assert!(out.status.success(), "{compiler} failed:\n{}\n{source}", String::from_utf8_lossy(&out.stderr));
+    bin
+}
+
+/// Locates an optional host compiler (e.g., `swiftc`, `kotlinc`) on `PATH` or `~/.local/bin`.
+pub fn find_host_tool(name: &str) -> Option<PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    [PathBuf::from(name), PathBuf::from(format!("{home}/.local/bin/{name}"))]
+        .into_iter()
+        .find(|c| ["--version", "-version"].iter().any(|p| Command::new(c).arg(p).output().is_ok_and(|o| o.status.success())))
+}

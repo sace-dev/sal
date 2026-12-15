@@ -1,0 +1,209 @@
+namespace stdlib.text
+  private function sampleNumber(i: UInt8) returns String
+    effects none
+    requires i < 16
+  do
+    return match i
+      case 0
+        "0"
+      case 1
+        "-0"
+      case 2
+        "+42"
+      case 3
+        "-9223372036854775808"
+      case 4
+        "9223372036854775807"
+      case 5
+        "9223372036854775808"
+      case 6
+        "18446744073709551615"
+      case 7
+        "18446744073709551616"
+      case 8
+        "-170141183460469231731687303715884105728"
+      case 9
+        "340282366920938463463374607431768211455"
+      case 10
+        "007"
+      case 11
+        "-"
+      case 12
+        ""
+      case 13
+        "1.5"
+      case 14
+        " 1"
+      else
+        "12x"
+    end
+  end
+
+  law parsersAgreeOnSharedRanges(i: UInt8)
+    requires i < 16
+    let t = sampleNumber(i)
+    ensures isOk(parseInt64(t)) implies isOk(parseInt128(t)) and isOk(parseDecimal(t))
+    ensures isOk(parseUInt64(t)) implies isOk(parseUInt128(t)) and isOk(parseInt128(t))
+    ensures isOk(parseUInt64(t)) implies isOk(parseDecimal(t))
+    ensures isErr(parseInt128(t)) implies isErr(parseInt64(t))
+    proof tested
+  end
+
+  test "text parse: Int64 accepts its exact range" effects none
+  do
+    assertEq(parseInt64("0"), Ok(0))
+    assertEq(parseInt64("-0"), Ok(0))
+    assertEq(parseInt64("+17"), Ok(17))
+    assertEq(parseInt64("-17"), Ok(-17))
+    assertEq(parseInt64("000123"), Ok(123))
+    assertEq(parseInt64("9223372036854775807"), Ok(9223372036854775807))
+    assertEq(parseInt64("-9223372036854775808"), Ok(-9223372036854775808))
+    assertEq(parseInt64("-9223372036854775807"), Ok(-9223372036854775807))
+    assertEq(parseInt64("00000000000000000000009223372036854775807"), Ok(9223372036854775807))
+  end
+
+  test "text parse: Int64 errors carry the exact offset and kind" effects none
+  do
+    assertEq(parseInt64(""), Err(parseError(0, Empty)))
+    assertEq(parseInt64("-"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseInt64("+"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseInt64("9223372036854775808"), Err(parseError(18, Overflow)))
+    assertEq(parseInt64("-9223372036854775809"), Err(parseError(19, Overflow)))
+    assertEq(parseInt64("99999999999999999999"), Err(parseError(18, Overflow)))
+    assertEq(parseInt64("-99999999999999999999999"), Err(parseError(19, Overflow)))
+    assertEq(parseInt64("92233720368547758070"), Err(parseError(19, Overflow)))
+    assertEq(parseInt64(" 1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseInt64("1 "), Err(parseError(1, InvalidChar)))
+    assertEq(parseInt64("12a4"), Err(parseError(2, InvalidChar)))
+    assertEq(parseInt64("--1"), Err(parseError(1, InvalidChar)))
+    assertEq(parseInt64("+-1"), Err(parseError(1, InvalidChar)))
+    assertEq(parseInt64("1_000"), Err(parseError(1, InvalidChar)))
+    assertEq(parseInt64("0x10"), Err(parseError(1, InvalidChar)))
+    assertEq(parseInt64("٣"), Err(parseError(0, InvalidChar)))
+    assertEq(parseInt64("1.0"), Err(parseError(1, InvalidChar)))
+  end
+
+  test "text parse: UInt64 accepts its exact range and rejects signs other than plus" effects none
+  do
+    assertEq(parseUInt64("0"), Ok(0))
+    assertEq(parseUInt64("+0"), Ok(0))
+    assertEq(parseUInt64("18446744073709551615"), Ok(18446744073709551615))
+    assertEq(parseUInt64("018446744073709551615"), Ok(18446744073709551615))
+    assertEq(parseUInt64("18446744073709551616"), Err(parseError(19, Overflow)))
+    assertEq(parseUInt64("184467440737095516150"), Err(parseError(20, Overflow)))
+    assertEq(parseUInt64("-1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseUInt64("-0"), Err(parseError(0, InvalidChar)))
+    assertEq(parseUInt64("+"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseUInt64(""), Err(parseError(0, Empty)))
+    assertEq(parseUInt64("12 "), Err(parseError(2, InvalidChar)))
+  end
+
+  test "text parse: Int128 accepts exactly Int128::MIN..=Int128::MAX" effects none
+  do
+    assertEq(parseInt128("-170141183460469231731687303715884105728"), Ok(-170141183460469231731687303715884105728 as Int128))
+    assertEq(parseInt128("170141183460469231731687303715884105727"), Ok(170141183460469231731687303715884105727 as Int128))
+    assertEq(parseInt128("-170141183460469231731687303715884105727"), Ok(-170141183460469231731687303715884105728 as Int128 + 1))
+    assertEq(parseInt128("-170141183460469231731687303715884105729"), Err(parseError(39, Overflow)))
+    assertEq(parseInt128("170141183460469231731687303715884105728"), Err(parseError(38, Overflow)))
+    assertEq(parseInt128("9223372036854775808"), Ok(9223372036854775808))
+    assertEq(parseInt128("-0"), Ok(0))
+    assertEq(parseInt128(""), Err(parseError(0, Empty)))
+    assertEq(parseInt128("-"), Err(parseError(1, InvalidFormat)))
+    assertEq(parseInt128("1e9"), Err(parseError(1, InvalidChar)))
+  end
+
+  test "text parse: UInt128 accepts exactly 0..=UInt128::MAX" effects none
+  do
+    assertEq(parseUInt128("340282366920938463463374607431768211455"), Ok(~0 as UInt128))
+    assertEq(parseUInt128("340282366920938463463374607431768211456"), Err(parseError(38, Overflow)))
+    assertEq(parseUInt128("3402823669209384634633746074317682114550"), Err(parseError(39, Overflow)))
+    assertEq(parseUInt128("+18446744073709551616"), Ok(18446744073709551616))
+    assertEq(parseUInt128("-1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseUInt128(""), Err(parseError(0, Empty)))
+    assertEq(parseUInt128("+"), Err(parseError(1, InvalidFormat)))
+  end
+
+  test "text parse: hexadecimal UInt64" effects none
+  do
+    assertEq(parseHexUInt64("0"), Ok(0))
+    assertEq(parseHexUInt64("ff"), Ok(255))
+    assertEq(parseHexUInt64("0xFF"), Ok(255))
+    assertEq(parseHexUInt64("0XdeadBEEF"), Ok(3735928559))
+    assertEq(parseHexUInt64("ffffffffffffffff"), Ok(18446744073709551615))
+    assertEq(parseHexUInt64("0x0000000000000000ffffffffffffffff"), Ok(18446744073709551615))
+    assertEq(parseHexUInt64("0x10000000000000000"), Err(parseError(18, Overflow)))
+    assertEq(parseHexUInt64("1ffffffffffffffff"), Err(parseError(16, Overflow)))
+    assertEq(parseHexUInt64(""), Err(parseError(0, Empty)))
+    assertEq(parseHexUInt64("0x"), Err(parseError(2, InvalidFormat)))
+    assertEq(parseHexUInt64("0X"), Err(parseError(2, InvalidFormat)))
+    assertEq(parseHexUInt64("x1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseHexUInt64("0xg"), Err(parseError(2, InvalidChar)))
+    assertEq(parseHexUInt64("-1"), Err(parseError(0, InvalidChar)))
+    assertEq(parseHexUInt64("0x0x1"), Err(parseError(3, InvalidChar)))
+    assertEq(parseHexUInt64("12é"), Err(parseError(2, InvalidChar)))
+  end
+
+  test "text parse: Bool is exactly true or false" effects none
+  do
+    assertEq(parseBool("true"), Ok(true))
+    assertEq(parseBool("false"), Ok(false))
+    assertEq(parseBool(""), Err(parseError(0, Empty)))
+    assertEq(parseBool("True"), Err(parseError(0, InvalidFormat)))
+    assertEq(parseBool(" true"), Err(parseError(0, InvalidFormat)))
+    assertEq(parseBool("1"), Err(parseError(0, InvalidFormat)))
+    assertEq(parseBool("falsey"), Err(parseError(0, InvalidFormat)))
+  end
+
+  private function sampleInput(seed: UInt64) returns String
+    effects [alloc]
+    requires seed != 0
+  do
+    let alphabet = "0123456789+-.xXaF 0"
+    var output = bytesNew()
+    var x = seed
+    for i in 0..(seed % 45) as Int
+      x = nextSample(x)
+      let pick = (x % 20) as Int
+      if pick == 19
+        bytesAppend(output, bytesFromString("é"))
+      else
+        bytesPush(output, stringByteAt(alphabet, pick) as UInt8)
+      end
+    end
+    return bytesToString(output)
+  end
+
+  private function errorInBounds<a>(r: Result<a, ParseError>, n: Int) returns Bool effects none
+  do
+    return match r
+      case Ok(_)
+        true
+      case Err(e)
+        e.offset >= 0 and e.offset <= n
+    end
+  end
+
+  test "text parse: arbitrary inputs never trap and errors stay in bounds" effects [alloc]
+  do
+    var x: UInt64 = 7046029254386353131
+    var accepted = 0
+    for i in 0..2500
+      x = nextSample(x)
+      let t = sampleInput(x)
+      let n = stringLength(t)
+      let signed = parseInt64(t)
+      assert(errorInBounds(signed, n) and errorInBounds(parseUInt64(t), n))
+      assert(errorInBounds(parseInt128(t), n) and errorInBounds(parseUInt128(t), n))
+      assert(errorInBounds(parseHexUInt64(t), n) and errorInBounds(parseDecimal(t), n))
+      assert(errorInBounds(parseBool(t), n))
+      if isOk(signed)
+        accepted = accepted + 1
+        let v = unwrapOr(signed, 0)
+        assertEq(parseInt64(formatInt64(v)), Ok(v))
+        assertEq(parseInt128(t), Ok(v as Int128))
+        assert(isOk(parseDecimal(t)))
+      end
+    end
+    assert(accepted > 0)
+  end
+end

@@ -124,15 +124,6 @@ pub(super) fn compile_native_check(
     run_compile_and_exec(&mut compile_cmd, &label, &mut run_cmd, spec.lang, expected, ExecCtx(spec.sig_prefix, spec.lang, spec.timeout))
 }
 
-// @sace-calls compile_native_check
-pub(super) fn compile_and_run_native(
-    full_src: &str, expected: i64, tag: &str, spec: &NativeSpec<'_>, counter: TargetCounter, sink: TelemetrySink<'_>,
-) -> Result<(), (String, String)> {
-    compile_native_check(full_src, ExecutionCheck::Value(expected), tag, spec)?;
-    record_target_exec(counter, 1, sink);
-    Ok(())
-}
-
 pub(super) fn check_process(
     run: &Output, expected: ExecutionCheck, sig_prefix: &str, lang: &str,
 ) -> Result<(), (String, String)> {
@@ -174,21 +165,17 @@ pub(super) fn check_process(
     Ok(())
 }
 
-// @sace-calls wrap_swift_entry
-// @sace-calls swift
-// @sace-calls compile_and_run_native
-pub(super) fn compile_and_run_swift_exec(
-    emitted_swift: &str, expected: i64, swiftc_bin: &Path, timeout: Duration, tag: &str, sink: TelemetrySink<'_>,
-) -> Result<(), (String, String)> {
-    compile_and_run_native(&wrap_swift_entry(emitted_swift, ""), expected, tag, &NativeSpec::swift(swiftc_bin, timeout), TargetCounter::Swift, sink)
-}
-
 /// Compile and execute emitted Swift with an explicit `swiftc` binary and optional isolated telemetry.
 // @sace-calls telemetry_sink
+// @sace-calls wrap_swift_entry
+// @sace-calls swift
+// @sace-calls compile_native_check
 pub fn compile_and_run_swift_with_tool(
     emitted_swift: &str, expected: i64, swiftc_bin: &Path, timeout: Duration, tag: &str, telemetry: Option<&Telemetry>,
 ) -> Result<(), (String, String)> {
-    compile_and_run_swift_exec(emitted_swift, expected, swiftc_bin, timeout, tag, telemetry_sink(telemetry))
+    compile_native_check(&wrap_swift_entry(emitted_swift, ""), ExecutionCheck::Value(expected), tag, &NativeSpec::swift(swiftc_bin, timeout))?;
+    record_target_exec(TargetCounter::Swift, 1, telemetry_sink(telemetry));
+    Ok(())
 }
 
 // @sace-calls write_scratch_source
@@ -205,22 +192,16 @@ pub(super) fn compile_kotlin_check(
     run_compile_and_exec(&mut compile_cmd, "kotlinc", &mut run_cmd, "java", expected, ExecCtx("emit_kotlin", "Kotlin", timeout))
 }
 
-// @sace-calls wrap_kotlin_entry
-// @sace-calls compile_kotlin_check
-pub(super) fn compile_and_run_kotlin_exec(
-    kt_code: &str, expected: i64, kotlinc_bin: &Path, java_bin: &Path, timeout: Duration, tag: &str, sink: TelemetrySink<'_>,
-) -> Result<(), (String, String)> {
-    compile_kotlin_check(&wrap_kotlin_entry(kt_code, ""), ExecutionCheck::Value(expected), kotlinc_bin, java_bin, timeout, tag)?;
-    record_target_exec(TargetCounter::Kotlin, 1, sink);
-    Ok(())
-}
-
 /// Compile and execute emitted Kotlin with explicit `kotlinc`/`java` binaries and optional isolated telemetry.
 // @sace-calls telemetry_sink
+// @sace-calls wrap_kotlin_entry
+// @sace-calls compile_kotlin_check
 pub fn compile_and_run_kotlin_with_tools(
     kt_code: &str, expected: i64, kotlinc_bin: &Path, java_bin: &Path, timeout: Duration, tag: &str, telemetry: Option<&Telemetry>,
 ) -> Result<(), (String, String)> {
-    compile_and_run_kotlin_exec(kt_code, expected, kotlinc_bin, java_bin, timeout, tag, telemetry_sink(telemetry))
+    compile_kotlin_check(&wrap_kotlin_entry(kt_code, ""), ExecutionCheck::Value(expected), kotlinc_bin, java_bin, timeout, tag)?;
+    record_target_exec(TargetCounter::Kotlin, 1, telemetry_sink(telemetry));
+    Ok(())
 }
 
 pub(super) fn find_matiec_lib_dir(bin: &Path) -> Option<PathBuf> {

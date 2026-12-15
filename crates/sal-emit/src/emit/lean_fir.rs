@@ -8,7 +8,7 @@ use sal_mir::fir::{FirExpr, FirPattern, FirVar, SiteId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every direct subexpression of `e` (with the variables each one binds).
-fn fir_parts<'a>(e: &'a FirExpr) -> Vec<(&'a FirExpr, Vec<FirVar>)> {
+pub(in crate::emit::lean) fn fir_parts<'a>(e: &'a FirExpr) -> Vec<(&'a FirExpr, Vec<FirVar>)> {
     let none = |x: &'a FirExpr| (x, Vec::new());
     match e {
         FirExpr::Lit(_) | FirExpr::Var(_) | FirExpr::Default(_) => Vec::new(),

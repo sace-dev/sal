@@ -15,34 +15,23 @@
 //! Verification fails closed: a missing, malformed or wrong MAC, or facts from another prover
 //! build, yields no facts at all. The in-memory [`ProvedFacts`] stays the trusted compiler API.
 
-use crate::cache::ProofKey;
-use crate::cache::hmac::{hmac_eq, hmac_sha256};
+use crate::cache::hmac::{sign_mac_text, verify_mac_text};
 use crate::cache::key::prover_build_id;
 use sal_mir::facts::ProvedFacts;
 
 /// Domain separator of facts MACs (distinct from proof-cache entry MACs).
 const FACTS_MAC_DOMAIN: &[u8] = b"SAL-FACTS-MAC\0";
 
-// @sace-calls hmac_sha256
-/// Hex MAC of `body` under `key`.
-fn facts_mac(key: &[u8; 32], body: &str) -> String {
-    let mut msg = FACTS_MAC_DOMAIN.to_vec();
-    msg.extend_from_slice(body.as_bytes());
-    ProofKey(hmac_sha256(key, &msg)).hex()
-}
-
-// @sace-calls facts_mac
+// @sace-calls sign_mac_text
 // @sace-calls prover_build_id
 /// The signed text of `facts` under `key`.
 #[must_use]
 pub fn sign_facts(facts: &ProvedFacts, key: &[u8; 32]) -> String {
     let body = format!("{}prover {}\n", facts.to_text(), prover_build_id());
-    let mac = facts_mac(key, &body);
-    format!("{body}mac {mac}\n")
+    sign_mac_text(FACTS_MAC_DOMAIN, key, &body)
 }
 
-// @sace-calls facts_mac
-// @sace-calls hmac_eq
+// @sace-calls verify_mac_text
 // @sace-calls prover_build_id
 /// The facts of a signed facts file, only when its MAC verifies under `key` and it was proved
 /// by this prover build.
@@ -50,13 +39,7 @@ pub fn sign_facts(facts: &ProvedFacts, key: &[u8; 32]) -> String {
 /// # Errors
 /// Why the file is not trusted (unsigned, tampered, foreign key, other prover build, malformed).
 pub fn verify_signed_facts(text: &str, key: &[u8; 32]) -> Result<ProvedFacts, String> {
-    let unsigned = || "unsigned facts file (no `mac` line)".to_string();
-    let (body, mac_line) = text.strip_suffix('\n').and_then(|t| t.rsplit_once('\n')).ok_or_else(unsigned)?;
-    let mac = mac_line.strip_prefix("mac ").ok_or_else(unsigned)?;
-    let body = format!("{body}\n");
-    if !hmac_eq(mac.as_bytes(), facts_mac(key, &body).as_bytes()) {
-        return Err("MAC mismatch (tampered, forged, or signed with another key)".to_string());
-    }
+    let body = verify_mac_text(FACTS_MAC_DOMAIN, Some(key), text)?;
     let (facts, prover_line) = body.strip_suffix('\n').and_then(|b| b.rsplit_once('\n')).ok_or("no `prover` line")?;
     let prover = prover_line.strip_prefix("prover ").ok_or("no `prover` line")?;
     let build = prover_build_id();

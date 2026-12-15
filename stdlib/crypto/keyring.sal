@@ -1,0 +1,157 @@
+namespace stdlib.crypto
+  function keyringNew(policy: CryptoPolicy, alg: AeadAlg) returns Result<KeyRing, CryptoError>
+    effects [alloc]
+  do
+    return match sal_std_crypto_keyring_new(policyCode(policy), aeadAlgId(alg))
+      case Ok(h)
+        Ok(KeyRing(handle: h))
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  private function keyIdResult(r: Result<Int, Int32>) returns Result<UInt64, CryptoError>
+    effects none
+  do
+    return match r
+      case Ok(id)
+        Ok(id as UInt64)
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function keyringRotate(edit ring: KeyRing) returns Result<UInt64, CryptoError>
+    effects [alloc]
+  do
+    return keyIdResult(sal_std_crypto_keyring_rotate(ring.handle))
+  end
+
+  function keyringActiveId(edit ring: KeyRing) returns Result<UInt64, CryptoError>
+    effects [alloc]
+  do
+    return keyIdResult(sal_std_crypto_keyring_active_id(ring.handle))
+  end
+
+  function keyringKeyStatus(edit ring: KeyRing, keyId: UInt64) returns Option<KeyStatus>
+    effects [alloc]
+  do
+    let code = sal_std_crypto_keyring_key_status(ring.handle, keyId)
+    if code == 0
+      return Some(KeyStatus::Active)
+    end
+    if code == 1
+      return Some(KeyStatus::Retired)
+    end
+    if code == 2
+      return Some(KeyStatus::Revoked)
+    end
+    return None
+  end
+
+  private function ringError(edit ring: KeyRing, keyId: UInt64, code: Int32) returns CryptoError
+    effects [alloc]
+  do
+    if code == 9 and sal_std_crypto_keyring_key_status(ring.handle, keyId) == 2
+      return CryptoError::RevokedKey
+    end
+    return cryptoError(code)
+  end
+
+  function keyringRetire(edit ring: KeyRing, keyId: UInt64) returns Result<Unit, CryptoError>
+    effects [alloc]
+  do
+    let code = sal_std_crypto_keyring_retire(ring.handle, keyId)
+    if code == 0
+      return Ok()
+    end
+    return Err(ringError(edit ring, keyId, code))
+  end
+
+  function keyringRevoke(edit ring: KeyRing, keyId: UInt64) returns Result<Unit, CryptoError>
+    effects [alloc]
+  do
+    return unitResult(sal_std_crypto_keyring_revoke(ring.handle, keyId))
+  end
+
+  function keyringSeal(
+    edit ring: KeyRing,
+    take nonce: EphemeralNonce,
+    plaintext: Bytes,
+    context: Bytes
+  ) returns Result<SealedEnvelope, CryptoError>
+    effects [alloc]
+  do
+    let EphemeralNonce(handle: h) = take nonce
+    return match sal_std_crypto_keyring_seal(ring.handle, h, plaintext, context)
+      case Ok(wire)
+        envelopeDecode(wire)
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function keyringOpen(
+    edit ring: KeyRing,
+    envelope: SealedEnvelope,
+    context: Bytes
+  ) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return match sal_std_crypto_keyring_open(ring.handle, envelope.version, envelope.algId, envelope.keyId, envelope.nonce, envelope.ciphertext, context)
+      case Ok(plain)
+        Ok(plain)
+      case Err(code)
+        Err(ringError(edit ring, envelope.keyId, code))
+    end
+  end
+
+  function keyringClose(take ring: KeyRing) returns Result<Unit, CryptoError>
+    effects [alloc]
+  do
+    let KeyRing(handle: h) = take ring
+    return unitResult(sal_std_crypto_keyring_close(h))
+  end
+
+  private function readBe(wire: Bytes, at: Int, width: Int) returns UInt64 effects none
+  do
+    var v: UInt64 = 0
+    for i in 0..width
+      let b = bytesGet(wire, at + i) as UInt64
+      v = v << 8 | b
+    end
+    return v
+  end
+
+  private function pushBe(edit output: Bytes, v: UInt64, width: Int) returns Unit effects [alloc]
+  do
+    for i in 0..width
+      let shift = ((width - 1 - i) * 8) as UInt64
+      let byte = v >> shift & 255
+      bytesPush(output, byte as UInt8)
+    end
+  end
+
+  function envelopeEncode(envelope: SealedEnvelope) returns Bytes effects [alloc]
+  do
+    var output = bytesNew()
+    pushBe(edit output, envelope.version as UInt64, 4)
+    pushBe(edit output, envelope.algId as UInt64, 4)
+    pushBe(edit output, envelope.keyId, 8)
+    bytesAppend(output, envelope.nonce)
+    bytesAppend(output, envelope.ciphertext)
+    return output
+  end
+
+  function envelopeDecode(wire: Bytes) returns Result<SealedEnvelope, CryptoError>
+    effects [alloc]
+  do
+    let n = bytesLength(wire)
+    if n < 28
+      return Err(CryptoError::InvalidParam)
+    end
+    let version = readBe(wire, 0, 4) as UInt32
+    let algId = readBe(wire, 4, 4) as UInt32
+    return Ok(SealedEnvelope(version: version, algId: algId, keyId: readBe(wire, 8, 8), nonce: bytesSlice(wire, 16, 28), ciphertext: bytesSlice(wire, 28, n)))
+  end
+end

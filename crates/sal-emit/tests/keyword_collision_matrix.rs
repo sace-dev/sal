@@ -6,11 +6,10 @@
 
 mod common;
 
-use common::{TempDir, check_sal};
+use common::{TempDir, check_sal, locate_matiec};
 use sal_emit::{EmitTarget, emit_module};
 use sal_core::{check_module, parse_module};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const ST_COLLIDING_NAMES: &[&str] = &[
@@ -50,99 +49,7 @@ const ALL_SOURCE_TARGETS: [EmitTarget; 7] = [
     EmitTarget::St,
 ];
 
-struct HostToolchains {
-    cc: Option<PathBuf>,
-    rustc: Option<PathBuf>,
-    node: Option<PathBuf>,
-    swiftc: Option<PathBuf>,
-    naga: Option<PathBuf>,
-    kotlinc: Option<PathBuf>,
-    iec2c: Option<PathBuf>,
-}
-
-impl HostToolchains {
-    fn discover() -> Self {
-        Self {
-            cc: find_host_tool(None, "cc", &["--version"])
-                .or_else(|| find_host_tool(None, "clang", &["--version"])),
-            rustc: find_host_tool(Some("RUSTC"), "rustc", &["--version"]),
-            node: find_host_tool(None, "node", &["--version"]),
-            swiftc: find_host_tool(None, "swiftc", &["--version"]),
-            naga: find_host_tool(Some("SAL_NAGA_BIN"), "naga", &["--version"]),
-            kotlinc: find_host_tool(Some("SAL_KOTLINC_BIN"), "kotlinc", &["-version"]),
-            iec2c: find_host_tool(Some("SAL_IEC2C_BIN"), "iec2c", &["-v"])
-                .or_else(|| find_host_tool(Some("SAL_IEC2C_BIN"), "iec2c", &["-h"])),
-        }
-    }
-}
-
-fn probe_tool(cmd: &Path, probe_args: &[&str]) -> bool {
-    Command::new(cmd).args(probe_args).output().is_ok_and(|o| o.status.success())
-}
-
-fn find_host_tool(env_var: Option<&str>, name: &str, probe_args: &[&str]) -> Option<PathBuf> {
-    if let Some(var) = env_var
-        && let Ok(raw) = std::env::var(var)
-    {
-        let p = PathBuf::from(raw.trim());
-        if !raw.trim().is_empty() && probe_tool(&p, probe_args) {
-            return Some(p);
-        }
-    }
-    let mut cands = vec![PathBuf::from(name)];
-    if let Ok(home) = std::env::var("HOME") {
-        cands.push(PathBuf::from(home).join(".local/bin").join(name));
-    }
-    cands.into_iter().find(|cand| probe_tool(cand, probe_args))
-}
-
-fn find_matiec_include_dir(iec2c_bin: &Path) -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("MATIEC_INCLUDE_PATH") {
-        let p = PathBuf::from(raw.trim());
-        if !raw.trim().is_empty() && p.is_dir() {
-            if p.join("ieclib.txt").is_file() { return Some(p); }
-            if p.parent().is_some_and(|par| par.join("ieclib.txt").is_file()) {
-                return p.parent().map(Path::to_path_buf);
-            }
-            return Some(p);
-        }
-    }
-    let mut cands = Vec::new();
-    if let Some(dir) = iec2c_bin.parent() {
-        cands.push(dir.join("lib"));
-        if let Some(root) = dir.parent() {
-            cands.push(root.join("lib/matiec"));
-            cands.push(root.join("share/matiec/lib"));
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        cands.push(PathBuf::from(home).join(".local/share/matiec/lib"));
-    }
-    cands.extend([PathBuf::from("/usr/share/matiec/lib"), PathBuf::from("/usr/local/share/matiec/lib")]);
-    cands.into_iter().find(|d| d.join("ieclib.txt").is_file())
-}
-
-fn run_iec2c(iec2c_bin: &Path, st_src: &str, label: &str) -> Output {
-    let dir = TempDir::new(&format!("kw_st_{label}"));
-    let st_path = dir.path().join("prog.st");
-    let out_dir = dir.path().join("out");
-    fs::create_dir_all(&out_dir).expect("create iec2c out dir");
-    fs::write(&st_path, st_src).expect("write ST source");
-    let mut cmd = Command::new(iec2c_bin);
-    cmd.args(["-f", "-l", "-p"]);
-    if let Some(lib_dir) = find_matiec_include_dir(iec2c_bin) {
-        cmd.arg("-I").arg(lib_dir);
-    }
-    cmd.arg("-T").arg(&out_dir).arg(&st_path).output().expect("spawn iec2c")
-}
-
-fn run_kotlinc_files(kotlinc_bin: &Path, files: &[PathBuf], jar_path: &Path) -> Output {
-    let mut cmd = Command::new(kotlinc_bin);
-    for file in files { cmd.arg(file); }
-    cmd.arg("-d").arg(jar_path).output().expect("spawn kotlinc")
-}
-
-fn compile_target(tools: &HostToolchains, target: EmitTarget, src: &str, label: &str) -> Option<Output> {
+fn compile_target(tools: &common::HostToolchains, target: EmitTarget, src: &str, label: &str) -> Option<Output> {
     match target {
         EmitTarget::C => tools.cc.as_deref().map(|bin| {
             let dir = TempDir::new(&format!("kw_c_{label}"));
@@ -176,7 +83,7 @@ fn compile_target(tools: &HostToolchains, target: EmitTarget, src: &str, label: 
             fs::write(&wgsl_path, src).expect("write WGSL source");
             Command::new(bin).arg(&wgsl_path).output().expect("spawn naga")
         }),
-        EmitTarget::St => tools.iec2c.as_deref().map(|bin| run_iec2c(bin, src, label)),
+        EmitTarget::St => locate_matiec().map(|m| m.run_iec2c(src, &format!("kw_{label}"))),
         EmitTarget::Kotlin => None,
     }
 }
@@ -227,9 +134,8 @@ function runStMatrix(m: StMetrics) returns Int32\n  effects none\ndo\n\
         assert!(st.contains(&format!("    {escaped} : DINT;")), "ST missing decl `{escaped}`");
         assert!(st.contains(&format!("m.{escaped}")), "ST missing access `m.{escaped}`");
     }
-    let tools = HostToolchains::discover();
-    if let Some(ref iec2c) = tools.iec2c {
-        let out = run_iec2c(iec2c, &st, "matrix");
+    if let Some(matiec) = locate_matiec() {
+        let out = matiec.run_iec2c(&st, "kw_matrix");
         assert!(
             out.status.success(),
             "iec2c failed (exit={:?}):\nstdout:\n{}\nstderr:\n{}",
@@ -271,12 +177,12 @@ function runKtMatrix(r: KtRecord) returns Int32\n  effects none\ndo\n\
         assert!(kt.contains(&format!("var {escaped}: Int")), "Kotlin missing `{escaped}`:\n{kt}");
         assert!(kt.contains(&format!("r.{escaped}")), "Kotlin missing `r.{escaped}`:\n{kt}");
     }
-    let tools = HostToolchains::discover();
+    let tools = common::HostToolchains::discover();
     if let Some(ref kotlinc) = tools.kotlinc {
         let dir = TempDir::new("kw_kt_matrix");
         let (kt_path, jar_path) = (dir.path().join("Prog.kt"), dir.path().join("prog.jar"));
         fs::write(&kt_path, &kt).expect("write Kotlin source");
-        let out = run_kotlinc_files(kotlinc, &[kt_path], &jar_path);
+        let out = common::run_kotlinc_files(kotlinc, &[kt_path], &jar_path);
         assert!(
             out.status.success(),
             "kotlinc failed:\nstdout:\n{}\nstderr:\n{}",
@@ -288,7 +194,7 @@ function runKtMatrix(r: KtRecord) returns Int32\n  effects none\ndo\n\
 
 #[test]
 fn cross_target_keyword_audit_emits_and_compiles_with_host_toolchains() {
-    let tools = HostToolchains::discover();
+    let tools = common::HostToolchains::discover();
     let kt_batch_dir = TempDir::new("kw_kt_batch");
     let mut all_kt_files = Vec::new();
 
@@ -320,7 +226,7 @@ fn cross_target_keyword_audit_emits_and_compiles_with_host_toolchains() {
     }
     if let Some(ref kotlinc) = tools.kotlinc {
         let jar = kt_batch_dir.path().join("all_kw.jar");
-        let out = run_kotlinc_files(kotlinc, &all_kt_files, &jar);
+        let out = common::run_kotlinc_files(kotlinc, &all_kt_files, &jar);
         assert!(
             out.status.success(),
             "kotlinc failed on cross-target batch:\nstdout:\n{}\nstderr:\n{}",
@@ -339,7 +245,7 @@ function combineCross(mid: Int32, exp: Int32, step: Int32, dt: Int32, val: Int32
 function runCross(b: CrossBox) returns Int32\n  effects none\ndo\n\
   return combineCross(b.mid, b.exp, b.step, b.dt, b.val, b.object, b.actor)\nend\n";
     let module = check_sal(src);
-    let tools = HostToolchains::discover();
+    let tools = common::HostToolchains::discover();
     for target in ALL_SOURCE_TARGETS {
         let emitted = emit_module(&module, target)
             .unwrap_or_else(|e| panic!("emit {target:?} failed on combined cross module: {e}"));
@@ -348,7 +254,7 @@ function runCross(b: CrossBox) returns Int32\n  effects none\ndo\n\
                 let dir = TempDir::new("kw_kt_combined");
                 let (kt_path, jar_path) = (dir.path().join("Combined.kt"), dir.path().join("combined.jar"));
                 fs::write(&kt_path, &emitted).expect("write combined kt");
-                let out = run_kotlinc_files(kotlinc, &[kt_path], &jar_path);
+                let out = common::run_kotlinc_files(kotlinc, &[kt_path], &jar_path);
                 assert!(out.status.success(), "kotlinc failed:\n{}", String::from_utf8_lossy(&out.stderr));
             }
             continue;
@@ -375,7 +281,7 @@ fn wgsl_predeclared_types_and_textures_escape_cleanly() {
         "i32", "u32", "bool", "texture_1d", "texture_2d", "texture_2d_array", "texture_3d",
         "texture_cube", "texture_storage_2d", "texture_depth_2d", "texture_external",
     ];
-    let tools = HostToolchains::discover();
+    let tools = common::HostToolchains::discover();
     for kw in predeclared {
         let src = single_keyword_probe_sal(kw);
         let module = check_sal(&src);

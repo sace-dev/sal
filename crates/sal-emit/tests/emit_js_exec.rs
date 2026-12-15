@@ -1,41 +1,17 @@
 //! End-to-end execution tests for JS runtime contracts (`requires`/`ensures`/`old`)
 //! and strict-mode JS keyword escaping via live `node`.
 
+use sal_core::{check_module, parse_module};
+use sal_emit::{EmitTarget, emit_module};
+
 mod common;
 
-use common::{TempDir, check_sal, node_available};
-use sal_emit::{EmitTarget, emit_module};
-use sal_core::{check_module, parse_module};
 use std::fs;
 use std::process::Command;
+use common::{TempDir, check_sal, node_available};
 
 fn run_node_esm(tag: &str, js_module: &str, harness: &str) {
-    assert!(node_available(), "node must be installed to execute JS tests");
-    let dir = TempDir::new(&format!("emit_js_{tag}"));
-    let mod_path = dir.path().join("mod.mjs");
-    let run_path = dir.path().join("run.mjs");
-    fs::write(&mod_path, js_module).expect("write mod.mjs");
-    let driver = format!("import * as M from './mod.mjs';\n{harness}\n");
-    fs::write(&run_path, driver).expect("write run.mjs");
-
-    let chk = Command::new("node")
-        .args(["--check"])
-        .arg(&mod_path)
-        .output()
-        .expect("spawn node --check");
-    assert!(
-        chk.status.success(),
-        "{tag}: node --check failed:\n{}\n--- JS ---\n{js_module}",
-        String::from_utf8_lossy(&chk.stderr)
-    );
-
-    let out = Command::new("node").arg(&run_path).output().expect("spawn node");
-    assert!(
-        out.status.success(),
-        "{tag}: node failed:\nstdout:\n{}\nstderr:\n{}\n--- JS ---\n{js_module}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    common::run_node_esm(tag, js_module, harness, true);
 }
 
 #[test]

@@ -4,13 +4,15 @@
 //! that sound, and the negative case pins it: a callee that mutates its own `var` copy copies
 //! first, so the caller's value is never written through the shared pointer.
 
+use std::process::Command;
+
 mod common;
 
+use common::native::fn_ir_exact;
 use common::{TempDir, check_sal, lock_and_reset};
 use sal_native::llvm::find_clang;
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, emit_module_llvm_ir};
 use std::fs;
-use std::process::Command;
 
 const PARAMS_SAL: &str = "\
 record Big\n  a: Array<Int, 16>\n  n: Int\nend\n\
@@ -22,24 +24,19 @@ fn want(x: i64) -> i64 {
     (99 + 5 + x + 1) * 100_000 + x * 100 + 10 + (x + 1)
 }
 
-fn fn_ir<'a>(ir: &'a str, name: &str) -> &'a str {
-    let head = format!("@\"{name}\"(");
-    ir.split("\ndefine ").find(|d| d.lines().next().is_some_and(|l| l.contains(&head))).unwrap_or_default()
-}
-
 #[test]
 fn read_aggregates_pass_zero_copy_and_callee_copies_stay_private() {
     let module = check_sal(PARAMS_SAL);
     let ir = emit_module_llvm_ir(&module, None).expect("emit PARAMS_SAL");
     for name in ["peek", "shadow"] {
-        let sig = fn_ir(&ir, name).lines().next().unwrap_or_default();
+        let sig = fn_ir_exact(&ir, name).lines().next().unwrap_or_default();
         assert!(sig.contains("ptr noalias readonly nocapture nonnull dereferenceable(136)"), "{name}:\n{sig}");
     }
     // The caller passes `big` itself: no 136-byte staging copy before either call.
-    let driver = fn_ir(&ir, "driver");
+    let driver = fn_ir_exact(&ir, "driver");
     assert!(!driver.contains("i64 136, i1 false"), "read argument copied by the caller:\n{driver}");
     // The callee's `var c = b` is the only copy, and it is what `arraySet` / `c.n =` write.
-    let shadow = fn_ir(&ir, ".sal.body.shadow");
+    let shadow = fn_ir_exact(&ir, ".sal.body.shadow");
     assert_eq!(shadow.matches("i64 136, i1 false").count(), 1, "exactly one private copy:\n{shadow}");
     let jit = compile_module_native(&module).expect("JIT");
     for x in [0_i64, 7, 999] {

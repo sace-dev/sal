@@ -28,7 +28,9 @@ fn insert_file(files: &mut BTreeSet<PathBuf>, path: &Path) -> Result<(), String>
     Ok(())
 }
 
-/// Expand only immediate children; never follow directory links while walking.
+// @sace-calls extend_with_stdlib
+/// Expand only immediate children; never follow directory links while walking. `--stdlib` files
+/// join last, so a stdlib file also named on the command line is not a duplicate.
 fn collect_files(inputs: &[String]) -> Result<BTreeSet<PathBuf>, String> {
     let mut files = BTreeSet::new();
     for input in inputs {
@@ -49,6 +51,7 @@ fn collect_files(inputs: &[String]) -> Result<BTreeSet<PathBuf>, String> {
             insert_file(&mut files, path)?;
         }
     }
+    crate::stdlib_resolve::extend_with_stdlib(&mut files)?;
     Ok(files)
 }
 
@@ -74,36 +77,47 @@ fn origin<'a>(starts: &BTreeMap<u32, &'a str>, line: u32) -> (&'a str, u32) {
 // @sace-calls read_source_file
 // @sace-calls strip_bom
 // @sace-calls count_lines
+// @sace-calls provenance_errors
+// @sace-calls expand_uses_in_files
+// @sace-calls origin
+/// Each file is parsed alone first, which gives its source provenance (P0-1: user code cannot
+/// forge `namespace stdlib.*` items or `sal_std_*` externs) and keeps `use` declarations strictly
+/// file-scoped when expanded against the cross-file symbol index.
 fn parse_sources<'a>(files: &'a BTreeSet<PathBuf>, starts: &mut BTreeMap<u32, &'a str>) -> Result<Module, String> {
-    let mut joined = String::new();
+    let mut parsed_files: Vec<Module> = Vec::with_capacity(files.len());
     let mut line = 1u32;
     for path in files {
         let file = path.to_str().ok_or_else(|| format!("non-UTF-8 source path: {}", path.display()))?;
         let raw = read_source_file(path).map_err(|e| format!("error reading `{file}`: {e}"))?;
-        // A UTF-8 byte order mark is an encoding marker, not source text (the lexer drops only a
-        // leading one, so a later file's mark must go before joining).
+        // A UTF-8 byte order mark is an encoding marker, not source text.
         let src = sal_core::lexer::strip_bom(&raw);
-        // Validate complete items before joining: no namespace, comment or missing
-        // end may capture declarations from the following projection.
-        let parsed = parse_module(src).map_err(|e| format!("{file}:{}:{} parse error: {}", e.line, e.col, e.message))?;
+        let mut parsed = parse_module(src).map_err(|e| format!("{file}:{}:{} parse error: {}", e.line, e.col, e.message))?;
+        let forged = crate::stdlib_resolve::provenance_errors(path, &parsed);
+        if !forged.is_empty() {
+            return Err(forged.join("\n"));
+        }
         starts.insert(line, file);
-        if files.len() == 1 {
-            return Ok(parsed);
-        }
-        let chunk = joined.len();
-        joined.push_str(src);
-        if !src.ends_with('\n') {
-            joined.push('\n');
-        }
+        parsed.offset_lines(line.saturating_sub(1));
+        parsed_files.push(parsed);
         // Lines counted exactly as the lexer counts them (`str::lines` misses a lone `\r` and the
-        // Unicode breaks), over the text actually joined: later files' diagnostics and `-g` lines.
-        let lines = sal_core::lexer::count_lines(joined.get(chunk..).unwrap_or_default());
+        // Unicode breaks), matching `-g` debug maps and merged-line diagnostics.
+        let mut lines = sal_core::lexer::count_lines(src);
+        if !src.ends_with('\n') {
+            lines = lines.saturating_add(1);
+        }
         let lines = u32::try_from(lines).map_err(|_| "too many lines")?;
         line = line.checked_add(lines).ok_or("too many lines")?;
     }
-    parse_module(&joined).map_err(|e| {
-        let (file, local) = origin(starts, e.line);
-        format!("{file}:{local}:{} parse error: {}", e.col, e.message)
+    sal_core::expand_uses_in_files(&parsed_files).map_err(|err| {
+        let mut messages = Vec::new();
+        for d in err.diagnostics {
+            let (file, local) = origin(starts, d.line);
+            messages.push(format!("{file}:{local}:{} [{}] {}", d.col, d.symbol, d.message));
+            if let Some(s) = d.suggestion {
+                messages.push(format!("  hint: {s}"));
+            }
+        }
+        messages.join("\n")
     })
 }
 

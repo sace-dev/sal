@@ -400,48 +400,45 @@ impl FnEmitter<'_> {
         Ok(())
     }
 
-    /// Mark every `Decimal128` handle stored at `addr` (of type `ty`) as surviving this frame.
-    // @sace-calls keep_array_decimals
-    // @sace-calls contains_decimal
+        // @sace-calls walk_decimal_slots
     // @sace-calls ll_load_tag
+    // @sace-calls counted_loop
+    /// Mark every `Decimal128` handle stored at `addr` (of type `ty`) as surviving this frame.
     pub fn keep_decimals(&mut self, addr: &str, ty: &MirType) {
-        let mir = self.mir;
-        match ty {
-            MirType::Array(elem, len) if mir.contains_decimal(elem) => self.keep_array_decimals(addr, elem, *len),
-            MirType::Decimal => {
-                let h = self.load(ty, addr);
-                self.rt("sal_rt_dec_keep", &[h]);
-            }
-            MirType::Record(n) => {
-                for field in mir.records.get(n).into_iter().flat_map(|r| &r.fields) {
-                    if mir.contains_decimal(&field.ty) {
-                        let at = self.gep(addr, field.offset);
-                        self.keep_decimals(&at, &field.ty);
+        use crate::plan::WalkStep;
+        fn emit(e: &mut FnEmitter<'_>, addr: &str, steps: &[WalkStep]) {
+            for step in steps {
+                match step {
+                    WalkStep::Slot { offset } => {
+                        let at = e.gep(addr, *offset);
+                        let h = e.load(&MirType::Decimal, &at);
+                        e.rt("sal_rt_dec_keep", &[h]);
+                    }
+                    WalkStep::Choice { offset, tag_ty, arms } => {
+                        let tag_at = e.gep(addr, *offset);
+                        let tag = e.ll_load_tag(tag_ty, &tag_at);
+                        for (vtag, body) in arms {
+                            let c = e.assign(&format!("icmp eq i64 {tag}, {vtag}"));
+                            let (keep_l, next) = (e.label("keep"), e.label("kept"));
+                            e.emit(&format!("br i1 {c}, label %{keep_l}, label %{next}"));
+                            e.start_block(&keep_l);
+                            emit(e, addr, body);
+                            e.emit(&format!("br label %{next}"));
+                            e.start_block(&next);
+                        }
+                    }
+                    WalkStep::Array { offset, len, stride, elem } => {
+                        let base = e.gep(addr, *offset);
+                        e.counted_loop(&len.to_string(), |e, i| {
+                            let at = e.assign(&format!("getelementptr inbounds [{stride} x i8], ptr {base}, i64 {i}"));
+                            emit(e, &at, elem);
+                        });
                     }
                 }
             }
-            MirType::Choice(n) => {
-                let variants = mir.choices.get(n).into_iter().flat_map(|c| &c.variants);
-                let with_dec: Vec<_> = variants.filter(|v| v.fields.iter().any(|f| mir.contains_decimal(&f.ty))).collect();
-                if with_dec.is_empty() {
-                    return;
-                }
-                let tag = self.ll_load_tag(ty, addr);
-                for v in with_dec {
-                    let c = self.assign(&format!("icmp eq i64 {tag}, {}", v.tag));
-                    let (keep_l, next) = (self.label("keep"), self.label("kept"));
-                    self.emit(&format!("br i1 {c}, label %{keep_l}, label %{next}"));
-                    self.start_block(&keep_l);
-                    for field in v.fields.iter().filter(|f| mir.contains_decimal(&f.ty)) {
-                        let at = self.gep(addr, field.offset);
-                        self.keep_decimals(&at, &field.ty);
-                    }
-                    self.emit(&format!("br label %{next}"));
-                    self.start_block(&next);
-                }
-            }
-            _ => {}
         }
+        let steps = crate::plan::walk_decimal_slots(self.mir, ty);
+        emit(self, addr, &steps);
     }
 }
 

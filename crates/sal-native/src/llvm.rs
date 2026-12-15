@@ -223,7 +223,7 @@ pub(crate) fn global(name: &str) -> String {
 /// Native symbol of a callable: externs keep their bare C name, SAL functions are mangled
 /// (`verify_mir` guarantees these never collide); a reserved C name is only ever internal.
 pub(crate) fn callable_symbol(name: &str, is_extern: bool) -> String {
-    if is_extern { extern_symbol(name).to_string() } else { crate::aot::internal_fn_symbol(mangle_symbol(name)) }
+    if is_extern { extern_symbol(name).to_string() } else { crate::plan::linkage::internal_fn_symbol(mangle_symbol(name)) }
 }
 
 pub(super) fn escape_bytes(bytes: &[u8]) -> String {
@@ -308,7 +308,7 @@ pub(crate) fn scalar_param_llvm(ty: &MirType) -> String {
 
 /// `true` if the parameter is passed by address.
 pub(crate) fn by_pointer(p: &MirParam) -> bool {
-    p.mode == ParamMode::Edit || p.ty.is_aggregate()
+    crate::plan::entry::native_by_pointer(p.mode, &p.ty)
 }
 
 // @sace-calls scalar_param_llvm
@@ -391,15 +391,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     let graph = inline::ll_call_graph(mir);
     let mut checked = std::collections::BTreeSet::new();
     for f in mir.functions.iter().filter(|f| !is_internal(&f.name)) {
-        // Each slice contributes both a read-only descriptor and a buffer.
-        // Even a lone edit slice can point back into its own descriptor.
-        let mut writable = f.ret.is_aggregate();
-        let mut spans = usize::from(writable);
-        for p in f.params.iter().filter(|p| by_pointer(p)) {
-            writable |= p.mode == ParamMode::Edit;
-            spans += 1 + usize::from(matches!(p.ty, MirType::Slice(_)));
-        }
-        if (writable && spans >= 2) || f.params.iter().any(|p| matches!(p.ty, MirType::Slice(_) | MirType::StrSlice)) {
+        if crate::plan::entry::entry_needs_checks(f, crate::plan::entry::EntryTarget::Native) {
             checked.insert(&f.name);
         }
         if checked.contains(&f.name) || graph.sites.contains_key(f.name.as_str()) {

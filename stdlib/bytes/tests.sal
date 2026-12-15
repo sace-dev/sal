@@ -1,0 +1,365 @@
+namespace stdlib.bytes
+  private function bytesTestNibble(c: Int) returns Int effects none
+  do
+    if c >= 48 and c <= 57
+      return c - 48
+    end
+    if c >= 97 and c <= 102
+      return c - 87
+    end
+    return c - 55
+  end
+
+  private function bytesTestHex(text: String) returns Bytes effects [alloc]
+  do
+    let output = bytesNew()
+    var i = 0
+    while i + 1 < stringLength(text)
+      let hi = bytesTestNibble(stringByteAt(text, i))
+      let lo = bytesTestNibble(stringByteAt(text, i + 1))
+      bytesPush(output, (hi * 16 + lo) as UInt8)
+      i = i + 2
+    end
+    return output
+  end
+
+  private function bytesTestErrIs<a>(result: Result<a, BufError>, want: BufError) returns Bool
+    effects none
+  do
+    match result
+      case Ok(_)
+        return false
+      case Err(e)
+        return e == want
+    end
+  end
+
+  private function bytesTestVarint(v: UInt64) returns Bytes effects [alloc]
+  do
+    var w = writerNew()
+    writeVarintU64(edit w, v)
+    return writerFinish(take w)
+  end
+
+  private function bytesTestVarintPure(v: UInt64) returns UInt64 effects none
+  do
+    var x = v
+    var acc: UInt64 = 0
+    var shift: UInt32 = 0
+    while x >= 128
+      acc = varintAccumulate(acc, varintGroup(x, true), shift)
+      x = x >> 7
+      shift = shift + 7
+    end
+    return varintAccumulate(acc, varintGroup(x, false), shift)
+  end
+
+  private function bytesTestVarintGroups(v: UInt64) returns Int effects none
+  do
+    var x = v
+    var n = 1
+    while x >= 128
+      x = x >> 7
+      n = n + 1
+    end
+    return n
+  end
+
+  test "big-endian writes use network byte order" effects [alloc]
+  do
+    var w = writerNew()
+    writeU8(edit w, 255)
+    writeU16Be(edit w, 258)
+    writeU32Be(edit w, 16909060)
+    writeU64Be(edit w, 72623859790382856)
+    assertEq(writerLen(w), 15)
+    assert(bytesEquals(writerFinish(take w), bytesTestHex("ff0102010203040102030405060708")))
+  end
+
+  test "little-endian writes reverse each width" effects [alloc]
+  do
+    var w = writerNew()
+    writeU16Le(edit w, 258)
+    writeU32Le(edit w, 16909060)
+    writeU64Le(edit w, 72623859790382856)
+    assert(bytesEquals(writerFinish(take w), bytesTestHex("0201040302010807060504030201")))
+  end
+
+  test "signed writes are two's complement" effects [alloc]
+  do
+    var w = writerNew()
+    writeI32Be(edit w, -1)
+    writeI32Le(edit w, -2147483647 - 1)
+    writeI64Be(edit w, -9223372036854775807 - 1)
+    writeI64Le(edit w, -2)
+    let want = bytesTestHex("ffffffff000000808000000000000000feffffffffffffff")
+    assert(bytesEquals(writerFinish(take w), want))
+  end
+
+  test "unsigned edge values round trip at every width" effects [alloc]
+  do
+    var w = writerNew()
+    let u16s: Array<UInt16, 3> = [0, 1, 65535]
+    let u32s: Array<UInt32, 3> = [0, 1, 4294967295]
+    let u64s: Array<UInt64, 3> = [0, 1, 18446744073709551615]
+    for i in 0..3
+      writeU16Be(edit w, arrayGet(u16s, i))
+      writeU16Le(edit w, arrayGet(u16s, i))
+      writeU32Be(edit w, arrayGet(u32s, i))
+      writeU32Le(edit w, arrayGet(u32s, i))
+      writeU64Be(edit w, arrayGet(u64s, i))
+      writeU64Le(edit w, arrayGet(u64s, i))
+    end
+    var r = readerNew(writerFinish(take w))
+    for i in 0..3
+      assertEq(unwrapOr(readU16Be(edit r), 7), arrayGet(u16s, i))
+      assertEq(unwrapOr(readU16Le(edit r), 7), arrayGet(u16s, i))
+      assertEq(unwrapOr(readU32Be(edit r), 7), arrayGet(u32s, i))
+      assertEq(unwrapOr(readU32Le(edit r), 7), arrayGet(u32s, i))
+      assertEq(unwrapOr(readU64Be(edit r), 7), arrayGet(u64s, i))
+      assertEq(unwrapOr(readU64Le(edit r), 7), arrayGet(u64s, i))
+    end
+    assert(isEmpty(r))
+  end
+
+  test "signed edge values round trip at every width" effects [alloc]
+  do
+    var w = writerNew()
+    let i32s: Array<Int32, 5> = [0, 1, -1, -2147483647 - 1, 2147483647]
+    let i64s: Array<Int64, 5> = [0, 1, -1, -9223372036854775807 - 1, 9223372036854775807]
+    for i in 0..5
+      writeI32Be(edit w, arrayGet(i32s, i))
+      writeI32Le(edit w, arrayGet(i32s, i))
+      writeI64Be(edit w, arrayGet(i64s, i))
+      writeI64Le(edit w, arrayGet(i64s, i))
+    end
+    var r = readerNew(writerFinish(take w))
+    for i in 0..5
+      assertEq(unwrapOr(readI32Be(edit r), 7), arrayGet(i32s, i))
+      assertEq(unwrapOr(readI32Le(edit r), 7), arrayGet(i32s, i))
+      assertEq(unwrapOr(readI64Be(edit r), 7), arrayGet(i64s, i))
+      assertEq(unwrapOr(readI64Le(edit r), 7), arrayGet(i64s, i))
+    end
+    assertEq(remaining(r), 0)
+  end
+
+  test "varint boundaries encode to the canonical LEB128 bytes" effects [alloc]
+  do
+    let values: Array<UInt64, 7> = [0, 127, 128, 16383, 16384, 9223372036854775808, 18446744073709551615]
+    let lens: Array<Int, 7> = [1, 1, 2, 2, 3, 10, 10]
+    assert(bytesEquals(bytesTestVarint(0), bytesTestHex("00")))
+    assert(bytesEquals(bytesTestVarint(127), bytesTestHex("7f")))
+    assert(bytesEquals(bytesTestVarint(128), bytesTestHex("8001")))
+    assert(bytesEquals(bytesTestVarint(16383), bytesTestHex("ff7f")))
+    assert(bytesEquals(bytesTestVarint(16384), bytesTestHex("808001")))
+    assert(bytesEquals(bytesTestVarint(18446744073709551615), bytesTestHex("ffffffffffffffffff01")))
+    for i in 0..7
+      let encoded = bytesTestVarint(arrayGet(values, i))
+      assertEq(bytesLength(encoded), arrayGet(lens, i))
+      assertEq(varintLenU64(arrayGet(values, i)), arrayGet(lens, i))
+      var r = readerNew(encoded)
+      assertEq(unwrapOr(readVarintU64(edit r), 7), arrayGet(values, i))
+      assert(isEmpty(r))
+    end
+  end
+
+  test "varint rejects overflow, truncation and non-minimal forms" effects [alloc]
+  do
+    var r = readerNew(bytesTestHex("ffffffffffffffffff02"))
+    assert(bytesTestErrIs(readVarintU64(edit r), VarintOverflow))
+    assertEq(position(r), 0)
+    r = readerNew(bytesTestHex("ffffffffffffffffff81"))
+    assert(bytesTestErrIs(readVarintU64(edit r), VarintOverflow))
+    r = readerNew(bytesTestHex("8080808080808080808000"))
+    assert(bytesTestErrIs(readVarintU64(edit r), VarintOverflow))
+    r = readerNew(bytesTestHex("80"))
+    assert(bytesTestErrIs(readVarintU64(edit r), UnexpectedEof))
+    assertEq(position(r), 0)
+    r = readerNew(bytesTestHex("ffff"))
+    assert(bytesTestErrIs(readVarintU64(edit r), UnexpectedEof))
+    r = readerNew(bytesNew())
+    assert(bytesTestErrIs(readVarintU64(edit r), UnexpectedEof))
+    r = readerNew(bytesTestHex("8000"))
+    assert(bytesTestErrIs(readVarintU64(edit r), InvalidVarint))
+    r = readerNew(bytesTestHex("ffffffffffffffffff00"))
+    assert(bytesTestErrIs(readVarintU64(edit r), InvalidVarint))
+    assertEq(position(r), 0)
+  end
+
+  test "truncated fixed-width reads fail without moving" effects [alloc]
+  do
+    var r = readerNew(bytesTestHex("01020304050607"))
+    assert(bytesTestErrIs(readU64Be(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readU64Le(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readI64Be(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readI64Le(edit r), UnexpectedEof))
+    assertEq(position(r), 0)
+    assert(isOk(skip(edit r, 4)))
+    assert(bytesTestErrIs(readU32Be(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readU32Le(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readI32Be(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readI32Le(edit r), UnexpectedEof))
+    assert(isOk(skip(edit r, 2)))
+    assert(bytesTestErrIs(readU16Be(edit r), UnexpectedEof))
+    assert(bytesTestErrIs(readU16Le(edit r), UnexpectedEof))
+    assertEq(unwrapOr(readU8(edit r), 0), 7 as UInt8)
+    assert(bytesTestErrIs(readU8(edit r), UnexpectedEof))
+    assertEq(position(r), 7)
+  end
+
+  test "readExact and skip check bounds" effects [alloc]
+  do
+    var r = readerNew(bytesFromString("hello"))
+    assert(bytesTestErrIs(readExact(edit r, -1), OutOfBounds))
+    assert(bytesTestErrIs(skip(edit r, -1), OutOfBounds))
+    assert(bytesTestErrIs(readExact(edit r, 6), UnexpectedEof))
+    assert(bytesTestErrIs(skip(edit r, 6), UnexpectedEof))
+    assertEq(position(r), 0)
+    match readExact(edit r, 0)
+      case Ok(empty)
+        assertEq(bytesLength(empty), 0)
+      case Err(_)
+        assert(false)
+    end
+    assert(isOk(skip(edit r, 1)))
+    match readExact(edit r, 4)
+      case Ok(rest)
+        assert(bytesEquals(rest, bytesFromString("ello")))
+      case Err(_)
+        assert(false)
+    end
+    assert(isEmpty(r))
+  end
+
+  test "hostile reader positions never trap" effects [alloc]
+  do
+    var r = ByteReader(data: bytesFromString("abc"), pos: -3)
+    assertEq(remaining(r), 0)
+    assert(isEmpty(r))
+    assert(bytesTestErrIs(readU8(edit r), OutOfBounds))
+    assert(bytesTestErrIs(readExact(edit r, 0), OutOfBounds))
+    r.pos = 99
+    assert(bytesTestErrIs(readU16Be(edit r), OutOfBounds))
+    assert(bytesTestErrIs(skip(edit r, 0), OutOfBounds))
+    assertEq(position(r), 99)
+  end
+
+  test "length-prefixed payloads round trip and enforce maxLen" effects [alloc]
+  do
+    var w = writerNew()
+    writeLengthPrefixed(edit w, bytesFromString("payload"))
+    writeLengthPrefixed(edit w, bytesNew())
+    writeBytes(edit w, bytesFromString("!"))
+    let wire = writerFinish(take w)
+    var r = readerNew(wire)
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, 6), LengthTooLarge))
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, -1), OutOfBounds))
+    assertEq(position(r), 0)
+    match readLengthPrefixed(edit r, 7)
+      case Ok(p)
+        assert(bytesEquals(p, bytesFromString("payload")))
+      case Err(_)
+        assert(false)
+    end
+    match readLengthPrefixed(edit r, 0)
+      case Ok(p)
+        assertEq(bytesLength(p), 0)
+      case Err(_)
+        assert(false)
+    end
+    assertEq(remaining(r), 1)
+  end
+
+  test "length prefixes longer than the input are rejected" effects [alloc]
+  do
+    var r = readerNew(bytesTestHex("0561626364"))
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, 100), UnexpectedEof))
+    assertEq(position(r), 0)
+    r = readerNew(bytesTestHex("ffffffffffffffffff01"))
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, 9223372036854775807), LengthTooLarge))
+    r = readerNew(bytesTestHex("ffffffffffffffff7f00"))
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, 9223372036854775807), UnexpectedEof))
+    r = readerNew(bytesTestHex("ff"))
+    assert(bytesTestErrIs(readLengthPrefixed(edit r, 10), UnexpectedEof))
+    assertEq(position(r), 0)
+  end
+
+  test "pseudo-random values round trip through writer and reader" effects [alloc]
+  do
+    var w = writerNew()
+    var x: UInt64 = 88172645463325252
+    for i in 0..400
+      x = x ^ x << 13
+      x = x ^ x >> 7
+      x = x ^ x << 17
+      writeU64Be(edit w, x)
+      writeVarintU64(edit w, x >> (i % 64) as UInt64)
+      writeI64Le(edit w, u64ToI64(x))
+      writeU32Le(edit w, low32(x))
+    end
+    var r = readerNew(writerFinish(take w))
+    x = 88172645463325252
+    for i in 0..400
+      x = x ^ x << 13
+      x = x ^ x >> 7
+      x = x ^ x << 17
+      assertEq(unwrapOr(readU64Be(edit r), 0), x)
+      assertEq(unwrapOr(readVarintU64(edit r), 0), x >> (i % 64) as UInt64)
+      assertEq(unwrapOr(readI64Le(edit r), 0), u64ToI64(x))
+      assertEq(unwrapOr(readU32Le(edit r), 0), low32(x))
+    end
+    assert(isEmpty(r))
+  end
+
+  law u64BeRoundTripTested(v: UInt64)
+    ensures unpackU64Be(packU64Be(v)) == v
+  end
+
+  law u64LeRoundTripTested(v: UInt64)
+    ensures unpackU64Le(packU64Le(v)) == v
+  end
+
+  law i32RoundTripTested(v: Int32)
+    ensures u32ToI32(i32ToU32(v)) == v
+  end
+
+  law u32SignedRoundTripTested(v: UInt32)
+    ensures i32ToU32(u32ToI32(v)) == v
+  end
+
+  law varintGroupsReassemble(v: UInt64)
+    ensures bytesTestVarintPure(v) == v
+  end
+
+  law varintLenCountsGroups(v: UInt64)
+    ensures varintLenU64(v) == bytesTestVarintGroups(v)
+  end
+
+  test "byte utilities compare, search and clone" effects [alloc]
+  do
+    let abc = bytesFromString("abc")
+    let ab = bytesFromString("ab")
+    let empty = bytesNew()
+    assert(bytesEquals(abc, bytesFromString("abc")) and bytesEquals(empty, bytesNew()))
+    assert(not bytesEquals(abc, bytesFromString("abd")) and not bytesEquals(abc, ab))
+    assertEq(bytesCompare(abc, bytesFromString("abd")), -1)
+    assertEq(bytesCompare(bytesFromString("abd"), abc), 1)
+    assertEq(bytesCompare(ab, abc), -1)
+    assertEq(bytesCompare(abc, ab), 1)
+    assertEq(bytesCompare(abc, abc) + bytesCompare(empty, empty), 0)
+    let hay = bytesFromString("aaab")
+    assertEq(unwrapOr(bytesIndexOf(hay, bytesFromString("aab")), -1), 1)
+    assertEq(unwrapOr(bytesIndexOf(hay, bytesFromString("b")), -1), 3)
+    assertEq(unwrapOr(bytesIndexOf(hay, hay), -1), 0)
+    assertEq(unwrapOr(bytesIndexOf(hay, empty), -1) + unwrapOr(bytesIndexOf(empty, empty), -1), 0)
+    assert(isNone(bytesIndexOf(hay, bytesFromString("aaaab"))) and isNone(bytesIndexOf(hay, bytesFromString("c"))))
+    assert(isNone(bytesIndexOf(empty, ab)))
+    assert(bytesStartsWith(abc, ab) and bytesStartsWith(abc, empty) and not bytesStartsWith(ab, abc))
+    assert(bytesEndsWith(abc, bytesFromString("bc")) and bytesEndsWith(abc, empty))
+    assert(not bytesEndsWith(ab, abc) and not bytesEndsWith(abc, ab))
+    let copy = bytesClone(abc)
+    bytesPush(copy, 33)
+    assertEq(bytesLength(abc) * 10 + bytesLength(copy), 34)
+    assert(bytesStartsWith(copy, abc))
+  end
+end

@@ -10,28 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn find_swiftc() -> Option<PathBuf> {
-    ["swiftc", "/home/admin/.local/bin/swiftc"].into_iter().find_map(|cand| {
-        Command::new(cand).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| PathBuf::from(cand))
-    })
-}
-
-fn find_kotlinc() -> Option<PathBuf> {
-    let mut cands = Vec::new();
-    if let Ok(raw) = std::env::var("SAL_KOTLINC_BIN")
-        && !raw.trim().is_empty()
-    {
-        cands.push(PathBuf::from(raw.trim()));
-    }
-    cands.push(PathBuf::from("kotlinc"));
-    if let Ok(home) = std::env::var("HOME") {
-        cands.push(PathBuf::from(home).join(".local/bin/kotlinc"));
-    }
-    cands.into_iter().find(|c| Command::new(c).arg("-version").output().is_ok_and(|o| o.status.success()))
-}
-
 fn compile_swift(tag: &str, sal_src: &str, driver_swift: &str) -> (TempDir, PathBuf) {
-    let swiftc = find_swiftc().expect("swiftc must be installed to execute Swift tests");
+    let swiftc = common::find_swiftc().expect("swiftc must be installed to execute Swift tests");
     let module = check_sal(sal_src);
     let emitted = emit_module(&module, EmitTarget::Swift).unwrap_or_else(|e| panic!("{tag} emit swift failed: {e}"));
     let full_src = format!("{emitted}\n// --- Driver ---\n{driver_swift}\n");
@@ -361,7 +341,7 @@ default: fatalError("unknown case")
     ] {
         assert!(kt.contains(needle), "Kotlin contract output missing `{needle}`:\n{kt}");
     }
-    if let Some(kotlinc) = find_kotlinc() {
+    if let Some(kotlinc) = common::find_kotlinc() {
         let dir = TempDir::new("emit_kt_contracts");
         let kt_src = format!(
             "{kt}\nfun main(args: Array<String>) {{\n    when (args[0]) {{\n        \"ok\" -> println(\"${{requirePos(5L)}},${{checkedReturn(0L, 4L)}},${{checkedReturn(1L, 15L)}},${{runTransfer(1L, 2L, 100L, 50L, 20L, false)}},${{runUnit(10L, 5L, true, false)}},${{runUnit(10L, 5L, false, false)}}\")\n        \"req_fail\" -> println(requirePos(0L))\n        \"ens_early\" -> println(checkedReturn(0L, -1L))\n        \"ens_normal\" -> println(checkedReturn(1L, 5L))\n        \"old_record_fail\" -> println(runTransfer(1L, 2L, 100L, 50L, 20L, true))\n        \"unit_early_fail\" -> println(runUnit(10L, 5L, true, true))\n        \"unit_end_fail\" -> println(runUnit(10L, 5L, false, true))\n        else -> error(\"unknown\")\n    }}\n}}\n"
@@ -382,7 +362,7 @@ default: fatalError("unknown case")
 
 #[test]
 fn swift_keyword_escaping_typechecks_and_executes_reserved_identifiers() {
-    let swiftc = find_swiftc().expect("swiftc must be installed to typecheck Swift keywords");
+    let swiftc = common::find_swiftc().expect("swiftc must be installed to typecheck Swift keywords");
     let swift_keywords = [
         "default", "switch", "static", "self", "Self", "super", "guard", "defer", "protocol",
         "import", "in", "is", "class", "struct", "enum", "func", "var", "break", "continue",
@@ -431,7 +411,7 @@ function bypassParam(x: Int) returns Int\n  effects none\n  ensures result > x\n
     run_swift_bin("hygiene", sal, drv, ("ok", "7,11,0"), &["res", "old", "param"]);
     let kt = emit_module(&check_sal(sal), EmitTarget::Kotlin).expect("emit kt hygiene");
     assert!(kt.contains("val sal_res_1: Long") && kt.contains("val sal_old_1: Long"), "{kt}");
-    if let Some(kotlinc) = find_kotlinc() {
+    if let Some(kotlinc) = common::find_kotlinc() {
         let dir = TempDir::new("kt_hygiene");
         let (kp, jp) = (dir.path().join("H.kt"), dir.path().join("h.jar"));
         let src = format!("{kt}\nfun main(args: Array<String>) {{\n when(args[0]) {{ \"ok\" -> println(\"${{bypassRes(7L,false)}},${{runOld(false)}},${{bypassParam(-5L)}}\"); \"res\" -> bypassRes(7L,true); \"old\" -> runOld(true); \"param\" -> bypassParam(5L); else -> error(\"bad\") }}\n}}\n");

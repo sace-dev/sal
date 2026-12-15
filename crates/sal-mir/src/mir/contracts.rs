@@ -3,7 +3,7 @@
 //! inside the function's `contracts`, so repeated textual `old(x)` occurrences stay distinct
 //! and every snapshot is taken exactly once, in deterministic source order.
 
-use sal_core::ast::{ContractClause, Expr, Stmt};
+use sal_core::ast::{AstChild, ContractClause, Expr, Stmt};
 
 /// Stable identity key for an [`Expr::Old`] AST node within `&FnDecl.contracts`.
 #[must_use]
@@ -19,66 +19,21 @@ enum OldWalk<'e> {
 
 /// Pushes the children of `stmt` so they pop in left-to-right source order.
 fn push_stmt_children<'e>(stmt: &'e Stmt, stack: &mut Vec<OldWalk<'e>>) {
-    let mut children: Vec<OldWalk<'e>> = Vec::new();
-    match stmt {
-        Stmt::Let { value, .. } => children.push(OldWalk::Expr(value)),
-        Stmt::Assign { target, value, .. } => children.extend([OldWalk::Expr(target), OldWalk::Expr(value)]),
-        Stmt::If { cond, then_body, else_body, .. } => {
-            children.push(OldWalk::Expr(cond));
-            children.extend(then_body.iter().chain(else_body).map(OldWalk::Stmt));
-        }
-        Stmt::While { cond, body, .. } => {
-            children.push(OldWalk::Expr(cond));
-            children.extend(body.iter().map(OldWalk::Stmt));
-        }
-        Stmt::ForRange { start, end, body, .. } => {
-            children.extend([OldWalk::Expr(start), OldWalk::Expr(end)]);
-            children.extend(body.iter().map(OldWalk::Stmt));
-        }
-        Stmt::Match { scrutinee, arms, .. } => {
-            children.push(OldWalk::Expr(scrutinee));
-            children.extend(arms.iter().flat_map(|arm| arm.body.iter()).map(OldWalk::Stmt));
-        }
-        Stmt::Return { value, .. } => children.extend(value.iter().map(OldWalk::Expr)),
-        Stmt::Expr { expr, .. } => children.push(OldWalk::Expr(expr)),
-        Stmt::Defer { body, .. } => children.extend(body.iter().map(OldWalk::Stmt)),
-        Stmt::Break(_) | Stmt::Continue(_) => {}
-    }
+    let mut children = Vec::new();
+    stmt.visit_children(|child| match child {
+        AstChild::Expr(e) => children.push(OldWalk::Expr(e)),
+        AstChild::Block(stmts) => children.extend(stmts.iter().map(OldWalk::Stmt)),
+    });
     stack.extend(children.into_iter().rev());
 }
 
 /// Pushes the children of `expr` so they pop in left-to-right source order.
 fn push_expr_children<'e>(expr: &'e Expr, stack: &mut Vec<OldWalk<'e>>) {
-    let mut children: Vec<OldWalk<'e>> = Vec::new();
-    match expr {
-        Expr::UnitWrap { expr: inner, .. }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::Unary { expr: inner, .. }
-        | Expr::FieldAccess { base: inner, .. }
-        | Expr::Try { expr: inner, .. }
-        | Expr::Old { expr: inner, .. } => children.push(OldWalk::Expr(inner)),
-        Expr::Binary { lhs, rhs, .. } => children.extend([OldWalk::Expr(lhs), OldWalk::Expr(rhs)]),
-        Expr::Call { args, .. } => children.extend(args.iter().map(|arg| OldWalk::Expr(&arg.expr))),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            children.push(OldWalk::Expr(receiver));
-            children.extend(args.iter().map(|arg| OldWalk::Expr(&arg.expr)));
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            children.push(OldWalk::Expr(cond));
-            children.extend(then_body.iter().chain(else_body.iter()).map(OldWalk::Stmt));
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            children.push(OldWalk::Expr(scrutinee));
-            children.extend(arms.iter().flat_map(|arm| arm.body.iter()).map(OldWalk::Stmt));
-        }
-        Expr::ArrayLit { elements, .. } => children.extend(elements.iter().map(OldWalk::Expr)),
-        Expr::IntLit(..)
-        | Expr::FloatLit(..)
-        | Expr::BoolLit(..)
-        | Expr::StrLit(..)
-        | Expr::Var(..)
-        | Expr::Closure { .. } => {}
-    }
+    let mut children = Vec::new();
+    expr.visit_children(|child| match child {
+        AstChild::Expr(e) => children.push(OldWalk::Expr(e)),
+        AstChild::Block(stmts) => children.extend(stmts.iter().map(OldWalk::Stmt)),
+    });
     stack.extend(children.into_iter().rev());
 }
 

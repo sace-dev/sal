@@ -1,28 +1,11 @@
 //! Logical namespaces (`namespace a.b ... end`, `a::b::name`) and `public`/`private`.
 
+mod common;
+
 use sal_core::{
-    Item, SymbolRefKind, TargetId, TargetIncompatibilityReason, Visibility, analyze_module_targets, check_module,
+    Item, SymbolRefKind, TargetId, TargetIncompatibilityReason, Visibility, analyze_module_targets,
     extract_contract, extract_refs, parse_item, parse_module, pretty_print_item, pretty_print_module,
 };
-
-fn check_ok(src: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    if let Err(e) = check_module(&module) {
-        panic!("check failed: {:?}\n{src}", e.diagnostics);
-    }
-}
-
-fn check_err(src: &str, needle: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    let Err(err) = check_module(&module) else {
-        panic!("expected check error containing `{needle}`\n{src}");
-    };
-    assert!(
-        err.diagnostics.iter().any(|d| d.message.contains(needle)),
-        "expected `{needle}` in {:?}",
-        err.diagnostics
-    );
-}
 
 const BANK: &str = "\
 namespace bank
@@ -71,8 +54,9 @@ fn namespace_blocks_scope_items_and_roundtrip() {
     assert_eq!(module.items[3].visibility(), Visibility::Public);
     assert!(module.items[6].namespace_path().is_empty());
     let printed = pretty_print_module(&module);
-    assert!(printed.contains("namespace bank\nprivate function fee("), "{printed}");
-    assert!(printed.contains("namespace bank.audit\nfunction check(a: bank::Account)"), "{printed}");
+    assert!(printed.contains("namespace bank\n  record Account\n"), "{printed}");
+    assert!(printed.contains("\n  private function fee("), "{printed}");
+    assert!(printed.contains("namespace bank.audit\n  function check(a: bank::Account)"), "{printed}");
     let reparsed = parse_module(&printed).expect("reparse");
     assert_eq!(pretty_print_module(&reparsed), printed);
     assert_eq!(reparsed.items.iter().map(Item::qualified_name).collect::<Vec<_>>(), names);
@@ -90,23 +74,23 @@ fn namespace_blocks_scope_items_and_roundtrip() {
 
 #[test]
 fn same_namespace_references_may_be_unqualified_or_qualified() {
-    check_ok(BANK);
-    check_ok(&format!("{BANK}function g() returns Int\n  let a = bank::open(500)\n  let k: bank::Kind = bank::Savings(rate: 3)\n  return a.balance + bank::rate(k)\nend\n"));
-    check_ok("namespace a\n  function one() returns Int\n    return 1\n  end\n  function two() returns Int\n    return one() + a::one() + helper(1)\n  end\nend\nfunction helper(x: Int) returns Int\n  return x\nend\n");
+    common::check_ok(BANK);
+    common::check_ok(&format!("{BANK}function g() returns Int\n  let a = bank::open(500)\n  let k: bank::Kind = bank::Savings(rate: 3)\n  return a.balance + bank::rate(k)\nend\n"));
+    common::check_ok("namespace a\n  function one() returns Int\n    return 1\n  end\n  function two() returns Int\n    return one() + a::one() + helper(1)\n  end\nend\nfunction helper(x: Int) returns Int\n  return x\nend\n");
     // Same short name in different namespaces does not clash.
-    check_ok("namespace a\n  function f() returns Int\n    return 1\n  end\nend\nnamespace b\n  function f() returns Int\n    return 2\n  end\nend\nfunction g() returns Int\n  return a::f() + b::f()\nend\n");
+    common::check_ok("namespace a\n  function f() returns Int\n    return 1\n  end\nend\nnamespace b\n  function f() returns Int\n    return 2\n  end\nend\nfunction g() returns Int\n  return a::f() + b::f()\nend\n");
     // Locals shadow namespace members.
-    check_ok("namespace a\n  function f() returns Int\n    return 1\n  end\n  function g(f: Int) returns Int\n    return f\n  end\nend\n");
+    common::check_ok("namespace a\n  function f() returns Int\n    return 1\n  end\n  function g(f: Int) returns Int\n    return f\n  end\nend\n");
 }
 
 #[test]
 fn cross_namespace_references_must_be_qualified_and_public() {
-    check_err(&format!("{BANK}function g() returns Int\n  let a = open(5)\n  return 0\nend\n"), "`open` is declared in another namespace; refer to it as `bank::open`");
-    check_err(&format!("{BANK}function g(a: Account) returns Int\n  return 0\nend\n"), "`Account` is declared in another namespace; refer to it as `bank::Account`");
-    check_err(&format!("{BANK}function g(a: bank::Account) returns Int\n  return bank::fee(a)\nend\n"), "`bank::fee` is private to namespace `bank`");
-    check_err(&format!("{BANK}namespace other\n  function g(a: bank::Account) returns Int\n    return bank::fee(a)\n  end\nend\n"), "`bank::fee` is private to namespace `bank`");
-    check_err("namespace a\n  private record Hidden\n    x: Int\n  end\nend\nfunction g() returns Int\n  let h = a::Hidden(x: 1)\n  return h.x\nend\n", "`a::Hidden` is private to namespace `a`");
-    check_err("function g() returns Int\n  return nowhere::f()\nend\n", "unknown function or type `nowhere::f`");
+    common::check_err(&format!("{BANK}function g() returns Int\n  let a = open(5)\n  return 0\nend\n"), "`open` is declared in another namespace; refer to it as `bank::open`");
+    common::check_err(&format!("{BANK}function g(a: Account) returns Int\n  return 0\nend\n"), "`Account` is declared in another namespace; refer to it as `bank::Account`");
+    common::check_err(&format!("{BANK}function g(a: bank::Account) returns Int\n  return bank::fee(a)\nend\n"), "`bank::fee` is private to namespace `bank`");
+    common::check_err(&format!("{BANK}namespace other\n  function g(a: bank::Account) returns Int\n    return bank::fee(a)\n  end\nend\n"), "`bank::fee` is private to namespace `bank`");
+    common::check_err("namespace a\n  private record Hidden\n    x: Int\n  end\nend\nfunction g() returns Int\n  let h = a::Hidden(x: 1)\n  return h.x\nend\n", "`a::Hidden` is private to namespace `a`");
+    common::check_err("function g() returns Int\n  return nowhere::f()\nend\n", "unknown function or type `nowhere::f`");
 }
 
 #[test]
@@ -133,7 +117,7 @@ fn qualified_references_are_refs_contracts_and_compatible_targets() {
 #[test]
 fn namespaced_32_bit_items_are_compatible_with_every_target() {
     let src = "namespace dsp\n  record Gain\n    k: Int32\n  end\n  function scale(g: dsp::Gain, x: Int32) returns Int32\n    return g.k * x\n  end\n  namespace mix\n    function both(x: Int32) returns Int32\n      return dsp::scale(dsp::Gain(k: 2), x) + (x & 255)\n    end\n  end\nend\n";
-    check_ok(src);
+    common::check_ok(src);
     let report = analyze_module_targets(&parse_module(src).expect("parse"));
     for name in ["dsp::scale", "dsp::mix::both"] {
         let sym = report.functions.get(name).expect("qualified report key");
@@ -145,7 +129,7 @@ fn namespaced_32_bit_items_are_compatible_with_every_target() {
 
 #[test]
 fn namespace_words_stay_usable_as_ordinary_names() {
-    check_ok(
+    common::check_ok(
         "record Flags\n  public: Int\n  private: Int\nend\n\
          function test(namespace: Int, public: Int) returns Int\n  effects none\ndo\n\
            let private = namespace + public\n  let f = Flags(public: private, private: 1)\n  return f.public + f.private\nend\n\

@@ -74,6 +74,28 @@ impl SymbolTable {
         Walk::NotFound
     }
 
+    /// Follows `unit` alias chains to their underlying non-unit base type (cycle-safe).
+    #[must_use]
+    pub fn peel_units<'a>(&'a self, ty: &'a TypeExpr) -> &'a TypeExpr {
+        let mut cur = ty;
+        let mut seen = BTreeSet::new();
+        while let TypeExpr::Named(n) = cur
+            && seen.insert(n.as_str())
+            && let Some(u) = self.units.get(n)
+        {
+            cur = &u.base;
+        }
+        cur
+    }
+
+    /// `ty` is or contains a function type (`Fn`, `FnOnce`, or a generic/record/choice/array
+    /// carrying one). Truncated walks conservatively hold a function.
+    // @sace-calls walk_types
+    #[must_use]
+    pub fn holds_fn(&self, ty: &TypeExpr) -> bool {
+        self.walk_types(ty, |_, cur| matches!(cur, TypeExpr::Fn { .. })) != Walk::NotFound
+    }
+
     /// Linear: a `must record` (possibly generic) or a linear opaque type parameter is
     /// reachable. Truncated walks are conservatively linear.
     // @sace-calls walk_types

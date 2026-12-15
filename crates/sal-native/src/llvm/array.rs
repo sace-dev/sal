@@ -20,14 +20,10 @@ const MAX_CONST_ARRAY_BYTES: usize = 65_536;
 /// one) fill through a single `memset` (all-zero bits) or IR loop, not a store per slot.
 const UNIFORM_FILL_MIN: usize = 4;
 
+// @sace-calls uniform_fill_slot
 /// The one literal or local every slot of `elems` repeats, if it is long enough to fill.
 fn ll_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
-    let (first, rest) = elems.split_first()?;
-    let atom = matches!(
-        first.kind,
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero | MirExprKind::Local(_)
-    );
-    (atom && elems.len() >= UNIFORM_FILL_MIN && rest.iter().all(|e| e == first)).then_some(first)
+    crate::plan::uniform_fill_slot(elems, UNIFORM_FILL_MIN)
 }
 
 /// `e` is all-zero bits (`0`, `false`, `+0.0` or `Zero`).
@@ -174,26 +170,7 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls keep_decimals
-    /// Keep every `Decimal128` handle inside the `len`-element array at `addr` (an IR loop).
-    pub(super) fn keep_array_decimals(&mut self, addr: &str, elem: &MirType, len: usize) {
-        let idx_ty = MirType::Int(IntWidth::Int64);
-        let slot = self.alloca(&idx_ty);
-        self.store(&idx_ty, "0", &slot);
-        let (head, body, exit) = (self.label("keeparr"), self.label("keepelem"), self.label("keptarr"));
-        self.emit(&format!("br label %{head}"));
-        self.start_block(&head);
-        let i = self.load(&idx_ty, &slot);
-        let more = self.assign(&format!("icmp ult i64 {i}, {len}"));
-        self.emit(&format!("br i1 {more}, label %{body}, label %{exit}"));
-        self.start_block(&body);
-        let stride = self.mir.size_of(elem);
-        let at = self.assign(&format!("getelementptr inbounds [{stride} x i8], ptr {addr}, i64 {i}"));
-        self.keep_decimals(&at, elem);
-        let next = self.assign(&format!("add nuw i64 {i}, 1"));
-        self.store(&idx_ty, &next, &slot);
-        self.emit(&format!("br label %{head}"));
-        self.start_block(&exit);
-    }
+    
 }
 
 /// Recognize the portable row transaction, not just its temporary's name.

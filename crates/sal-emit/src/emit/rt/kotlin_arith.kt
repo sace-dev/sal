@@ -90,3 +90,22 @@ private fun salFloatToU64(v: Double): ULong {
     if (v < 0.0) return 0uL
     return if (v < 9223372036854775808.0) v.toLong().toULong() else (v - 9223372036854775808.0).toLong().toULong() + 9223372036854775808uL
 }
+private fun salCount(n: Long, bits: Int): Int {
+    if (n < 0L || n >= bits.toLong()) throw ArithmeticException("SAL shift count out of range")
+    return n.toInt()
+}
+private fun salShl(a: Long, n: Long, bits: Int): Long = a shl salCount(n, bits)
+private fun salShr(a: Long, n: Long, bits: Int, signed: Boolean): Long {
+    val c = salCount(n, bits)
+    return if (signed) a shr c else a ushr c
+}
+private fun salRot(a: Long, n: Long, bits: Int, left: Boolean): Long {
+    val c = salCount(n, bits)
+    val u = if (bits == 64) a else a and ((1L shl bits) - 1L)
+    val back = (bits - c) % bits
+    return if (left) (u shl c) or (u ushr back) else (u ushr c) or (u shl back)
+}
+private fun salIdx(i: Long, n: Int): Int {
+    if (i < 0L || i >= n.toLong()) throw IndexOutOfBoundsException("SAL array index out of bounds")
+    return i.toInt()
+}

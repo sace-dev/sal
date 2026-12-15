@@ -8,33 +8,14 @@
 //! left alone. `verify_secret_exits` then checks every such temporary like a named binding.
 
 use super::{SecretQual, mir_expr_qual, scrub_plan};
-use crate::mir::refs::expr_children;
-use crate::mir::stmt::lowered_ends;
+use crate::mir::refs::{LocalNames, MatchEnds, block_terminates, expr_children, for_each_stmt, park_return_local};
 use crate::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType};
 use std::collections::{BTreeMap, BTreeSet};
 
-// @sace-calls each_stmt
-/// `visit` every statement of `body` in program order, nested blocks included.
-fn each_stmt<'m>(body: &'m [MirStmt], visit: &mut dyn FnMut(&'m MirStmt)) {
-    for s in body {
-        visit(s);
-        match s {
-            MirStmt::If { then_body, else_body, .. } => {
-                each_stmt(then_body, visit);
-                each_stmt(else_body, visit);
-            }
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => each_stmt(body, visit),
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| each_stmt(&a.body, visit)),
-            _ => {}
-        }
-    }
-}
-
-// @sace-calls each_stmt
 /// Type of local `name` of `f`: a parameter, `let`, `for` variable or `match` payload binding.
 pub(super) fn local_type(f: &MirFunction, name: &str) -> Option<MirType> {
     let mut found = f.params.iter().find(|p| p.name == name).map(|p| p.ty.clone());
-    each_stmt(&f.body, &mut |s| match s {
+    for_each_stmt(&f.body, &mut |s| match s {
         MirStmt::Let { name: n, ty, .. } | MirStmt::ForRange { var: n, ty, .. } if n == name => found = Some(ty.clone()),
         MirStmt::Match { arms, .. } => {
             for a in arms {
@@ -48,10 +29,6 @@ pub(super) fn local_type(f: &MirFunction, name: &str) -> Option<MirType> {
     found
 }
 
-// @sace-calls each_stmt
-// @sace-calls mir_expr_qual
-// @sace-calls payload_qual
-// @sace-calls has_secret
 /// Every `$` local of `f` (`let` or payload binding) that holds secret storage, is no `Own`
 /// holder and is never dropped, with the qualifiers its values carry (recorded first).
 fn candidates(mir: &MirModule, f: &MirFunction) -> BTreeMap<String, (MirType, SecretQual)> {
@@ -63,7 +40,7 @@ fn candidates(mir: &MirModule, f: &MirFunction) -> BTreeMap<String, (MirType, Se
             entry.1 = qual;
         }
     };
-    each_stmt(&f.body, &mut |s| match s {
+    for_each_stmt(&f.body, &mut |s| match s {
         MirStmt::Let { name, ty, value } if name.starts_with('$') => note(&mut decls, name, ty, mir_expr_qual(mir, &f.name, value)),
         MirStmt::Assign { place, value } if place.fields.is_empty() && decls.contains_key(&place.local) => {
             note(&mut decls, &place.local, &place.ty, mir_expr_qual(mir, &f.name, value));
@@ -101,7 +78,6 @@ fn payload_qual(mir: &MirModule, ty: &MirType, tag: i64, field: &str) -> SecretQ
     v.fields.iter().position(|f| f.name == field).and_then(|i| quals.and_then(|q| q.get(i))).cloned().unwrap_or_default()
 }
 
-// @sace-calls mentions
 /// `true` if `e` reads (or edits) one of `names`.
 fn mentions(e: &MirExpr, names: &BTreeSet<&str>) -> bool {
     let edits = match &e.kind {
@@ -114,15 +90,16 @@ fn mentions(e: &MirExpr, names: &BTreeSet<&str>) -> bool {
 
 /// Block-structured rewrite inserting the candidates' `Drop`s on every exit.
 struct Rewrite<'a> {
+    mir: &'a MirModule,
     cands: &'a BTreeMap<String, (MirType, SecretQual)>,
     /// Candidates declared so far in each open block, outermost first.
     frames: Vec<Vec<String>>,
     /// Frame count at the entry of each enclosing loop body.
     loops: Vec<usize>,
-    /// Every local name of the function (fresh `$ret` names avoid them).
-    used: BTreeSet<String>,
-    /// `$ret` locals parked by this pass (returned values that read a dropped candidate).
-    parked: Vec<(String, MirType)>,
+    /// Every local name of the function (fresh `$ret.scrub` names avoid them).
+    names: LocalNames,
+    /// `$ret.scrub` locals parked by this pass (returned values that read a dropped candidate).
+    parked: Vec<String>,
 }
 
 impl Rewrite<'_> {
@@ -133,25 +110,20 @@ impl Rewrite<'_> {
             .collect()
     }
 
-    // @sace-calls stmt
-    // @sace-calls drops
-    // @sace-calls lowered_ends
+    // @sace-calls block_terminates
     fn block(&mut self, stmts: Vec<MirStmt>, seed: Vec<String>) -> Vec<MirStmt> {
         self.frames.push(seed);
         let mut out = Vec::with_capacity(stmts.len());
         for s in stmts {
             self.stmt(s, &mut out);
         }
-        if !lowered_ends(&out) {
+        if !block_terminates(MatchEnds::Verified(self.mir), &out) {
             out.extend(self.drops(self.frames.len().saturating_sub(1), None));
         }
         self.frames.pop();
         out
     }
 
-    // @sace-calls block
-    // @sace-calls drops
-    // @sace-calls ret
     fn stmt(&mut self, s: MirStmt, out: &mut Vec<MirStmt>) {
         match s {
             MirStmt::If { cond, then_body, else_body } => {
@@ -195,10 +167,9 @@ impl Rewrite<'_> {
         }
     }
 
-    // @sace-calls drops
-    // @sace-calls mentions
     /// `return [value]`: drop every live candidate first; a returned candidate is kept, and a
-    /// value reading a dropped candidate is parked in a fresh `$ret` local before the drops.
+    /// value reading a dropped candidate is parked in a fresh `$ret.scrub` local before the drops.
+    // @sace-calls park_return_local
     fn ret(&mut self, value: Option<MirExpr>, out: &mut Vec<MirStmt>) {
         let live: BTreeSet<&str> = self.frames.iter().flatten().map(String::as_str).collect();
         let keep = match &value {
@@ -207,17 +178,9 @@ impl Rewrite<'_> {
         };
         let value = match value {
             Some(v) if keep.is_none() && mentions(&v, &live) => {
-                let mut name = "$ret.scrub".to_string();
-                let mut n = 0u32;
-                while self.used.contains(&name) {
-                    n += 1;
-                    name = format!("$ret.scrub.{n}");
-                }
-                self.used.insert(name.clone());
-                self.parked.push((name.clone(), v.ty.clone()));
-                let ty = v.ty.clone();
-                out.push(MirStmt::Let { name: name.clone(), ty: ty.clone(), value: v });
-                Some(MirExpr::new(ty, MirExprKind::Local(name)))
+                let (name, expr) = park_return_local(&mut self.names, "$ret.scrub", v, out);
+                self.parked.push(name);
+                Some(expr)
             }
             other => other,
         };
@@ -226,10 +189,9 @@ impl Rewrite<'_> {
     }
 }
 
-// @sace-calls candidates
-// @sace-calls each_stmt
-// @sace-calls block
 /// Qualify and scrub every secret `$` temporary of every function of `mir` (see the module docs).
+// @sace-calls from_fn
+// @sace-calls register_ret_temps
 pub(in crate::mir) fn scrub_temps(mir: &mut MirModule) {
     let mut updates = Vec::new();
     for (i, f) in mir.functions.iter().enumerate() {
@@ -237,23 +199,17 @@ pub(in crate::mir) fn scrub_temps(mir: &mut MirModule) {
         if cands.is_empty() {
             continue;
         }
-        let mut used: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-        each_stmt(&f.body, &mut |s| {
-            if let MirStmt::Let { name, .. } = s {
-                used.insert(name.clone());
-            }
-        });
-        let mut rw = Rewrite { cands: &cands, frames: Vec::new(), loops: Vec::new(), used, parked: Vec::new() };
+        let mut rw = Rewrite { mir, cands: &cands, frames: Vec::new(), loops: Vec::new(), names: LocalNames::from_fn(f), parked: Vec::new() };
         let body = rw.block(f.body.clone(), Vec::new());
-        let ret = mir.scrubs.ret_qual(&f.name).clone();
-        let mut quals: Vec<(String, SecretQual)> = cands.iter().map(|(n, (_, q))| (n.clone(), q.clone())).collect();
-        quals.extend(rw.parked.iter().map(|(n, _)| (n.clone(), ret.clone())));
-        updates.push((i, body, quals));
+        let quals: Vec<(String, SecretQual)> = cands.iter().map(|(n, (_, q))| (n.clone(), q.clone())).collect();
+        updates.push((i, body, quals, rw.parked));
     }
-    for (i, body, quals) in updates {
+    for (i, body, quals, parked) in updates {
         let Some(f) = mir.functions.get_mut(i) else { continue };
         f.body = body;
-        let places = &mut mir.scrubs.fns.entry(f.name.clone()).or_default().places;
+        let fn_name = f.name.clone();
+        mir.scrubs.register_ret_temps(&fn_name, parked);
+        let places = &mut mir.scrubs.fns.entry(fn_name).or_default().places;
         for (name, qual) in quals.into_iter().filter(|(_, q)| q.has_secret()) {
             places.entry(name).or_default().insert(Vec::new(), qual);
         }

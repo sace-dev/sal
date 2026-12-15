@@ -222,7 +222,6 @@ pub fn emit_checked_wasm_int_cast(emitter: &mut WasmEmitter<'_>, sw: IntWidth, d
     }
 }
 
-// @sace-calls trap_exit
 // @sace-calls emit_float_to_int_guard
 pub fn emit_checked_wasm_cast(
     emitter: &mut WasmEmitter<'_>,
@@ -254,8 +253,8 @@ pub fn emit_checked_wasm_cast(
         }
         return;
     }
-    if matches!((src_vty, dst_vty), (ValType::F32 | ValType::F64, ValType::I32 | ValType::I64)) {
-        super::checked::emit_float_to_int_guard(emitter, src_vty == ValType::F64, dst_vty == ValType::I64, dst_signed);
+    if let (WasmScalar::F32 | WasmScalar::F64, WasmScalar::Int(dw)) = (src, dst) {
+        super::checked::emit_float_to_int_guard(emitter, src == WasmScalar::F64, dw);
     }
     match (src_vty, dst_vty) {
         (ValType::I32, ValType::I64) => emitter.code.op(if src_signed { 0xAC } else { 0xAD }),
@@ -271,29 +270,5 @@ pub fn emit_checked_wasm_cast(
         (ValType::F32, ValType::F64) => emitter.code.op(0xBB),
         (ValType::F64, ValType::F32) => emitter.code.op(0xB6),
         _ => {}
-    }
-    if matches!(src, WasmScalar::F32 | WasmScalar::F64)
-        && let WasmScalar::Int(dw) = dst
-        && dw.bit_width() < 32
-    {
-        let (a, _) = emitter.scratch_i32_pair();
-        let t = emitter.trap_exit();
-        let c = &mut emitter.code;
-        c.local_set(a);
-        if dw.is_signed() {
-            c.local_get(a);
-            c.i32_const(dw.min_val() as i32);
-            c.op(0x48);
-            c.local_get(a);
-            c.i32_const(dw.max_val() as i32);
-            c.op(0x4A);
-            c.op(0x72);
-        } else {
-            c.local_get(a);
-            c.i32_const(dw.max_val() as i32);
-            c.op(0x4B);
-        }
-        trap_if_top(c, t);
-        c.local_get(a);
     }
 }

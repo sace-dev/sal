@@ -11,13 +11,9 @@ use super::layout::type_name;
 use super::lower::{MemLoc, WasmEmitter};
 use super::numeric::{WasmScalar, scalar_of, wasm_val_type};
 use super::WasmError;
+use crate::plan::{FNV_OFFSET_BASIS, FNV_PRIME, GOLDEN_GAMMA, SPLITMIX_STEPS};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirType, ViewOp};
 use sal_core::numeric::IntWidth;
-
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
-const MIX_STEPS: [(i64, u64); 2] = [(30, 0xbf58_476d_1ce4_e5b9), (27, 0x94d0_49bb_1331_11eb)];
 
 /// Byte offsets of the `SAL-MIR` slice view words.
 const BASE: u32 = 0;
@@ -90,7 +86,7 @@ impl WasmEmitter<'_> {
                 self.code.i64_const(GOLDEN_GAMMA.cast_signed());
                 self.code.op(0x7C);
                 self.code.op(0x85);
-                for (shift, mul) in MIX_STEPS {
+                for (shift, mul) in SPLITMIX_STEPS {
                     self.xor_shift(folded, shift);
                     self.code.i64_const(mul.cast_signed());
                     self.code.op(0x7E);

@@ -210,7 +210,8 @@ pub(super) fn fir_has_exit(stmts: &[MirStmt]) -> bool {
     })
 }
 
-// @sace-calls site_expr_children
+// @sace-calls expr_children
+// @sace-calls stmt_parts
 /// Locals assigned in `blocks` (assignment, `arraySet`, or `edit` argument) that are not
 /// declared inside them, in first-occurrence order.
 pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>) -> Vec<String> {
@@ -220,7 +221,6 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
     for block in blocks {
         stack.extend(block.iter().rev());
         while let Some(s) = stack.pop() {
-            let mut exprs: Vec<&MirExpr> = Vec::new();
             match s {
                 MirStmt::Let { name, value, .. } => {
                     declared.insert(name.clone());
@@ -230,47 +230,29 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
                     {
                         assigned.push(owner.clone());
                     }
-                    exprs.push(value);
                 }
-                MirStmt::Assign { place, value } => {
-                    assigned.push(place.local.clone());
-                    exprs.push(value);
-                }
-                MirStmt::ArraySet { place, index, value } => {
-                    assigned.push(place.local.clone());
-                    exprs.extend([index, value]);
-                }
-                MirStmt::If { cond, then_body, else_body } => {
-                    exprs.push(cond);
-                    stack.extend(else_body.iter().rev());
-                    stack.extend(then_body.iter().rev());
-                }
-                MirStmt::While { cond, body } => {
-                    exprs.push(cond);
-                    stack.extend(body.iter().rev());
-                }
-                MirStmt::ForRange { var, start, end, body, .. } => {
+                MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. } => assigned.push(place.local.clone()),
+                MirStmt::ForRange { var, .. } => {
                     declared.insert(var.clone());
-                    exprs.extend([start, end]);
-                    stack.extend(body.iter().rev());
                 }
-                MirStmt::Match { scrutinee, arms } => {
-                    exprs.push(scrutinee);
-                    for arm in arms.iter().rev() {
+                MirStmt::Match { arms, .. } => {
+                    for arm in arms {
                         if let MirPattern::Variant { bindings, .. } = &arm.pattern {
                             declared.extend(bindings.iter().map(|b| b.local.clone()));
                         }
-                        stack.extend(arm.body.iter().rev());
                     }
                 }
-                MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => exprs.push(e),
-                MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::Drop(_) => {}
+                _ => {}
+            }
+            let (mut exprs, bodies) = crate::mir::refs::stmt_parts(s);
+            for body in bodies.into_iter().rev() {
+                stack.extend(body.iter().rev());
             }
             while let Some(e) = exprs.pop() {
                 if let MirExprKind::Call { args, .. } = &e.kind {
                     assigned.extend(args.iter().filter_map(|a| if let MirArg::Place(p) = a { Some(p.local.clone()) } else { None }));
                 }
-                exprs.extend(crate::mir::sites::site_expr_children(e));
+                exprs.extend(crate::mir::refs::expr_children(e));
             }
         }
     }

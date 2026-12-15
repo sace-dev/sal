@@ -1,0 +1,208 @@
+namespace stdlib.json
+  function testDoc(text: String) returns JsonDoc effects [alloc]
+  do
+    let r = parse(text)
+    assert(isOk(r))
+    return unwrapOr(r, docNew())
+  end
+
+  function testCanon(text: String) returns String effects [alloc]
+  do
+    let doc = testDoc(text)
+    return stringifyCanonical(doc)
+  end
+
+  function testCompact(text: String) returns String effects [alloc]
+  do
+    let doc = testDoc(text)
+    return stringify(doc)
+  end
+
+  function testNested(depth: Int) returns String effects [alloc]
+  do
+    var s = ""
+    for i in 0..depth
+      s = stringConcat(s, "[")
+    end
+    for i in 0..depth
+      s = stringConcat(s, "]")
+    end
+    return s
+  end
+
+  test "parses literals and integers" effects [alloc]
+  do
+    assertEq(kind(testDoc("null"), 0), Some(JsonKind::Null))
+    assertEq(asBool(testDoc("true"), 0), Some(true))
+    assertEq(asBool(testDoc(" false "), 0), Some(false))
+    assertEq(asInt(testDoc("0"), 0), Some(0))
+    assertEq(asInt(testDoc("-0"), 0), Some(0))
+    assertEq(asInt(testDoc("123"), 0), Some(123))
+    assertEq(asInt(testDoc("-123"), 0), Some(-123))
+    let max: Int64 = 9223372036854775807
+    assertEq(asInt(testDoc("9223372036854775807"), 0), Some(max))
+    assertEq(asInt(testDoc("-9223372036854775808"), 0), Some(0 - max - 1))
+    assertEq(testCanon("-9223372036854775808"), "-9223372036854775808")
+  end
+
+  test "keeps exact text for numbers outside Int64" effects [alloc]
+  do
+    let big = testDoc("9223372036854775808")
+    assertEq(kind(big, 0), Some(JsonKind::Number))
+    assertEq(asInt(big, 0), None)
+    assertEq(asNumberText(big, 0), Some("9223372036854775808"))
+    assertEq(asNumberText(testDoc("-9223372036854775809"), 0), Some("-9223372036854775809"))
+    assertEq(asNumberText(testDoc("123456789012345678901234567890"), 0), Some("123456789012345678901234567890"))
+    assertEq(asNumberText(testDoc("-42"), 0), Some("-42"))
+    assertEq(asNumberText(testDoc("true"), 0), None)
+  end
+
+  test "keeps fractional and exponent numbers exactly" effects [alloc]
+  do
+    assertEq(kind(testDoc("3.14"), 0), Some(JsonKind::Number))
+    assertEq(asNumberText(testDoc("3.14"), 0), Some("3.14"))
+    assertEq(asNumberText(testDoc("1e10"), 0), Some("1e10"))
+    assertEq(asNumberText(testDoc("1E+2"), 0), Some("1E+2"))
+    assertEq(asNumberText(testDoc("-2.5e-3"), 0), Some("-2.5e-3"))
+    assertEq(asNumberText(testDoc("0.0"), 0), Some("0.0"))
+    assertEq(asNumberText(testDoc("1e400"), 0), Some("1e400"))
+    assertEq(asInt(testDoc("1.0"), 0), None)
+    assertEq(testCompact("[1.50,-0.0,2E-0]"), "[1.50,-0.0,2E-0]")
+  end
+
+  test "parses strings and every simple escape" effects [alloc]
+  do
+    assertEq(asString(testDoc("\"\""), 0), Some(""))
+    assertEq(asString(testDoc("\"abc\""), 0), Some("abc"))
+    assertEq(asString(testDoc("\"héllo 中 😀\""), 0), Some("héllo 中 😀"))
+    let doc = testDoc("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"")
+    let s = unwrapOr(asString(doc, 0), "")
+    assertEq(stringLength(s), 8)
+    assertEq(stringByteAt(s, 0), 34)
+    assertEq(stringByteAt(s, 1), 92)
+    assertEq(stringByteAt(s, 2), 47)
+    assertEq(stringByteAt(s, 3), 8)
+    assertEq(stringByteAt(s, 4), 12)
+    assertEq(stringByteAt(s, 5), 10)
+    assertEq(stringByteAt(s, 6), 13)
+    assertEq(stringByteAt(s, 7), 9)
+    assertEq(stringify(doc), "\"\\\"\\\\/\\b\\f\\n\\r\\t\"")
+  end
+
+  test "decodes unicode escapes to UTF-8" effects [alloc]
+  do
+    let ctl = unwrapOr(asString(testDoc("\"\\u0001\""), 0), "")
+    assertEq(stringLength(ctl), 1)
+    assertEq(stringByteAt(ctl, 0), 1)
+    let nul = unwrapOr(asString(testDoc("\"\\u0000\""), 0), "")
+    assertEq(stringLength(nul), 1)
+    assertEq(stringByteAt(nul, 0), 0)
+    let del = unwrapOr(asString(testDoc("\"\\u007F\""), 0), "")
+    assertEq(stringByteAt(del, 0), 127)
+    assertEq(asString(testDoc("\"\\u00E9\\u00e9\""), 0), Some("éé"))
+    assertEq(asString(testDoc("\"\\u4E2D\""), 0), Some("中"))
+    assertEq(asString(testDoc("\"\\u0041\\u0062\""), 0), Some("Ab"))
+    let smile = unwrapOr(asString(testDoc("\"\\uD83D\\uDE00\""), 0), "")
+    assertEq(smile, "😀")
+    assertEq(stringLength(smile), 4)
+    let edges = unwrapOr(asString(testDoc("\"\\uD800\\uDC00\\uDBFF\\uDFFF\""), 0), "")
+    assertEq(stringLength(edges), 8)
+    assertEq(stringByteAt(edges, 0), 240)
+    assertEq(stringByteAt(edges, 1), 144)
+    assertEq(stringByteAt(edges, 2), 128)
+    assertEq(stringByteAt(edges, 3), 128)
+    assertEq(stringByteAt(edges, 4), 244)
+    assertEq(stringByteAt(edges, 5), 143)
+    assertEq(stringByteAt(edges, 6), 191)
+    assertEq(stringByteAt(edges, 7), 191)
+    let output = testCompact("[\"\\u0001\\u001f\\u007f\"]")
+    assertEq(stringSlice(output, 0, 14), "[\"\\u0001\\u001f")
+    assertEq(stringLength(output), 17)
+    assertEq(stringByteAt(output, 14), 127)
+  end
+
+  test "parses nested arrays and objects" effects [alloc]
+  do
+    let doc = testDoc(" {\"a\": {\"b\": [1, [2, [3]]]}, \"c\": [], \"d\": {}} ")
+    let r = root(doc)
+    assertEq(kind(doc, r), Some(JsonKind::Object))
+    assertEq(objectLen(doc, r), Some(3))
+    let a = unwrapOr(objectGet(doc, r, "a"), -1)
+    let b = unwrapOr(objectGet(doc, a, "b"), -1)
+    assertEq(arrayLen(doc, b), Some(2))
+    assertEq(asInt(doc, unwrapOr(arrayGet(doc, b, 0), -1)), Some(1))
+    let inner = unwrapOr(arrayGet(doc, b, 1), -1)
+    let deepest = unwrapOr(arrayGet(doc, inner, 1), -1)
+    assertEq(asInt(doc, unwrapOr(arrayGet(doc, deepest, 0), -1)), Some(3))
+    assertEq(arrayLen(doc, unwrapOr(objectGet(doc, r, "c"), -1)), Some(0))
+    assertEq(objectLen(doc, unwrapOr(objectGet(doc, r, "d"), -1)), Some(0))
+    assertEq(objectGet(doc, r, "missing"), None)
+    assertEq(stringify(doc), "{\"a\":{\"b\":[1,[2,[3]]]},\"c\":[],\"d\":{}}")
+  end
+
+  test "parses empty containers and whitespace" effects [alloc]
+  do
+    assertEq(testCompact("[]"), "[]")
+    assertEq(testCompact("{}"), "{}")
+    assertEq(testCompact(" \t\n\r[ 1 ,\t2 ]\r\n "), "[1,2]")
+    assertEq(testCompact("[ { } , [ ] , \"\" ]"), "[{},[],\"\"]")
+    assertEq(arrayLen(testDoc("[]"), 0), Some(0))
+    assertEq(objectLen(testDoc("{}"), 0), Some(0))
+  end
+
+  test "object queries iterate in document order" effects [alloc]
+  do
+    let doc = testDoc("{\"z\": 1, \"a\": \"x\", \"m\": null}")
+    let keys = objectKeys(doc, 0)
+    assertEq(listLength(keys), 3)
+    assertEq(listGet(keys, 0), "z")
+    assertEq(listGet(keys, 2), "m")
+    assertEq(objectKeyAt(doc, 0, 1), Some("a"))
+    assertEq(objectKeyAt(doc, 0, 3), None)
+    assertEq(objectKeyAt(doc, 0, -1), None)
+    assertEq(asString(doc, unwrapOr(objectValueAt(doc, 0, 1), -1)), Some("x"))
+    assertEq(objectValueAt(doc, 1, 0), None)
+    assertEq(listLength(objectKeys(doc, 1)), 0)
+  end
+
+  test "duplicate keys keep the last value in first position" effects [alloc]
+  do
+    let doc = testDoc("{\"a\": 1, \"b\": 2, \"a\": 3, \"a\": [4]}")
+    assertEq(objectLen(doc, 0), Some(2))
+    assertEq(objectKeyAt(doc, 0, 0), Some("a"))
+    assertEq(objectKeyAt(doc, 0, 1), Some("b"))
+    assertEq(stringify(doc), "{\"a\":[4],\"b\":2}")
+    assertEq(stringifyCanonical(doc), "{\"a\":[4],\"b\":2}")
+    assertEq(testCanon("{\"k\": {\"x\": 1}, \"k\": {\"y\": 2}}"), "{\"k\":{\"y\":2}}")
+  end
+
+  test "wrong kinds and bad ids answer None" effects [alloc]
+  do
+    let doc = testDoc("[true, \"s\", 7, 1.5]")
+    assertEq(kind(doc, -1), None)
+    assertEq(kind(doc, 99), None)
+    assertEq(asBool(doc, 2), None)
+    assertEq(asInt(doc, 1), None)
+    assertEq(asString(doc, 3), None)
+    assertEq(asNumberText(doc, 1), None)
+    assertEq(arrayLen(doc, 1), None)
+    assertEq(objectLen(doc, 0), None)
+    assertEq(arrayGet(doc, 0, 4), None)
+    assertEq(arrayGet(doc, 0, -1), None)
+    assertEq(arrayGet(doc, 1, 0), None)
+    assertEq(objectGet(doc, 0, "a"), None)
+    assertEq(isNode(doc, 4), true)
+    assertEq(isNode(doc, 5), false)
+    assertEq(nodeCount(doc), 5)
+  end
+
+  test "nesting depth 50 and 128 is accepted" effects [alloc]
+  do
+    let fifty = testNested(50)
+    assertEq(testCompact(fifty), fifty)
+    let limit = testNested(maxDepth())
+    let doc = testDoc(limit)
+    assertEq(nodeCount(doc), 128)
+    assertEq(stringifyCanonical(doc), limit)
+  end
+end

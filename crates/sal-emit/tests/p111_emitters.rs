@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::{TempDir, check_sal, node_available};
-use sal_emit::{EmitTarget, emit_module};
+use common::{TempDir, check_sal, emit_checked, find_kotlinc, find_rustc, find_swiftc, find_wgsl_runner, locate_matiec, node_available, run_checked};
+use sal_emit::{ALL_EMIT_TARGETS, EmitTarget, emit_module};
 use sal_core::parse_module;
 use std::fmt::Write as _;
 use std::fs;
@@ -274,22 +274,6 @@ const CASES: &[Case] = &[
     ("checks32", CHECKS32, true, &[(0, Some(-2_147_483_648)), (7, None), (1, None), (2, None), (3, None), (4, None)]),
 ];
 
-fn emit(src: &str, target: EmitTarget, name: &str) -> String {
-    emit_module(&check_sal(src), target).unwrap_or_else(|e| panic!("emit {target:?} `{name}`: {e}"))
-}
-
-fn tool(cands: &[&str], probes: &[&str]) -> Option<PathBuf> {
-    let ok = |c: &PathBuf, p: &str| Command::new(c).arg(p).output().is_ok_and(|o| o.status.success());
-    cands.iter().map(|c| PathBuf::from(c.replace('~', &std::env::var("HOME").unwrap_or_default()))).find(|c| probes.iter().any(|p| ok(c, p)))
-}
-
-fn checked(cmd: &mut Command, what: &str) -> String {
-    let out = cmd.output().unwrap_or_else(|e| panic!("spawn {what}: {e}"));
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(out.status.success(), "{what} failed:\n{}\n{}", text(&out.stdout), text(&out.stderr));
-    text(&out.stdout)
-}
-
 /// Compares one run: `Some(stdout)` for a clean exit, `None` for a trap.
 fn verdict(target: &str, name: &str, k: i32, want: Option<i64>, got: Option<&str>) {
     let got = got.map(str::trim).map(|o| o.strip_prefix("RESULT=").and_then(|r| r.split_whitespace().next()).unwrap_or(o));
@@ -323,7 +307,7 @@ fn run_with(program: &Path, pre: Option<&Path>, k: i32) -> Command {
 fn compiled(dir: &Path, file: &str, source: String, compiler: &Path, args: &[&str]) -> PathBuf {
     let (src_path, bin) = (dir.join(file), dir.join("prog"));
     fs::write(&src_path, &source).expect("write source");
-    checked(Command::new(compiler).args(args).arg(&src_path).arg("-o").arg(&bin), &format!("{} {file}:\n{source}", compiler.display()));
+    run_checked(Command::new(compiler).args(args).arg(&src_path).arg("-o").arg(&bin), &format!("{} {file}:\n{source}", compiler.display()));
     bin
 }
 
@@ -331,28 +315,28 @@ fn compiled(dir: &Path, file: &str, source: String, compiler: &Path, args: &[&st
 fn p111_c11_executes() {
     let main = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {\n  if (argc < 2) return 2;\n  printf(\"%lld\\n\", (long long)entry((int32_t)atoi(argv[1])));\n  return 0;\n}\n";
     let cc_args = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"];
-    native("c11", |_| true, |name, src, dir| compiled(dir, "prog.c", format!("{}\n{main}", emit(src, EmitTarget::C, name)), Path::new("cc"), &cc_args), |b, k| run_with(b, None, k));
+    native("c11", |_| true, |_name, src, dir| compiled(dir, "prog.c", format!("{}\n{main}", emit_checked(src, EmitTarget::C)), Path::new("cc"), &cc_args), |b, k| run_with(b, None, k));
 }
 
 #[test]
 fn p111_rust_executes() {
-    let rustc = PathBuf::from(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
+    let rustc = find_rustc();
     let main = "fn main() {\n    let k: i32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{}\", entry(k));\n}\n";
-    native("rust", |_| true, |name, src, dir| compiled(dir, "prog.rs", format!("{}\n{main}", emit(src, EmitTarget::Rust, name)), &rustc, &["-O", "-D", "warnings"]), |b, k| run_with(b, None, k));
+    native("rust", |_| true, |_name, src, dir| compiled(dir, "prog.rs", format!("{}\n{main}", emit_checked(src, EmitTarget::Rust)), &rustc, &["-O", "-D", "warnings"]), |b, k| run_with(b, None, k));
 }
 
 #[test]
 fn p111_swift_executes() {
-    let Some(swiftc) = tool(&["swiftc", "~/.local/bin/swiftc"], &["--version"]) else { return };
+    let Some(swiftc) = find_swiftc() else { return };
     let main = "let k = Int32(CommandLine.arguments[1]) ?? 0\nprint(entry(k))\n";
-    native("swift", |_| true, |name, src, dir| compiled(dir, "main.swift", format!("{}\n{main}", emit(src, EmitTarget::Swift, name)), &swiftc, &["-Onone"]), |b, k| run_with(b, None, k));
+    native("swift", |_| true, |_name, src, dir| compiled(dir, "main.swift", format!("{}\n{main}", emit_checked(src, EmitTarget::Swift)), &swiftc, &["-Onone"]), |b, k| run_with(b, None, k));
 }
 
 #[test]
 fn p111_js_executes() {
     if !node_available() { return }
-    native("js", |_| true, |name, src, dir| {
-        fs::write(dir.join("mod.mjs"), emit(src, EmitTarget::Js, name)).expect("write JS");
+    native("js", |_| true, |_name, src, dir| {
+        fs::write(dir.join("mod.mjs"), emit_checked(src, EmitTarget::Js)).expect("write JS");
         fs::write(dir.join("run.mjs"), "import { entry } from './mod.mjs';\nconsole.log(String(entry(BigInt(process.argv[2]))));\n").expect("write JS driver");
         dir.join("run.mjs")
     }, |script, k| run_with(Path::new("node"), Some(script), k));
@@ -361,11 +345,11 @@ fn p111_js_executes() {
 /// Kotlin compiles slowly, so every case lands in one jar under its own package.
 #[test]
 fn p111_kotlin_executes() {
-    let Some(kotlinc) = tool(&["kotlinc", "~/.local/bin/kotlinc"], &["-version"]) else { return };
+    let Some(kotlinc) = find_kotlinc() else { return };
     let dir = TempDir::new("p111_kotlin");
     let (mut main, mut sources) = (String::from("fun main() {\n"), Vec::new());
     for (idx, (name, src, _, runs)) in CASES.iter().enumerate() {
-        let code = emit(src, EmitTarget::Kotlin, name);
+        let code = emit_checked(src, EmitTarget::Kotlin);
         let split = code.lines().take_while(|l| l.starts_with("@file:")).map(|l| l.len() + 1).sum::<usize>();
         sources.push(dir.path().join(format!("{name}.kt")));
         fs::write(&sources[idx], format!("{}package p{idx}\n{}", &code[..split], &code[split..])).expect("write Kotlin");
@@ -375,8 +359,8 @@ fn p111_kotlin_executes() {
     }
     fs::write(dir.path().join("Main.kt"), main + "}\n").expect("write Kotlin main");
     let jar = dir.path().join("p111.jar");
-    checked(Command::new(&kotlinc).args(&sources).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar), "kotlinc");
-    let out = checked(Command::new("java").arg("-jar").arg(&jar), "java -jar");
+    run_checked(Command::new(&kotlinc).args(&sources).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar), "kotlinc");
+    let out = run_checked(Command::new("java").arg("-jar").arg(&jar), "java -jar");
     let mut lines = out.lines();
     for (idx, (name, _, _, runs)) in CASES.iter().enumerate() {
         for &(k, want) in *runs {
@@ -389,9 +373,9 @@ fn p111_kotlin_executes() {
 
 #[test]
 fn p111_wgsl_executes() {
-    let Some(runner) = tool(&["sal-wgsl-runner", "~/.local/bin/sal-wgsl-runner"], &["--version"]) else { return };
-    native("wgsl", |c| c.2, |name, src, dir| {
-        fs::write(dir.join("shader.wgsl"), emit(src, EmitTarget::Wgsl, name)).expect("write WGSL");
+    let Some(runner) = find_wgsl_runner() else { return };
+    native("wgsl", |c| c.2, |_name, src, dir| {
+        fs::write(dir.join("shader.wgsl"), emit_checked(src, EmitTarget::Wgsl)).expect("write WGSL");
         dir.join("shader.wgsl")
     }, |shader, k| {
         let (base, path) = (fs::read_to_string(shader).expect("read WGSL"), shader.with_file_name(format!("case_{}.wgsl", k.unsigned_abs())));
@@ -406,28 +390,11 @@ fn p111_wgsl_executes() {
 /// ST has no payload choices, so `loop_match` / `namespaces` must be rejected, not miscompiled.
 #[test]
 fn p111_st_executes() {
-    let Some(iec2c) = tool(&["iec2c", "~/.local/bin/iec2c"], &["-v", "-h"]) else { return };
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let libs = [PathBuf::from("/usr/share/matiec/lib"), PathBuf::from("/usr/local/share/matiec/lib"), home.join(".local/share/matiec/lib")];
-    let Some(lib) = libs.into_iter().find(|d| d.join("C/iec_std_lib.h").is_file()) else { return };
+    let Some(matiec) = locate_matiec() else { return };
+    if matiec.c_inc.is_none() { return; }
     CASES.iter().filter(|c| matches!(c.0, "loop_match" | "namespaces")).for_each(|c| assert!(emit_module(&check_sal(c.1), EmitTarget::St).is_err_and(|e| e.to_string().contains("payload")), "{}", c.0));
     native("st", |c| !matches!(c.0, "loop_match" | "namespaces"), |name, src, dir| {
-        let st = emit(src, EmitTarget::St, name);
-        let out_dir = dir.join("out");
-        fs::create_dir_all(&out_dir).and_then(|()| fs::write(dir.join("prog.st"), &st)).expect("write ST");
-        checked(Command::new(&iec2c).args(["-f", "-l", "-p", "-I"]).arg(&lib).arg("-T").arg(&out_dir).arg(dir.join("prog.st")), &format!("iec2c `{name}`\n{st}"));
-        let pous = fs::read_to_string(out_dir.join("POUS.c")).expect("POUS.c");
-        let c_fn = pous.lines().find_map(|l| {
-            let (ty, rest) = l.trim_start().trim_start_matches("static ").split_once(' ')?;
-            let fname = rest.split_once('(')?.0.trim();
-            (matches!(ty, "LINT" | "DINT") && fname.trim_start_matches('_').eq_ignore_ascii_case("entry")).then(|| fname.to_string())
-        }).unwrap_or_else(|| panic!("no ENTRY in POUS.c for `{name}`:\n{pous}"));
-        let accessor = if lib.join("C/accessor.h").is_file() { "#include \"accessor.h\"\n" } else { "" };
-        let main = format!("#include \"iec_std_lib.h\"\n{accessor}#include \"POUS.h\"\n#include \"POUS.c\"\n#include <stdio.h>\n#include <stdlib.h>\n\
-            TIME __CURRENT_TIME;\nBOOL __DEBUG;\nint main(int argc, char **argv) {{\n  (void)argc;\n  BOOL eno = 0, fault = 0; DINT code = 0;\n\
-            long long v = (long long){c_fn}(1, &eno, (DINT)atoi(argv[1]), &fault, &code);\n  if (fault) return 3;\n  printf(\"%lld\\n\", v);\n  return 0;\n}}\n");
-        let inc = format!("-I{}", lib.join("C").display());
-        compiled(&out_dir, "main.c", main, Path::new("cc"), &["-O1", "-w", &inc, &format!("-I{}", out_dir.display())])
+        matiec.compile_entry_i32_into(dir, name, &emit_checked(src, EmitTarget::St), false).expect("matiec c_inc checked")
     }, |b, k| run_with(b, None, k));
 }
 
@@ -437,7 +404,7 @@ fn p111_call_aliasing_is_segment_prefix_disjointness() {
     let prelude = "record Account\n  balance: Int32\nend\nrecord Bank\n  low: Account\n  high: Account\nend\n\
         function peek(edit a: Account, b: Bank) returns Unit\n  a.balance = b.high.balance\n  return Unit\nend\n\
         function eat(take b: Bank, a: Account) returns Int32\n  return b.low.balance + a.balance\nend\n";
-    let targets = [EmitTarget::C, EmitTarget::Rust, EmitTarget::Swift, EmitTarget::Kotlin, EmitTarget::Js, EmitTarget::Wgsl, EmitTarget::St];
+    let targets = ALL_EMIT_TARGETS;
     for call in ["peek(edit bank.low, bank)\n  return 0", "return eat(take bank, bank.high)"] {
         let src = format!("{prelude}function entry(k: Int32) returns Int32\n  var bank = Bank(low: Account(balance: k), high: Account(balance: 2))\n  {call}\nend\n");
         let module = parse_module(&src).unwrap_or_else(|e| panic!("parse: {e}"));
@@ -446,5 +413,5 @@ fn p111_call_aliasing_is_segment_prefix_disjointness() {
             assert!(err.to_string().contains("aliased"), "{target:?}: {err}");
         }
     }
-    targets.into_iter().for_each(|target| drop(emit(BANK32, target, "bank32")));
+    targets.into_iter().for_each(|target| drop(emit_checked(BANK32, target)));
 }

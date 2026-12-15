@@ -23,18 +23,16 @@ do
   else if from.balance < amount
     return -2
   end
-
   from.balance = from.balance - amount
   to.balance = to.balance + amount
   return 0
 end
 
 -- Entrypoint runnable straight on native ARM64 / x86-64 via `sal run`
-function transferDemo(initialBalance: Int, amount: Int) returns Int
-  effects none
+function transferDemo(initialBalance: Int, amount: Int) returns Int effects none
 do
-  let mut checking = Account(accountId: 1, balance: initialBalance Cents)
-  let mut savings = Account(accountId: 2, balance: 0 Cents)
+  var checking = Account(accountId: 1, balance: initialBalance Cents)
+  var savings = Account(accountId: 2, balance: 0 Cents)
   let status = applyTransfer(edit checking, edit savings, amount Cents)
   if status != 0
     return status
@@ -42,15 +40,14 @@ do
   return savings.balance as Int
 end
 
-function fibonacci(count: Int) returns Int
-  effects none
+function fibonacci(count: Int) returns Int effects none
 do
   if count <= 1
     return count
   end
-  let mut previous: Int = 0
-  let mut current: Int = 1
-  let mut index: Int = 2
+  var previous: Int = 0
+  var current: Int = 1
+  var index: Int = 2
   while index <= count
     let next = previous + current
     previous = current

@@ -1,0 +1,79 @@
+namespace stdlib.log
+  extern function sal_std_log_write(level: Int, line: StrSlice) returns Int effects [log]
+
+  extern function sal_std_log_set_capture(enabled: Int) returns Int effects [log]
+
+  extern function sal_std_log_captured_len() returns Int effects [log]
+
+  extern function sal_std_log_captured_byte(index: Int) returns Int effects [log]
+
+  extern function sal_std_log_clear_captured() returns Int effects [log]
+
+  function log(logger: Logger, level: Level, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    if not enabled(logger, level)
+      return
+    end
+    let line = if logger.jsonMode
+      formatJsonLine(level, msg, fields)
+    else
+      formatTextLine(level, msg, fields)
+    end
+    let status = sal_std_log_write(levelOrder(level), asStrSlice(line))
+  end
+
+  function trace(logger: Logger, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    log(logger, Trace, msg, fields)
+  end
+
+  function debug(logger: Logger, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    log(logger, Debug, msg, fields)
+  end
+
+  function info(logger: Logger, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    log(logger, Info, msg, fields)
+  end
+
+  function warn(logger: Logger, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    log(logger, Warn, msg, fields)
+  end
+
+  function error(logger: Logger, msg: String, fields: List<LogField>) returns Unit
+    effects [alloc, log]
+  do
+    log(logger, Error, msg, fields)
+  end
+
+  function captureStart() returns Unit effects [log]
+  do
+    let was = sal_std_log_set_capture(1)
+  end
+
+  function captureStop() returns Unit effects [log]
+  do
+    let was = sal_std_log_set_capture(0)
+  end
+
+  function captureTake() returns String effects [alloc, log]
+  do
+    let n = sal_std_log_captured_len()
+    var output = bytesNew()
+    for i in 0..n
+      let b = sal_std_log_captured_byte(i)
+      if b >= 0 and b <= 255
+        bytesPush(output, b as UInt8)
+      end
+    end
+    let cleared = sal_std_log_clear_captured()
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+end

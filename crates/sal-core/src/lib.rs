@@ -14,14 +14,17 @@ pub mod targets;
 pub use ast::{
     BinOp, ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Expr, Field, FnDecl, FnParamType, FnSig,
     InterfaceDecl, Item, LawClause, LawDecl, LawProof, MatchArm, Module, Param, ParamMode, Pattern, RecordDecl, Span, Stmt,
-    TestDecl, TypeExpr, UnaryOp, UnitDecl, Visibility, qualify,
+    TestDecl, TypeExpr, UnaryOp, UnitDecl, UseDecl, Visibility, qualify,
 };
 pub use builtins::{BUILTIN_SPECS, BuiltinSpec, lookup_builtin};
 pub use checker::targets::{
     CapabilityTier, ModuleTargetReport, SymbolTargetReport, TargetCompat, TargetId,
     TargetIncompatibilityReason, analyze_module_targets,
 };
-pub use checker::{CheckError, Diagnostic, check_module, check_module_native, check_symbol_against};
+pub use checker::{
+    CheckError, Diagnostic, check_module, check_module_native, check_symbol_against,
+    collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_module,
+};
 pub use contract::{
     ResourceFacts, SymbolContract, SymbolRef, SymbolRefKind, extract_contract,
     extract_module_contracts, extract_refs,

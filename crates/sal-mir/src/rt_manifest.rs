@@ -150,6 +150,8 @@ const BYTES: &[RtSymbolSpec] = &[
     rt("sal_rt_bytes_new", &[]), rt("sal_rt_bytes_drop", &[I]),
     rt("sal_rt_bytes_len", &[I]), rt("sal_rt_bytes_push", &[I, I]),
     tr(B, "sal_rt_bytes_get", &[I, I]), rt("sal_rt_bytes_set", &[I, I, I]),
+    rt("sal_rt_bytes_from_str", &[I]), tr(C, "sal_rt_bytes_to_str", &[I]),
+    tr(B, "sal_rt_bytes_slice", &[I, I, I]), rt("sal_rt_bytes_append", &[I, I]),
 ];
 
 const DIRECT_OWN: &[RtSymbolSpec] = &[
@@ -186,8 +188,10 @@ const SECRET: &[RtSymbolSpec] = &[
     RtSymbolSpec { ret: RtTy::Void, ..rt("sal_rt_own_scrub", &[I]) },
 ];
 
+// The views a foreign `extern` reads, and the fresh handles a trusted `sal_std_*` extern mints.
 const FFI: &[RtSymbolSpec] = &[
-    rt("sal_rt_str_data", &[I]),
+    rt("sal_rt_str_data", &[I]), rt("sal_rt_bytes_data", &[I]),
+    tr(B, "sal_rt_bytes_from_slice", &[P, I]), tr(C, "sal_rt_str_from_utf8_owned", &[P, I]),
 ];
 
 /// Every group with its symbol table, in manifest order.
@@ -252,6 +256,23 @@ pub fn rt_symbols_in(group: RtGroup) -> impl Iterator<Item = &'static RtSymbolSp
     RT_MANIFEST.iter().filter(move |spec| spec.group == group)
 }
 
+/// `true` if calling runtime `symbol` only reads or allocates (safe to hoist across pure
+/// expressions without observing or mutating container/error/frame state): builtins say so in
+/// `BUILTIN_SPECS`; of the remaining `RT_MANIFEST` symbols only string, hash and decimal
+/// arithmetic/conversion helpers outside the decimal frame protocol are pure.
+#[must_use]
+pub fn rt_is_pure_for_hoist(symbol: &str) -> bool {
+    if let Some(spec) = sal_core::builtins::lookup_builtin_by_rt(symbol) {
+        return spec.pure_for_hoist;
+    }
+    let Some(spec) = rt_symbol(symbol) else { return false };
+    match spec.group {
+        RtGroup::Core => symbol.starts_with("sal_rt_str_") || symbol.starts_with("sal_rt_hash_"),
+        RtGroup::Decimal => !matches!(symbol, "sal_rt_dec_drop" | "sal_rt_dec_mark" | "sal_rt_dec_keep" | "sal_rt_dec_release_from"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PARTS, RT_MANIFEST, RtGroup, RtTy, TrapCode, rt_symbol, rt_symbols_in};
@@ -272,8 +293,8 @@ mod tests {
         for spec in RT_MANIFEST {
             assert!(spec.params.len() <= 4, "{} takes {} parameters", spec.name, spec.params.len());
             assert!(!spec.params.contains(&RtTy::Void), "{} has a void parameter", spec.name);
-            // Only the literal byte constructors and the `*_words` element buffers take pointers.
-            let literal = matches!(spec.name, "sal_rt_str_from_utf8" | "sal_rt_dec_from_str");
+            // Only the literal / foreign byte constructors and the `*_words` buffers take pointers.
+            let literal = matches!(spec.name, "sal_rt_str_from_utf8" | "sal_rt_dec_from_str" | "sal_rt_bytes_from_slice" | "sal_rt_str_from_utf8_owned");
             let ptr = spec.params.contains(&RtTy::Ptr);
             assert!(!ptr || literal || spec.group == RtGroup::MultiWord, "{} takes a pointer", spec.name);
         }
@@ -313,6 +334,8 @@ mod tests {
         assert_eq!(rt_symbol("puts"), None);
         assert_eq!(rt_symbol("sal_rt_list_get").map(|s| s.group), Some(RtGroup::Collections));
         assert_eq!(rt_symbol("sal_rt_str_data").map(|s| s.group), Some(RtGroup::Ffi));
+        assert_eq!(rt_symbol("sal_rt_bytes_data").map(|s| s.group), Some(RtGroup::Ffi));
+        assert_eq!(rt_symbol("sal_rt_bytes_append").map(|s| s.group), Some(RtGroup::Bytes));
     }
 
     // @sace-calls rt_symbol
@@ -324,7 +347,10 @@ mod tests {
         for name in ["sal_rt_list_get", "sal_rt_bytes_get", "sal_rt_str_byte_at", "sal_rt_str_slice", "sal_rt_map_key_at", "sal_rt_set_get_at"] {
             assert_eq!(trap(name), Some(TrapCode::Bounds), "{name}");
         }
-        for name in ["sal_rt_dec_to_int", "sal_rt_dec_to_u64", "sal_rt_dec_from_scaled", "sal_rt_dec_from_f64"] {
+        for name in ["sal_rt_bytes_slice", "sal_rt_bytes_from_slice"] {
+            assert_eq!(trap(name), Some(TrapCode::Bounds), "{name}");
+        }
+        for name in ["sal_rt_dec_to_int", "sal_rt_dec_to_u64", "sal_rt_dec_from_scaled", "sal_rt_dec_from_f64", "sal_rt_bytes_to_str", "sal_rt_str_from_utf8_owned"] {
             assert_eq!(trap(name), Some(TrapCode::Cast), "{name}");
         }
         assert_eq!(trap("sal_rt_dec_add"), Some(TrapCode::Overflow));

@@ -75,12 +75,11 @@ pub(crate) struct ModCtx<'m> {
     pub(crate) helper_base: u32,
 }
 
+// @sace-calls mir_error_parts
 fn mir_error(e: MirError) -> WasmError {
-    match e {
-        MirError::Lower { function, message } => WasmError::Lower { function, message },
-        MirError::Verify { scope, message } => WasmError::Lower { function: scope, message },
-        MirError::Layout(message) => WasmError::Lower { function: "<layout>".to_string(), message },
-        MirError::EntryNotFound(name) => WasmError::Module(format!("entry function `{name}` not found")),
+    match crate::plan::mir_error_parts(e, "<layout>") {
+        Ok((function, message)) => WasmError::Lower { function, message },
+        Err(name) => WasmError::Module(format!("entry function `{name}` not found")),
     }
 }
 

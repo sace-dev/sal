@@ -15,4 +15,5 @@ sal-core.workspace = true
 sal-mir.workspace = true
 sal-prop.workspace = true
 sal-prove.workspace = true
+sal-stdlib-ffi.workspace = true
 serde_json.workspace = true

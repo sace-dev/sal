@@ -13,18 +13,22 @@ pub use swap::check_live_hotswap_execution;
 
 use sace_engine::LanguageAdapter;
 use sace_model::Snapshot;
-use sal_codegen::EmitTarget;
+use sal_codegen::{EmitTarget, TARGET_SPECS};
 use sal_sace::SalAdapter;
 
-const TARGETS: [EmitTarget; 7] = [
-    EmitTarget::C,
-    EmitTarget::Rust,
-    EmitTarget::Swift,
-    EmitTarget::Kotlin,
-    EmitTarget::Js,
-    EmitTarget::Wgsl,
-    EmitTarget::St,
-];
+pub(crate) const TARGETS: [EmitTarget; 7] = {
+    let mut out = [EmitTarget::C; 7];
+    let (mut i, mut k) = (0, 0);
+    while i < TARGET_SPECS.len() {
+        if let Some(target) = TARGET_SPECS[i].emit_target {
+            out[k] = target;
+            k += 1;
+        }
+        i += 1;
+    }
+    assert!(k == out.len());
+    out
+};
 
 // @sace-calls project
 fn project(snapshot: &Snapshot) -> Result<String, String> {

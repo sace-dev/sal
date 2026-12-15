@@ -60,28 +60,14 @@ pub(crate) type FnSpans = BTreeMap<String, Vec<Option<Span>>>;
 /// Value of span marker `0`: `Int64`-typed yet far outside `Int64`, so no literal spells one.
 const SPAN_MARK: i128 = 1 << 100;
 
-// @sace-calls walk_stmts
 /// Visit every statement of `body` in source pre-order, numbered like `sites`: a statement, then
 /// its `then` / `else`, loop and arm bodies, left to right.
 pub fn for_each_stmt<'a>(body: &'a [MirStmt], visit: &mut impl FnMut(u32, &'a MirStmt)) {
     let mut next = 0;
-    walk_stmts(body, &mut next, visit);
-}
-
-fn walk_stmts<'a>(body: &'a [MirStmt], next: &mut u32, visit: &mut impl FnMut(u32, &'a MirStmt)) {
-    for stmt in body {
-        visit(*next, stmt);
-        *next += 1;
-        match stmt {
-            MirStmt::If { then_body, else_body, .. } => {
-                walk_stmts(then_body, next, visit);
-                walk_stmts(else_body, next, visit);
-            }
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => walk_stmts(body, next, visit),
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|arm| walk_stmts(&arm.body, next, visit)),
-            _ => {}
-        }
-    }
+    crate::mir::refs::for_each_stmt(body, &mut |stmt| {
+        visit(next, stmt);
+        next += 1;
+    });
 }
 
 /// Span marker `k`: an inert expression statement (see the module docs).

@@ -1,0 +1,120 @@
+namespace stdlib.text
+  private function nextSample(x: UInt64) returns UInt64
+    effects none
+    requires x != 0
+  do
+    let a = x ^ x << 13
+    let b = a ^ a >> 7
+    return b ^ b << 17
+  end
+
+  test "text format: known values" effects none
+  do
+    assertEq(formatBool(true), "true")
+    assertEq(formatBool(false), "false")
+  end
+
+  test "text format: Int64 and UInt64 boundaries" effects [alloc]
+  do
+    assertEq(formatInt64(0), "0")
+    assertEq(formatInt64(7), "7")
+    assertEq(formatInt64(-7), "-7")
+    assertEq(formatInt64(10), "10")
+    assertEq(formatInt64(-100), "-100")
+    assertEq(formatInt64(9223372036854775807), "9223372036854775807")
+    assertEq(formatInt64(-9223372036854775807), "-9223372036854775807")
+    assertEq(formatInt64(-9223372036854775808), "-9223372036854775808")
+    assertEq(formatUInt64(0), "0")
+    assertEq(formatUInt64(10000000000000000000), "10000000000000000000")
+    assertEq(formatUInt64(18446744073709551615), "18446744073709551615")
+  end
+
+  test "text format: Int128 and UInt128 boundaries" effects [alloc]
+  do
+    assertEq(formatInt128(0), "0")
+    assertEq(formatInt128(-1), "-1")
+    assertEq(formatInt128(170141183460469231731687303715884105727 as Int128), "170141183460469231731687303715884105727")
+    assertEq(formatInt128(-170141183460469231731687303715884105728 as Int128), "-170141183460469231731687303715884105728")
+    assertEq(formatInt128(-170141183460469231731687303715884105728 as Int128 + 1), "-170141183460469231731687303715884105727")
+    assertEq(formatUInt128(0), "0")
+    assertEq(formatUInt128(18446744073709551616), "18446744073709551616")
+    assertEq(formatUInt128(~0 as UInt128), "340282366920938463463374607431768211455")
+  end
+
+  test "text format: hexadecimal" effects [alloc]
+  do
+    assertEq(formatHexLower(0), "0")
+    assertEq(formatHexUpper(0), "0")
+    assertEq(formatHexLower(10), "a")
+    assertEq(formatHexLower(255), "ff")
+    assertEq(formatHexUpper(255), "FF")
+    assertEq(formatHexLower(256), "100")
+    assertEq(formatHexLower(3735928559), "deadbeef")
+    assertEq(formatHexUpper(3735928559), "DEADBEEF")
+    assertEq(formatHexLower(1152921504606846976), "1000000000000000")
+    assertEq(formatHexLower(18446744073709551615), "ffffffffffffffff")
+    assertEq(formatHexUpper(18446744073709551615), "FFFFFFFFFFFFFFFF")
+  end
+
+  test "text format: Int64 round-trips through parseInt64" effects [alloc]
+  do
+    var p: Int64 = 1
+    for k in 0..19
+      for d in -1..2
+        assertEq(parseInt64(formatInt64(p + d)), Ok(p + d))
+        assertEq(parseInt64(formatInt64(-(p + d))), Ok(-(p + d)))
+      end
+      if k < 18
+        p = p * 10
+      end
+    end
+    let lowest: Int64 = -9223372036854775808
+    assertEq(parseInt64(formatInt64(lowest)), Ok(lowest))
+    assertEq(parseInt64(formatInt64(lowest + 1)), Ok(lowest + 1))
+    var x: UInt64 = 88172645463325252
+    for i in 0..3000
+      x = nextSample(x)
+      let magnitude = (x >> (x & 63) >> 1) as Int64
+      let v = if x & 64 == 0
+        magnitude
+      else
+        -magnitude - 1
+      end
+      assertEq(parseInt64(formatInt64(v)), Ok(v))
+    end
+  end
+
+  test "text format: UInt64 and hex round-trip through their parsers" effects [alloc]
+  do
+    let highest: UInt64 = 18446744073709551615
+    assertEq(parseUInt64(formatUInt64(highest)), Ok(highest))
+    assertEq(parseHexUInt64(formatHexLower(highest)), Ok(highest))
+    assertEq(parseUInt64(formatUInt64(0)), Ok(0))
+    var x: UInt64 = 2463534242
+    for i in 0..3000
+      x = nextSample(x)
+      let v = x >> (x & 63)
+      assertEq(parseUInt64(formatUInt64(v)), Ok(v))
+      assertEq(parseHexUInt64(formatHexLower(v)), Ok(v))
+      assertEq(parseHexUInt64(formatHexUpper(x)), Ok(x))
+      assertEq(formatHexUpper(v), toAsciiUpper(formatHexLower(v)))
+    end
+  end
+
+  test "text format: 128-bit values round-trip through their parsers" effects [alloc]
+  do
+    assertEq(parseInt128(formatInt128(-170141183460469231731687303715884105728 as Int128)), Ok(-170141183460469231731687303715884105728 as Int128))
+    assertEq(parseInt128(formatInt128(170141183460469231731687303715884105727 as Int128)), Ok(170141183460469231731687303715884105727 as Int128))
+    assertEq(parseUInt128(formatUInt128(~0 as UInt128)), Ok(~0 as UInt128))
+    var x: UInt64 = 1181783497276652981
+    for i in 0..1500
+      x = nextSample(x)
+      let high = x
+      x = nextSample(x)
+      let wide = (high >> (high & 63)) as UInt128 * 18446744073709551616 + x as UInt128
+      assertEq(parseUInt128(formatUInt128(wide)), Ok(wide))
+      let signed = (wide >> 1) as Int128 - (high & 1) as Int128 * 170141183460469231731687303715884105727 as Int128
+      assertEq(parseInt128(formatInt128(signed)), Ok(signed))
+    end
+  end
+end

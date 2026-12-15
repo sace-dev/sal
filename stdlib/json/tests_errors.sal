@@ -1,0 +1,149 @@
+namespace stdlib.json
+  function testError(text: String) returns JsonError effects [alloc]
+  do
+    let r = parse(text)
+    assert(isErr(r))
+    return match r
+      case Ok(doc)
+        JsonError(offset: -1, line: 0, col: 0, kind: JsonErrorKind::TrailingData)
+      case Err(e)
+        e
+    end
+  end
+
+  function testKind(text: String) returns JsonErrorKind effects [alloc]
+  do
+    return testError(text).kind
+  end
+
+  function testOffset(text: String) returns Int effects [alloc]
+  do
+    return testError(text).offset
+  end
+
+  test "errorAt reports one-based line and column" effects [alloc]
+  do
+    let e = errorAt("ab\ncd\nef", 7, JsonErrorKind::UnexpectedChar)
+    assertEq(e, JsonError(offset: 7, line: 3, col: 2, kind: JsonErrorKind::UnexpectedChar))
+    assertEq(errorAt("", 0, JsonErrorKind::UnexpectedEof), JsonError(offset: 0, line: 1, col: 1, kind: JsonErrorKind::UnexpectedEof))
+    assertEq(errorAt("x\n", 2, JsonErrorKind::UnexpectedEof).line, 2)
+    assertEq(testError("[\n  1,\n  x]"), JsonError(offset: 9, line: 3, col: 3, kind: JsonErrorKind::UnexpectedChar))
+  end
+
+  test "rejects empty and truncated input" effects [alloc]
+  do
+    assertEq(testError(""), JsonError(offset: 0, line: 1, col: 1, kind: JsonErrorKind::UnexpectedEof))
+    assertEq(testKind(" \n\t "), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("\"abc"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("[1, 2"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("[1,"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("["), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("{"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("{\"a\": 1"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("{\"a\""), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("{\"a\":"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("tru"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("nul"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("\"\\"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("\"\\u12"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("\"\\uD83D"), JsonErrorKind::UnexpectedEof)
+    assertEq(testKind("\"\\uD83D\\"), JsonErrorKind::UnexpectedEof)
+    assertEq(testOffset("[1, 2"), 5)
+  end
+
+  test "rejects bad literals and stray characters" effects [alloc]
+  do
+    assertEq(testError("trux"), JsonError(offset: 3, line: 1, col: 4, kind: JsonErrorKind::UnexpectedChar))
+    assertEq(testKind("True"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("nulL"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("+1"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind(".5"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("'a'"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("]"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("NaN"), JsonErrorKind::UnexpectedChar)
+  end
+
+  test "rejects malformed numbers" effects [alloc]
+  do
+    assertEq(testError("01"), JsonError(offset: 1, line: 1, col: 2, kind: JsonErrorKind::InvalidNumber))
+    assertEq(testKind("-01"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("00"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("-"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("-a"), JsonErrorKind::InvalidNumber)
+    assertEq(testError("1."), JsonError(offset: 2, line: 1, col: 3, kind: JsonErrorKind::InvalidNumber))
+    assertEq(testKind("1.e3"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("1e"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("1e+"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("1E-"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("[1.]"), JsonErrorKind::InvalidNumber)
+    assertEq(testKind("[01]"), JsonErrorKind::InvalidNumber)
+  end
+
+  test "rejects trailing commas and missing separators" effects [alloc]
+  do
+    assertEq(testError("[1,]"), JsonError(offset: 3, line: 1, col: 4, kind: JsonErrorKind::UnexpectedChar))
+    assertEq(testError("{\"a\":1,}"), JsonError(offset: 7, line: 1, col: 8, kind: JsonErrorKind::UnexpectedChar))
+    assertEq(testKind("[,1]"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("[1 2]"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{\"a\" 1}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{\"a\":1 \"b\":2}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{\"a\":}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{1:2}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{null:2}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("[1}"), JsonErrorKind::UnexpectedChar)
+    assertEq(testKind("{\"a\":1]"), JsonErrorKind::UnexpectedChar)
+  end
+
+  test "rejects trailing data after the root" effects [alloc]
+  do
+    assertEq(testError("1 2"), JsonError(offset: 2, line: 1, col: 3, kind: JsonErrorKind::TrailingData))
+    assertEq(testKind("[] x"), JsonErrorKind::TrailingData)
+    assertEq(testKind("{}}"), JsonErrorKind::TrailingData)
+    assertEq(testKind("\"a\"\"b\""), JsonErrorKind::TrailingData)
+    assertEq(testKind("null\n,"), JsonErrorKind::TrailingData)
+  end
+
+  test "rejects unescaped control bytes in strings" effects [alloc]
+  do
+    assertEq(testError("\"a\nb\""), JsonError(offset: 2, line: 1, col: 3, kind: JsonErrorKind::UnescapedControl))
+    assertEq(testKind("\"a\tb\""), JsonErrorKind::UnescapedControl)
+    assertEq(testKind("\"\r\""), JsonErrorKind::UnescapedControl)
+    assertEq(testKind("{\"k\ney\": 1}"), JsonErrorKind::UnescapedControl)
+    assertEq(testKind("[\"ok\", \"x\\n\ty\"]"), JsonErrorKind::UnescapedControl)
+  end
+
+  test "rejects invalid escapes" effects [alloc]
+  do
+    assertEq(testError("\"\\a\""), JsonError(offset: 1, line: 1, col: 2, kind: JsonErrorKind::InvalidEscape))
+    assertEq(testKind("\"\\x41\""), JsonErrorKind::InvalidEscape)
+    assertEq(testKind("\"\\U0041\""), JsonErrorKind::InvalidEscape)
+    assertEq(testKind("\"\\'\""), JsonErrorKind::InvalidEscape)
+    assertEq(testKind("\"\\0\""), JsonErrorKind::InvalidEscape)
+  end
+
+  test "rejects lone and malformed surrogates" effects [alloc]
+  do
+    assertEq(testError("\"\\uD800\""), JsonError(offset: 1, line: 1, col: 2, kind: JsonErrorKind::InvalidUnicode))
+    assertEq(testError("\"\\uDC00\""), JsonError(offset: 1, line: 1, col: 2, kind: JsonErrorKind::InvalidUnicode))
+    assertEq(testKind("\"\\uDBFF\\uDBFF\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\uD83D\\u0041\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\uD83Dx\\uDE00\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\uD83D\\n\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\uDE00\\uD83D\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\u12G4\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testKind("\"\\uD83D\\uDZ00\""), JsonErrorKind::InvalidUnicode)
+    assertEq(testOffset("[\"ok\", \"\\uDFFF\"]"), 8)
+  end
+
+  test "rejects nesting deeper than maxDepth" effects [alloc]
+  do
+    let deep = testNested(maxDepth() + 1)
+    assertEq(testError(deep), JsonError(offset: 128, line: 1, col: 129, kind: JsonErrorKind::MaxDepthExceeded))
+    var objects = ""
+    for i in 0..maxDepth() + 1
+      objects = stringConcat(objects, "{\"k\":")
+    end
+    assertEq(testKind(objects), JsonErrorKind::MaxDepthExceeded)
+    assertEq(testKind(testNested(1000)), JsonErrorKind::MaxDepthExceeded)
+  end
+end

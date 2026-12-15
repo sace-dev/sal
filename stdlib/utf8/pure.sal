@@ -1,0 +1,212 @@
+namespace stdlib.utf8
+  choice Utf8ErrorKind
+    Truncated
+    InvalidLead
+    InvalidContinuation
+    Overlong
+    Surrogate
+    OutOfRange
+  end
+
+  record Utf8Units
+    len: Int
+    b0: UInt8
+    b1: UInt8
+    b2: UInt8
+    b3: UInt8
+  end
+
+  function isScalarValue(cp: UInt32) returns Bool
+    effects none
+    ensures result == (cp <= 1114111 and (cp < 55296 or cp > 57343))
+  do
+    return cp <= 1114111 and (cp < 55296 or cp > 57343)
+  end
+
+  function encodedLen(cp: UInt32) returns Int
+    effects none
+    ensures result >= 0 and result <= 4
+    ensures result == 0 == (cp > 1114111 or cp >= 55296 and cp <= 57343)
+    ensures cp < 128 implies result == 1
+  do
+    if cp < 128
+      return 1
+    end
+    if cp < 2048
+      return 2
+    end
+    if cp >= 55296 and cp <= 57343
+      return 0
+    end
+    if cp < 65536
+      return 3
+    end
+    if cp <= 1114111
+      return 4
+    end
+    return 0
+  end
+
+  function leadWidth(b0: UInt8) returns Int
+    effects none
+    ensures result >= 0 and result <= 4
+    ensures b0 < 128 implies result == 1
+    ensures b0 >= 128 and b0 <= 193 implies result == 0
+    ensures b0 >= 194 and b0 <= 223 implies result == 2
+    ensures b0 >= 224 and b0 <= 239 implies result == 3
+    ensures b0 >= 240 and b0 <= 244 implies result == 4
+    ensures b0 >= 245 implies result == 0
+  do
+    if b0 < 128
+      return 1
+    end
+    if b0 < 194
+      return 0
+    end
+    if b0 < 224
+      return 2
+    end
+    if b0 < 240
+      return 3
+    end
+    if b0 < 245
+      return 4
+    end
+    return 0
+  end
+
+  function isContinuation(b: UInt8) returns Bool
+    effects none
+    ensures result == (b >= 128 and b <= 191)
+  do
+    return b >= 128 and b <= 191
+  end
+
+  function leadErrorKind(b0: UInt8) returns Utf8ErrorKind effects none
+  do
+    if b0 == 192 or b0 == 193
+      return Overlong
+    end
+    if b0 >= 245 and b0 <= 247
+      return OutOfRange
+    end
+    return InvalidLead
+  end
+
+  function secondByteOk(b0: UInt8, b1: UInt8) returns Bool
+    effects none
+    ensures b0 == 224 implies result == (b1 >= 160 and b1 <= 191)
+    ensures b0 == 237 implies result == (b1 >= 128 and b1 <= 159)
+    ensures b0 == 240 implies result == (b1 >= 144 and b1 <= 191)
+    ensures b0 == 244 implies result == (b1 >= 128 and b1 <= 143)
+    ensures result implies b1 >= 128 and b1 <= 191
+  do
+    if b0 == 224
+      return b1 >= 160 and b1 <= 191
+    end
+    if b0 == 237
+      return b1 >= 128 and b1 <= 159
+    end
+    if b0 == 240
+      return b1 >= 144 and b1 <= 191
+    end
+    if b0 == 244
+      return b1 >= 128 and b1 <= 143
+    end
+    return b1 >= 128 and b1 <= 191
+  end
+
+  function secondByteError(b0: UInt8, b1: UInt8) returns Utf8ErrorKind effects none
+  do
+    if b1 < 128 or b1 > 191
+      return InvalidContinuation
+    end
+    if b0 == 224 or b0 == 240
+      return Overlong
+    end
+    if b0 == 237
+      return Surrogate
+    end
+    if b0 == 244
+      return OutOfRange
+    end
+    return InvalidContinuation
+  end
+
+  function decode2(b0: UInt8, b1: UInt8) returns UInt32 effects none
+  do
+    return b0 as UInt32 % 32 * 64 + b1 as UInt32 % 64
+  end
+
+  function decode3(b0: UInt8, b1: UInt8, b2: UInt8) returns UInt32 effects none
+  do
+    return b0 as UInt32 % 16 * 4096 + b1 as UInt32 % 64 * 64 + b2 as UInt32 % 64
+  end
+
+  function decode4(b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8) returns UInt32 effects none
+  do
+    return b0 as UInt32 % 8 * 262144 + b1 as UInt32 % 64 * 4096 + b2 as UInt32 % 64 * 64 + b3 as UInt32 % 64
+  end
+
+  function contByte(v: UInt32) returns UInt8
+    effects none
+    ensures result >= 128 and result <= 191
+  do
+    return (128 + v % 64) as UInt8
+  end
+
+  function encodeUnits(cp: UInt32) returns Utf8Units effects none
+  do
+    if cp < 128
+      return Utf8Units(len: 1, b0: cp as UInt8, b1: 0, b2: 0, b3: 0)
+    end
+    if cp < 2048
+      return Utf8Units(len: 2, b0: (192 + cp / 64) as UInt8, b1: contByte(cp), b2: 0, b3: 0)
+    end
+    if cp >= 55296 and cp <= 57343
+      return Utf8Units(len: 0, b0: 0, b1: 0, b2: 0, b3: 0)
+    end
+    if cp < 65536
+      return Utf8Units(len: 3, b0: (224 + cp / 4096) as UInt8, b1: contByte(cp / 64), b2: contByte(cp), b3: 0)
+    end
+    if cp <= 1114111
+      return Utf8Units(len: 4, b0: (240 + cp / 262144) as UInt8, b1: contByte(cp / 4096), b2: contByte(cp / 64), b3: contByte(cp))
+    end
+    return Utf8Units(len: 0, b0: 0, b1: 0, b2: 0, b3: 0)
+  end
+
+  law twoByteDecodeIsShortest(b0: UInt8, b1: UInt8)
+    requires b0 >= 194 and b0 <= 223 and b1 >= 128 and b1 <= 191
+    ensures decode2(b0, b1) >= 128 and decode2(b0, b1) <= 2047
+  end
+
+  law twoByteOverlongLeadsBelow128(b0: UInt8, b1: UInt8)
+    requires b0 >= 192 and b0 <= 193 and b1 >= 128 and b1 <= 191
+    ensures decode2(b0, b1) < 128 and leadErrorKind(b0) == Overlong
+  end
+
+  law threeByteDecodeIsScalar(b0: UInt8, b1: UInt8, b2: UInt8)
+    requires b0 >= 224 and b0 <= 239 and b1 >= 128 and b1 <= 191 and b2 >= 128 and b2 <= 191
+    ensures secondByteOk(b0, b1) == (decode3(b0, b1, b2) >= 2048 and isScalarValue(decode3(b0, b1, b2)))
+  end
+
+  law threeByteOverlongIsRejected(b1: UInt8, b2: UInt8)
+    requires b1 >= 128 and b1 <= 159 and b2 >= 128 and b2 <= 191
+    ensures decode3(224, b1, b2) < 2048 and not secondByteOk(224, b1) and secondByteError(224, b1) == Overlong
+  end
+
+  law surrogateIsRejected(b1: UInt8, b2: UInt8)
+    requires b1 >= 160 and b1 <= 191 and b2 >= 128 and b2 <= 191
+    ensures decode3(237, b1, b2) >= 55296 and decode3(237, b1, b2) <= 57343 and not secondByteOk(237, b1) and secondByteError(237, b1) == Surrogate
+  end
+
+  law fourByteOverlongIsRejected(b1: UInt8, b2: UInt8, b3: UInt8)
+    requires b1 >= 128 and b1 <= 143 and b2 >= 128 and b2 <= 191 and b3 >= 128 and b3 <= 191
+    ensures decode4(240, b1, b2, b3) < 65536 and not secondByteOk(240, b1) and secondByteError(240, b1) == Overlong
+  end
+
+  law aboveMaxIsRejected(b1: UInt8, b2: UInt8, b3: UInt8)
+    requires b1 >= 144 and b1 <= 191 and b2 >= 128 and b2 <= 191 and b3 >= 128 and b3 <= 191
+    ensures decode4(244, b1, b2, b3) > 1114111 and not secondByteOk(244, b1) and secondByteError(244, b1) == OutOfRange
+  end
+end

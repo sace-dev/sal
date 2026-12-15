@@ -215,32 +215,32 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         if narrow { self.b.ins().ireduce(ty, raw) } else { raw }
     }
 
+        // @sace-calls decimal_binop_plan
     fn decimal_binop(&mut self, op: BinOp, l: Value, r: Value) -> Result<Value, JitError> {
-        let symbol = match op {
-            BinOp::Add => "sal_rt_dec_add",
-            BinOp::Sub => "sal_rt_dec_sub",
-            BinOp::Mul => "sal_rt_dec_mul",
-            BinOp::Eq => return self.rt("sal_rt_dec_eq", &[l, r]),
-            BinOp::Lt => return self.rt("sal_rt_dec_lt", &[l, r]),
-            BinOp::Ne => {
+        use crate::plan::{DecimalBinOp, DecimalCmp, decimal_binop_plan};
+        match decimal_binop_plan(op) {
+            Some(DecimalBinOp::Arith(symbol)) => {
+                let out = self.rt(symbol, &[l, r])?;
+                self.check_rt_error()?;
+                Ok(out)
+            }
+            Some(DecimalBinOp::DirectBool(symbol)) => self.rt(symbol, &[l, r]),
+            Some(DecimalBinOp::NotEq) => {
                 let eq = self.rt("sal_rt_dec_eq", &[l, r])?;
                 let flag = self.b.ins().icmp_imm_s(IntCC::Equal, eq, 0);
-                return Ok(self.bool_of(flag));
+                Ok(self.bool_of(flag))
             }
-            BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            Some(DecimalBinOp::Cmp(cmp_op)) => {
                 let cmp = self.rt("sal_rt_dec_cmp", &[l, r])?;
-                let flag = match op {
-                    BinOp::Le => self.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, cmp, 0),
-                    BinOp::Gt => self.b.ins().icmp_imm_s(IntCC::Equal, cmp, 1),
-                    _ => self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cmp, 0),
+                let flag = match cmp_op {
+                    DecimalCmp::Le => self.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, cmp, 0),
+                    DecimalCmp::Gt => self.b.ins().icmp_imm_s(IntCC::Equal, cmp, 1),
+                    DecimalCmp::Ge => self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cmp, 0),
                 };
-                return Ok(self.bool_of(flag));
+                Ok(self.bool_of(flag))
             }
-            _ => return self.err(format!("operator `{op}` is unsupported on Decimal")),
-        };
-        let out = self.rt(symbol, &[l, r])?;
-        self.check_rt_error()?;
-        Ok(out)
+            None => self.err(format!("operator `{op}` is unsupported on Decimal")),
+        }
     }
 
     // @sace-calls is_nonzero

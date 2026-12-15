@@ -6,28 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const UNFORMATTED: &str = "function add(a: Int, b: Int) returns Int\n    return a+b\nend\n\n\n\n\
 function  twice(x: Int) returns Int   \n        return add(x,x)\nend";
-
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(tag: &str) -> TempDir {
-    let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("sal_fmt_cli_{tag}_{}_{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    TempDir(dir)
-}
 
 fn write(path: &Path, src: &str) {
     if let Some(parent) = path.parent() {
@@ -60,7 +41,7 @@ fn fmt_stdout(path: &Path) -> String {
 
 #[test]
 fn check_rewrite_recheck_idempotent_and_still_checks() {
-    let dir = temp_dir("rewrite");
+    let dir = common::TempDir::new("rewrite");
     let file = dir.0.join("prog.sal");
     write(&file, UNFORMATTED);
 
@@ -92,7 +73,7 @@ fn check_rewrite_recheck_idempotent_and_still_checks() {
 
 #[test]
 fn stdout_mode_prints_without_touching_disk() {
-    let dir = temp_dir("stdout");
+    let dir = common::TempDir::new("stdout");
     let file = dir.0.join("prog.sal");
     write(&file, UNFORMATTED);
     let printed = fmt_stdout(&file);
@@ -104,7 +85,7 @@ fn stdout_mode_prints_without_touching_disk() {
 /// formatted code's indentation, and a second run is byte-identical.
 #[test]
 fn comments_are_preserved_in_place_and_idempotent() {
-    let dir = temp_dir("comment");
+    let dir = common::TempDir::new("comment");
     let file = dir.0.join("c.sal");
     let src = "-- header\n\nfunction f() returns Int\n      -- leading\n    return 1 -- trailing\nend\n-- full line\n";
     write(&file, src);
@@ -121,7 +102,7 @@ fn comments_are_preserved_in_place_and_idempotent() {
 
 #[test]
 fn double_dash_inside_string_literal_is_not_a_comment() {
-    let dir = temp_dir("string");
+    let dir = common::TempDir::new("string");
     let file = dir.0.join("s.sal");
     let src = "test   \"x -- not a comment\"\n    assert(true)\nend\n";
     write(&file, src);
@@ -137,7 +118,7 @@ const CONTROL_CHARS: &str = "function banner() returns String\n    return \"\u{1
 
 #[test]
 fn control_and_invisible_chars_in_strings_round_trip() {
-    let dir = temp_dir("control");
+    let dir = common::TempDir::new("control");
     let file = dir.0.join("esc.sal");
     write(&file, CONTROL_CHARS);
     let out = sal(&["fmt"], &[&file]);
@@ -156,7 +137,7 @@ fn control_and_invisible_chars_in_strings_round_trip() {
 #[cfg(unix)]
 #[test]
 fn symlinked_inputs_are_refused_and_stay_links() {
-    let dir = temp_dir("symlink");
+    let dir = common::TempDir::new("symlink");
     let real = dir.0.join("real.sal");
     write(&real, UNFORMATTED);
     let (link, linked_dir) = (dir.0.join("link.sal"), dir.0.join("linked"));
@@ -173,7 +154,7 @@ fn symlinked_inputs_are_refused_and_stay_links() {
 
 #[test]
 fn syntax_error_exits_two_and_leaves_file_untouched() {
-    let dir = temp_dir("syntax");
+    let dir = common::TempDir::new("syntax");
     let file = dir.0.join("bad.sal");
     let src = "function f( returns Int\n  return 1\nend\n";
     write(&file, src);
@@ -187,7 +168,7 @@ fn syntax_error_exits_two_and_leaves_file_untouched() {
 
 #[test]
 fn crlf_input_is_normalized_to_lf() {
-    let dir = temp_dir("crlf");
+    let dir = common::TempDir::new("crlf");
     let file = dir.0.join("crlf.sal");
     let canonical = "function one() returns Int effects none\ndo\n  return 1\nend\n";
     write(&file, &canonical.replace('\n', "\r\n"));
@@ -199,7 +180,7 @@ fn crlf_input_is_normalized_to_lf() {
 
 #[test]
 fn directory_walk_is_recursive_sorted_and_sal_only() {
-    let dir = temp_dir("walk");
+    let dir = common::TempDir::new("walk");
     write(&dir.0.join("b.sal"), "function b() returns Int\n    return 2\nend\n");
     write(&dir.0.join("a.sal"), "function a() returns Int\n    return 1\nend\n");
     write(&dir.0.join("sub/c.sal"), "function c() returns Int\n    return 3\nend\n");
@@ -228,7 +209,7 @@ fn directory_walk_is_recursive_sorted_and_sal_only() {
 
 #[test]
 fn usage_errors_exit_two() {
-    let dir = temp_dir("usage");
+    let dir = common::TempDir::new("usage");
     let file = dir.0.join("u.sal");
     write(&file, "function u() returns Int\n  return 1\nend\n");
     assert_eq!(code(&sal(&["fmt", "--check", "--stdout"], &[&file])), 2);
@@ -276,7 +257,7 @@ fn every_example_fixture_formats_idempotently() {
         .collect();
     fixtures.sort();
     assert!(!fixtures.is_empty(), "no fixtures under {}", examples.display());
-    let dir = temp_dir("fixtures");
+    let dir = common::TempDir::new("fixtures");
     for fixture in &fixtures {
         let src = fs::read_to_string(fixture).expect("read fixture");
         let name = fixture.file_name().expect("file name");
@@ -320,7 +301,7 @@ fn sal_bounded(args: &[&str], paths: &[&Path]) -> Output {
 #[test]
 fn special_and_oversized_files_are_refused_without_reading() {
     use std::os::unix::fs::FileTypeExt as _;
-    let dir = temp_dir("special");
+    let dir = common::TempDir::new("special");
     let fifo = dir.0.join("pipe.sal");
     assert!(Command::new("mkfifo").arg(&fifo).status().expect("run mkfifo").success(), "mkfifo");
     let big = dir.0.join("big.sal");
@@ -340,7 +321,7 @@ fn special_and_oversized_files_are_refused_without_reading() {
 /// indentation, an expression `else if` became a nested `else` / `if` staircase) are fixed points.
 #[test]
 fn law_clause_and_expression_else_if_are_fixed_points() {
-    let dir = temp_dir("fixed");
+    let dir = common::TempDir::new("fixed");
     let law = "law pickPositive(b: Bool)\n  let v = if b\n    1\n  else\n    2\n  end\n  ensures v > 0\n  proof tested\nend\n";
     let pick = "function pick(b: Bool, c: Bool) returns Int effects none\ndo\n  return if b\n    1\n  else if c\n    2\n  else\n    3\n  end\nend\n";
     let nested = "function g(a: Int) returns Int effects none\ndo\n  let r = match a\n    case 0\n      if a > 1\n        1\n      else if a > 2\n        2\n      else\n        match a\n          case 1\n            3\n          else\n            4\n        end\n      end\n    else\n      5\n  end\n  return r\nend\n";
@@ -357,7 +338,7 @@ fn law_clause_and_expression_else_if_are_fixed_points() {
 /// statement keeps its parentheses (bare, it re-parsed as a statement and failed the AST check).
 #[test]
 fn long_else_if_chains_and_parenthesised_branch_statements_round_trip() {
-    let dir = temp_dir("chain");
+    let dir = common::TempDir::new("chain");
     let mut chain = String::from("function f(x: Int) returns Int\n  return if x == 0\n    0\n");
     for k in 1..=62 {
         let _ = std::fmt::Write::write_fmt(&mut chain, format_args!("  else if x == {k}\n    {k}\n"));
@@ -379,7 +360,7 @@ fn long_else_if_chains_and_parenthesised_branch_statements_round_trip() {
 /// canonical output has none.
 #[test]
 fn utf8_bom_is_stripped_like_sal_check() {
-    let dir = temp_dir("bom");
+    let dir = common::TempDir::new("bom");
     let file = dir.0.join("bom.sal");
     let canonical = "function one() returns Int effects none\ndo\n  return 1\nend\n";
     write(&file, &format!("\u{FEFF}{canonical}"));
@@ -389,3 +370,26 @@ fn utf8_bom_is_stripped_like_sal_check() {
     assert_eq!(fs::read_to_string(&file).expect("read"), canonical);
     assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 0);
 }
+
+/// SAL 1.1.5 P1: canonical `var`, indented `effects` (contracts or >90 cols), wrapped params (>100 cols).
+#[test]
+fn canonical_var_and_wrapped_signatures_are_idempotent() {
+    let dir = common::TempDir::new("s115_p1");
+    let file = dir.0.join("modern.sal");
+    let input = "\
+function clamp(value: Int, lower: Int, upper: Int) returns Int effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  let mut current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function longEffects(firstValue: String, secondValue: String) returns Result<String, Int> effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
+function veryLongSignature(firstParameter: String, secondParameter: String, thirdParameter: String) returns Result<String, Int> effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
+    let expected = "\
+function clamp(value: Int, lower: Int, upper: Int) returns Int\n  effects none\n  requires lower <= upper\n  ensures result >= lower\ndo\n  var current: Int = value -- counter\n  if current < lower\n    current = lower\n  end\n  return current\nend\n\n\
+function longEffects(firstValue: String, secondValue: String) returns Result<String, Int>\n  effects [alloc]\ndo\n  return Ok(firstValue)\nend\n\n\
+function veryLongSignature(\n  firstParameter: String,\n  secondParameter: String,\n  thirdParameter: String\n) returns Result<String, Int>\n  effects [alloc, io]\ndo\n  return Ok(firstParameter)\nend\n";
+    write(&file, input);
+    assert_eq!(fmt_stdout(&file), expected);
+    assert_eq!(code(&sal(&["fmt"], &[&file])), 0);
+    assert_eq!(fs::read_to_string(&file).expect("read"), expected);
+    assert_eq!(code(&sal(&["fmt", "--check"], &[&file])), 0);
+    assert!(sal(&["check"], &[&file]).status.success());
+}
+
+mod common;

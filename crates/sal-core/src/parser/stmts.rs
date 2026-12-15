@@ -75,8 +75,13 @@ impl Parser {
             (self.advance().span, true)
         } else {
             let span = self.consume(&TokenKind::Let, "`let`")?;
+            // Flip to `false` right after the repo-wide `sal fmt` migration from `let mut` to `var`.
+            const ACCEPT_LEGACY_LET_MUT: bool = true;
             let mutable = matches!(self.peek_kind(), TokenKind::Mut);
             if mutable {
+                if !ACCEPT_LEGACY_LET_MUT {
+                    return self.err("SAL uses `var name = ...` instead of `let mut`");
+                }
                 self.advance();
             }
             (span, mutable)

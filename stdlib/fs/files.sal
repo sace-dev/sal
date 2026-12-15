@@ -1,0 +1,142 @@
+namespace stdlib.fs
+  function readFile(path: String) returns Result<Bytes, FsError> effects [alloc, io]
+  do
+    return match sal_std_fs_read_bytes(path)
+      case Ok(data)
+        Ok(data)
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function readText(path: String) returns Result<String, FsError> effects [alloc, io]
+  do
+    return match sal_std_fs_read_text(path)
+      case Ok(text)
+        Ok(text)
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function writeFileAtomic(path: String, data: Bytes) returns Result<Unit, FsError>
+    effects [io]
+  do
+    return fsUnit(sal_std_fs_write_atomic(path, data))
+  end
+
+  function writeTextAtomic(path: String, text: String) returns Result<Unit, FsError>
+    effects [alloc, io]
+  do
+    return fsUnit(sal_std_fs_write_text_atomic(path, text))
+  end
+
+  function exists(path: String) returns Bool effects [io]
+  do
+    return sal_std_fs_exists(path) != 0
+  end
+
+  function isFile(path: String) returns Bool effects [io]
+  do
+    return sal_std_fs_is_file(path) != 0
+  end
+
+  function isDir(path: String) returns Bool effects [io]
+  do
+    return sal_std_fs_is_dir(path) != 0
+  end
+
+  function fileSize(path: String) returns Result<Int, FsError> effects [io]
+  do
+    return match sal_std_fs_file_size(path)
+      case Ok(size)
+        Ok(size)
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function mkdirAll(path: String) returns Result<Unit, FsError> effects [io]
+  do
+    return fsUnit(sal_std_fs_mkdir_all(path))
+  end
+
+  function removeFile(path: String) returns Result<Unit, FsError> effects [io]
+  do
+    return fsUnit(sal_std_fs_remove_file(path))
+  end
+
+  function removeDirAll(path: String) returns Result<Unit, FsError> effects [io]
+  do
+    return fsUnit(sal_std_fs_remove_dir_all(path))
+  end
+
+  function tempDir() returns Result<String, FsError> effects [alloc, io]
+  do
+    return match sal_std_fs_temp_dir()
+      case Ok(dir)
+        Ok(dir)
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function walkDir(root: String, maxDepth: Int) returns Result<List<String>, FsError>
+    effects [alloc, io]
+  do
+    var h = 0
+    match sal_std_fs_walk_open(root, maxDepth)
+      case Ok(handle)
+        h = handle
+      case Err(code)
+        return Err(fsError(code))
+    end
+    defer sal_std_fs_walk_close(h)
+    var output: List<String> = listNew()
+    let n = sal_std_fs_walk_len(h)
+    for i in 0..n
+      match sal_std_fs_walk_get(h, i)
+        case Ok(path)
+          listPush(output, path)
+        case Err(code)
+          return Err(fsError(code))
+      end
+    end
+    return Ok(output)
+  end
+
+  private function acquire(path: String, mode: LockMode, nonBlocking: Int) returns Result<FileLock, FsError>
+    effects [io]
+  do
+    let exclusive = match mode
+      case LockMode::Shared
+        0
+      case LockMode::Exclusive
+        1
+    end
+    return match sal_std_fs_lock(path, exclusive, nonBlocking)
+      case Ok(h)
+        Ok(FileLock(handle: h))
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function lockFile(path: String, mode: LockMode) returns Result<FileLock, FsError>
+    effects [io]
+  do
+    return acquire(path, mode, 0)
+  end
+
+  function tryLockFile(path: String, mode: LockMode) returns Result<FileLock, FsError>
+    effects [io]
+  do
+    return acquire(path, mode, 1)
+  end
+
+  function unlock(take lock: FileLock) returns Result<Unit, FsError> effects [io]
+  do
+    let FileLock(handle: h) = take lock
+    return fsUnit(sal_std_fs_unlock(h))
+  end
+end

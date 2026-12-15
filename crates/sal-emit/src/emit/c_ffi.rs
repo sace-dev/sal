@@ -23,7 +23,8 @@ use super::super::{EmitError, unsupported};
 use super::c_fn::param_list;
 use super::c_ops::{TARGET, c_decl, c_ident, c_local, c_name, c_type, c_zero, trap};
 use super::c_runtime::CUses;
-use super::{HASH_EXTERNS, signature};
+use super::super::mir_common::is_hash_fn;
+use super::signature;
 use sal_core::ast::ParamMode;
 use sal_mir::mir::ffi_abi::{FfiParam, FfiRet, FfiStatus, ffi_param, ffi_ret, is_foreign_extern};
 use sal_mir::mir::{MirExtern, MirModule, MirType, extern_symbol};
@@ -36,7 +37,7 @@ const MAX_FIX_DEPTH: usize = 32;
 /// `true` for an extern standalone C reaches through its `sal_ffi_` shim (every foreign extern
 /// but the natively defined structural-hash helpers).
 pub(super) fn is_shimmed(name: &str) -> bool {
-    is_foreign_extern(name) && !HASH_EXTERNS.contains(&name)
+    is_foreign_extern(name) && !is_hash_fn(name)
 }
 
 // @sace-calls c_ident
@@ -76,7 +77,7 @@ pub(super) fn needs_native_header(mir: &MirModule) -> bool {
 /// Every non-hash extern's `extern` prototype, sorted by name: a foreign extern in a native
 /// header gets its D3 C ABI, everything else the native object's internal convention.
 pub(super) fn emit_extern_prototypes(mir: &MirModule, uses: &mut CUses, body: &mut String) -> Result<(), EmitError> {
-    let mut externs: Vec<_> = mir.externs.iter().filter(|e| !HASH_EXTERNS.contains(&e.name.as_str())).collect();
+    let mut externs: Vec<_> = mir.externs.iter().filter(|e| !is_hash_fn(&e.name)).collect();
     externs.sort_by(|a, b| a.name.cmp(&b.name));
     for e in externs {
         if !uses.native_header && is_shimmed(&e.name) {

@@ -4,6 +4,9 @@
 //! Checked arithmetic, casts, shift / rotate counts, indices, contracts, and asserts set the
 //! module-scope `sal_fault` flag, which the host reports as a trap.
 
+use wgsl_rt::emit_wgsl_helpers;
+use wgsl_stmt::{WGSL_POLL_MARK, wgsl_emit_stmt, wgsl_fault_poll_text};
+
 #[path = "wgsl_call.rs"]
 mod wgsl_call;
 
@@ -27,38 +30,19 @@ mod wgsl_stmt;
 
 use super::EmitError;
 use super::common::unsupported;
-use super::mir_common::{MirTargetFeatures, gate_mir, lower_for_emit, mir_ident_mangle};
+use super::common::check_module_ast_aliasing;
+use super::mir_common::{MirTargetFeatures, gate_mir, lower_for_emit, mir_ident_mangle, topo_fn_order, topo_type_order};
+use sal_core::targets::TargetId;
 use sal_mir::mir::{MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
-use sal_core::ast::{Item, Module, ParamMode};
+use sal_core::ast::{Module, ParamMode};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use wgsl_check::{wgsl_function_order, wgsl_occupied_names, wgsl_precheck, wgsl_record_order, wgsl_reject_aliased_calls, wgsl_reject_zero_arrays, wgsl_type_of};
+use wgsl_check::{wgsl_occupied_names, wgsl_precheck, wgsl_reject_zero_arrays, wgsl_type_of};
 use wgsl_edit::{WgslWrappers, wgsl_ident};
 use wgsl_expr::{WgslModule, wgsl_start_function};
 use wgsl_narrow::wgsl_narrow_literals;
-use wgsl_rt::emit_wgsl_helpers;
-use wgsl_stmt::{WGSL_POLL_MARK, wgsl_emit_stmt, wgsl_fault_poll_text};
 
 const TARGET: &str = "wgsl";
-
-/// The strict GPU subset: no 64-bit scalars, decimals, strings, bytes, payload choices,
-/// `match`, recursion, effects, structural hashes, slices, `Own`, containers, or externs.
-const WGSL_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_128bit: false, allow_64bit: false,
-    allow_decimal: false,
-    allow_string: false,
-    allow_bytes: false,
-    allow_choice_payload: false,
-    allow_match: false,
-    allow_recursion: false,
-    allow_impure: false,
-    allow_hash: false,
-    allow_slice_scalar: false,
-    allow_slice_agg: false,
-    allow_own: false,
-    allow_containers: false,
-    allow_externs: false,
-};
 
 /// WGSL identifier of a function or record (qualified names mangled, reserved words escaped).
 // @sace-calls mir_ident_mangle
@@ -143,7 +127,7 @@ fn wgsl_emit_function(out: &mut String, mir: &MirModule, func: &MirFunction, sta
 /// (both in lexical Kahn order, so declaration order never changes the output).
 // @sace-calls wgsl_ident
 // @sace-calls wgsl_type_of
-// @sace-calls wgsl_record_order
+// @sace-calls topo_type_order
 // @sace-calls wgsl_fn_ident
 // @sace-calls wgsl_occupied_names
 // @sace-calls with_reserved
@@ -154,7 +138,8 @@ fn emit_wgsl_module(mir: &MirModule, order: &[&MirFunction]) -> Result<String, E
     for (name, base) in &mir.units {
         let _ = writeln!(body, "alias {} = {};\n", wgsl_ident(name), wgsl_type_of(base)?);
     }
-    for record in wgsl_record_order(mir)? {
+    for (name, is_choice) in topo_type_order(mir, TARGET)? {
+        let Some(record) = mir.records.get(name).filter(|_| !is_choice) else { continue };
         let _ = writeln!(body, "struct {} {{", wgsl_fn_ident(&record.name));
         for field in &record.fields {
             let _ = writeln!(body, "    {}: {},", wgsl_ident(&field.name), wgsl_type_of(&field.ty)?);
@@ -177,36 +162,27 @@ fn emit_wgsl_module(mir: &MirModule, order: &[&MirFunction]) -> Result<String, E
 /// # Errors
 /// [`EmitError::Unsupported`] for any construct outside the WGSL GPU subset.
 // @sace-calls wgsl_pipeline
-// @sace-calls gate
 pub fn emit_wgsl_from_module(module: &Module) -> Result<String, EmitError> {
-    wgsl_pipeline(module).map_err(|e| {
-        // Heap-runtime constructs (`Own<T>`, typed containers) and views keep the shared
-        // diagnostic, even when monomorphized `Option<Own<T>>` choices fail closed first.
-        let items: Vec<&Item> = module.items.iter().collect();
-        match super::p112::gate(&items, TARGET) {
-            Err(heap) => heap,
-            Ok(()) => e,
-        }
-    })
+    wgsl_pipeline(module)
 }
 
 /// Zero-length arrays, aliased call arguments, `SAL-MIR` lowering, literal narrowing, the WGSL
 /// pre-checks, callee-first order, [`gate_mir`], then printing.
 // @sace-calls wgsl_reject_zero_arrays
-// @sace-calls wgsl_reject_aliased_calls
+// @sace-calls check_module_ast_aliasing
 // @sace-calls lower_for_emit
 // @sace-calls wgsl_narrow_literals
-// @sace-calls wgsl_precheck
-// @sace-calls wgsl_function_order
 // @sace-calls gate_mir
+// @sace-calls wgsl_precheck
+// @sace-calls topo_fn_order
 // @sace-calls emit_wgsl_module
 fn wgsl_pipeline(module: &Module) -> Result<String, EmitError> {
     wgsl_reject_zero_arrays(module)?;
-    wgsl_reject_aliased_calls(module)?;
+    check_module_ast_aliasing(module, TARGET)?;
     let mut mir = lower_for_emit(module, TARGET)?;
     wgsl_narrow_literals(&mut mir);
+    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Wgsl))?;
     wgsl_precheck(&mir)?;
-    let order = wgsl_function_order(&mir)?;
-    gate_mir(&mir, TARGET, &WGSL_FEATURES)?;
+    let order = topo_fn_order(&mir, TARGET)?;
     emit_wgsl_module(&mir, &order)
 }

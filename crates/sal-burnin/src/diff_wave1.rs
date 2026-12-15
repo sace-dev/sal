@@ -5,7 +5,7 @@ use crate::diff::{
     DiffConfig, JitCallOutcome, classify_jit_outcome, classify_wasm_outcome, map_jit_result,
     parse_checked_module, verify_leak_clean,
 };
-use crate::diff_emit::{EmitCheckKind, classify_emit_failure, verify_wgsl_supported_target};
+use crate::diff_emit::{EmitCheckKind, classify_emit_module, verify_wgsl_supported_target};
 use crate::diff_exec::{
     AotRtCache, AotVerifyError, node_available, run_wasm_i64_batch, verify_aot_i64_binary,
     verify_aot_i64_with_rt_binary,
@@ -60,7 +60,7 @@ fn has_zero_arg_int_fn(m: &Module, name: &str) -> bool {
 
 // @sace-calls parse_checked_module
 // @sace-calls has_zero_arg_int_fn
-fn parse_checked_int_entry(src: &str) -> Option<Module> {
+pub(crate) fn parse_checked_int_entry(src: &str) -> Option<Module> {
     let m = parse_checked_module(src)?;
     has_zero_arg_int_fn(&m, "entry").then_some(m)
 }
@@ -141,7 +141,7 @@ pub fn classify_live_wasm_i64_failure(src: &str, use_wasm_rt: bool, expected_sig
 pub fn classify_live_emit_failure(src: &str, run_compilers: bool, kind: EmitCheckKind) -> Option<String> {
     let m = parse_checked_int_entry(src)?;
     let live_expected = if run_compilers { eval_live_jit_i64(&m)? } else { 0 };
-    classify_emit_failure(src, live_expected, run_compilers, kind)
+    classify_emit_module(&m, live_expected, run_compilers, kind)
 }
 
 fn classify_aot_i64_with_mode(src: &str, use_rt: bool, tag: &str) -> Option<String> {

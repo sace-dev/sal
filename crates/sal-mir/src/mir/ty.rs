@@ -6,12 +6,14 @@
 //! `list` is a `List` handle and `base` the first list index; a `StrSlice` is
 //! `{string handle, start, len}`. Neither ever allocates.
 
-use super::{MirChoice, MirExtern, MirField, MirFunction, MirModule, MirRecord, MirType, ScalarRepr};
+use super::{MirExtern, MirField, MirFunction, MirModule, MirType, ScalarRepr};
 use sal_core::numeric::IntWidth;
-use std::collections::BTreeMap;
 
 /// Byte size of a `Slice<T>` / `StrSlice` view.
 pub const VIEW_BYTES: u32 = 24;
+
+/// Default recursion bound for aggregate type-predicate scans (breaks cyclic layouts).
+const MAX_TYPE_DEPTH: usize = 32;
 
 /// Zero-allocation view operation of [`super::MirExprKind::View`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,12 @@ impl ViewOp {
             "strSliceEquals" => Self::StrEquals,
             _ => return None,
         })
+    }
+
+    /// `true` if this view operation can fault with `TRAP_BOUNDS`.
+    #[must_use]
+    pub const fn can_fault(self) -> bool {
+        matches!(self, Self::SubSlice | Self::SliceGet | Self::StrSubSlice | Self::StrByteAt)
     }
 
     /// Result type of this operation over operands of types `args` (`None` if ill-typed).
@@ -116,7 +124,6 @@ impl MirType {
         }
     }
 
-    // @sace-calls scalar_repr
     /// In-memory storage class (`None` for aggregates): a `Bool` is one byte in memory but an
     /// `i64` value in registers; every other scalar is stored in its [`Self::scalar_repr`].
     #[must_use]
@@ -152,10 +159,9 @@ impl ScalarRepr {
     }
 }
 
-/// In-memory `(size, align)` of a non-aggregate value: views are three 8-byte words and every
-/// other scalar takes its natural [`MirType::mem_repr`] width (C11 / Rust sizes: `Bool`,
-/// `Int8`, `UInt8` one byte; `Int16`, `UInt16` two; `Int32`, `UInt32`, `Float32` four;
-/// 64-bit numbers, `Decimal` and runtime handles one 8-byte slot).
+/// Natural `(size, align)` of a non-aggregate type (matches the Cranelift / LLVM / C11 / Rust
+/// sizes: `Bool`, `Int8`, `UInt8` one byte; `Int16`, `UInt16` two; `Int32`, `UInt32`, `Float32`
+/// four; 64-bit numbers, `Decimal` and runtime handles one 8-byte slot).
 pub(super) fn scalar_layout(ty: &MirType) -> (u32, u32) {
     match (ty, ty.mem_repr()) {
         (MirType::Slice(_) | MirType::StrSlice, _) => (VIEW_BYTES, 8),
@@ -218,60 +224,43 @@ impl MirModule {
         self.records.get(name)?.fields.iter().find(|f| f.name == field)
     }
 
+    /// Cycle-safe recursive scan over inline aggregate components (`Array`, `Record`, `Choice`):
+    /// `leaf(t)` returns `Some(ans)` to stop immediately or `None` to descend; exceeding
+    /// `max_depth` returns `on_limit`.
+    pub(crate) fn type_any(&self, ty: &MirType, max_depth: usize, on_limit: bool, leaf: &impl Fn(&MirType) -> Option<bool>) -> bool {
+        fn walk(m: &MirModule, ty: &MirType, depth: usize, max: usize, on_limit: bool, leaf: &impl Fn(&MirType) -> Option<bool>) -> bool {
+            if depth > max {
+                return on_limit;
+            }
+            if let Some(ans) = leaf(ty) {
+                return ans;
+            }
+            match ty {
+                MirType::Array(elem, _) => walk(m, elem, depth + 1, max, on_limit, leaf),
+                MirType::Record(n) => m.records.get(n).is_some_and(|r| r.fields.iter().any(|f| walk(m, &f.ty, depth + 1, max, on_limit, leaf))),
+                MirType::Choice(n) => m.choices.get(n).is_some_and(|c| c.variants.iter().any(|v| v.fields.iter().any(|f| walk(m, &f.ty, depth + 1, max, on_limit, leaf)))),
+                _ => false,
+            }
+        }
+        walk(self, ty, 0, max_depth, on_limit, leaf)
+    }
+
     /// `true` if values of `ty` may hold `Decimal128` handles inline.
-    // @sace-calls type_holds_decimal
     #[must_use]
     pub fn contains_decimal(&self, ty: &MirType) -> bool {
-        type_holds_decimal(ty, &self.records, &self.choices)
+        self.type_any(ty, MAX_TYPE_DEPTH, false, &|t| matches!(t, MirType::Decimal).then_some(true))
     }
 
     /// `true` if values of `ty` own `Own` boxes inline (and so must be dropped or cloned).
     #[must_use]
     pub fn needs_drop(&self, ty: &MirType) -> bool {
-        match ty {
-            MirType::Own(_) => true,
-            MirType::Array(elem, _) => self.needs_drop(elem),
-            MirType::Record(n) => self.records.get(n).is_some_and(|r| r.fields.iter().any(|f| self.needs_drop(&f.ty))),
-            MirType::Choice(n) => self.choices.get(n).is_some_and(|c| {
-                c.variants.iter().any(|v| v.fields.iter().any(|f| self.needs_drop(&f.ty)))
-            }),
-            _ => false,
-        }
+        self.type_any(ty, MAX_TYPE_DEPTH, false, &|t| matches!(t, MirType::Own(_)).then_some(true))
     }
 
     /// `true` if values of `ty` hold a borrowed `Slice` / `StrSlice` view inline (an `Own`
     /// boundary is checked where that `Own` type itself is verified).
     #[must_use]
     pub fn holds_view(&self, ty: &MirType) -> bool {
-        match ty {
-            MirType::Slice(_) | MirType::StrSlice => true,
-            MirType::Array(elem, _) => self.holds_view(elem),
-            MirType::Record(n) => self.records.get(n).is_some_and(|r| r.fields.iter().any(|f| self.holds_view(&f.ty))),
-            MirType::Choice(n) => self.choices.get(n).is_some_and(|c| {
-                c.variants.iter().any(|v| v.fields.iter().any(|f| self.holds_view(&f.ty)))
-            }),
-            _ => false,
-        }
-    }
-}
-
-/// `true` if `ty` stores `Decimal128` handles directly (not inside opaque runtime handles).
-fn type_holds_decimal(
-    ty: &MirType,
-    records: &BTreeMap<String, MirRecord>,
-    choices: &BTreeMap<String, MirChoice>,
-) -> bool {
-    match ty {
-        MirType::Decimal => true,
-        MirType::Array(elem, _) => type_holds_decimal(elem, records, choices),
-        MirType::Record(n) => records
-            .get(n)
-            .is_some_and(|r| r.fields.iter().any(|f| type_holds_decimal(&f.ty, records, choices))),
-        MirType::Choice(n) => choices.get(n).is_some_and(|c| {
-            c.variants
-                .iter()
-                .any(|v| v.fields.iter().any(|f| type_holds_decimal(&f.ty, records, choices)))
-        }),
-        _ => false,
+        self.type_any(ty, MAX_TYPE_DEPTH, false, &|t| matches!(t, MirType::Slice(_) | MirType::StrSlice).then_some(true))
     }
 }

@@ -1,32 +1,24 @@
-//! Per-function alias groups of [`super::apply_direct_ownership`]: an over-approximation of
-//! every local that may hold the same runtime handle without an `rc` bump. Flow-insensitive
-//! union-find over plain copies, field / slot / pattern loads and stores, call arguments and
-//! results, and handle parameters (which may alias each other at the call site).
+//! Per-function alias groups of [`super::apply_direct_ownership`] and shared union-find
+//! primitive [`AliasGroups`] reused by [`super::release`].
+//!
+//! `Links` is a flow-insensitive over-approximation of every local that may hold the same
+//! runtime handle without an `rc` bump: plain copies, field / slot / pattern loads and stores,
+//! call arguments and results, and handle parameters (which may alias each other at the call
+//! site).
 
 use super::{Op, classify, may_hold};
+use crate::mir::refs::expr_children;
 use crate::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirPattern, MirStmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Union-find over local names (`child -> parent`; a root has no entry).
+/// Flow-insensitive union-find over local names (`child -> parent`; a root has no entry).
 #[derive(Debug, Default)]
-pub(super) struct Links {
+pub(super) struct AliasGroups {
     parent: BTreeMap<String, String>,
 }
 
-impl Links {
-    // @sace-calls may_hold
-    // @sace-calls union_all
-    // @sace-calls stmts
-    /// Alias groups of `func`.
-    pub(super) fn collect(func: &MirFunction) -> Self {
-        let mut links = Self::default();
-        let params: Vec<String> = func.params.iter().filter(|p| may_hold(&p.ty)).map(|p| p.name.clone()).collect();
-        links.union_all(&params);
-        links.stmts(&func.body);
-        links
-    }
-
-    fn root(&self, name: &str) -> String {
+impl AliasGroups {
+    pub(super) fn root(&self, name: &str) -> String {
         let mut cur = name;
         while let Some(next) = self.parent.get(cur) {
             cur = next;
@@ -35,13 +27,18 @@ impl Links {
     }
 
     // @sace-calls root
-    fn union_all(&mut self, names: &[String]) {
+    pub(super) fn union(&mut self, a: &str, b: &str) {
+        let (ra, rb) = (self.root(a), self.root(b));
+        if ra != rb {
+            self.parent.insert(ra, rb);
+        }
+    }
+
+    // @sace-calls union
+    pub(super) fn union_all(&mut self, names: &[String]) {
         for pair in names.windows(2) {
             if let [a, b] = pair {
-                let (ra, rb) = (self.root(a), self.root(b));
-                if ra != rb {
-                    self.parent.insert(ra, rb);
-                }
+                self.union(a, b);
             }
         }
     }
@@ -55,10 +52,48 @@ impl Links {
         out
     }
 
+    // @sace-calls root
+        // @sace-calls root
+    /// Materialize every equivalence class covering all unioned names plus `extra`.
+    pub(super) fn groups<'a>(&'a self, extra: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, Vec<String>> {
+        let all: BTreeSet<&str> = self.parent.keys().chain(self.parent.values()).chain(extra).map(String::as_str).collect();
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in all {
+            out.entry(self.root(name)).or_default().push(name.to_string());
+        }
+        out
+    }
+}
+
+/// Handle alias groups of one function for direct-ownership rewriting.
+#[derive(Debug, Default)]
+pub(super) struct Links {
+    groups: AliasGroups,
+}
+
+impl Links {
+    // @sace-calls may_hold
+    // @sace-calls union_all
+    // @sace-calls stmts
+    /// Alias groups of `func`.
+    pub(super) fn collect(func: &MirFunction) -> Self {
+        let mut links = Self::default();
+        let params: Vec<String> = func.params.iter().filter(|p| may_hold(&p.ty)).map(|p| p.name.clone()).collect();
+        links.groups.union_all(&params);
+        links.stmts(&func.body);
+        links
+    }
+
+    // @sace-calls members
+    /// Every local in the group of `name` (itself included).
+    pub(super) fn members(&self, name: &str) -> Vec<String> {
+        self.groups.members(name)
+    }
+
     // @sace-calls members
     /// No other local may hold `name`'s handle.
     pub(super) fn alone(&self, name: &str) -> bool {
-        self.members(name).len() == 1
+        self.groups.members(name).len() == 1
     }
 
     // @sace-calls may_hold
@@ -99,7 +134,7 @@ impl Links {
                         if let MirPattern::Variant { bindings, .. } = &arm.pattern {
                             group.extend(bindings.iter().filter(|b| may_hold(&b.ty)).map(|b| b.local.clone()));
                         }
-                        self.union_all(&group);
+                        self.groups.union_all(&group);
                         self.stmts(&arm.body);
                     }
                 }
@@ -121,13 +156,13 @@ impl Links {
         if dest_holds && !fresh {
             let mut group = vec![dest.to_string()];
             handle_locals(value, &mut group);
-            self.union_all(&group);
+            self.groups.union_all(&group);
         }
     }
 
     // @sace-calls handle_locals
     // @sace-calls union_all
-    // @sace-calls children
+    // @sace-calls expr_children
     /// Every runtime op / call groups the handles among its arguments (a store, or an aliasing callee).
     fn expr(&mut self, e: &MirExpr) {
         let mut group = Vec::new();
@@ -144,14 +179,13 @@ impl Links {
             }
             _ => {}
         }
-        self.union_all(&group);
-        for child in children(e) {
+        self.groups.union_all(&group);
+        for child in expr_children(e) {
             self.expr(child);
         }
     }
 }
 
-// @sace-calls handle_locals
 /// Handle-holding locals a call argument passes (an `edit` place always counts).
 fn arg_locals(arg: &MirArg, out: &mut Vec<String>) {
     match arg {
@@ -160,9 +194,6 @@ fn arg_locals(arg: &MirArg, out: &mut Vec<String>) {
     }
 }
 
-// @sace-calls may_hold
-// @sace-calls arg_locals
-// @sace-calls children
 /// Locals whose handle the value of `e` may carry (a scalar-typed value carries none).
 pub(super) fn handle_locals(e: &MirExpr, out: &mut Vec<String>) {
     if !may_hold(&e.ty) {
@@ -176,24 +207,9 @@ pub(super) fn handle_locals(e: &MirExpr, out: &mut Vec<String>) {
             }
         }
         _ => {
-            for child in children(e) {
+            for child in expr_children(e) {
                 handle_locals(child, out);
             }
         }
-    }
-}
-
-/// Direct sub-expressions of `e` (call `Place` arguments are not expressions).
-fn children(e: &MirExpr) -> Vec<&MirExpr> {
-    match &e.kind {
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::DecLit(_)
-        | MirExprKind::Zero | MirExprKind::Local(_) => Vec::new(),
-        MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x)
-        | MirExprKind::OwnNew(x) | MirExprKind::DeepClone(x) | MirExprKind::Unbox { boxed: x, .. } => vec![x.as_ref()],
-        MirExprKind::Binary { lhs, rhs, .. } | MirExprKind::Wrapping { lhs, rhs, .. } | MirExprKind::Rotate { value: lhs, count: rhs, .. }
-        | MirExprKind::ArrayGet { array: lhs, index: rhs } => vec![lhs.as_ref(), rhs.as_ref()],
-        MirExprKind::Call { args, .. } => args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::View { args, .. } | MirExprKind::ArrayLit(args) => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, f)| f).collect(),
     }
 }

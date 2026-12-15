@@ -21,7 +21,7 @@ pub mod vc;
 pub mod worker;
 
 use sal_core::numeric::IntWidth;
-use sal_mir::fir::{FirModule, FirPrim, FirType};
+use sal_mir::fir::{FirCmp, FirModule, FirPrim, FirType};
 
 /// Version of the encoder: part of every proof-cache key.
 pub const ENCODER_VERSION: &str = "sal-smt-encoder/1";
@@ -90,6 +90,19 @@ pub trait Dialect {
     /// # Errors
     /// The primitive is outside this dialect (e.g. bitwise operations in `LIA`).
     fn prim(&self, op: FirPrim, args: &[Leaf], bugs: EncoderBugs) -> Result<String, EncodeError>;
+}
+
+/// SMT-LIB comparison term for `op` given dialect-specific `(lt, le, gt, ge)` operators.
+#[must_use]
+pub(super) fn smt_cmp(op: FirCmp, (lt, le, gt, ge): (&str, &str, &str, &str), a: &str, b: &str) -> String {
+    match op {
+        FirCmp::Eq => format!("(= {a} {b})"),
+        FirCmp::Ne => format!("(not (= {a} {b}))"),
+        FirCmp::Lt => format!("({lt} {a} {b})"),
+        FirCmp::Le => format!("({le} {a} {b})"),
+        FirCmp::Gt => format!("({gt} {a} {b})"),
+        FirCmp::Ge => format!("({ge} {a} {b})"),
+    }
 }
 
 /// SMT sort of a leaf in `d`.

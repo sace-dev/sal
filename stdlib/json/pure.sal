@@ -1,0 +1,114 @@
+namespace stdlib.json
+  function maxDepth() returns Int
+    effects none
+    ensures result == 128
+  do
+    return 128
+  end
+
+  function isJsonWs(b: UInt8) returns Bool
+    effects none
+    ensures result == (b == 32 or b == 9 or b == 10 or b == 13)
+  do
+    return b == 32 or b == 9 or b == 10 or b == 13
+  end
+
+  function isDigitByte(b: UInt8) returns Bool
+    effects none
+    ensures result == (b >= 48 and b <= 57)
+  do
+    return b >= 48 and b <= 57
+  end
+
+  function isHexByte(b: UInt8) returns Bool
+    effects none
+    ensures result == (b >= 48 and b <= 57 or b >= 65 and b <= 70 or b >= 97 and b <= 102)
+  do
+    return b >= 48 and b <= 57 or b >= 65 and b <= 70 or b >= 97 and b <= 102
+  end
+
+  function hexVal(b: UInt8) returns Int
+    effects none
+    requires isHexByte(b)
+    ensures result >= 0 and result <= 15
+  do
+    if b >= 48 and b <= 57
+      return (b - 48) as Int
+    end
+    if b >= 65 and b <= 70
+      return (b - 55) as Int
+    end
+    return (b - 87) as Int
+  end
+
+  function hexDigit(n: Int) returns UInt8
+    effects none
+    requires n >= 0 and n <= 15
+    ensures isHexByte(result)
+  do
+    if n < 10
+      return (n + 48) as UInt8
+    end
+    return (n + 87) as UInt8
+  end
+
+  function isHighSurrogate(u: UInt32) returns Bool
+    effects none
+    ensures result == (u >= 55296 and u <= 56319)
+  do
+    return u >= 55296 and u <= 56319
+  end
+
+  function isLowSurrogate(u: UInt32) returns Bool
+    effects none
+    ensures result == (u >= 56320 and u <= 57343)
+  do
+    return u >= 56320 and u <= 57343
+  end
+
+  function combineSurrogates(hi: UInt32, lo: UInt32) returns UInt32
+    effects none
+    requires isHighSurrogate(hi) and isLowSurrogate(lo)
+    ensures result >= 65536 and result <= 1114111
+  do
+    let high: UInt32 = hi - 55296
+    let low: UInt32 = lo - 56320
+    return 65536 + high * 1024 + low
+  end
+
+  function needsJsonEscape(b: UInt8) returns Bool
+    effects none
+    ensures result == (b < 32 or b == 34 or b == 92)
+  do
+    return b < 32 or b == 34 or b == 92
+  end
+
+  law hexValInRange(b: UInt8)
+    requires isHexByte(b)
+    ensures hexVal(b) >= 0 and hexVal(b) <= 15
+  end
+
+  law hexDigitIsHex(n: Int)
+    requires n >= 0 and n <= 15
+    ensures isHexByte(hexDigit(n))
+  end
+
+  law wsRejectsVerticalTabAndFormFeed(b: UInt8)
+    requires b == 11 or b == 12
+    ensures not isJsonWs(b)
+  end
+
+  law surrogateClassesDisjoint(u: UInt32)
+    ensures not (isHighSurrogate(u) and isLowSurrogate(u))
+  end
+
+  law surrogatePairDecodes(hi: UInt32, lo: UInt32)
+    requires hi >= 55296 and hi <= 56319 and lo >= 56320 and lo <= 57343
+    ensures combineSurrogates(hi, lo) >= 65536 and combineSurrogates(hi, lo) <= 1114111
+  end
+
+  law escapeCoversControls(b: UInt8)
+    requires b < 32
+    ensures needsJsonEscape(b)
+  end
+end

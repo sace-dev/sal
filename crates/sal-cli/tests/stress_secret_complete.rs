@@ -21,7 +21,7 @@ use sal_codegen::llvm::find_clang;
 use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_object, lower_module_to_mir};
 use sal_mir::mir::secret_scrub::{drop_scrub, scrub_plan};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt};
-use std::fmt::Write as _;
+use common::dead_stack_probe_c;
 use std::path::Path;
 use std::process::Command;
 
@@ -71,23 +71,6 @@ fn src(parts: &[&str]) -> String {
     parts.concat()
 }
 
-// @sace-calls walk_stmts
-/// Every statement of `body`, nested blocks included, in order.
-fn walk_stmts<'m>(body: &'m [MirStmt], out: &mut Vec<&'m MirStmt>) {
-    for s in body {
-        out.push(s);
-        match s {
-            MirStmt::If { then_body, else_body, .. } => {
-                walk_stmts(then_body, out);
-                walk_stmts(else_body, out);
-            }
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => walk_stmts(body, out),
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| walk_stmts(&a.body, out)),
-            _ => {}
-        }
-    }
-}
-
 /// `true` if `e` builds a fresh aggregate (a call result, constructor or literal) in place.
 fn fresh_aggregate(e: &MirExpr) -> bool {
     e.ty.is_aggregate() && matches!(e.kind, MirExprKind::Call { .. } | MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_))
@@ -134,7 +117,7 @@ fn mir_leaks(mir: &MirModule) -> Vec<String> {
     let mut out = Vec::new();
     for f in &mir.functions {
         let mut stmts = Vec::new();
-        walk_stmts(&f.body, &mut stmts);
+        common::walk_mir_stmts(&f.body, &mut stmts);
         let dropped = |n: &str| stmts.iter().any(|s| matches!(s, MirStmt::Drop(p) if p.local == n && p.fields.is_empty() && drop_scrub(mir, &f.name, p).is_some()));
         let returned = |n: &str| stmts.iter().any(|s| matches!(s, MirStmt::Return(Some(MirExpr { kind: MirExprKind::Local(r), .. })) if r == n));
         for s in &stmts {
@@ -166,28 +149,6 @@ fn mir_leaks(mir: &MirModule) -> Vec<String> {
     out
 }
 
-/// A C `main` that runs each `(label, call)` from a fresh, zeroed stack and prints
-/// `label result stack_run slots_run`: the longest run of `KEY` bytes left in the stack the
-/// call released and in the static `slots` buffer `edit` probes write.
-fn probe_harness(externs: &[&str], probes: &[(&str, &str)]) -> String {
-    let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\nunsigned char slots[256];\n");
-    for e in externs {
-        let _ = writeln!(c, "extern int64_t {e};");
-    }
-    c.push_str("__attribute__((noinline)) static void prefault(void) {\n  volatile unsigned char big[65536];\n  for (int i = 0; i < 65536; i++) big[i] = 0;\n}\n");
-    let _ = write!(c, "static int run_of(const volatile unsigned char *p, long n) {{\n  int run = 0, best = 0;\n  for (long i = 0; i < n; i++) {{\n    if (p[i] == {KEY}) {{ run++; if (run > best) best = run; }} else run = 0;\n  }}\n  return best;\n}}\n");
-    c.push_str("__attribute__((noinline)) static int scan(void) {\n  volatile unsigned char here = 0;\n  return run_of(&here - 49152, 49152);\n}\n");
-    for (i, (_, call)) in probes.iter().enumerate() {
-        let _ = writeln!(c, "__attribute__((noinline)) static int64_t call_{i}(void) {{\n  volatile unsigned char pad[4096];\n  pad[0] = 0;\n  return {call};\n}}");
-    }
-    c.push_str("int main(void) {\n");
-    for (i, (label, _)) in probes.iter().enumerate() {
-        let _ = writeln!(c, "  {{ prefault(); long long r = (long long)call_{i}(); int s = scan(); printf(\"{label} %lld %d %d\\n\", r, s, run_of(slots, 256)); }}");
-    }
-    c.push_str("  return 0;\n}\n");
-    c
-}
-
 /// Links `object` with [`probe_harness`] and returns `(label, result, stack_run, slots_run)` rows.
 fn run_probe(label: &str, dir: &Path, object: &[u8], harness: &str) -> Vec<(String, i64, i64, i64)> {
     let (obj, exe) = (dir.join(format!("{label}.o")), dir.join(label));
@@ -211,7 +172,7 @@ fn run_probe(label: &str, dir: &Path, object: &[u8], harness: &str) -> Vec<(Stri
 /// with clang), labelled `backend:probe`.
 fn probe_backends(tag: &str, src: &str, externs: &[&str], probes: &[(&str, &str)]) -> Vec<(String, i64, i64, i64)> {
     let module = checked(src);
-    let harness = probe_harness(externs, probes);
+    let harness = dead_stack_probe_c(KEY, externs, probes);
     let dir = temp_dir(tag);
     let mut rows = Vec::new();
     let tagged = |backend: &str, r: Vec<(String, i64, i64, i64)>| r.into_iter().map(|(l, a, b, c)| (format!("{backend}:{l}"), a, b, c)).collect::<Vec<_>>();
@@ -267,7 +228,7 @@ fn p0_09_secret_string_arguments_are_scrubbed_by_the_caller() {
     let mir = lower_module_to_mir(&checked(&text), None).expect("lower");
     let f = mir.functions.iter().find(|f| f.name == "strArg").expect("strArg");
     let mut stmts = Vec::new();
-    walk_stmts(&f.body, &mut stmts);
+    common::walk_mir_stmts(&f.body, &mut stmts);
     let scrubs = stmts.iter().filter(|s| matches!(s, MirStmt::Drop(p) if format!("{:?}", drop_scrub(&mir, &f.name, p)).contains("sal_rt_secret_scrub_str"))).count();
     assert!(scrubs >= 1, "the `secret(\"..\")` argument is scrubbed after the call: {:#?}", f.body);
     assert!(mir_leaks(&mir).is_empty(), "{:?}", mir_leaks(&mir));
@@ -306,20 +267,13 @@ fn p0_10_array_set_over_a_secret_choice_zeroes_the_old_key_in_place() {
         let out = Command::new(&clang).args(["-x", "ir", opt, "-S", "-emit-llvm"]).arg(dir.join("in.ll")).args(["-o", "-"]).output().expect("clang");
         assert!(out.status.success(), "clang {opt}: {}", String::from_utf8_lossy(&out.stderr));
         let opt_ir = String::from_utf8_lossy(&out.stdout);
-        let body = ir_body(&opt_ir, "revoke");
+        let body = common::extract_ir_fn(&opt_ir, "revoke");
         let zeroing = body.matches(", i1 true)").count() + body.matches("store volatile").count();
         let barriers = body.matches("asm sideeffect \"\", \"r,~{memory}\"").count();
         eprintln!("{opt} revoke: {zeroing} volatile zeroing(s), {barriers} barrier(s)");
         assert!(zeroing >= 1 && barriers >= 1, "{opt}: `revoke` volatile-zeroes the overwritten slot:\n{body}");
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Every `define` of `name` (or its `.sal.body.` twin) in LLVM IR text, joined.
-fn ir_body(ir: &str, name: &str) -> String {
-    let heads = [format!("@\"{name}\"("), format!("@{name}("), format!("@\".sal.body.{name}\"("), format!("@.sal.body.{name}(")];
-    let defs = ir.split("\ndefine ").skip(1).filter(|d| d.lines().next().is_some_and(|l| heads.iter().any(|h| l.contains(h.as_str()))));
-    defs.map(|d| d.split("\n}").next().unwrap_or(d)).collect::<Vec<_>>().join("\n")
 }
 
 // @sace-calls src
@@ -333,7 +287,7 @@ fn p1_17_secret_array_literals_lower_and_scrub_on_every_backend() {
     for (name, bytes) in [("arrRepeat", "bytes: 16"), ("arrLit", "bytes: 16"), ("arrBare", "bytes: 16"), ("arrKeys", "bytes: 64")] {
         let f = mir.functions.iter().find(|f| f.name == name).expect("function");
         let mut stmts = Vec::new();
-        walk_stmts(&f.body, &mut stmts);
+        common::walk_mir_stmts(&f.body, &mut stmts);
         let scrubs: Vec<String> = stmts.iter().filter_map(|s| match s {
             MirStmt::Drop(p) if p.local.starts_with("ks") => Some(format!("{:?}", drop_scrub(&mir, &f.name, p))),
             _ => None,
@@ -380,3 +334,5 @@ fn p1_1_short_variant_assignment_never_copies_dead_stack() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod common;

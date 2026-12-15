@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A Lean oracle query and the exact verdict line it must produce.
@@ -37,21 +36,16 @@ fn succeeds(cmd: &mut Command) -> bool {
 
 /// The Lean oracle (Lake-built on first use) when `quint` is installed too; else skip.
 fn live_tools() -> Option<LeanBatchOracle> {
-    static READY: OnceLock<bool> = OnceLock::new();
-    let ready = *READY.get_or_init(|| {
-        let quint = succeeds(Command::new("quint").arg("--version"));
-        let mut lake = Command::new("lake");
-        lake.args(["build", "sal-lean-oracle"]);
-        lake.current_dir(workspace().join("proofs"));
-        let found = || LeanBatchOracle::discover().is_ok();
-        quint && (found() || (succeeds(&mut lake) && found()))
-    });
-    if !ready {
-        eprintln!("SKIP: `quint` or `sal-lean-oracle` (lake build sal-lean-oracle) missing");
+    if !succeeds(Command::new("quint").arg("--version")) {
+        eprintln!("SKIP: `quint` missing");
         return None;
     }
-    let oracle = LeanBatchOracle::discover().expect("sal-lean-oracle");
-    Some(oracle.with_timeout(Duration::from_mins(1)))
+    if let Ok(oracle) = LeanBatchOracle::discover_or_build() {
+        Some(oracle.with_timeout(Duration::from_mins(1)))
+    } else {
+        eprintln!("SKIP: `sal-lean-oracle` (lake build sal-lean-oracle) missing");
+        None
+    }
 }
 
 /// Run `quint run` on a model and parse every ITF trace it writes; the temp dir is

@@ -45,7 +45,7 @@ pub extern "C" fn sal_rt_list_push(handle: i64, val: i64) -> i64 {
             return stale_handle(handle, 0);
         };
         list.push(val);
-        i64::try_from(list.len()).unwrap_or(i64::MAX)
+        count_i64(list.len())
     })
 }
 

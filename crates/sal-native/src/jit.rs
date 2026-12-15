@@ -72,8 +72,39 @@ use driver::{ClifTargetMode, declare_mir, define_mir, mir_error, native_mir};
 use sal_core::ast::{Module, ParamMode};
 use sal_core::numeric::IntWidth;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 use thiserror::Error;
+
+/// Extra C symbols a host registered for every later JIT build: the trusted `sal_std_*`
+/// standard-library externs `sal-cli` links in (`sal-native` never depends on them). Addresses
+/// are kept as exposed `usize`s so the table is `Send + Sync`.
+static EXTRA_JIT_SYMBOLS: OnceLock<Mutex<BTreeMap<&'static str, usize>>> = OnceLock::new();
+
+/// Register `(C symbol, function address)` pairs that every later [`compile_module_native`] (so
+/// `sal run` / `sal test`) resolves an `extern function` against, next to the `sal_rt_*`
+/// runtime. Only non-null `sal_std_*` names ([`sal_core::symbols::STD_EXTERN_PREFIX`]) are kept:
+/// anything else is ignored, so a host can never shadow a runtime symbol. Registering a name
+/// again replaces its address. Thread-safe; a poisoned table is recovered, never a panic.
+pub fn register_extra_jit_symbols(syms: &[(&'static str, *const u8)]) {
+    let table = EXTRA_JIT_SYMBOLS.get_or_init(Mutex::default);
+    let mut map = table.lock().unwrap_or_else(PoisonError::into_inner);
+    for &(name, ptr) in syms {
+        if name.starts_with(sal_core::symbols::STD_EXTERN_PREFIX) && !ptr.is_null() {
+            map.insert(name, ptr.expose_provenance());
+        }
+    }
+}
+
+/// Every symbol registered by [`register_extra_jit_symbols`], in name order.
+#[must_use]
+pub fn extra_jit_symbols() -> Vec<(&'static str, *const u8)> {
+    let Some(table) = EXTRA_JIT_SYMBOLS.get() else {
+        return Vec::new();
+    };
+    let map = table.lock().unwrap_or_else(PoisonError::into_inner);
+    map.iter().map(|(&name, &addr)| (name, std::ptr::with_exposed_provenance::<u8>(addr))).collect()
+}
 
 #[derive(Debug, Error)]
 pub enum JitError {
@@ -258,9 +289,11 @@ impl JitBuildState {
     // @sace-calls finish
     // @sace-calls new
     // @sace-calls __sal_rt_stack_guard
+    // @sace-calls extra_jit_symbols
     /// Configure the host ISA (PIC on x86-64, non-colocated libcalls for long-range
-    /// relocations) and register every `sal_rt_*` runtime symbol. `Secret<T>` arrives as `T`
-    /// and is scrubbed at each `Drop` (SAL 1.1.4 Track C).
+    /// relocations) and register every `sal_rt_*` runtime symbol plus every registered extra
+    /// `sal_std_*` symbol. `Secret<T>` arrives as `T` and is scrubbed at each `Drop` (SAL 1.1.4
+    /// Track C).
     fn prepare(mir: MirModule) -> Result<Self, JitError> {
         let mut flag_builder = settings::builder();
         flag_builder.set("opt_level", "speed").map_err(|e| JitError::Isa(e.to_string()))?;
@@ -280,7 +313,7 @@ impl JitBuildState {
         builder.symbol("$sal_law_step", law_prop::law_step as *const u8);
         builder.symbol("__sal_rt_stack_guard", stack_guard::__sal_rt_stack_guard as *const u8);
         let mut registered_symbols = BTreeSet::new();
-        for (name, ptr) in crate::runtime::runtime_symbols() {
+        for (name, ptr) in crate::runtime::runtime_symbols().into_iter().chain(extra_jit_symbols()) {
             builder.symbol(name, ptr);
             registered_symbols.insert(name);
         }

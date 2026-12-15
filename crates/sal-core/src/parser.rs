@@ -1,13 +1,14 @@
 mod destructure;
 mod exprs;
-mod specs;
 mod generics;
+mod interp;
 mod items;
 mod laws;
 mod pretty;
+mod specs;
 mod stmts;
 
-use crate::ast::{Expr, FnSig, Item, Module, ParamMode, Span, Visibility};
+use crate::ast::{Expr, FnSig, Item, Module, ParamMode, Span, UseDecl, Visibility};
 use crate::lexer::{Token, TokenKind, tokenize};
 use thiserror::Error;
 
@@ -247,15 +248,41 @@ impl Parser {
         Ok(Module { items })
     }
 
-    /// True when the next token is the identifier `word`. `namespace`, `public`,
+    /// True when the next token is the identifier `word`. `namespace`, `use`, `public`,
     /// `private` and `test` are contextual: they stay usable as ordinary names.
     pub fn at_word(&self, word: &str) -> bool {
         matches!(self.peek_kind(), TokenKind::Ident(s) if s == word)
     }
 
+    /// Parses `use ns::path` (open) or `use ns::path as short` (alias), accepting `::` or `.`.
+    fn parse_use_item(&mut self) -> Result<UseDecl, ParseError> {
+        let span = self.advance().span;
+        let mut path = vec![self.expect_ident("namespace path after `use`")?.0];
+        while matches!(self.peek_kind(), TokenKind::ColonColon | TokenKind::Dot) {
+            self.advance();
+            path.push(self.expect_ident("namespace segment")?.0);
+        }
+        let alias = if matches!(self.peek_kind(), TokenKind::As) {
+            self.advance();
+            let (short, short_span) = self.expect_ident("alias name after `as`")?;
+            if path.len() == 1 && path[0] == short {
+                return Err(ParseError {
+                    line: short_span.line,
+                    col: short_span.col,
+                    message: format!("namespace alias `{short}` cannot alias itself"),
+                });
+            }
+            Some(short)
+        } else {
+            None
+        };
+        Ok(UseDecl::new(path, alias, span))
+    }
+
     /// Items up to `Eof` (top level) or the `end` of a `namespace a.b ... end` block.
     /// Blocks nest; every item inside receives the full namespace path.
     // @sace-calls at_word
+    // @sace-calls parse_use_item
     fn parse_items(&mut self, namespace: &[String], items: &mut Vec<Item>) -> Result<(), ParseError> {
         self.skip_newlines();
         loop {
@@ -277,14 +304,24 @@ impl Parser {
                 self.parse_items(&path, items)?;
                 self.exit_depth();
                 self.consume(&TokenKind::End, "`end` to close the `namespace` block")?;
+            } else if self.at_word("use") {
+                let mut item = Item::Use(self.parse_use_item()?);
+                item.set_scope(namespace, Visibility::Private);
+                items.push(item);
             } else {
+                let has_vis = self.at_word("public") || self.at_word("private");
                 let visibility = if self.at_word("private") {
                     Visibility::Private
                 } else {
                     Visibility::Public
                 };
-                if self.at_word("public") || self.at_word("private") {
+                if has_vis {
                     self.advance();
+                    if self.at_word("use") {
+                        return self.err(
+                            "`use` is lexical and cannot be marked `public` or `private`",
+                        );
+                    }
                 }
                 self.destructures = 0;
                 let mut item = self.parse_decl()?;
@@ -305,6 +342,7 @@ impl Parser {
         }
         Ok(name)
     }
+
     // @sace-calls typed_int
     fn parse_magnitude(&mut self, n: u128, sp: Span) -> Result<Expr, ParseError> {
         self.last_expr_height = 1;
@@ -315,6 +353,7 @@ impl Parser {
         let v = self.u128_to_i128(!n, sp)?;
         Ok(self.typed_int("UInt128", v, true, sp))
     }
+
     // @sace-calls typed_int
     fn parse_int_bound(&mut self, name: &str, sp: Span) -> Option<Expr> {
         let (ty, value, complement) = match name {
@@ -326,6 +365,7 @@ impl Parser {
         };
         Some(self.typed_int(ty, value, complement, sp))
     }
+
     fn typed_int(&mut self, name: &str, value: i128, complement: bool, span: Span) -> Expr {
         let expr = Box::new(Expr::IntLit(value, span));
         let cast = Expr::Cast { expr, ty: crate::ast::TypeExpr::named(name), span };

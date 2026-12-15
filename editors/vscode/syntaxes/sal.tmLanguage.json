@@ -1,0 +1,202 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SAL",
+  "scopeName": "source.sal",
+  "fileTypes": [
+    "sal"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "name": "string.interpolated.sal",
+      "begin": "\\$\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.sal"
+        }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.sal"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.sal",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "constant.character.escape.sal",
+          "match": "\\\\[\"\\\\ntr]"
+        },
+        {
+          "name": "meta.embedded.expression.sal",
+          "begin": "\\{",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.sal"
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.sal"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.double.sal",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.sal",
+          "match": "\\\\[\"\\\\ntr]"
+        }
+      ]
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#contracts"
+    },
+    {
+      "include": "#ownership"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#calls"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.double-dash.sal",
+      "match": "--.*$"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(function|law)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.sal"
+            },
+            "2": {
+              "name": "entity.name.function.sal"
+            }
+          }
+        },
+        {
+          "match": "\\b(record|choice|interface|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.sal"
+            },
+            "2": {
+              "name": "entity.name.type.sal"
+            }
+          }
+        },
+        {
+          "match": "\\b(namespace|use)\\s+([A-Za-z_][A-Za-z0-9_.:]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.sal"
+            },
+            "2": {
+              "name": "entity.name.namespace.sal"
+            }
+          }
+        },
+        {
+          "name": "keyword.declaration.sal",
+          "match": "\\b(namespace|use|import|function|extern|record|choice|interface|unit|test|law|case|const|private|public)\\b"
+        }
+      ]
+    },
+    "contracts": {
+      "patterns": [
+        {
+          "begin": "\\b(effects)\\s*\\[",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.contract.sal"
+            }
+          },
+          "end": "\\]",
+          "patterns": [
+            {
+              "name": "storage.modifier.effect.sal",
+              "match": "\\b(alloc|io|log|net|hw|ffi)\\b"
+            }
+          ]
+        },
+        {
+          "name": "keyword.other.contract.sal",
+          "match": "\\b(requires|ensures|invariant|decreases|effects|none|forall|exists|old|result|implies|proof)\\b"
+        }
+      ]
+    },
+    "ownership": {
+      "name": "storage.modifier.ownership.sal",
+      "match": "\\b(must|edit|read|take|var|let|mut|Secret|Own)\\b"
+    },
+    "keywords": {
+      "name": "keyword.control.sal",
+      "match": "\\b(do|end|if|else|match|while|for|in|return|break|continue|defer|try|returns|as|and|or|not)\\b"
+    },
+    "constants": {
+      "name": "constant.language.sal",
+      "match": "\\b(true|false|None|Some|Ok|Err)\\b"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.sal",
+          "match": "\\b(Int|Int8|Int16|Int32|Int64|Int128|UInt8|UInt16|UInt32|UInt64|UInt128|Float|Float32|Float64|Decimal|Bool|String|Bytes|Unit|Void|Option|Result|List|Map|Set|Queue|Pool|Id|Array|Slice|StrSlice|Fn|FnOnce)\\b"
+        },
+        {
+          "name": "entity.name.type.sal",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.sal",
+      "match": "\\b(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)?)\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.sal",
+      "match": "=>|==|!=|<=|>=|\\.\\.|::|<<|>>|[=<>+\\-*/%&|^~]"
+    },
+    "calls": {
+      "name": "entity.name.function.call.sal",
+      "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*[<(])"
+    }
+  }
+}

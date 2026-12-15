@@ -4,9 +4,7 @@ use crate::gen_ast::{generate_ast_program, render_ast_program};
 use crate::rng::Rng;
 use crate::shrink::BugRegistry;
 use crate::telemetry::Telemetry;
-use sal_codegen::{
-    EmitTarget, compile_module_native, compile_module_object, compile_module_wasm, emit_module,
-};
+use sal_codegen::{compile_module_native, compile_module_object, compile_module_wasm, emit_module};
 use sal_core::{check_module, parse_module, pretty_print_module, tokenize};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -34,16 +32,6 @@ const WEIRD_LITERALS: [&str; 12] = [
     "\"\\x00\\n\\t🌍\"",
     "-- comment\n",
     "(",
-];
-
-const EMIT_TARGETS: [EmitTarget; 7] = [
-    EmitTarget::C,
-    EmitTarget::Rust,
-    EmitTarget::Swift,
-    EmitTarget::Kotlin,
-    EmitTarget::Js,
-    EmitTarget::St,
-    EmitTarget::Wgsl,
 ];
 
 fn gen_raw_utf8_chaos(rng: &mut Rng) -> String {
@@ -166,7 +154,7 @@ fn exercise_pipeline_no_panic(src: &str) -> Result<(), String> {
         if check_module(&module).is_err() {
             return;
         }
-        for target in EMIT_TARGETS {
+        for target in crate::quality_suites::TARGETS {
             let _ = emit_module(&module, target);
         }
         let _ = compile_module_native(&module);

@@ -1,0 +1,177 @@
+namespace stdlib.time
+  test "leap years follow the Gregorian rule" effects none
+  do
+    assert(isLeapYear(2000))
+    assert(isLeapYear(2024))
+    assert(isLeapYear(1972))
+    assert(isLeapYear(0))
+    assert(not isLeapYear(1970))
+    assert(not isLeapYear(2026))
+    assert(not isLeapYear(2100))
+    assert(not isLeapYear(1900))
+    assert(isLeapYear(-4))
+    assert(not isLeapYear(-100))
+  end
+
+  test "days in month" effects none
+  do
+    assertEq(daysInMonth(2024, 2), 29)
+    assertEq(daysInMonth(2026, 2), 28)
+    assertEq(daysInMonth(2100, 2), 28)
+    assertEq(daysInMonth(2000, 2), 29)
+    assertEq(daysInMonth(2026, 1), 31)
+    assertEq(daysInMonth(2026, 4), 30)
+    assertEq(daysInMonth(2026, 6), 30)
+    assertEq(daysInMonth(2026, 7), 31)
+    assertEq(daysInMonth(2026, 9), 30)
+    assertEq(daysInMonth(2026, 11), 30)
+    assertEq(daysInMonth(2026, 12), 31)
+  end
+
+  test "unit conversions saturate" effects none
+  do
+    assertEq(msToNs(0), 0)
+    assertEq(msToNs(1500), 1500000000)
+    assertEq(msToNs(-2), -2000000)
+    assertEq(msToNs(9223372036854), 9223372036854000000)
+    assertEq(msToNs(9223372036855), 9223372036854775807)
+    assertEq(msToNs(-9223372036855), -9223372036854775807 - 1)
+    assertEq(secsToMs(3), 3000)
+    assertEq(secsToMs(-3), -3000)
+    assertEq(secsToMs(9223372036854776), 9223372036854775807)
+    assertEq(secsToMs(-9223372036854776), -9223372036854775807 - 1)
+  end
+
+  test "elapsed saturates at zero and at the maximum" effects none
+  do
+    assertEq(elapsedNs(10, 25), 15)
+    assertEq(elapsedNs(25, 10), 0)
+    assertEq(elapsedNs(7, 7), 0)
+    assertEq(elapsedNs(-5, 5), 10)
+    assertEq(elapsedNs(-9223372036854775807 - 1, 9223372036854775807), 9223372036854775807)
+    assertEq(elapsedNs(-1, 9223372036854775807), 9223372036854775807)
+    assertEq(elapsedNs(0, 9223372036854775807), 9223372036854775807)
+  end
+
+  law februaryHasTwentyNineDaysOnlyInLeapYears(year: Int64)
+    ensures daysInMonth(year, 2) == 29 and isLeapYear(year) or daysInMonth(year, 2) == 28 and not isLeapYear(year)
+  end
+
+  law civilDateFieldsStayInRange(days: Int64)
+    requires days >= -719528 and days <= 2932896
+    let c = daysToCivilDate(days)
+    ensures c.year >= 0 and c.year <= 9999 and c.month >= 1 and c.month <= 12 and c.day >= 1 and c.day <= daysInMonth(c.year, c.month)
+  end
+
+  law civilDateRoundTrips(days: Int64)
+    requires days >= -719528 and days <= 2932896
+    let c = daysToCivilDate(days)
+    ensures civilDateToDays(c.year, c.month, c.day) == days
+  end
+
+  test "civil dates map back to days" effects none
+  do
+    assertEq(civilDateToDays(1970, 1, 1), 0)
+    assertEq(civilDateToDays(1969, 12, 31), -1)
+    assertEq(civilDateToDays(2000, 2, 29), 11016)
+    assertEq(civilDateToDays(2024, 2, 29), 19782)
+    assertEq(civilDateToDays(2026, 12, 15), 20802)
+    assertEq(civilDateToDays(2100, 3, 1), 47541)
+    assertEq(civilDateToDays(0, 1, 1), -719528)
+    assertEq(civilDateToDays(9999, 12, 31), 2932896)
+  end
+
+  test "civil dates across leap years" effects none
+  do
+    assertEq(daysToCivilDate(0), CivilDate(year: 1970, month: 1, day: 1))
+    assertEq(daysToCivilDate(-1), CivilDate(year: 1969, month: 12, day: 31))
+    assertEq(daysToCivilDate(10957), CivilDate(year: 2000, month: 1, day: 1))
+    assertEq(daysToCivilDate(11016), CivilDate(year: 2000, month: 2, day: 29))
+    assertEq(daysToCivilDate(19782), CivilDate(year: 2024, month: 2, day: 29))
+    assertEq(daysToCivilDate(19783), CivilDate(year: 2024, month: 3, day: 1))
+    assertEq(daysToCivilDate(20802), CivilDate(year: 2026, month: 12, day: 15))
+    assertEq(daysToCivilDate(47540), CivilDate(year: 2100, month: 2, day: 28))
+    assertEq(daysToCivilDate(47541), CivilDate(year: 2100, month: 3, day: 1))
+    assertEq(daysToCivilDate(-719528), CivilDate(year: 0, month: 1, day: 1))
+    assertEq(daysToCivilDate(2932896), CivilDate(year: 9999, month: 12, day: 31))
+  end
+
+  test "civil dates walk every day of a leap cycle" effects none
+  do
+    var y: Int64 = 1999
+    var m: Int64 = 12
+    var d: Int64 = 31
+    for k in 10956..12418
+      let date = daysToCivilDate(k)
+      assertEq(date, CivilDate(year: y, month: m, day: d))
+      if d < daysInMonth(y, m)
+        d = d + 1
+      else
+        d = 1
+        if m < 12
+          m = m + 1
+        else
+          m = 1
+          y = y + 1
+        end
+      end
+    end
+    assertEq(y, 2004)
+    assertEq(m, 1)
+    assertEq(d, 1)
+  end
+
+  test "RFC 3339 formatting" effects [alloc]
+  do
+    assertEq(formatRfc3339Utc(0), "1970-01-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(-1), "1969-12-31T23:59:59.999Z")
+    assertEq(formatRfc3339Utc(946684800000), "2000-01-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(1709251199999), "2024-02-29T23:59:59.999Z")
+    assertEq(formatRfc3339Utc(1709251200000), "2024-03-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(1781533845123), "2026-06-15T14:30:45.123Z")
+    assertEq(formatRfc3339Utc(4107456000000), "2100-02-28T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(4107542400000), "2100-03-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(-62167219200000), "0000-01-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(253402300799999), "9999-12-31T23:59:59.999Z")
+    assertEq(formatRfc3339Utc(-9223372036854775807 - 1), "0000-01-01T00:00:00.000Z")
+    assertEq(formatRfc3339Utc(9223372036854775807), "9999-12-31T23:59:59.999Z")
+  end
+
+  test "durations" effects none
+  do
+    let d = fromMs(1500)
+    assertEq(durationNs(d), 1500000000)
+    assertEq(durationMs(d), 1500)
+    assertEq(durationNs(fromMs(-3)), 0)
+    assertEq(durationMs(Duration(ns: 999999)), 0)
+    assertEq(durationNs(fromMs(9223372036855)), 9223372036854775807)
+  end
+
+  test "monotonic clock, sleep and deadlines" effects [io]
+  do
+    let start = nowMonotonic()
+    sleepMs(0)
+    sleepMs(-5)
+    assert(not deadlineExceeded(start, fromMs(60000)))
+    sleepMs(5)
+    let waited = elapsed(start)
+    assert(durationMs(waited) >= 5)
+    assert(durationNs(waited) >= 5000000)
+    assert(deadlineExceeded(start, fromMs(5)))
+    assert(deadlineExceeded(start, fromMs(0)))
+    let later = nowMonotonic()
+    assert(later.ns >= start.ns)
+    assertEq(durationNs(elapsed(Instant(ns: later.ns + 1000000000000))), 0)
+  end
+
+  test "wall clock is after 2025 and formats" effects [alloc, io]
+  do
+    let now = unixTimeMs()
+    assert(now > 1735689600000)
+    assert(now < 4102444800000)
+    let text = formatRfc3339Utc(now)
+    assertEq(stringLength(text), 24)
+    assertEq(stringByteAt(text, 23), 90)
+    assertEq(stringByteAt(text, 0), 50)
+  end
+end

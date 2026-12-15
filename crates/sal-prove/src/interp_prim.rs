@@ -9,11 +9,13 @@ fn bad<T>(op: FirPrim) -> Result<T, Stop> {
 }
 
 /// `x` rotated left by `k` within `w` (`k < bits`).
+// @sace-calls tv_mask
+// @sace-calls tv_bits
 #[allow(clippy::many_single_char_names)]
 fn interp_rotl(x: i128, k: i128, w: IntWidth) -> i128 {
     let bits = w.bit_width();
-    let mask: u128 = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
-    let u = x.cast_unsigned() & mask;
+    let mask = crate::smt::term_eval::tv_mask(bits);
+    let u = crate::smt::term_eval::tv_bits(x, bits);
     let k = u32::try_from(k.rem_euclid(i128::from(bits))).unwrap_or(0);
     let r = if k == 0 { u } else { ((u << k) | (u >> (bits - k))) & mask };
     interp_wrap(r.cast_signed(), w)
@@ -80,7 +82,7 @@ pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
         (FirPrim::BitCount(kind, w), _, Some(a)) => {
             use sal_mir::mir::BitCount;
             let bits = w.bit_width();
-            let u = a.cast_unsigned() & (u128::MAX >> (128 - bits));
+            let u = crate::smt::term_eval::tv_bits(a, bits);
             let n = match kind {
                 BitCount::Ones => u.count_ones(),
                 BitCount::Leading => u.leading_zeros() - (128 - bits),

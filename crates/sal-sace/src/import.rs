@@ -1,12 +1,9 @@
-//! Importing `.sal` sources/repositories into SACE snapshots and projecting containers back to text.
+//! Importing `.sal` sources/repositories into SACE snapshots.
 
 use crate::refs::returns_fn_value;
 use crate::validate::{resolve_ref_edges, visibility_label};
 use crate::{LANGUAGE, SalAdapter};
-use sace_model::{
-    Container, ContainerId, Contract, ProjectedContainer, Snapshot, SymbolId, SymbolMapEntry,
-    SymbolVersion,
-};
+use sace_model::{Container, ContainerId, Contract, Snapshot, SymbolId, SymbolVersion};
 use sal_core::{
     Item, Module, SymbolContract, extract_contract, extract_module_contracts, parse_item,
     parse_module, pretty_print_item, qualify,
@@ -21,7 +18,8 @@ const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "vendor", "dist",
 pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
     let mut symbols: BTreeMap<SymbolId, SymbolVersion> = BTreeMap::new();
     let mut containers: BTreeMap<ContainerId, Container> = BTreeMap::new();
-    let mut parsed_items: Vec<(SymbolId, Item)> = Vec::new();
+    let mut parsed_items: Vec<(SymbolId, ContainerId, Item)> = Vec::new();
+    let mut container_uses: BTreeMap<ContainerId, Vec<sal_core::UseDecl>> = BTreeMap::new();
     let mut name_to_id: BTreeMap<String, SymbolId> = BTreeMap::new();
     // Choice variants resolve to their choice, so `ns::Red` / `case Red` pull it in.
     let mut variant_owners: Vec<(String, SymbolId)> = Vec::new();
@@ -33,8 +31,12 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
 
         for (idx, item) in module.items.into_iter().enumerate() {
             // Namespaced symbols are identified by their qualified `a::b::name`.
+            // `use` declarations are file-local, so their symbol id is scoped by container path.
             let qualified = item.qualified_name();
-            let sym_id = format!("sal:{}:{qualified}", item.namespace());
+            let sym_id = match &item {
+                Item::Use(_) => format!("sal:use:{path_meta}:{qualified}"),
+                _ => format!("sal:{}:{qualified}", item.namespace()),
+            };
             if let Some(existing) = symbols.get(&sym_id) {
                 return Err(format!(
                     "{path_meta}:{}: duplicate {} `{}` (`{sym_id}` already defined in `{}`)",
@@ -44,7 +46,14 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
                     existing.container_id,
                 ));
             }
-            name_to_id.insert(qualified.clone(), sym_id.clone());
+            match &item {
+                Item::Use(u) => {
+                    container_uses.entry(container_id.clone()).or_default().push(u.clone());
+                }
+                _ => {
+                    name_to_id.insert(qualified.clone(), sym_id.clone());
+                }
+            }
             if let Item::Choice(choice) = &item {
                 variant_owners.extend(choice.variants.iter().map(|v| (qualify(&choice.namespace, &v.name), sym_id.clone())));
             }
@@ -78,7 +87,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             };
             sv.rehash();
             symbols.insert(sym_id.clone(), sv);
-            parsed_items.push((sym_id, item));
+            parsed_items.push((sym_id, container_id.clone(), item));
         }
 
         container.rehash();
@@ -90,10 +99,11 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
     }
     // @sace-calls returns_fn_value
     let fn_returning: BTreeSet<SymbolId> =
-        parsed_items.iter().filter(|(_, item)| returns_fn_value(item)).map(|(id, _)| id.clone()).collect();
-    for (sym_id, item) in &parsed_items {
+        parsed_items.iter().filter(|(_, _, item)| returns_fn_value(item)).map(|(id, _, _)| id.clone()).collect();
+    for (sym_id, container_id, item) in &parsed_items {
         if let Some(sv) = symbols.get_mut(sym_id) {
-            sv.refs = resolve_ref_edges(item, &name_to_id, &|id| fn_returning.contains(id));
+            let uses = container_uses.get(container_id).map_or(&[][..], Vec::as_slice);
+            sv.refs = resolve_ref_edges(item, uses, &name_to_id, &|id| fn_returning.contains(id));
             sv.rehash();
         }
     }
@@ -192,58 +202,10 @@ pub fn load_files_snapshot(repo_root: &str, rel_paths: &[String]) -> Result<Snap
     load_map_snapshot(&files)
 }
 
-// @sace-calls count_lines
-pub fn render_container_projection(
-    snapshot: &Snapshot,
-    container_id: &ContainerId,
-) -> Result<ProjectedContainer, String> {
-    let ctr = snapshot
-        .containers
-        .get(container_id)
-        .ok_or_else(|| format!("unknown container `{container_id}`"))?;
-    let mut text = String::new();
-    let mut entries = Vec::new();
-    let mut line_offset: u32 = 0;
-
-    for sym_id in &ctr.members {
-        let Some(sv) = snapshot.symbols.get(sym_id) else {
-            continue;
-        };
-        if !sv.alive {
-            continue;
-        }
-        if !text.is_empty() {
-            text.push('\n');
-            line_offset = line_offset.saturating_add(1);
-        }
-        let start_byte = text.len();
-        text.push_str(&sv.body);
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        let end_byte = text.len();
-        // Lines counted exactly as the lexer counts them (`str::lines` misses a lone `\r`).
-        let sym_lines = sal_core::lexer::count_lines(text.get(start_byte..).unwrap_or_default());
-        let sym_lines = u32::try_from(sym_lines).map_err(|_| "too many lines".to_owned())?;
-        entries.push(SymbolMapEntry {
-            start_byte,
-            end_byte,
-            symbol_id: Some(sym_id.clone()),
-            line_offset,
-        });
-        line_offset = line_offset.saturating_add(sym_lines);
-    }
-
-    let mut files = BTreeMap::new();
-    files.insert(ctr.path_meta.clone(), text);
-    let mut maps = BTreeMap::new();
-    maps.insert(ctr.path_meta.clone(), entries);
-    Ok(ProjectedContainer { files, maps })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{load_files_snapshot, load_repo_snapshot, load_source_snapshot, render_container_projection};
+    use super::{load_files_snapshot, load_repo_snapshot, load_source_snapshot};
+    use crate::project::render_container_projection;
     use std::fs;
     use std::path::{Path, PathBuf};
 

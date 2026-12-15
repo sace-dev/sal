@@ -3,27 +3,15 @@
 //! runtime trap), constant branch / empty-loop elimination, and dead code after `return`,
 //! `break`, and `continue`.
 
-use super::refs::expr_children_mut;
+use super::refs::{MatchEnds, block_terminates as mir_block_terminates, expr_children_mut};
 use super::verify::verify_mir;
-use super::{MirError, MirExpr, MirExprKind, MirModule, MirPattern, MirStmt, MirType};
+use super::{MirError, MirExpr, MirExprKind, MirModule, MirStmt, MirType};
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
 
-fn stmt_terminates(stmt: &MirStmt) -> bool {
-    match stmt {
-        MirStmt::Return(_) | MirStmt::Break | MirStmt::Continue => true,
-        MirStmt::If { then_body, else_body, .. } => block_terminates(then_body) && block_terminates(else_body),
-        MirStmt::Match { arms, .. } => {
-            arms.iter().any(|a| a.pattern == MirPattern::Wildcard) && arms.iter().all(|a| block_terminates(&a.body))
-        }
-        _ => false,
-    }
-}
-
-// @sace-calls stmt_terminates
 /// `true` if control never falls off the end of `stmts`.
 pub(super) fn block_terminates(stmts: &[MirStmt]) -> bool {
-    stmts.last().is_some_and(stmt_terminates)
+    mir_block_terminates(MatchEnds::Wildcard, stmts)
 }
 
 fn const_truth(e: &MirExpr) -> Option<bool> {

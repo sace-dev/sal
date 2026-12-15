@@ -121,6 +121,21 @@ impl ScrubTable {
         let quals = self.fields.get(name).and_then(|rows| rows.get(row));
         fields.iter().enumerate().map(move |(i, f)| (f, quals.and_then(|q| q.get(i)).unwrap_or(&PLAIN)))
     }
+    /// Record the function return qualifier on every `$rv` / `$ret.scrub` local parking its result.
+    pub(crate) fn register_ret_temps(&mut self, func: &str, locals: impl IntoIterator<Item = String>) {
+        let qual = self.ret_qual(func).clone();
+        if !qual.has_secret() {
+            return;
+        }
+        let mut locals = locals.into_iter().peekable();
+        if locals.peek().is_none() {
+            return;
+        }
+        let places = &mut self.fns.entry(func.to_string()).or_default().places;
+        for local in locals {
+            places.entry(local).or_default().insert(Vec::new(), qual.clone());
+        }
+    }
 }
 
 /// Runtime buffer behind a secret 8-byte handle.
@@ -396,15 +411,18 @@ fn plan(mir: &MirModule, ty: &MirType, qual: &SecretQual) -> Result<Option<Scrub
 /// Qualifiers of source type `ty`, through `unit` aliases (mirrors `ModuleCtx::resolve`, which
 /// rejects a path of more than 32 alias expansions first; `depth` counts them).
 pub(super) fn type_qual(ty: &TypeExpr, units: &BTreeMap<String, TypeExpr>, depth: usize) -> SecretQual {
+    use sal_core::builtins::types::{INDIRECTION, generic_arity, has_flag};
     let depth = depth + usize::from(matches!(ty, TypeExpr::Named(n) if units.contains_key(n)));
     match unwrap_unit_alias(ty, units) {
         _ if depth > 32 => SecretQual::Plain,
         TypeExpr::Generic { name, args } => {
             let mut quals: Vec<SecretQual> = args.iter().map(|a| type_qual(a, units, depth)).collect();
-            match (name.as_str(), quals.len()) {
-                ("Secret", 1) => SecretQual::Secret(Box::new(quals.pop().unwrap_or_default())),
-                ("Own" | "Slice" | "List" | "Set" | "Queue" | "Pool" | "Id", 1) | ("Map", 2) => SecretQual::from_args(quals),
-                _ => SecretQual::Plain,
+            if name == "Secret" && quals.len() == 1 {
+                SecretQual::Secret(Box::new(quals.pop().unwrap_or_default()))
+            } else if has_flag(name, INDIRECTION) && generic_arity(name) == Some(Some(quals.len())) {
+                SecretQual::from_args(quals)
+            } else {
+                SecretQual::Plain
             }
         }
         TypeExpr::Array { elem, .. } => SecretQual::from_args(vec![type_qual(elem, units, depth)]),

@@ -204,32 +204,32 @@ impl FnEmitter<'_> {
         self.assign(&format!("{instr} {ty} {l}, {r}"))
     }
 
+        // @sace-calls decimal_binop_plan
     fn decimal_binop(&mut self, op: BinOp, l: String, r: String) -> Result<String, LlvmError> {
+        use crate::plan::{DecimalBinOp, DecimalCmp, decimal_binop_plan};
         let args = [l, r];
-        let symbol = match op {
-            BinOp::Add => "sal_rt_dec_add",
-            BinOp::Sub => "sal_rt_dec_sub",
-            BinOp::Mul => "sal_rt_dec_mul",
-            BinOp::Eq => return Ok(self.rt("sal_rt_dec_eq", &args)),
-            BinOp::Lt => return Ok(self.rt("sal_rt_dec_lt", &args)),
-            BinOp::Ne => {
+        match decimal_binop_plan(op) {
+            Some(DecimalBinOp::Arith(symbol)) => {
+                let out = self.rt(symbol, &args);
+                self.check_rt_error();
+                Ok(out)
+            }
+            Some(DecimalBinOp::DirectBool(symbol)) => Ok(self.rt(symbol, &args)),
+            Some(DecimalBinOp::NotEq) => {
                 let eq = self.rt("sal_rt_dec_eq", &args);
-                return Ok(self.bool_of(&format!("icmp eq i64 {eq}, 0")));
+                Ok(self.bool_of(&format!("icmp eq i64 {eq}, 0")))
             }
-            BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            Some(DecimalBinOp::Cmp(cmp_op)) => {
                 let cmp = self.rt("sal_rt_dec_cmp", &args);
-                let test = match op {
-                    BinOp::Le => format!("icmp sle i64 {cmp}, 0"),
-                    BinOp::Gt => format!("icmp eq i64 {cmp}, 1"),
-                    _ => format!("icmp sge i64 {cmp}, 0"),
+                let test = match cmp_op {
+                    DecimalCmp::Le => format!("icmp sle i64 {cmp}, 0"),
+                    DecimalCmp::Gt => format!("icmp eq i64 {cmp}, 1"),
+                    DecimalCmp::Ge => format!("icmp sge i64 {cmp}, 0"),
                 };
-                return Ok(self.bool_of(&test));
+                Ok(self.bool_of(&test))
             }
-            _ => return self.err(format!("operator `{op}` is unsupported on Decimal")),
-        };
-        let out = self.rt(symbol, &args);
-        self.check_rt_error();
-        Ok(out)
+            None => self.err(format!("operator `{op}` is unsupported on Decimal")),
+        }
     }
 
     // @sace-calls refine_on_edge

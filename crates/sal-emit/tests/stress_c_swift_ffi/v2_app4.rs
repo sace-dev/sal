@@ -9,7 +9,7 @@
 //! * P1-D: exported `Slice` / `edit Slice` entry points trap on hostile views (fault code 5).
 //! * P1-B5: `--fault=flag` exits zero secret `match` bindings and secret construction temps.
 
-use super::{c_opts, cc_available, sanitizers, text};
+use super::{c_opts, cc_available, sanitizers};
 use crate::common::{TempDir, check_sal};
 use sal_emit::emit::{CAbi, emit_c_with_abi};
 use sal_emit::emit_c_with_options;
@@ -59,7 +59,7 @@ fn link_and_run(label: &str, files: &[(&str, &str)], defines: &[&str], args: &[&
         let built = Command::new("cc").current_dir(dir.path()).args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-g"]).args(&extra).args(defines)
             .args(&sources).args(["-o", &exe]).output().expect("run cc");
         let all: String = files.iter().map(|(n, b)| format!("--- {n} ---\n{b}\n")).collect();
-        assert!(built.status.success(), "{label}: cc {extra:?} failed:\n{}\n{all}", text(&built));
+        assert!(built.status.success(), "{label}: cc {extra:?} failed:\n{}\n{all}", super::common::output_text(&built));
         let run = Command::new(dir.path().join(&exe)).args(args).output().expect("run prog");
         runs.push((String::from_utf8_lossy(&run.stdout).trim().to_string(), run.status.success()));
     }

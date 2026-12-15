@@ -9,7 +9,6 @@
 
 use super::FnChecker;
 use super::branch_expr::walk_branch_expr;
-use super::closure_rules::holds_fn;
 use super::exprs::collect_expr_root_vars;
 use crate::ast::{CallArg, Expr, FnSig, Span, TypeExpr};
 use std::collections::BTreeSet;
@@ -183,7 +182,7 @@ impl<'a> FnChecker<'a> {
             .iter()
             .find_map(|(slice_id, borrow)| {
                 let b = self.locals.get(&borrow.name).filter(|b| b.id == *slice_id && hit(&borrow.origins))?;
-                let closure = holds_fn(self.table, &b.ty);
+                let closure = self.table.holds_fn(&b.ty);
                 if closure && !with_closures {
                     return None;
                 }

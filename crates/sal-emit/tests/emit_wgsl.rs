@@ -1,7 +1,7 @@
 mod common;
 
-use common::{assert_emit_unsupported, check_sal};
-use sal_emit::{EmitTarget, emit_module};
+use common::{assert_emit_unsupported, check_sal, emit_checked};
+use sal_emit::EmitTarget;
 use sal_core::ast::{
     CallArg, Expr, FnDecl, FnSig, Item, Module, Param, ParamMode, Span, Stmt, TypeExpr,
 };
@@ -12,7 +12,7 @@ fn assert_wgsl_unsupported(module: &Module, substr: &str) {
 }
 
 fn check_and_emit(src: &str) -> String {
-    emit_module(&check_sal(src), EmitTarget::Wgsl).expect("emit WGSL")
+    emit_checked(src, EmitTarget::Wgsl)
 }
 
 #[test]
@@ -390,19 +390,6 @@ end
     );
 }
 
-/// Validates `wgsl` with Naga when `SAL_NAGA_BIN` or a `naga` on `PATH` runs.
-fn naga_validate_if_available(wgsl: &str) {
-    let bin = std::env::var("SAL_NAGA_BIN").unwrap_or_else(|_| "naga".to_string());
-    if !std::process::Command::new(&bin).arg("--version").output().is_ok_and(|o| o.status.success()) {
-        return;
-    }
-    let dir = common::TempDir::new("wgsl_idents_naga");
-    let path = dir.path().join("idents.wgsl");
-    std::fs::write(&path, wgsl).expect("write WGSL");
-    let out = std::process::Command::new(&bin).arg(&path).output().expect("spawn naga");
-    assert!(out.status.success(), "naga rejected:\n{wgsl}\nstderr: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// SEAM-7: pure Core32 Mode A closures (`read`, `edit` and empty captures, `twice` forwarding)
 /// specialize into `__sal_closure_<n>` / `__sal_ho_<n>` with `__sal_k*` parameters, and WGSL
 /// reserves `_` and every `__`-prefixed name: each is escaped injectively, user names included.
@@ -436,5 +423,5 @@ function run(k: Int32) returns Int32\n  let scale: Int32 = k + 3\n  var acc: Int
     ] {
         assert!(wgsl.contains(needle), "missing `{needle}`:\n{wgsl}");
     }
-    naga_validate_if_available(&wgsl);
+    common::naga_validate_if_available(&wgsl);
 }

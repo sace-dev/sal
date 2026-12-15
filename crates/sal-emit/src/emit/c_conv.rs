@@ -11,20 +11,11 @@
 use super::c_ops::{TARGET, c_type, trap};
 use super::c_runtime::{CUses, c_width_suffix, c_width_type};
 use super::super::p112_views::render_view;
+use super::super::common::unsigned_width;
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirExpr, MirExprKind, MirType, ViewOp};
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
-
-fn unsigned_of(w: IntWidth) -> IntWidth {
-    match w {
-        IntWidth::Int8 | IntWidth::UInt8 => IntWidth::UInt8,
-        IntWidth::Int16 | IntWidth::UInt16 => IntWidth::UInt16,
-        IntWidth::Int32 | IntWidth::UInt32 => IntWidth::UInt32,
-        IntWidth::Int64 | IntWidth::UInt64 => IntWidth::UInt64,
-        IntWidth::Int128 | IntWidth::UInt128 => IntWidth::UInt128,
-    }
-}
 
 /// `true` for an expression whose rendering may raise `sal_fault`: checked integer / `Decimal`
 /// arithmetic, shifts and rotates, checked casts, bounds-checked indices and views, runtime
@@ -52,11 +43,11 @@ pub fn may_fault(e: &MirExpr) -> bool {
 /// Registers the checked `shl` / `shr` / `rotl` / `rotr` helper for a value and count width.
 // @sace-calls c_width_suffix
 // @sace-calls c_width_type
-// @sace-calls unsigned_of
+// @sace-calls unsigned_width
 // @sace-calls trap
 pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> String {
     let name = format!("sal_{op}_{}_{}", c_width_suffix(w), c_width_suffix(cw));
-    let (t, ct, ut) = (c_width_type(w), c_width_type(cw), c_width_type(unsigned_of(w)));
+    let (t, ct, ut) = (c_width_type(w), c_width_type(cw), c_width_type(unsigned_width(w)));
     let bits = w.bit_width();
     let carrier = if bits == 128 { ut } else { "uint64_t" };
     let neg = if cw.is_signed() { "n < 0 || " } else { "" };
@@ -75,10 +66,10 @@ pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> St
 /// Register a portable width-specific bit counter.
 // @sace-calls c_width_suffix
 // @sace-calls c_width_type
-// @sace-calls unsigned_of
+// @sace-calls unsigned_width
 pub fn popcount_helper(uses: &mut CUses, op: sal_mir::mir::BitCount, w: IntWidth) -> String {
     use sal_mir::mir::BitCount;
-    let (t, ut) = (c_width_type(w), c_width_type(unsigned_of(w)));
+    let (t, ut) = (c_width_type(w), c_width_type(unsigned_width(w)));
     let bits = w.bit_width();
     let carrier = if bits == 128 { ut } else { "uint64_t" };
     let (stem, body) = match op {
@@ -216,23 +207,18 @@ pub fn runtime(symbol: &str, args: &[String], uses: &mut CUses) -> Result<(Strin
 /// operand types; `ops`: the rendered operands).
 // @sace-calls c_type
 // @sace-calls render_view
-// @sace-calls render_view
 pub fn view(op: ViewOp, arg_tys: &[MirType], ops: &[String], uses: &mut CUses) -> Result<(String, bool), EmitError> {
-    let callee = match op {
-        ViewOp::AsSlice => "asSlice",
-        ViewOp::SubSlice => "subSlice",
-        ViewOp::SliceGet => "sliceGet",
-        ViewOp::SliceLength => "sliceLength",
-        _ => return Err(unsupported(TARGET, "StrSlice views")),
-    };
+    if !matches!(op, ViewOp::AsSlice | ViewOp::SubSlice | ViewOp::SliceGet | ViewOp::SliceLength) {
+        return Err(unsupported(TARGET, "StrSlice views"));
+    }
     let (view_ty, len) = match (op, arg_tys.first()) {
         (ViewOp::AsSlice, Some(MirType::Array(elem, len))) => (MirType::Slice(elem.clone()), *len),
         (ViewOp::AsSlice, other) => return Err(unsupported(TARGET, format!("`asSlice` over `{other:?}`"))),
         (_, Some(ty)) => (ty.clone(), 0),
-        (_, None) => return Err(unsupported(TARGET, format!("`{callee}` without operands"))),
+        (_, None) => return Err(unsupported(TARGET, format!("`{op:?}` without operands"))),
     };
     let name = c_type(&view_ty, uses)?;
-    let code = render_view(TARGET, callee, ops, &name, len)
-        .ok_or_else(|| unsupported(TARGET, format!("`{callee}` with {} operand(s)", ops.len())))?;
+    let code = render_view(TARGET, op, ops, &name, len)
+        .ok_or_else(|| unsupported(TARGET, format!("`{op:?}` with {} operand(s)", ops.len())))?;
     Ok((code, matches!(op, ViewOp::SubSlice | ViewOp::SliceGet)))
 }

@@ -145,7 +145,7 @@ pub(crate) fn define_mir<M: ClifModule>(
     frontend_config: TargetFrontendConfig,
     mode: ClifTargetMode,
 ) -> Result<(), JitError> {
-    let recursive = crate::llvm::inline::mir_recursive_fns(mir);
+    let recursive = crate::plan::linkage::mir_recursive_fns(mir);
     let env = LowerEnv { mir, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive };
     let mut cache = BuiltinCache::new(mode.data_linkage());
     let mut ctx = module.make_context();
@@ -179,14 +179,12 @@ pub(crate) fn native_mir(mut mir: MirModule) -> Result<MirModule, sal_mir::mir::
     Ok(mir)
 }
 
+// @sace-calls mir_error_parts
 /// Map a `SAL-MIR` lowering / verification error onto the JIT error space.
 #[must_use]
 pub(crate) fn mir_error(e: sal_mir::mir::MirError) -> JitError {
-    use sal_mir::mir::MirError;
-    match e {
-        MirError::Lower { function, message } => JitError::Lower { function, message },
-        MirError::Verify { scope, message } => JitError::Lower { function: scope, message },
-        MirError::EntryNotFound(name) => JitError::FunctionNotFound(name),
-        MirError::Layout(message) => JitError::Lower { function: "<module>".to_string(), message },
+    match crate::plan::mir_error_parts(e, "<module>") {
+        Ok((function, message)) => JitError::Lower { function, message },
+        Err(name) => JitError::FunctionNotFound(name),
     }
 }

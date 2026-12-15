@@ -1,0 +1,302 @@
+namespace stdlib.json
+  choice JsonErrorKind
+    UnexpectedEof
+    UnexpectedChar
+    InvalidEscape
+    InvalidUnicode
+    InvalidNumber
+    MaxDepthExceeded
+    TrailingData
+    UnescapedControl
+  end
+
+  record JsonError
+    offset: Int
+    line: Int
+    col: Int
+    kind: JsonErrorKind
+  end
+
+  private record ParseFrame
+    node: Int
+    isObj: Bool
+    start: Int
+  end
+
+  private record Parser
+    text: String
+    len: Int
+    pos: Int
+    doc: JsonDoc
+    frames: List<ParseFrame>
+    depth: Int
+    vals: List<Int>
+    keyStarts: List<Int>
+    keyLens: List<Int>
+    stop: Int
+    sortBuffers: SortBuffers
+  end
+
+  function errorAt(text: String, offset: Int, kind: JsonErrorKind) returns JsonError
+    effects none
+    requires offset >= 0 and offset <= stringLength(text)
+    ensures result.line >= 1 and result.col >= 1
+  do
+    var line = 1
+    var lineStart = 0
+    for i in 0..offset
+      if stringByteAt(text, i) == 10
+        line = line + 1
+        lineStart = i + 1
+      end
+    end
+    return JsonError(offset: offset, line: line, col: offset - lineStart + 1, kind: kind)
+  end
+
+  private function skipWs(edit p: Parser) returns Unit effects none
+  do
+    while p.pos < p.len
+      if not isJsonWs(stringByteAt(p.text, p.pos) as UInt8)
+        return
+      end
+      p.pos = p.pos + 1
+    end
+  end
+
+  private function fail(p: Parser, kind: JsonErrorKind) returns JsonError effects none
+  do
+    return errorAt(p.text, min(p.pos, p.len), kind)
+  end
+
+  private function peekByte(edit p: Parser) returns Result<UInt8, JsonError> effects none
+  do
+    skipWs(edit p)
+    if p.pos >= p.len
+      return Err(fail(p, JsonErrorKind::UnexpectedEof))
+    end
+    return Ok(stringByteAt(p.text, p.pos) as UInt8)
+  end
+
+  private function reserveSlot(edit p: Parser, keyRange: TextRange) returns Unit effects [alloc]
+  do
+    if p.stop < listLength(p.vals)
+      listSet(p.vals, p.stop, -1)
+      listSet(p.keyStarts, p.stop, keyRange.start)
+      listSet(p.keyLens, p.stop, keyRange.length)
+    else
+      listPush(p.vals, -1)
+      listPush(p.keyStarts, keyRange.start)
+      listPush(p.keyLens, keyRange.length)
+    end
+    p.stop = p.stop + 1
+  end
+
+  private function readKey(edit p: Parser) returns Result<Unit, JsonError> effects [alloc]
+  do
+    let q = try peekByte(edit p)
+    if q != 34
+      return Err(fail(p, JsonErrorKind::UnexpectedChar))
+    end
+    let s = try scanString(edit p.doc, p.text, p.pos)
+    reserveSlot(edit p, TextRange(start: s.start, length: s.len))
+    p.pos = s.stop
+    let c = try peekByte(edit p)
+    if c != 58
+      return Err(fail(p, JsonErrorKind::UnexpectedChar))
+    end
+    p.pos = p.pos + 1
+    return Ok()
+  end
+
+  private function currentParent(p: Parser) returns Int effects none
+  do
+    if p.depth == 0
+      return -1
+    end
+    return listGet(p.frames, p.depth - 1).node
+  end
+
+  private function openContainer(edit p: Parser, isObj: Bool) returns Result<Int, JsonError>
+    effects [alloc]
+  do
+    if p.depth >= maxDepth()
+      return Err(fail(p, JsonErrorKind::MaxDepthExceeded))
+    end
+    let k = if isObj
+      JsonKind::Object
+    else
+      JsonKind::Array
+    end
+    let parent = currentParent(p)
+    let id = pushNode(edit p.doc, newNode(k, parent))
+    p.pos = p.pos + 1
+    let c = try peekByte(edit p)
+    if isObj and c == 125 or not isObj and c == 93
+      p.pos = p.pos + 1
+      return Ok(id)
+    end
+    let frame = ParseFrame(node: id, isObj: isObj, start: p.stop)
+    if p.depth < listLength(p.frames)
+      listSet(p.frames, p.depth, frame)
+    else
+      listPush(p.frames, frame)
+    end
+    p.depth = p.depth + 1
+    if isObj
+      try readKey(edit p)
+    end
+    return Ok(-1)
+  end
+
+  private function scalarNode(edit p: Parser, c: UInt8, parent: Int) returns Result<JsonNode, JsonError>
+    effects [alloc]
+  do
+    if c == 34
+      let s = try scanString(edit p.doc, p.text, p.pos)
+      p.pos = s.stop
+      var n = newNode(JsonKind::Str, parent)
+      n.textStart = s.start
+      n.textLen = s.len
+      return Ok(n)
+    end
+    if c == 45 or isDigitByte(c)
+      return match scanNumber(p.text, p.pos)
+        case Ok(stop)
+          let start = p.pos
+          p.pos = stop
+          Ok(numberNode(edit p.doc, NumberSlice(source: p.text, start: start, stop: stop, parentId: parent)))
+        case Err(at)
+          Err(errorAt(p.text, at, JsonErrorKind::InvalidNumber))
+      end
+    end
+    if c == 110
+      p.pos = try matchLiteral(p.text, p.pos, "null")
+      return Ok(newNode(JsonKind::Null, parent))
+    end
+    if c == 116 or c == 102
+      let word = if c == 116
+        "true"
+      else
+        "false"
+      end
+      p.pos = try matchLiteral(p.text, p.pos, word)
+      var n = newNode(JsonKind::Bool, parent)
+      n.boolVal = c == 116
+      return Ok(n)
+    end
+    return Err(fail(p, JsonErrorKind::UnexpectedChar))
+  end
+
+  private function beginValue(edit p: Parser) returns Result<Int, JsonError> effects [alloc]
+  do
+    let c = try peekByte(edit p)
+    if c == 91 or c == 123
+      return openContainer(edit p, c == 123)
+    end
+    let parent = currentParent(p)
+    let n = try scalarNode(edit p, c, parent)
+    return Ok(pushNode(edit p.doc, n))
+  end
+
+  private function closeContainer(edit p: Parser, f: ParseFrame) returns Unit effects [alloc]
+  do
+    let n = p.stop - f.start
+    let first = listLength(p.doc.entries)
+    for k in 0..n
+      let next = if k + 1 < n
+        first + k + 1
+      else
+        -1
+      end
+      let at = f.start + k
+      listPush(p.doc.entries, JsonEntry(keyStart: listGet(p.keyStarts, at), keyLen: listGet(p.keyLens, at), val: listGet(p.vals, at), next: next))
+    end
+    var node = listGet(p.doc.nodes, f.node)
+    node.first = first
+    node.last = first + n - 1
+    node.count = n
+    node.dense = true
+    listSet(p.doc.nodes, f.node, node)
+    p.stop = f.start
+    p.depth = p.depth - 1
+    if f.isObj and n >= 2
+      dedupObject(edit p.doc, f.node, edit p.sortBuffers)
+    end
+  end
+
+  private function afterValue(edit p: Parser, id: Int) returns Result<Int, JsonError>
+    effects [alloc]
+  do
+    let f = listGet(p.frames, p.depth - 1)
+    if f.isObj
+      listSet(p.vals, p.stop - 1, id)
+    else
+      reserveSlot(edit p, TextRange(start: 0, length: 0))
+      listSet(p.vals, p.stop - 1, id)
+    end
+    let c = try peekByte(edit p)
+    if c == 44
+      p.pos = p.pos + 1
+      if f.isObj
+        try readKey(edit p)
+      end
+      return Ok(-1)
+    end
+    if f.isObj and c == 125 or not f.isObj and c == 93
+      p.pos = p.pos + 1
+      closeContainer(edit p, f)
+      return Ok(f.node)
+    end
+    return Err(fail(p, JsonErrorKind::UnexpectedChar))
+  end
+
+  private function parseRoot(edit p: Parser) returns Result<Int, JsonError> effects [alloc]
+  do
+    while p.pos <= p.len
+      var id = try beginValue(edit p)
+      while id >= 0
+        if p.depth == 0
+          return Ok(id)
+        end
+        id = try afterValue(edit p, id)
+      end
+    end
+    return Err(fail(p, JsonErrorKind::UnexpectedEof))
+  end
+
+  private function dropWork(edit p: Parser) returns Unit effects [alloc]
+  do
+    let a = listDrop(p.frames)
+    let b = listDrop(p.vals)
+    let c = listDrop(p.keyStarts)
+    let d = listDrop(p.keyLens)
+    let e = listDrop(p.sortBuffers.indices)
+    let f = listDrop(p.sortBuffers.scratch)
+  end
+
+  private function parseAll(edit p: Parser) returns Result<Int, JsonError> effects [alloc]
+  do
+    let rootId = try parseRoot(edit p)
+    skipWs(edit p)
+    if p.pos < p.len
+      return Err(fail(p, JsonErrorKind::TrailingData))
+    end
+    return Ok(rootId)
+  end
+
+  function parse(text: String) returns Result<JsonDoc, JsonError> effects [alloc]
+  do
+    var p = Parser(text: text, len: stringLength(text), pos: 0, doc: docNew(), frames: listNew(), depth: 0, vals: listNew(), keyStarts: listNew(), keyLens: listNew(), stop: 0, sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()))
+    let outcome = parseAll(edit p)
+    dropWork(edit p)
+    match outcome
+      case Ok(rootId)
+        p.doc.rootId = rootId
+        return Ok(p.doc)
+      case Err(e)
+        let failed = p.doc
+        docDrop(take failed)
+        return Err(e)
+    end
+  end
+end

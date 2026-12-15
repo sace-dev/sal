@@ -9,7 +9,8 @@
 #![forbid(unsafe_code)]
 
 use super::swift_rt::swift_ident;
-use super::swift_stmt::{FnCx, Visit, visit_expr};
+use super::swift_stmt::FnCx;
+use crate::emit::mir_common::{MirNode, mir_root_local, walk_expr};
 use super::{TARGET, swift_ty};
 use crate::emit::EmitError;
 use crate::emit::common::unsupported;
@@ -31,21 +32,12 @@ pub(super) fn view_root(e: &MirExpr) -> Option<&MirExpr> {
     }
 }
 
-/// The local at the root of a place expression (`a` of `a.b.c`).
-fn root_local(e: &MirExpr) -> Option<&str> {
-    match &e.kind {
-        MirExprKind::Local(n) => Some(n),
-        MirExprKind::Field { base, .. } => root_local(base),
-        _ => None,
-    }
-}
-
-// @sace-calls root_local
+// @sace-calls mir_root_local
 /// Every local a mutated view borrows from (transitively) is mutated too, so it is a `var`.
 pub(super) fn mark_view_roots(views: &BTreeMap<String, &MirExpr>, mutated: &mut BTreeSet<String>) {
     let mut queue: Vec<String> = mutated.iter().filter(|m| views.contains_key(*m)).cloned().collect();
     while let Some(view) = queue.pop() {
-        if let Some(root) = views.get(&view).and_then(|r| root_local(r))
+        if let Some(root) = views.get(&view).and_then(|r| mir_root_local(r))
             && mutated.insert(root.to_string())
             && views.contains_key(root)
         {
@@ -85,8 +77,8 @@ impl FnCx<'_> {
             found.push(place.local.clone());
         }
         for e in heads {
-            visit_expr(e, &mut |node| {
-                if let Visit::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) = node {
+            walk_expr(e, &mut |node| {
+                if let MirNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) = node {
                     found.extend(args.iter().filter_map(|a| match a {
                         MirArg::Place(p) if p.fields.is_empty() && self.views.contains_key(&p.local) => Some(p.local.clone()),
                         _ => None,

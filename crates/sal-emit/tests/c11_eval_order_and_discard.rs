@@ -126,26 +126,11 @@ do
 end
 ";
 
-fn available_c_compilers() -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for candidate in ["cc", "gcc"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            out.push(candidate);
-        }
-    }
-    assert!(!out.is_empty(), "expected at least one C compiler (`cc` or `gcc`)");
-    out
-}
-
 fn compile_and_run_c(tag: &str, c_src: &str, c_main: &str) {
     let dir = TempDir::new(tag);
     let src_path = dir.path().join("prog.c");
     fs::write(&src_path, format!("{c_src}\n{c_main}\n")).expect("write C source");
-    for (idx, compiler) in available_c_compilers().into_iter().enumerate() {
+    for (idx, compiler) in common::available_c_compilers().into_iter().enumerate() {
         let bin_path = dir.path().join(format!("prog_{idx}"));
         let compile = Command::new(compiler)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"])

@@ -12,15 +12,11 @@ use sal_mir::mir::{
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
 use sal_core::ast::{BinOp, Module};
 use sal_core::numeric::IntWidth;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 mod common;
 
-use common::{TempDir, check_sal};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
+use common::native::{ParityCase, ParityExp, run_llvm_o3_oz_cases};
+use common::check_sal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exp {
@@ -30,73 +26,22 @@ enum Exp {
 
 type Case = (&'static str, &'static [i64], Exp);
 
-fn harness(cases: &[Case]) -> String {
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| if *a == i64::MIN { "INT64_MIN".to_string() } else { format!("{a}LL") }).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let params = if params.is_empty() { "void".to_string() } else { params };
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  signal(SIGILL, on_trap); signal(SIGABRT, on_trap);\n\
-         \x20 signal(SIGFPE, on_trap);\n#ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n\
-         \x20 int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn outcome(exe: &Path, idx: usize) -> Exp {
-    let out = Command::new(exe).arg(idx.to_string()).output().expect("run native case");
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Exp::V(text.trim().parse().unwrap_or_else(|_| panic!("bad output `{text}`")));
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => Exp::Trap,
-        other => panic!("{} case {idx} crashed ({other:?}): {}", exe.display(), String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
 /// Build `module` with LLVM `-O3` and `-Oz` (tree-shaken to `entries`) and check every case.
 fn run_llvm(label: &str, module: &Module, entries: Option<Vec<String>>, cases: &[Case]) {
     run_llvm_rt(label, module, entries, cases, false);
 }
 
+// @sace-calls run_llvm_o3_oz_cases
 /// [`run_llvm`], optionally linking `libsal_rt.a` (`Decimal`, `Bytes`, allocation counters).
 fn run_llvm_rt(label: &str, module: &Module, entries: Option<Vec<String>>, cases: &[Case], rt: bool) {
     let mut mir = lower_module_to_mir(module, None).unwrap_or_else(|e| panic!("{label}: lower: {e}"));
     verify_mir(&mir).unwrap_or_else(|e| panic!("{label}: verify: {e}"));
     optimize_mir(&mut mir).unwrap_or_else(|e| panic!("{label}: optimize: {e}"));
-    if find_clang().is_none() {
-        eprintln!("skipping `{label}` LLVM execution: no clang found");
-        return;
-    }
-    let dir = TempDir::new(label);
-    let c_main = harness(cases);
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = if rt { build_runtime_staticlib(&archive).expect("build libsal_rt.a") } else { Vec::new() };
-    let libs: Vec<&Path> = if rt { vec![archive.as_path()] } else { Vec::new() };
-    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
-        let options = LlvmBuildOptions { opt, entries: entries.clone(), ..LlvmBuildOptions::default() };
-        let art = compile_module_llvm_object(module, &options).unwrap_or_else(|e| panic!("{label}: LLVM {opt:?}: {e}"));
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        fs::write(&obj, &art.object_bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &libs, &flags, &c_main, &exe).unwrap_or_else(|e| panic!("link {label}/{opt:?}: {e}\n{}", art.ir));
-        for (idx, (name, args, exp)) in cases.iter().enumerate() {
-            assert_eq!(outcome(&exe, idx), *exp, "{label}: {opt:?} {name}{args:?}");
-        }
-    }
+    let mapped: Vec<ParityCase> = cases
+        .iter()
+        .map(|&(name, args, exp)| (name, args, match exp { Exp::V(v) => ParityExp::V(v), Exp::Trap => ParityExp::Trap }))
+        .collect();
+    run_llvm_o3_oz_cases(label, module, entries, &mapped, rt);
 }
 
 const LOOP_SAL: &str = "\

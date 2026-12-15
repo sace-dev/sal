@@ -1,0 +1,60 @@
+{
+  "comments": {
+    "lineComment": "--"
+  },
+  "brackets": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["function", "end"],
+    ["record", "end"],
+    ["choice", "end"],
+    ["interface", "end"],
+    ["namespace", "end"],
+    ["test", "end"],
+    ["law", "end"],
+    ["if", "end"],
+    ["match", "end"],
+    ["while", "end"],
+    ["for", "end"]
+  ],
+  "colorizedBracketPairs": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["function", "end"],
+    ["record", "end"],
+    ["choice", "end"],
+    ["interface", "end"],
+    ["namespace", "end"],
+    ["test", "end"],
+    ["law", "end"],
+    ["if", "end"],
+    ["match", "end"],
+    ["while", "end"],
+    ["for", "end"]
+  ],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"", "close": "\"", "notIn": ["string"] }
+  ],
+  "surroundingPairs": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["\"", "\""]
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*(?:(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|interface|test|law|if|match|while|for)\\b|(?:let|var|return|defer)\\b(?:(?!--).)*\\b(?:if|match)\\b|(?:let|var|return)\\b(?:(?!--).)*\\bfunction\\s*\\()(?!(?:(?!--).)*\\bend\\b)",
+      "end": "^\\s*end\\b"
+    }
+  },
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|interface|test|law|do|if|else|match|case|while|for)\\b(?!.*\\bend\\b).*$",
+    "decreaseIndentPattern": "^\\s*(?:end|else|case|do)\\b.*$"
+  },
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_]*"
+}

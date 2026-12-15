@@ -7,7 +7,7 @@
 //! then `edit` (assigned, or passed as an `edit` argument), then `read`. Captures are
 //! reported in order of first mention, so lifting is deterministic.
 
-use sal_core::ast::{CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt};
+use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt};
 use std::collections::BTreeSet;
 
 /// One captured enclosing local and the strongest mode the closure body uses it in.
@@ -95,6 +95,11 @@ impl Walk<'_> {
     // @sace-calls block
     // @sace-calls expr
     // @sace-calls note
+        // @sace-calls arms
+    // @sace-calls bind
+    // @sace-calls block
+    // @sace-calls expr
+    // @sace-calls note
     fn stmts(&mut self, body: &[Stmt]) {
         for stmt in body {
             match stmt {
@@ -109,15 +114,6 @@ impl Walk<'_> {
                     self.expr(target);
                     self.expr(value);
                 }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.block(then_body, &[]);
-                    self.block(else_body, &[]);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond);
-                    self.block(body, &[]);
-                }
                 Stmt::ForRange { var, start, end, body, .. } => {
                     self.expr(start);
                     self.expr(end);
@@ -127,9 +123,10 @@ impl Walk<'_> {
                     self.expr(scrutinee);
                     self.arms(arms);
                 }
-                Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => self.expr(e),
-                Stmt::Defer { body, .. } => self.block(body, &[]),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+                _ => stmt.visit_children(|child| match child {
+                    AstChild::Expr(e) => self.expr(e),
+                    AstChild::Block(b) => self.block(b, &[]),
+                }),
             }
         }
     }
@@ -139,20 +136,14 @@ impl Walk<'_> {
     // @sace-calls block
     // @sace-calls expr
     // @sace-calls note
+        // @sace-calls args
+    // @sace-calls arms
+    // @sace-calls block
+    // @sace-calls expr
+    // @sace-calls note
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Var(name, _) => self.note(name, ParamMode::Read),
-            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
-            Expr::UnitWrap { expr, .. }
-            | Expr::Cast { expr, .. }
-            | Expr::Unary { expr, .. }
-            | Expr::Old { expr, .. }
-            | Expr::Try { expr, .. }
-            | Expr::FieldAccess { base: expr, .. } => self.expr(expr),
-            Expr::Binary { lhs, rhs, .. } => {
-                self.expr(lhs);
-                self.expr(rhs);
-            }
             Expr::Call { callee, args, .. } => {
                 self.note(callee, ParamMode::Read);
                 self.args(args);
@@ -161,20 +152,18 @@ impl Walk<'_> {
                 self.expr(callee);
                 self.args(args);
             }
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.block(then_body, &[]);
-                self.block(else_body, &[]);
-            }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
                 self.arms(arms);
             }
-            Expr::ArrayLit { elements, .. } => elements.iter().for_each(|x| self.expr(x)),
             Expr::Closure { params, body, .. } => {
                 let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
                 self.block(body, &names);
             }
+            _ => e.visit_children(|child| match child {
+                AstChild::Expr(c) => self.expr(c),
+                AstChild::Block(b) => self.block(b, &[]),
+            }),
         }
     }
 }

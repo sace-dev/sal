@@ -59,6 +59,25 @@ impl TrapCode {
         self as u8
     }
 
+    /// Alias of [`Self::code`] kept for [`crate::fir::FaultKind`] callers.
+    #[must_use]
+    pub const fn trap_code(self) -> u8 {
+        self.code()
+    }
+
+    /// The fault raised at an obligation site of `kind`.
+    #[must_use]
+    pub const fn of_site(kind: SiteKind) -> Self {
+        match kind {
+            SiteKind::DivZero | SiteKind::RemZero => Self::DivZero,
+            SiteKind::CastOverflow => Self::Cast,
+            SiteKind::ArrayBounds | SiteKind::SliceBounds => Self::Bounds,
+            SiteKind::Requires | SiteKind::Ensures | SiteKind::Contract => Self::Contract,
+            SiteKind::Assert => Self::Assert,
+            _ => Self::Overflow,
+        }
+    }
+
     /// Short fault name of JIT traps and `-g` trap locations (`overflow`, `index out of bounds`).
     #[must_use]
     pub const fn short_name(self) -> &'static str {
@@ -116,7 +135,9 @@ mod tests {
     fn codes_round_trip_and_cover_every_mir_trap_code() {
         for (i, trap) in TrapCode::ALL.into_iter().enumerate() {
             assert_eq!(usize::from(trap.code()), i + 1, "{trap:?}");
+            assert_eq!(trap.trap_code(), trap.code());
             assert_eq!(TrapCode::from_u8(trap.code()), Some(trap));
+            assert_eq!(TrapCode::of_site(trap.site_kind()), trap);
         }
         for code in 0..=u8::MAX {
             assert_eq!(TrapCode::from_u8(code).is_some(), is_trap_code(code), "code {code}");

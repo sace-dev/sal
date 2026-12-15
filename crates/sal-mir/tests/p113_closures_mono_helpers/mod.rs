@@ -3,7 +3,7 @@
 //! calls), deterministic and idempotent, and the input must lower through `SAL-MIR`
 //! (`lower_module_to_mir` runs `verify_mir`).
 
-use sal_core::ast::{CallArg, Expr, FnDecl, Item, Module, Stmt, TypeExpr};
+use sal_core::ast::{AstChild, CallArg, Expr, FnDecl, Item, Module, Stmt, TypeExpr};
 use sal_mir::{MirModule, lower_module_to_mir, monomorphize_module};
 
 /// Panics when a `Fn` type, closure literal or indirect call survives in `ty` / `e` / `body`.
@@ -20,72 +20,25 @@ pub fn closure_free_expr(e: &Expr) {
     match e {
         Expr::Closure { .. } => panic!("closure literal survived monomorphization"),
         Expr::CallExpr { .. } => panic!("indirect call survived monomorphization"),
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => {}
-        Expr::Cast { expr, ty, .. } => {
-            closure_free_type(ty);
-            closure_free_expr(expr);
-        }
-        Expr::UnitWrap { expr, .. } | Expr::Unary { expr, .. } | Expr::Old { expr, .. } | Expr::Try { expr, .. } => closure_free_expr(expr),
-        Expr::FieldAccess { base, .. } => closure_free_expr(base),
-        Expr::Binary { lhs, rhs, .. } => {
-            closure_free_expr(lhs);
-            closure_free_expr(rhs);
-        }
-        Expr::Call { args, type_args, .. } => {
-            type_args.iter().for_each(closure_free_type);
-            args.iter().for_each(|a| closure_free_expr(&a.expr));
-        }
-        Expr::MethodCall { receiver, args, .. } => {
-            closure_free_expr(receiver);
-            args.iter().for_each(|a| closure_free_expr(&a.expr));
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            closure_free_expr(cond);
-            closure_free_body(then_body);
-            closure_free_body(else_body);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            closure_free_expr(scrutinee);
-            arms.iter().for_each(|a| closure_free_body(&a.body));
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(closure_free_expr),
+        Expr::Cast { ty, .. } => closure_free_type(ty),
+        Expr::Call { type_args, .. } => type_args.iter().for_each(closure_free_type),
+        _ => {}
     }
+    e.visit_children(|child| match child {
+        AstChild::Expr(c) => closure_free_expr(c),
+        AstChild::Block(b) => closure_free_body(b),
+    });
 }
 
 pub fn closure_free_body(body: &[Stmt]) {
     for s in body {
-        match s {
-            Stmt::Let { ty, value, .. } => {
-                ty.iter().for_each(closure_free_type);
-                closure_free_expr(value);
-            }
-            Stmt::Assign { target, value, .. } => {
-                closure_free_expr(target);
-                closure_free_expr(value);
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                closure_free_expr(cond);
-                closure_free_body(then_body);
-                closure_free_body(else_body);
-            }
-            Stmt::While { cond, body, .. } => {
-                closure_free_expr(cond);
-                closure_free_body(body);
-            }
-            Stmt::ForRange { start, end, body, .. } => {
-                closure_free_expr(start);
-                closure_free_expr(end);
-                closure_free_body(body);
-            }
-            Stmt::Match { scrutinee, arms, .. } => {
-                closure_free_expr(scrutinee);
-                arms.iter().for_each(|a| closure_free_body(&a.body));
-            }
-            Stmt::Return { value, .. } => value.iter().for_each(closure_free_expr),
-            Stmt::Expr { expr, .. } => closure_free_expr(expr),
-            Stmt::Defer { body, .. } => closure_free_body(body),
-            Stmt::Break(_) | Stmt::Continue(_) => {}
+        if let Stmt::Let { ty, .. } = s {
+            ty.iter().for_each(closure_free_type);
         }
+        s.visit_children(|child| match child {
+            AstChild::Expr(e) => closure_free_expr(e),
+            AstChild::Block(b) => closure_free_body(b),
+        });
     }
 }
 
@@ -104,7 +57,7 @@ pub fn lower(module: &Module) -> (Module, MirModule) {
             }
             Item::ExternFn(sig) => sig.params.iter().for_each(|p| closure_free_type(&p.ty)),
             Item::Test(t) => closure_free_body(&t.body),
-            Item::Law(_) => {}
+            Item::Law(_) | Item::Use(_) => {}
             Item::Unit(_) | Item::Interface(_) => {}
         }
     }

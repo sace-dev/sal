@@ -294,27 +294,29 @@ pub(crate) fn try_expr(&mut self, inner: &Expr, span: Span, exp: Option<&TypeExp
         Ok((hashed, TypeExpr::named("UInt64")))
     }
 
-    /// `Slice<T>` / `StrSlice` views (unchanged calls with rewritten operands).
+        /// `Slice<T>` / `StrSlice` views (unchanged calls with rewritten operands).
     // @sace-calls canon
     // @sace-calls err
     // @sace-calls expr
+    // @sace-calls from_builtin
     // @sace-calls generic
     // @sace-calls int
-    // @sace-calls named
-    // @sace-calls new
     // @sace-calls with_expr
     fn view_call(&mut self, callee: &str, args: &[CallArg], span: Span, exp: Option<&TypeExpr>) -> MonoResult<Option<Typed>> {
+        use crate::mir::ViewOp;
+        let Some(op) = ViewOp::from_builtin(callee) else {
+            return Ok(None);
+        };
         let slice_hint = |t: &TypeExpr| generic("Slice", vec![t.clone()]);
-        let (hints, ret): (Vec<Option<TypeExpr>>, Option<TypeExpr>) = match callee {
-            "asSlice" | "asEditSlice" => (vec![None], None),
-            "subSlice" | "subSliceEdit" => (vec![exp.cloned(), Some(int()), Some(int())], None),
-            "sliceGet" => (vec![exp.map(slice_hint), None], None),
-            "sliceLength" | "strSliceLength" => (vec![None], Some(int())),
-            "asStrSlice" => (vec![Some(TypeExpr::named("String"))], Some(TypeExpr::named("StrSlice"))),
-            "strSubSlice" => (vec![None, Some(int()), Some(int())], Some(TypeExpr::named("StrSlice"))),
-            "strSliceByteAt" => (vec![None, None], Some(int())),
-            "strSliceEquals" => (vec![None, None], Some(TypeExpr::named("Bool"))),
-            _ => return Ok(None),
+        let (hints, ret): (Vec<Option<TypeExpr>>, Option<TypeExpr>) = match op {
+            ViewOp::AsSlice => (vec![None], None),
+            ViewOp::SubSlice => (vec![exp.cloned(), Some(int()), Some(int())], None),
+            ViewOp::SliceGet => (vec![exp.map(slice_hint), None], None),
+            ViewOp::SliceLength | ViewOp::StrLength => (vec![None], Some(int())),
+            ViewOp::AsStrSlice => (vec![Some(TypeExpr::named("String"))], Some(TypeExpr::named("StrSlice"))),
+            ViewOp::StrSubSlice => (vec![None, Some(int()), Some(int())], Some(TypeExpr::named("StrSlice"))),
+            ViewOp::StrByteAt => (vec![None, None], Some(int())),
+            ViewOp::StrEquals => (vec![None, None], Some(TypeExpr::named("Bool"))),
         };
         let mut out = Vec::with_capacity(args.len());
         let mut first = None;
@@ -329,11 +331,11 @@ pub(crate) fn try_expr(&mut self, inner: &Expr, span: Span, exp: Option<&TypeExp
             TypeExpr::Generic { args, .. } if args.len() == 1 => Some(args[0].clone()),
             _ => None,
         };
-        let ty = match (callee, ret, elem) {
+        let ty = match (op, ret, elem) {
             (_, Some(ty), _) => ty,
-            ("asSlice" | "asEditSlice", None, Some(elem)) => generic("Slice", vec![elem]),
-            ("subSlice" | "subSliceEdit", None, _) => first,
-            ("sliceGet", None, Some(elem)) => elem,
+            (ViewOp::AsSlice, None, Some(elem)) => generic("Slice", vec![elem]),
+            (ViewOp::SubSlice, None, _) => first,
+            (ViewOp::SliceGet, None, Some(elem)) => elem,
             _ => return Err(self.err(format!("`{callee}` on `{first}`"))),
         };
         Ok(Some((Expr::Call { callee: callee.to_string(), args: out, span, type_args: Vec::new() }, ty)))

@@ -99,10 +99,9 @@ function noise(x: Int) returns Int
 end
 ";
 
+// @sace-calls check_sal
 fn check_sal(src: &str) -> Module {
-    let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse: {e}"));
-    sal_core::check_module(&module).unwrap_or_else(|e| panic!("check: {e:?}"));
-    module
+    common::check_sal(src)
 }
 
 fn fir(src: &str) -> FirModule {
@@ -115,42 +114,13 @@ fn print_named(src: &str, name: &str) -> String {
     print_fir_fn(&m, f)
 }
 
+// @sace-calls for_each_child
 /// Every `Check` in `e` as `(site, fault)`, in tree order (duplicated continuations repeat).
 fn checks(e: &FirExpr, out: &mut Vec<(u32, FaultKind)>) {
-    match e {
-        FirExpr::Check { site, cond, fault, then } => {
-            out.push((site.0, *fault));
-            checks(cond, out);
-            checks(then, out);
-        }
-        FirExpr::Let { value, body, .. } => {
-            checks(value, out);
-            checks(body, out);
-        }
-        FirExpr::Ite { cond, then_e, else_e } => [cond, then_e, else_e].into_iter().for_each(|x| checks(x, out)),
-        FirExpr::Match { scrutinee, arms } => {
-            checks(scrutinee, out);
-            arms.iter().for_each(|a| checks(&a.body, out));
-        }
-        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => [lo, hi, body].into_iter().for_each(|x| checks(x, out)),
-        FirExpr::While { cond, invariants, decreases, body, init, .. } => {
-            checks(cond, out);
-            for x in init.iter().chain(invariants).chain(decreases.as_deref()) { checks(x, out); }
-            checks(body, out);
-        }
-        FirExpr::ForRange { start, end, init, body, invariants, .. } => {
-            invariants.iter().for_each(|x| checks(x, out));
-            [start, end, body].into_iter().for_each(|x| checks(x, out));
-            init.iter().for_each(|x| checks(x, out));
-        }
-        FirExpr::Field { base, .. } | FirExpr::Ret(base) => checks(base, out),
-        FirExpr::With { base, value, .. } => [base, value].into_iter().for_each(|x| checks(x, out)),
-        FirExpr::Ctor { fields, .. } => fields.iter().for_each(|(_, v)| checks(v, out)),
-        FirExpr::Call { args, .. } | FirExpr::Requires { args, .. } | FirExpr::Tuple(args) | FirExpr::Array(args) | FirExpr::Prim { args, .. } => {
-            args.iter().for_each(|x| checks(x, out));
-        }
-        FirExpr::Lit(_) | FirExpr::Var(_) | FirExpr::Default(_) => {}
+    if let FirExpr::Check { site, fault, .. } = e {
+        out.push((site.0, *fault));
     }
+    e.for_each_child(&mut |child| checks(child, out));
 }
 
 fn all_checks(e: &FirExpr) -> Vec<(u32, FaultKind)> {
@@ -159,14 +129,10 @@ fn all_checks(e: &FirExpr) -> Vec<(u32, FaultKind)> {
     out
 }
 
+// @sace-calls find_fir_ite
 /// The first `Ite` reached through `Let` values / bodies.
 fn first_ite(e: &FirExpr) -> Option<(&FirExpr, &FirExpr, &FirExpr)> {
-    match e {
-        FirExpr::Ite { cond, then_e, else_e } => Some((cond, then_e, else_e)),
-        FirExpr::Let { value, body, .. } => first_ite(value).or_else(|| first_ite(body)),
-        FirExpr::Ret(v) => first_ite(v),
-        _ => None,
-    }
+    common::find_fir_ite(e)
 }
 
 #[test]
@@ -383,3 +349,5 @@ end
     assert_eq!(printed, print_named(&renamed, "bounded"));
     assert_ne!(printed, print_named(&src.replace("n - idx", "n"), "bounded"));
 }
+
+mod common;

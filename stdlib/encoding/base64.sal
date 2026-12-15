@@ -1,0 +1,179 @@
+namespace stdlib.encoding
+  private record Base64Config
+    urlSafe: Bool
+    padded: Bool
+  end
+
+  private function b64EncodedLength(n: Int, pad: Bool) returns Int
+    effects none
+    requires n >= 0 and n <= 1000000000000
+    ensures result >= 0
+  do
+    if pad
+      return 4 * ((n + 2) / 3)
+    end
+    let rem = n % 3
+    return 4 * (n / 3) + (if rem == 0
+      0
+    else
+      rem + 1
+    end)
+  end
+
+  private function b64EncodeWith(data: Bytes, config: Base64Config) returns String
+    effects [alloc]
+    ensures stringLength(result) == b64EncodedLength(bytesLength(data), config.padded)
+  do
+    let n = bytesLength(data)
+    let full = n / 3
+    var output = bytesNew()
+    for g in 0..full
+      let i = 3 * g
+      let w = bytesGet(data, i) as UInt32 << 16 | bytesGet(data, i + 1) as UInt32 << 8 | bytesGet(data, i + 2) as UInt32
+      bytesPush(output, b64Char((w >> 18 & 63) as UInt8, config.urlSafe))
+      bytesPush(output, b64Char((w >> 12 & 63) as UInt8, config.urlSafe))
+      bytesPush(output, b64Char((w >> 6 & 63) as UInt8, config.urlSafe))
+      bytesPush(output, b64Char((w & 63) as UInt8, config.urlSafe))
+    end
+    let rem = n - 3 * full
+    if rem > 0
+      let i = 3 * full
+      var w = bytesGet(data, i) as UInt32 << 16
+      if rem == 2
+        w = w | bytesGet(data, i + 1) as UInt32 << 8
+      end
+      bytesPush(output, b64Char((w >> 18 & 63) as UInt8, config.urlSafe))
+      bytesPush(output, b64Char((w >> 12 & 63) as UInt8, config.urlSafe))
+      if rem == 2
+        bytesPush(output, b64Char((w >> 6 & 63) as UInt8, config.urlSafe))
+      end
+      if config.padded
+        bytesPush(output, 61)
+        if rem == 1
+          bytesPush(output, 61)
+        end
+      end
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  private function b64PadCount(text: String, padded: Bool) returns Result<Int, DecodeError>
+    effects none
+  do
+    let n = stringLength(text)
+    if not padded
+      if n % 4 == 1
+        return Err(DecodeError(offset: n, kind: InvalidLength))
+      end
+      return Ok(0)
+    end
+    if n % 4 != 0
+      return Err(DecodeError(offset: n, kind: InvalidLength))
+    end
+    if n == 0 or stringByteAt(text, n - 1) != 61
+      return Ok(0)
+    end
+    if stringByteAt(text, n - 2) != 61
+      return Ok(1)
+    end
+    return Ok(2)
+  end
+
+  private function b64ValAt(
+    text: String,
+    index: Int,
+    config: Base64Config
+  ) returns Result<UInt32, DecodeError>
+    effects none
+    requires index >= 0 and index < stringLength(text)
+  do
+    let c = stringByteAt(text, index) as UInt8
+    if c == 61 and config.padded
+      return Err(DecodeError(offset: index, kind: InvalidPadding))
+    end
+    match b64Val(c, config.urlSafe)
+      case Some(v)
+        return Ok(v as UInt32)
+      else
+        return Err(DecodeError(offset: index, kind: InvalidChar))
+    end
+  end
+
+  private function b64DecodeWith(text: String, config: Base64Config) returns Result<Bytes, DecodeError>
+    effects [alloc]
+  do
+    let pad = try b64PadCount(text, config.padded)
+    let body = stringLength(text) - pad
+    let groups = body / 4
+    let tail = body % 4
+    var output = bytesNew()
+    for g in 0..groups
+      let p = 4 * g
+      let a = try b64ValAt(text, p, config)
+      let b = try b64ValAt(text, p + 1, config)
+      let c = try b64ValAt(text, p + 2, config)
+      let d = try b64ValAt(text, p + 3, config)
+      let w = a << 18 | b << 12 | c << 6 | d
+      bytesPush(output, (w >> 16 & 255) as UInt8)
+      bytesPush(output, (w >> 8 & 255) as UInt8)
+      bytesPush(output, (w & 255) as UInt8)
+    end
+    if tail >= 2
+      let p = 4 * groups
+      let a = try b64ValAt(text, p, config)
+      let b = try b64ValAt(text, p + 1, config)
+      if tail == 2
+        if b & 15 != 0
+          return Err(DecodeError(offset: p + 1, kind: NonCanonicalBits))
+        end
+        bytesPush(output, (a << 2 | b >> 4) as UInt8)
+      else
+        let c = try b64ValAt(text, p + 2, config)
+        if c & 3 != 0
+          return Err(DecodeError(offset: p + 2, kind: NonCanonicalBits))
+        end
+        let w = a << 18 | b << 12 | c << 6
+        bytesPush(output, (w >> 16 & 255) as UInt8)
+        bytesPush(output, (w >> 8 & 255) as UInt8)
+      end
+    end
+    return Ok(output)
+  end
+
+  function base64Encode(data: Bytes) returns String
+    effects [alloc]
+    ensures stringLength(result) == 4 * ((bytesLength(data) + 2) / 3)
+  do
+    return b64EncodeWith(data, Base64Config(urlSafe: false, padded: true))
+  end
+
+  function base64UrlEncode(data: Bytes) returns String
+    effects [alloc]
+    ensures stringLength(result) == 4 * ((bytesLength(data) + 2) / 3)
+  do
+    return b64EncodeWith(data, Base64Config(urlSafe: true, padded: true))
+  end
+
+  function base64UrlEncodeNoPad(data: Bytes) returns String
+    effects [alloc]
+    ensures stringLength(result) % 4 != 1
+  do
+    return b64EncodeWith(data, Base64Config(urlSafe: true, padded: false))
+  end
+
+  function base64Decode(text: String) returns Result<Bytes, DecodeError> effects [alloc]
+  do
+    return b64DecodeWith(text, Base64Config(urlSafe: false, padded: true))
+  end
+
+  function base64UrlDecode(text: String) returns Result<Bytes, DecodeError> effects [alloc]
+  do
+    return b64DecodeWith(text, Base64Config(urlSafe: true, padded: true))
+  end
+
+  function base64UrlDecodeNoPad(text: String) returns Result<Bytes, DecodeError>
+    effects [alloc]
+  do
+    return b64DecodeWith(text, Base64Config(urlSafe: true, padded: false))
+  end
+end

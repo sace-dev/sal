@@ -1,0 +1,308 @@
+namespace stdlib.sqlite
+  private function sqlTestConn(take r: Result<Connection, SqlError>) returns Connection effects none
+  do
+    match r
+      case Ok(c)
+        return c
+      case Err(e)
+        assert(false)
+        return Connection(handle: 0)
+    end
+  end
+
+  private function sqlTestTx(take r: Result<Transaction, SqlError>) returns Transaction effects none
+  do
+    match r
+      case Ok(t)
+        return t
+      case Err(e)
+        assert(false)
+        return Transaction(handle: 0)
+    end
+  end
+
+  private function sqlTestTable(r: Result<SqlTable, SqlError>) returns SqlTable effects [alloc]
+  do
+    match r
+      case Ok(t)
+        return t
+      case Err(e)
+        assert(false)
+        return SqlTable(columns: listNew(), rows: listNew())
+    end
+  end
+
+  private function sqlTestInt(t: SqlTable, row: Int, col: Int) returns Int64 effects none
+  do
+    match cellAt(t, row, col)
+      case Ok(v)
+        return unwrapOr(asInt(v), -999)
+      case Err(e)
+        return -998
+    end
+  end
+
+  private function sqlTestCell(t: SqlTable, row: Int, col: Int) returns SqlValue effects none
+  do
+    match cellAt(t, row, col)
+      case Ok(v)
+        return v
+      case Err(e)
+        assert(false)
+        return SqlValue::Null
+    end
+  end
+
+  private function sqlTestMissing(t: SqlTable, row: Int, col: Int) returns Bool effects none
+  do
+    match cellAt(t, row, col)
+      case Ok(v)
+        return false
+      case Err(e)
+        return e == SqlError::NotFound
+    end
+  end
+
+  private function sqlTestNone() returns List<SqlValue> effects [alloc]
+  do
+    let xs: List<SqlValue> = listNew()
+    return xs
+  end
+
+  private function sqlTestOne(v: SqlValue) returns List<SqlValue> effects [alloc]
+  do
+    var xs: List<SqlValue> = listNew()
+    listPush(xs, v)
+    return xs
+  end
+
+  test "every SqlValue kind round-trips through a memory database" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE v (n, i, f, t, b)"), Ok(0))
+    var blob = bytesNew()
+    bytesPush(blob, 0)
+    bytesPush(blob, 255)
+    bytesPush(blob, 0)
+    bytesPush(blob, 7)
+    var ps: List<SqlValue> = listNew()
+    listPush(ps, SqlValue::Null)
+    listPush(ps, SqlValue::Int(value: -9223372036854775807 - 1))
+    listPush(ps, SqlValue::Float(value: 2.5))
+    listPush(ps, SqlValue::Text(value: "héllo, 世界 🦀"))
+    listPush(ps, blobValue(blob))
+    assertEq(exec(edit c, "INSERT INTO v VALUES (?1, ?2, ?3, ?4, ?5)", ps), Ok(1))
+    var ps2: List<SqlValue> = listNew()
+    listPush(ps2, SqlValue::Int(value: 9223372036854775807))
+    listPush(ps2, SqlValue::Float(value: -0.125))
+    listPush(ps2, SqlValue::Text(value: ""))
+    listPush(ps2, blobValue(bytesNew()))
+    assertEq(exec(edit c, "INSERT INTO v (i, f, t, b) VALUES (?, ?, ?, ?)", ps2), Ok(1))
+    let t = sqlTestTable(query(edit c, "SELECT n, i, f, t, b FROM v ORDER BY rowid", sqlTestNone()))
+    assertEq(rowCount(t), 2)
+    assertEq(colCount(t), 5)
+    assertEq(listGet(t.columns, 3), "t")
+    assert(isNull(sqlTestCell(t, 0, 0)))
+    assert(isNull(sqlTestCell(t, 1, 0)))
+    assertEq(sqlTestInt(t, 0, 1), -9223372036854775807 - 1)
+    assertEq(sqlTestInt(t, 1, 1), 9223372036854775807)
+    assertEq(asFloat(sqlTestCell(t, 0, 2)), Ok(2.5))
+    assertEq(asFloat(sqlTestCell(t, 1, 2)), Ok(-0.125))
+    assertEq(asText(sqlTestCell(t, 0, 3)), Ok("héllo, 世界 🦀"))
+    assertEq(asText(sqlTestCell(t, 1, 3)), Ok(""))
+    assertEq(asBlob(sqlTestCell(t, 0, 4)), Ok(blob))
+    assertEq(asBlob(sqlTestCell(t, 1, 4)), Ok(bytesNew()))
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "commit persists and rollback reverts every write" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE acct (id INTEGER PRIMARY KEY, bal INTEGER NOT NULL)"), Ok(0))
+    let r1 = begin(edit c)
+    var tx = sqlTestTx(take r1)
+    assertEq(txExec(edit tx, "INSERT INTO acct VALUES (1, 100), (2, 50)", sqlTestNone()), Ok(2))
+    let seen = sqlTestTable(txQuery(edit tx, "SELECT sum(bal) FROM acct", sqlTestNone()))
+    assertEq(sqlTestInt(seen, 0, 0), 150)
+    assertEq(commit(take tx), Ok())
+    let after = sqlTestTable(query(edit c, "SELECT sum(bal) FROM acct", sqlTestNone()))
+    assertEq(sqlTestInt(after, 0, 0), 150)
+    let r2 = beginImmediate(edit c)
+    var tx2 = sqlTestTx(take r2)
+    assertEq(txExec(edit tx2, "DELETE FROM acct", sqlTestNone()), Ok(2))
+    assertEq(txExec(edit tx2, "INSERT INTO acct VALUES (?1, ?2)", sqlTestOne(SqlValue::Int(value: 3))), Err(SqlError::InvalidArg))
+    assertEq(txExec(edit tx2, "INSERT INTO acct VALUES (3, 7)", sqlTestNone()), Ok(1))
+    assertEq(rollback(take tx2), Ok())
+    let back = sqlTestTable(query(edit c, "SELECT count(*), sum(bal) FROM acct", sqlTestNone()))
+    assertEq(sqlTestInt(back, 0, 0), 2)
+    assertEq(sqlTestInt(back, 0, 1), 150)
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "nested begin and statements that bypass a transaction are rejected" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE t (x INTEGER)"), Ok(0))
+    assertEq(execSimple(edit c, "BEGIN"), Err(SqlError::InvalidArg))
+    let r1 = begin(edit c)
+    var tx = sqlTestTx(take r1)
+    match begin(edit c)
+      case Ok(nested)
+        assert(false)
+        let _ = rollback(take nested)
+      case Err(e)
+        assertEq(e, SqlError::TxActive)
+    end
+    assertEq(execSimple(edit c, "INSERT INTO t VALUES (1)"), Err(SqlError::TxActive))
+    assert(stringLength(lastErrorMessage(edit c)) > 0)
+    match query(edit c, "SELECT x FROM t", sqlTestNone())
+      case Ok(t)
+        assert(false)
+      case Err(e)
+        assertEq(e, SqlError::TxActive)
+    end
+    assertEq(txExec(edit tx, "COMMIT", sqlTestNone()), Err(SqlError::InvalidArg))
+    assertEq(txExec(edit tx, "INSERT INTO t VALUES (2)", sqlTestNone()), Ok(1))
+    assertEq(commit(take tx), Ok())
+    let rows = sqlTestTable(query(edit c, "SELECT x FROM t", sqlTestNone()))
+    assertEq(rowCount(rows), 1)
+    assertEq(sqlTestInt(rows, 0, 0), 2)
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "closing a connection under an open transaction rolls back and never dangles" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE t (x INTEGER)"), Ok(0))
+    let r1 = begin(edit c)
+    var tx = sqlTestTx(take r1)
+    assertEq(txExec(edit tx, "INSERT INTO t VALUES (1)", sqlTestNone()), Ok(1))
+    assertEq(close(take c), Err(SqlError::TxActive))
+    assertEq(openCount(), before + 1)
+    assertEq(txExec(edit tx, "INSERT INTO t VALUES (2)", sqlTestNone()), Err(SqlError::TxActive))
+    assertEq(commit(take tx), Err(SqlError::TxActive))
+    assertEq(openCount(), before)
+  end
+
+  test "foreign keys are enforced and reported as Constraint" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE parent (id INTEGER PRIMARY KEY)"), Ok(0))
+    assertEq(execSimple(edit c, "CREATE TABLE child (pid INTEGER NOT NULL REFERENCES parent(id))"), Ok(0))
+    assertEq(execSimple(edit c, "INSERT INTO parent VALUES (7)"), Ok(1))
+    assertEq(lastInsertRowId(edit c), Ok(7))
+    assertEq(exec(edit c, "INSERT INTO child VALUES (?1)", sqlTestOne(SqlValue::Int(value: 7))), Ok(1))
+    assertEq(exec(edit c, "INSERT INTO child VALUES (?1)", sqlTestOne(SqlValue::Int(value: 99))), Err(SqlError::Constraint))
+    assert(stringLength(lastErrorMessage(edit c)) > 0)
+    assertEq(execSimple(edit c, "DELETE FROM parent"), Err(SqlError::Constraint))
+    assertEq(execSimple(edit c, "INSERT INTO parent VALUES (7)"), Err(SqlError::Constraint))
+    assertEq(execSimple(edit c, "SELEC 1"), Err(SqlError::Sql))
+    assertEq(execSimple(edit c, "INSERT INTO missing VALUES (1)"), Err(SqlError::Sql))
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "bound text is stored literally and never runs as SQL" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    assertEq(execSimple(edit c, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"), Ok(0))
+    let evil = "'; DROP TABLE users; --"
+    assertEq(exec(edit c, "INSERT INTO users (name) VALUES (?)", sqlTestOne(SqlValue::Text(value: evil))), Ok(1))
+    let hit = sqlTestTable(query(edit c, "SELECT name FROM users WHERE name = ?1", sqlTestOne(SqlValue::Text(value: evil))))
+    assertEq(rowCount(hit), 1)
+    assertEq(asText(sqlTestCell(hit, 0, 0)), Ok(evil))
+    let left = sqlTestTable(query(edit c, "SELECT count(*) FROM sqlite_schema WHERE name = 'users'", sqlTestNone()))
+    assertEq(sqlTestInt(left, 0, 0), 1)
+    assertEq(execSimple(edit c, "SELECT 1; DROP TABLE users"), Err(SqlError::InvalidArg))
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "a file database persists and a read-only connection rejects writes" effects [alloc, io]
+  do
+    let before = openCount()
+    let path = "/tmp/sal_stdlib_sqlite_tests.db"
+    let r0 = open(path)
+    var w = sqlTestConn(take r0)
+    assertEq(execSimple(edit w, "DROP TABLE IF EXISTS kv"), Ok(0))
+    assertEq(execSimple(edit w, "CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER)"), Ok(0))
+    assertEq(execSimple(edit w, "INSERT INTO kv VALUES ('answer', 42)"), Ok(1))
+    let mode = sqlTestTable(query(edit w, "PRAGMA journal_mode", sqlTestNone()))
+    assertEq(asText(sqlTestCell(mode, 0, 0)), Ok("wal"))
+    assertEq(close(take w), Ok())
+    let r1 = openReadOnly(path)
+    var ro = sqlTestConn(take r1)
+    let kv = sqlTestTable(query(edit ro, "SELECT v FROM kv WHERE k = 'answer'", sqlTestNone()))
+    assertEq(sqlTestInt(kv, 0, 0), 42)
+    assertEq(execSimple(edit ro, "INSERT INTO kv VALUES ('x', 1)"), Err(SqlError::Sql))
+    assertEq(close(take ro), Ok())
+    match openReadOnly("/tmp/sal_stdlib_sqlite_no_such_dir/x.db")
+      case Ok(other)
+        assert(false)
+        let _ = close(take other)
+      case Err(e)
+        assertEq(e, SqlError::NotFound)
+    end
+    match open("")
+      case Ok(other)
+        assert(false)
+        let _ = close(take other)
+      case Err(e)
+        assertEq(e, SqlError::InvalidArg)
+    end
+    assertEq(openCount(), before)
+  end
+
+  test "cell helpers report NotFound and TypeMismatch" effects [alloc, io]
+  do
+    let before = openCount()
+    let r0 = openMemory()
+    var c = sqlTestConn(take r0)
+    let t = sqlTestTable(query(edit c, "SELECT 1 AS a, 'x' AS b, 1.5 AS f, NULL AS z", sqlTestNone()))
+    assertEq(listGet(t.columns, 0), "a")
+    assert(sqlTestMissing(t, 1, 0))
+    assert(sqlTestMissing(t, 0, 4))
+    assert(sqlTestMissing(t, -1, 0))
+    assertEq(asInt(sqlTestCell(t, 0, 1)), Err(SqlError::TypeMismatch))
+    assertEq(asText(sqlTestCell(t, 0, 0)), Err(SqlError::TypeMismatch))
+    assertEq(asFloat(sqlTestCell(t, 0, 0)), Err(SqlError::TypeMismatch))
+    assertEq(asBlob(sqlTestCell(t, 0, 3)), Err(SqlError::TypeMismatch))
+    assertEq(asFloat(sqlTestCell(t, 0, 2)), Ok(1.5))
+    assert(not isNull(sqlTestCell(t, 0, 0)))
+    assert(isNull(sqlTestCell(t, 0, 3)))
+    let empty = sqlTestTable(query(edit c, "SELECT 1 AS a WHERE 0", sqlTestNone()))
+    assertEq(rowCount(empty), 0)
+    assertEq(colCount(empty), 1)
+    assertEq(close(take c), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "status codes map to SqlError" effects none
+  do
+    assertEq(sqlErrorOf(10, 1), SqlError::Sql)
+    assertEq(sqlErrorOf(10, 2), SqlError::Busy)
+    assertEq(sqlErrorOf(10, 3), SqlError::Constraint)
+    assertEq(sqlErrorOf(10, 4), SqlError::TypeMismatch)
+    assertEq(sqlErrorOf(10, 5), SqlError::TxActive)
+    assertEq(sqlErrorOf(1, 0), SqlError::InvalidArg)
+    assertEq(sqlErrorOf(2, 0), SqlError::InvalidArg)
+    assertEq(sqlErrorOf(3, 0), SqlError::Io)
+    assertEq(sqlErrorOf(4, 0), SqlError::NotFound)
+    assertEq(sqlErrorOf(11, 0), SqlError::Sql)
+  end
+end

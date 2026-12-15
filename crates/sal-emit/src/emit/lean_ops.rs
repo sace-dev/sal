@@ -7,7 +7,7 @@
 
 use super::lean_expr::LeanExprCx;
 use super::lean_names::lean_var_type;
-use super::lean_types::{int_bits, int_lean, int_tag};
+use super::lean_types::{int_lean, int_tag};
 use super::{EmitError, lean_unsupported};
 use sal_core::numeric::IntWidth;
 use sal_mir::fir::{FirCmp, FirExpr, FirLit, FirPattern, FirPrim, FirType};
@@ -139,7 +139,6 @@ const fn lean_cmp(c: FirCmp) -> &'static str {
 }
 
 /// A total primitive over operands `args`, already rendered as application arguments `xs`.
-// @sace-calls int_bits
 // @sace-calls int_tag
 // @sace-calls lean_arity
 // @sace-calls lean_cmp
@@ -207,7 +206,7 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
                 BitCount::Leading | BitCount::Trailing => {
                     let leading = kind == BitCount::Leading;
                     let bits = if w.bit_width() == 128 { "" } else { ".toBitVec" };
-                    format!("Int64.ofNat (SalRt.countZeros {leading} {} ({}{bits}).toNat)", int_bits(w), one()?)
+                    format!("Int64.ofNat (SalRt.countZeros {leading} {} ({}{bits}).toNat)", w.bit_width(), one()?)
                 }
             }
         }
@@ -221,7 +220,7 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         FirPrim::DivOk(w) => two().map(|(a, b)| format!("SalRt.divOk{} {a} {b}", int_tag(w)))?,
         FirPrim::NegOk(w) => format!("SalRt.negOk{} {}", int_tag(w), one()?),
         FirPrim::NonZero(w) => format!("SalRt.nonZero{} {}", int_tag(w), one()?),
-        FirPrim::CountOk(w) => format!("SalRt.countOk {} {}", int_bits(w), lean_val(cx, last_arg, &one()?)?),
+        FirPrim::CountOk(w) => format!("SalRt.countOk {} {}", w.bit_width(), lean_val(cx, last_arg, &one()?)?),
         FirPrim::CastOk { from, to } => format!("SalRt.inRange{} (SalRt.val{} {})", int_tag(to), int_tag(from), one()?),
         FirPrim::IndexOk(n) => format!("SalRt.indexOk {n} {}", lean_val(cx, last_arg, last)?),
         FirPrim::ArrayGet | FirPrim::SliceGet => two().map(|(a, i)| format!("SalRt.arrayGetD {a} {}", index(1, &i)))?,

@@ -8,20 +8,18 @@
 
 mod common;
 
+use common::native::{NativeOutcome, c_harness, cached_runtime_staticlib, link_object, parse_native_output, run_native_case};
 use common::{TempDir, check_sal, compile_and_link_aot, lock_and_reset, node_available, run_aot_case};
 use sal_core::ast::Module;
 use sal_core::numeric::IntWidth;
 use sal_mir::mir::{MirType, lower_module_to_mir};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_native::llvm::find_clang;
 use sal_native::runtime::sal_rt_live_allocations;
 use sal_native::wasm::run_wasm_with_runtime;
+use std::fmt::Write as _;
 use sal_native::{
     JitError, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_wasm, emit_module_llvm_ir,
 };
-use std::fmt::Write as _;
-use std::fs;
-use std::process::Output;
 
 /// Expected outcome of one case (`None` = trap).
 type Case = (&'static str, &'static [i64], Option<i64>);
@@ -199,42 +197,6 @@ const NARROW_CASES: &[Case] = &[
     ("rightsSum", &[3], Some(3_000_003_000)), ("rightsSum", &[65535], Some(65_535_065_535_000)), ("rightsSum", &[65536], None),
 ];
 
-/// C driver calling case `argv[1]` and printing its result (signals exit `128 + sig`).
-fn harness(cases: &[Case]) -> String {
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| format!("{a}LL")).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  signal(SIGILL, on_trap); signal(SIGABRT, on_trap); signal(SIGFPE, on_trap);\n\
-         #ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n  int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}\
-         \x20   default: return 99;\n  }}\n  printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn native_outcome(out: &Output, label: &str) -> Option<i64> {
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Some(text.trim().parse().unwrap_or_else(|_| panic!("{label}: bad output `{text}`")));
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => None,
-        other => panic!("{label} crashed ({other:?}): {}", String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
 fn run_jit(module: &Module, cases: &[Case]) {
     let jit = compile_module_native(module).expect("Cranelift JIT");
     for (name, args, exp) in cases {
@@ -265,23 +227,25 @@ fn run_native(label: &str, module: &Module, cases: &[Case]) {
         return;
     }
     let dir = TempDir::new(label);
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = build_runtime_staticlib(&archive).expect("build libsal_rt.a");
-    let c_main = harness(cases);
+    let pairs: Vec<(&str, &[i64])> = cases.iter().map(|&(n, a, _)| (n, a)).collect();
+    let c_main = c_harness(&pairs, false);
     for (opt, roots) in [(LlvmOptLevel::O3, Some(entries(cases))), (LlvmOptLevel::Oz, None)] {
         let options = LlvmBuildOptions { opt, entries: roots, ..LlvmBuildOptions::default() };
         let art = compile_module_llvm_object(module, &options).unwrap_or_else(|e| panic!("{label}: LLVM {opt:?}: {e}"));
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        fs::write(&obj, &art.object_bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, &c_main, &exe).unwrap_or_else(|e| panic!("link {label}/{opt:?}: {e}"));
+        let exe = link_object(dir.path(), &format!("{opt:?}"), &art.object_bytes, &c_main, true);
         for (idx, (name, args, exp)) in cases.iter().enumerate() {
-            let out = std::process::Command::new(&exe).arg(idx.to_string()).output().expect("run LLVM case");
-            assert_eq!(native_outcome(&out, label), *exp, "{label}: LLVM {opt:?} {name}{args:?}");
+            let got = match run_native_case(&exe, idx) { NativeOutcome::Value(v) => Some(v), NativeOutcome::Trap => None };
+            assert_eq!(got, *exp, "{label}: LLVM {opt:?} {name}{args:?}");
         }
     }
-    let (_aot_dir, exe) = compile_and_link_aot(module, &c_main, label, Some((archive.as_path(), &flags)));
+    let (archive, flags) = cached_runtime_staticlib();
+    let (_aot_dir, exe) = compile_and_link_aot(module, &c_main, label, Some((archive, flags)));
     for (idx, (name, args, exp)) in cases.iter().enumerate() {
-        assert_eq!(native_outcome(&run_aot_case(&exe, &idx.to_string()), label), *exp, "{label}: AOT {name}{args:?}");
+        let got = match parse_native_output(&run_aot_case(&exe, &idx.to_string()), label) {
+            NativeOutcome::Value(v) => Some(v),
+            NativeOutcome::Trap => None,
+        };
+        assert_eq!(got, *exp, "{label}: AOT {name}{args:?}");
     }
 }
 

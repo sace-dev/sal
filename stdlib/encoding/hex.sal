@@ -1,0 +1,63 @@
+namespace stdlib.encoding
+  private function hexEncodeCased(data: Bytes, upper: Bool) returns String
+    effects [alloc]
+    ensures stringLength(result) == 2 * bytesLength(data)
+  do
+    var output = bytesNew()
+    for i in 0..bytesLength(data)
+      let b = bytesGet(data, i)
+      let hi = b >> 4
+      let lo = b & 15
+      if upper
+        bytesPush(output, hexNibbleUpper(hi))
+        bytesPush(output, hexNibbleUpper(lo))
+      else
+        bytesPush(output, hexNibbleLower(hi))
+        bytesPush(output, hexNibbleLower(lo))
+      end
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function hexEncodeLower(data: Bytes) returns String
+    effects [alloc]
+    ensures stringLength(result) == 2 * bytesLength(data)
+  do
+    return hexEncodeCased(data, false)
+  end
+
+  function hexEncodeUpper(data: Bytes) returns String
+    effects [alloc]
+    ensures stringLength(result) == 2 * bytesLength(data)
+  do
+    return hexEncodeCased(data, true)
+  end
+
+  private function hexDigitAt(text: String, i: Int) returns Result<UInt8, DecodeError>
+    effects none
+    requires i >= 0 and i < stringLength(text)
+  do
+    let c = stringByteAt(text, i) as UInt8
+    match hexDigitVal(c)
+      case Some(v)
+        return Ok(v)
+      else
+        return Err(DecodeError(offset: i, kind: InvalidChar))
+    end
+  end
+
+  function hexDecode(text: String) returns Result<Bytes, DecodeError> effects [alloc]
+  do
+    let n = stringLength(text)
+    if n % 2 != 0
+      return Err(DecodeError(offset: n, kind: InvalidLength))
+    end
+    var output = bytesNew()
+    for i in 0..n / 2
+      let hi = try hexDigitAt(text, 2 * i)
+      let lo = try hexDigitAt(text, 2 * i + 1)
+      bytesPush(output, hi << 4 | lo)
+    end
+    return Ok(output)
+  end
+end

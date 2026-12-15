@@ -1,0 +1,245 @@
+namespace stdlib.http
+  private function testCaPem() returns String effects none
+  do
+    return "-----BEGIN CERTIFICATE-----\nMIIBLjCB4aADAgECAgEBMAUGAytlcDAeMRwwGgYDVQQDDBNTQUwgVGVzdCBFZDI1\nNTE5IENBMCAXDTI2MTIxNTE1Mjg0NVoYDzIwOTkxMDEzMTUyODQ1WjAeMRwwGgYD\nVQQDDBNTQUwgVGVzdCBFZDI1NTE5IENBMCowBQYDK2VwAyEAp/2ZUeWcps1f2Jro\nHjSJjh01QtllbpMgbbFhsbnrzPGjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P\nAQH/BAQDAgEGMB0GA1UdDgQWBBTRH8hCZs4z+nVrFAhi11JJUbLfCzAFBgMrZXAD\nQQCsd0AsUHnkKMV/ioRze6DVFEzJ3rgcQFmTxQ1snn3+3v8FeoqolKSNjoIrL/2h\n2JNs80uCNtp7PYbOidBH+uMF\n-----END CERTIFICATE-----\n"
+  end
+
+  private function testCertPem() returns String effects none
+  do
+    return "-----BEGIN CERTIFICATE-----\nMIIBdjCCASigAwIBAgIBAjAFBgMrZXAwHjEcMBoGA1UEAwwTU0FMIFRlc3QgRWQy\nNTUxOSBDQTAgFw0yNjEyMTUxNTI4NDVaGA8yMDk5MTAxMzE1Mjg0NVowFDESMBAG\nA1UEAwwJbG9jYWxob3N0MCowBQYDK2VwAyEAf0VeMsVRp7+UBqAvTxvEO2JbjTT3\nyB7lsigUnzkBPsmjgZIwgY8wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/AAAB\nMB0GA1UdDgQWBBQJ5mHRHF4z8YpUgsPT7Q/HgrRICDAfBgNVHSMEGDAWgBTRH8hC\nZs4z+nVrFAhi11JJUbLfCzAFBgMrZXADQQDsYgQUw7vbRAOiwTs3ac7pd9oJKkqT\nH7zHfiOmd1V7TldYcMbliaBGymPnbWZQVasD9PjJkeO8RykUvLQs9l4L\n-----END CERTIFICATE-----\n"
+  end
+
+  private function testKeyPem() returns String effects none
+  do
+    return "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICDfJtST+Z5s/VXGAhbONS1cRY7WiG/u5lmR+SIxk5Hc\n-----END PRIVATE KEY-----\n"
+  end
+
+  private function testUrl(scheme: String, port: Int64, path: String) returns String effects [alloc]
+  do
+    let base = stringConcat(scheme, "://127.0.0.1:")
+    return stringConcat(stringConcat(base, stdlib::text::formatInt64(port)), path)
+  end
+
+  private function tlsConfig(policy: TlsPolicy) returns HttpClientConfig effects none
+  do
+    return HttpClientConfig(policy: policy, timeoutMs: 10000, maxBodyBytes: 16777216, customCaPem: testCaPem())
+  end
+
+  private function testBindPlain() returns HttpServer effects [io, net]
+  do
+    match serverBind("127.0.0.1:0")
+      case Ok(server)
+        return server
+      case Err(e)
+        assert(false)
+        return HttpServer(handle: 0)
+    end
+  end
+
+  private function testBindTls(policy: TlsPolicy) returns HttpServer effects [io, net]
+  do
+    match serverBindTls("127.0.0.1:0", testCertPem(), testKeyPem(), policy)
+      case Ok(server)
+        return server
+      case Err(e)
+        assert(false)
+        return HttpServer(handle: 0)
+    end
+  end
+
+  private function testBindClassical() returns HttpServer effects [io, net]
+  do
+    match wrapServer(sal_std_http_server_bind_tls("127.0.0.1:0", testCertPem(), testKeyPem(), 2))
+      case Ok(server)
+        return server
+      case Err(e)
+        assert(false)
+        return HttpServer(handle: 0)
+    end
+  end
+
+  private function testPort(edit server: HttpServer) returns Int64 effects [io, net]
+  do
+    match serverPort(edit server)
+      case Ok(port)
+        return port
+      case Err(e)
+        assert(false)
+        return 0
+    end
+  end
+
+  private record TestRequestSpec
+    config: HttpClientConfig
+    method: String
+    url: String
+    body: Bytes
+  end
+
+  private function testStart(spec: TestRequestSpec) returns PendingRequest effects [alloc, io, net]
+  do
+    var headers: List<Header> = listNew()
+    listPush(headers, Header(name: "X-Test", value: "sal"))
+    match requestStart(spec.config, spec.method, spec.url, headers, spec.body)
+      case Ok(pending)
+        return pending
+      case Err(e)
+        assert(false)
+        return PendingRequest(handle: 0)
+    end
+  end
+
+  private function testAccept(edit server: HttpServer) returns HttpExchange effects [alloc, io, net]
+  do
+    match serverAccept(edit server, 10000)
+      case Ok(ex)
+        return ex
+      case Err(e)
+        assert(false)
+        let noHeaders: List<Header> = listNew()
+        return HttpExchange(handle: 0, method: "", path: "", headers: noHeaders, body: bytesNew(), tls: TlsInfo(isTls: false, isPostQuantum: false, negotiatedGroup: "", cipherSuite: ""))
+    end
+  end
+
+  private function testFinish(take pending: PendingRequest) returns HttpResponse
+    effects [alloc, io, net]
+  do
+    match requestFinish(take pending)
+      case Ok(response)
+        return response
+      case Err(e)
+        assert(false)
+        let noHeaders: List<Header> = listNew()
+        return HttpResponse(status: 0, headers: noHeaders, body: bytesNew(), tls: TlsInfo(isTls: false, isPostQuantum: false, negotiatedGroup: "", cipherSuite: ""))
+    end
+  end
+
+  test "plain http request and response round trip on one thread" effects [alloc, io, net]
+  do
+    let before = openCount()
+    var server = testBindPlain()
+    let port = testPort(edit server)
+    let pending = testStart(TestRequestSpec(config: defaultConfig(), method: "POST", url: testUrl("http", port, "/echo?x=1"), body: bytesFromString("ping")))
+    let ex = testAccept(edit server)
+    assertEq(ex.method, "POST")
+    assertEq(ex.path, "/echo?x=1")
+    assertEq(ex.body, bytesFromString("ping"))
+    assertEq(ex.tls.isTls, false)
+    var reply: List<Header> = listNew()
+    listPush(reply, Header(name: "X-Reply", value: "pong"))
+    assertEq(respond(take ex, 201, reply, bytesFromString("pong")), Ok())
+    let response = testFinish(take pending)
+    assertEq(response.status, 201)
+    assertEq(response.body, bytesFromString("pong"))
+    assertEq(response.tls.isTls, false)
+    assertEq(response.tls.isPostQuantum, false)
+    assertEq(response.tls.negotiatedGroup, "")
+    assertEq(serverClose(take server), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "PostQuantumStrict TLS negotiates X25519MLKEM768 end to end" effects [alloc, io, net]
+  do
+    let before = openCount()
+    var server = testBindTls(TlsPolicy::PostQuantumStrict)
+    let port = testPort(edit server)
+    let pending = testStart(TestRequestSpec(config: tlsConfig(TlsPolicy::PostQuantumStrict), method: "GET", url: testUrl("https", port, "/pq"), body: bytesNew()))
+    let ex = testAccept(edit server)
+    assertEq(ex.tls.isTls, true)
+    assertEq(ex.tls.isPostQuantum, true)
+    assertEq(ex.tls.negotiatedGroup, "X25519MLKEM768")
+    let noHeaders: List<Header> = listNew()
+    assertEq(respond(take ex, 200, noHeaders, bytesFromString("quantum safe")), Ok())
+    let response = testFinish(take pending)
+    assertEq(response.status, 200)
+    assertEq(response.tls.isTls, true)
+    assertEq(response.tls.isPostQuantum, true)
+    assertEq(response.tls.negotiatedGroup, "X25519MLKEM768")
+    assertEq(response.tls.cipherSuite, "TLS13_AES_256_GCM_SHA384")
+    assertEq(response.body, bytesFromString("quantum safe"))
+    assertEq(serverClose(take server), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "PostQuantumStrict fails closed against a classical-only server" effects [alloc, io, net]
+  do
+    let before = openCount()
+    var server = testBindClassical()
+    let port = testPort(edit server)
+    let pending = testStart(TestRequestSpec(config: tlsConfig(TlsPolicy::PostQuantumStrict), method: "GET", url: testUrl("https", port, "/classical"), body: bytesNew()))
+    match serverAccept(edit server, 10000)
+      case Ok(ex)
+        assert(false)
+        let _ = exchangeClose(take ex)
+      case Err(e)
+        assertEq(e, HttpError::TlsHandshakeFailed)
+    end
+    match requestFinish(take pending)
+      case Ok(response)
+        assert(false)
+      case Err(e)
+        assertEq(e, HttpError::PolicyRejected)
+    end
+    assertEq(serverClose(take server), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "HybridPreferred falls back to X25519 and reports it honestly" effects [alloc, io, net]
+  do
+    let before = openCount()
+    var server = testBindClassical()
+    let port = testPort(edit server)
+    let pending = testStart(TestRequestSpec(config: tlsConfig(TlsPolicy::HybridPreferred), method: "GET", url: testUrl("https", port, "/hybrid"), body: bytesNew()))
+    let ex = testAccept(edit server)
+    assertEq(ex.tls.negotiatedGroup, "X25519")
+    let noHeaders: List<Header> = listNew()
+    assertEq(respond(take ex, 200, noHeaders, bytesFromString("classical")), Ok())
+    let response = testFinish(take pending)
+    assertEq(response.tls.isTls, true)
+    assertEq(response.tls.isPostQuantum, false)
+    assertEq(response.tls.negotiatedGroup, "X25519")
+    assertEq(serverClose(take server), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "bad urls, header injection, accept timeouts and body caps are errors" effects [alloc, io, net]
+  do
+    let before = openCount()
+    match get(defaultConfig(), "http://127.0.0.1/a\r\nX-Evil: 1")
+      case Ok(response)
+        assert(false)
+      case Err(e)
+        assertEq(e, HttpError::InvalidUrl)
+    end
+    var evil: List<Header> = listNew()
+    listPush(evil, Header(name: "X-Ok", value: "a\r\nX-Evil: 1"))
+    match request(defaultConfig(), "GET", "http://127.0.0.1:1/", evil, bytesNew())
+      case Ok(response)
+        assert(false)
+      case Err(e)
+        assertEq(e, HttpError::InvalidArg)
+    end
+    var server = testBindPlain()
+    match serverAccept(edit server, 30)
+      case Ok(ex)
+        assert(false)
+        let _ = exchangeClose(take ex)
+      case Err(e)
+        assertEq(e, HttpError::Timeout)
+    end
+    let port = testPort(edit server)
+    let small = HttpClientConfig(policy: TlsPolicy::PostQuantumStrict, timeoutMs: 10000, maxBodyBytes: 4, customCaPem: "")
+    let pending = testStart(TestRequestSpec(config: small, method: "GET", url: testUrl("http", port, "/big"), body: bytesNew()))
+    let ex = testAccept(edit server)
+    let noHeaders: List<Header> = listNew()
+    assertEq(respond(take ex, 200, noHeaders, bytesFromString("0123456789")), Ok())
+    match requestFinish(take pending)
+      case Ok(response)
+        assert(false)
+      case Err(e)
+        assertEq(e, HttpError::BodyTooLarge)
+    end
+    assertEq(serverClose(take server), Ok())
+    assertEq(openCount(), before)
+  end
+end

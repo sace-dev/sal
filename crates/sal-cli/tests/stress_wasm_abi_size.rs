@@ -17,23 +17,13 @@
 use sal_codegen::aot::link_c_harness;
 use sal_codegen::{compile_module_object, compile_module_wasm};
 use sal_core::ast::Module;
-use std::path::PathBuf;
+use common::{TempDir, node_available};
 use std::process::Command;
 
 fn checked(src: &str) -> Module {
     let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
     sal_core::check_module(&module).unwrap_or_else(|e| panic!("check: {e:?}\n{src}"));
     module
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sal_stress_wasm_{label}_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn node_available() -> bool {
-    Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 /// Runs `body` in Node with `e` (raw exports of one instance), `loaded` (the `.wasm.mjs` loader
@@ -44,7 +34,8 @@ fn run_node(label: &str, src: &str, body: &str) {
         eprintln!("{label}: node unavailable, skipped");
         return;
     }
-    let dir = temp_dir(label);
+    let tmp = TempDir::new(label);
+    let dir = tmp.path();
     let (wasm, loader, runner) = (dir.join("m.wasm"), dir.join("l.mjs"), dir.join("r.mjs"));
     std::fs::write(&wasm, &artifact.bytes).expect("write wasm");
     std::fs::write(&loader, &artifact.js_loader).expect("write loader");
@@ -65,7 +56,6 @@ fn run_node(label: &str, src: &str, body: &str) {
     );
     std::fs::write(&runner, script).expect("write runner");
     let out = Command::new("node").arg(&runner).output().expect("run node");
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{label}: node failed\nstdout: {}\nstderr: {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
@@ -216,12 +206,12 @@ int main(void) {
 #[test]
 fn cranelift_aot_exports_reject_hostile_views_from_c() {
     let artifact = compile_module_object(&checked(VIEW_SRC)).expect("compile AOT object");
-    let dir = temp_dir("aot_views");
+    let tmp = TempDir::new("aot_views");
+    let dir = tmp.path();
     let (obj, exe) = (dir.join("views.o"), dir.join("views"));
     std::fs::write(&obj, &artifact.object_bytes).expect("write object");
     link_c_harness(&obj, AOT_HARNESS, &exe).expect("link C harness");
     let out = Command::new(&exe).output().expect("run harness");
-    let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && stdout.contains("OK"), "AOT hostile views:\n{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
 }
@@ -358,3 +348,5 @@ fn wasm_secret_temporaries_array_slots_and_f2i_traps_leave_no_key() {
     );
     run_node("secret_temps", &temps_src(true), &body);
 }
+
+mod common;

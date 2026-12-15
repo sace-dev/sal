@@ -1,6 +1,10 @@
 //! Phase 1.1.3 closure target compatibility and semantic contract hashing, on hand-built ASTs.
 
+mod common;
+
+use common::ast;
 use sal_core::ast::CallArg;
+use sal_core::checker::effects_from;
 use sal_core::{
     BinOp, ContractClause, EffectSet, Expr, FnDecl, FnParamType, FnSig, Item, Module,
     Param, ParamMode, RecordDecl, Field, Span, Stmt, SymbolTargetReport, TargetId,
@@ -8,26 +12,13 @@ use sal_core::{
     SymbolRef, SymbolRefKind, extract_contract, extract_refs, parse_module,
 };
 
-const CPU_AND_HOSTED: [TargetId; 7] = [
-    TargetId::Native, TargetId::Wasm, TargetId::C11, TargetId::Rust, TargetId::Swift,
-    TargetId::Kotlin, TargetId::Js,
-];
-
-fn ty(name: &str) -> TypeExpr {
-    TypeExpr::named(name)
-}
-
-fn effects(names: &[&str]) -> EffectSet {
-    EffectSet { effects: names.iter().map(ToString::to_string).collect() }
-}
-
 fn fn_ty(params: &[(ParamMode, &str)], ret: TypeExpr, fx: &[&str], once: bool) -> TypeExpr {
-    let params = params.iter().map(|(mode, t)| FnParamType { mode: *mode, ty: ty(t) }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects(fx)), once }
+    let params = params.iter().map(|(mode, t)| FnParamType { mode: *mode, ty: ast::ty(t) }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(fx)), once }
 }
 
-fn param(mode: ParamMode, name: &str, ty: TypeExpr, span: Span) -> Param {
-    Param { mode, name: name.to_string(), ty, span }
+fn param(mode: ParamMode, name: &str, param_ty: TypeExpr, span: Span) -> Param {
+    Param { mode, name: name.to_string(), ty: param_ty, span }
 }
 
 fn var(name: &str, span: Span) -> Expr {
@@ -43,12 +34,12 @@ fn ret(value: Expr, span: Span) -> Stmt {
     Stmt::Return { value: Some(value), span }
 }
 
-fn let_(name: &str, ty: TypeExpr, value: Expr, span: Span) -> Stmt {
-    Stmt::Let { mutable: false, name: name.to_string(), ty: Some(ty), value, span }
+fn let_(name: &str, var_ty: TypeExpr, value: Expr, span: Span) -> Stmt {
+    Stmt::Let { mutable: false, name: name.to_string(), ty: Some(var_ty), value, span }
 }
 
 fn closure(params: Vec<Param>, ret_type: TypeExpr, fx: &[&str], body: Vec<Stmt>, span: Span) -> Expr {
-    Expr::Closure { params, ret_type: Box::new(ret_type), effects: Box::new(effects(fx)), body, span }
+    Expr::Closure { params, ret_type: Box::new(ret_type), effects: Box::new(effects_from(fx)), body, span }
 }
 
 fn func(name: &str, params: Vec<Param>, ret_ty: TypeExpr, contracts: Vec<ContractClause>, body: Vec<Stmt>) -> Item {
@@ -69,25 +60,25 @@ const S: Span = Span::new(1, 1);
 
 /// `apply(f: Fn(Int32) returns Int32, x: Int32)` calls `f` by name; `applyIndirect` through `CallExpr`.
 fn higher_order_fns() -> Vec<Item> {
-    let f = || param(ParamMode::Read, "f", fn_ty(&[(ParamMode::Read, "Int32")], ty("Int32"), &[], false), S);
-    let x = || param(ParamMode::Read, "x", ty("Int32"), S);
+    let f = || param(ParamMode::Read, "f", fn_ty(&[(ParamMode::Read, "Int32")], ast::ty("Int32"), &[], false), S);
+    let x = || param(ParamMode::Read, "x", ast::ty("Int32"), S);
     let indirect = Expr::CallExpr {
         callee: Box::new(var("f", S)),
         args: vec![CallArg { mode: ParamMode::Read, name: None, expr: var("x", S), span: S }],
         span: S,
     };
     vec![
-        func("apply", vec![f(), x()], ty("Int32"), vec![], vec![ret(call("f", vec![var("x", S)], S), S)]),
-        func("applyIndirect", vec![f(), x()], ty("Int32"), vec![], vec![ret(indirect, S)]),
+        func("apply", vec![f(), x()], ast::ty("Int32"), vec![], vec![ret(call("f", vec![var("x", S)], S), S)]),
+        func("applyIndirect", vec![f(), x()], ast::ty("Int32"), vec![], vec![ret(indirect, S)]),
     ]
 }
 
 /// `user(x: Int32)` passes a closure literal with `body` (over `y: Int32`) straight to `apply`.
 fn analyze_user(body: Vec<Stmt>) -> (SymbolTargetReport, SymbolTargetReport) {
-    let lambda = closure(vec![param(ParamMode::Read, "y", ty("Int32"), S)], ty("Int32"), &[], body, S);
+    let lambda = closure(vec![param(ParamMode::Read, "y", ast::ty("Int32"), S)], ast::ty("Int32"), &[], body, S);
     let user_body = vec![ret(call("apply", vec![lambda, var("x", S)], S), S)];
     let mut items = higher_order_fns();
-    items.push(func("user", vec![param(ParamMode::Read, "x", ty("Int32"), S)], ty("Int32"), vec![], user_body));
+    items.push(func("user", vec![param(ParamMode::Read, "x", ast::ty("Int32"), S)], ast::ty("Int32"), vec![], user_body));
     let report = analyze_module_targets(&Module { items });
     (report.functions["user"].clone(), report.functions["apply"].clone())
 }
@@ -109,17 +100,17 @@ fn pure_non_escaping_int32_closure_lowers_on_all_nine_targets() {
 
 #[test]
 fn closure_body_features_are_attributed_to_the_enclosing_function() {
-    let float = let_("z", ty("Float64"), Expr::FloatLit(1.5, "1.5".to_string(), S), S);
+    let float = let_("z", ast::ty("Float64"), Expr::FloatLit(1.5, "1.5".to_string(), S), S);
     let (user, _) = analyze_user(vec![float, ret(var("y", S), S)]);
     assert!(!user.is_compatible(TargetId::Wgsl), "{user}");
     assert!(user.reasons(TargetId::Wgsl).contains(&Why::Uses64BitScalar("Float64".to_string())));
     assert!(user.is_compatible(TargetId::St) && user.is_compatible(TargetId::C11), "{user}");
 
-    let own = TypeExpr::Generic { name: "Own".to_string(), args: vec![ty("Int32")] };
+    let own = TypeExpr::Generic { name: "Own".to_string(), args: vec![ast::ty("Int32")] };
     let (user, _) = analyze_user(vec![let_("b", own, var("y", S), S), ret(var("y", S), S)]);
     assert_eq!(user.facts.compatible_targets, vec![TargetId::Native], "{user}");
 
-    let effectful = closure(vec![], ty("Unit"), &["io"], vec![], S);
+    let effectful = closure(vec![], ast::ty("Unit"), &["io"], vec![], S);
     let (user, _) = analyze_user(vec![Stmt::Expr { expr: call("run", vec![effectful], S), span: S }, ret(var("y", S), S)]);
     assert!(user.reasons(TargetId::Native).contains(&Why::TransitiveCallee("run".to_string())));
     assert!(user.facts.may_suspend && user.reasons(TargetId::St).contains(&Why::UsesEffect("io".to_string())));
@@ -127,14 +118,14 @@ fn closure_body_features_are_attributed_to_the_enclosing_function() {
 
 #[test]
 fn string_equality_inside_a_closure_is_attributed_to_its_user() {
-    let s = |name: &str| param(ParamMode::Read, name, ty("String"), S);
+    let s = |name: &str| param(ParamMode::Read, name, ast::ty("String"), S);
     let eq = Expr::Binary { op: BinOp::Eq, lhs: Box::new(var("a", S)), rhs: Box::new(var("b", S)), span: S };
-    let lambda = closure(vec![s("a"), s("b")], ty("Bool"), &[], vec![ret(eq, S)], S);
-    let check_ty = fn_ty(&[(ParamMode::Read, "String"), (ParamMode::Read, "String")], ty("Bool"), &[], false);
-    let check = func("check", vec![param(ParamMode::Read, "f", check_ty, S)], ty("Bool"), vec![], vec![
+    let lambda = closure(vec![s("a"), s("b")], ast::ty("Bool"), &[], vec![ret(eq, S)], S);
+    let check_ty = fn_ty(&[(ParamMode::Read, "String"), (ParamMode::Read, "String")], ast::ty("Bool"), &[], false);
+    let check = func("check", vec![param(ParamMode::Read, "f", check_ty, S)], ast::ty("Bool"), vec![], vec![
         ret(Expr::BoolLit(true, S), S),
     ]);
-    let user = func("same", vec![], ty("Bool"), vec![], vec![ret(call("check", vec![lambda], S), S)]);
+    let user = func("same", vec![], ast::ty("Bool"), vec![], vec![ret(call("check", vec![lambda], S), S)]);
     let report = analyze_module_targets(&Module { items: vec![check, user] });
     let same = &report.functions["same"];
     assert!(same.reasons(TargetId::Wgsl).contains(&Why::UsesBuiltin("stringEquals".to_string())), "{same}");
@@ -151,10 +142,10 @@ fn recursion_through_a_closure_body_is_detected() {
 
 #[test]
 fn escaping_function_values_are_payload_choices_device_targets_reject() {
-    let adder = fn_ty(&[(ParamMode::Read, "Int32")], ty("Int32"), &[], false);
+    let adder = fn_ty(&[(ParamMode::Read, "Int32")], ast::ty("Int32"), &[], false);
     let body = vec![ret(add(var("y", S), var("n", S)), S)];
-    let lambda = closure(vec![param(ParamMode::Read, "y", ty("Int32"), S)], ty("Int32"), &[], body, S);
-    let make = func("makeAdder", vec![param(ParamMode::Read, "n", ty("Int32"), S)], adder.clone(), vec![], vec![ret(lambda, S)]);
+    let lambda = closure(vec![param(ParamMode::Read, "y", ast::ty("Int32"), S)], ast::ty("Int32"), &[], body, S);
+    let make = func("makeAdder", vec![param(ParamMode::Read, "n", ast::ty("Int32"), S)], adder.clone(), vec![], vec![ret(lambda, S)]);
     let handler = Item::Record(RecordDecl {
         name: "Handler".to_string(),
         is_must: false,
@@ -166,7 +157,7 @@ fn escaping_function_values_are_payload_choices_device_targets_reject() {
     });
     let report = analyze_module_targets(&Module { items: vec![make, handler] });
     for symbol in [&report.functions["makeAdder"], &report.types["Handler"]] {
-        assert_eq!(symbol.facts.compatible_targets, CPU_AND_HOSTED.to_vec(), "{symbol}");
+        assert_eq!(symbol.facts.compatible_targets, common::CPU_AND_HOSTED.to_vec(), "{symbol}");
         for device in [TargetId::Wgsl, TargetId::St] {
             assert_eq!(symbol.reasons(device), [Why::UsesPayloadChoice], "{symbol}");
         }
@@ -194,12 +185,12 @@ impl Default for Hashed {
 
 fn hash(h: &Hashed) -> String {
     let sp = h.span;
-    let inner = fn_ty(&[(ParamMode::Read, "Int32")], ty("Int32"), h.inner_fx, false);
+    let inner = fn_ty(&[(ParamMode::Read, "Int32")], ast::ty("Int32"), h.inner_fx, false);
     let curried = fn_ty(&[(h.mode, "Int32")], inner, h.outer_fx, h.once);
     let gt = Expr::Binary { op: BinOp::Gt, lhs: Box::new(var("y", sp)), rhs: Box::new(Expr::IntLit(h.bound, sp)), span: sp };
-    let lambda = closure(vec![param(h.closure_mode, "y", ty("Int32"), sp)], ty("Bool"), &[], vec![ret(gt, sp)], sp);
+    let lambda = closure(vec![param(h.closure_mode, "y", ast::ty("Int32"), sp)], ast::ty("Bool"), &[], vec![ret(gt, sp)], sp);
     let indirect = Expr::CallExpr { callee: Box::new(call("pick", vec![lambda], sp)), args: vec![], span: sp };
-    let item = func("hof", vec![param(ParamMode::Read, "f", curried, sp)], ty("Int32"), vec![
+    let item = func("hof", vec![param(ParamMode::Read, "f", curried, sp)], ast::ty("Int32"), vec![
         ContractClause::Requires(indirect, sp),
     ], vec![ret(Expr::IntLit(0, sp), sp)]);
     extract_contract(&item).hash
@@ -229,15 +220,15 @@ fn function_types_and_closures_hash_canonically_and_distinctly() {
 
 #[test]
 fn signatures_without_function_types_keep_their_historical_surface() {
-    let plain = func("plain", vec![param(ParamMode::Read, "x", ty("Int32"), S)], ty("Int32"), vec![], vec![]);
+    let plain = func("plain", vec![param(ParamMode::Read, "x", ast::ty("Int32"), S)], ast::ty("Int32"), vec![], vec![]);
     let contract = extract_contract(&plain);
     assert_eq!(contract.surface, "function plain(x: Int32) returns Int32 effects none");
 }
 
 #[test]
 fn calls_inside_a_closure_body_are_symbol_refs() {
-    let lambda = closure(vec![], ty("Int32"), &[], vec![ret(call("helper", vec![], S), S)], S);
-    let outer = func("outer", vec![], ty("Int32"), vec![], vec![ret(call("apply", vec![lambda], S), S)]);
+    let lambda = closure(vec![], ast::ty("Int32"), &[], vec![ret(call("helper", vec![], S), S)], S);
+    let outer = func("outer", vec![], ast::ty("Int32"), vec![], vec![ret(call("apply", vec![lambda], S), S)]);
     let refs = extract_refs(&outer);
     assert!(refs.contains(&SymbolRef { name: "helper".to_string(), kind: SymbolRefKind::Calls }), "{refs:?}");
 }
@@ -250,8 +241,8 @@ fn field_indirect_calls_and_method_calls_hash_distinctly() {
     let method = Expr::MethodCall { receiver: Box::new(var("r", S)), method: "cb".to_string(), args: one(), span: S };
     let hash_of = |call: Expr| {
         let gt = Expr::Binary { op: BinOp::Gt, lhs: Box::new(call), rhs: Box::new(Expr::IntLit(0, S)), span: S };
-        let r = param(ParamMode::Read, "r", ty("Handler"), S);
-        extract_contract(&func("guarded", vec![r], ty("Int32"), vec![ContractClause::Requires(gt, S)], vec![])).hash
+        let r = param(ParamMode::Read, "r", ast::ty("Handler"), S);
+        extract_contract(&func("guarded", vec![r], ast::ty("Int32"), vec![ContractClause::Requires(gt, S)], vec![])).hash
     };
     assert_ne!(hash_of(indirect), hash_of(method), "`(r.cb)(1)` and `r.cb(1)` are different contracts");
 }
@@ -344,5 +335,5 @@ fn edit_captures_carry_the_scalar_edit_fact_of_their_lifted_parameter() {
     }
     let (via_method, via_field) = (&report.functions["viaMethod"], &report.functions["viaField"]);
     assert_eq!(via_method.targets, via_field.targets, "`h.cb(37)` vs `(h.cb)(37)`");
-    assert_eq!(via_method.facts.compatible_targets, CPU_AND_HOSTED.to_vec(), "{via_method}");
+    assert_eq!(via_method.facts.compatible_targets, common::CPU_AND_HOSTED.to_vec(), "{via_method}");
 }

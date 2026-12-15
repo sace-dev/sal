@@ -1,0 +1,145 @@
+namespace stdlib.time
+  record CivilDate
+    year: Int64
+    month: Int64
+    day: Int64
+  end
+
+  function isLeapYear(year: Int64) returns Bool effects none
+  do
+    if year % 400 == 0
+      return true
+    end
+    if year % 100 == 0
+      return false
+    end
+    return year % 4 == 0
+  end
+
+  function daysInMonth(year: Int64, month: Int64) returns Int64
+    effects none
+    requires month >= 1 and month <= 12
+    ensures result >= 28 and result <= 31
+  do
+    if month == 2
+      if isLeapYear(year)
+        return 29
+      end
+      return 28
+    end
+    if month == 4 or month == 6 or month == 9 or month == 11
+      return 30
+    end
+    return 31
+  end
+
+  function msToNs(ms: Int64) returns Int64
+    effects none
+    ensures ms >= 0 and result >= 0 or ms < 0 and result < 0
+  do
+    if ms > 9223372036854
+      return 9223372036854775807
+    end
+    if ms < -9223372036854
+      return -9223372036854775807 - 1
+    end
+    return ms * 1000000
+  end
+
+  function secsToMs(s: Int64) returns Int64
+    effects none
+    ensures s >= 0 and result >= 0 or s < 0 and result < 0
+  do
+    if s > 9223372036854775
+      return 9223372036854775807
+    end
+    if s < -9223372036854775
+      return -9223372036854775807 - 1
+    end
+    return s * 1000
+  end
+
+  function elapsedNs(startNs: Int64, endNs: Int64) returns Int64
+    effects none
+    ensures result >= 0
+  do
+    if endNs <= startNs
+      return 0
+    end
+    if startNs < 0 and endNs > 9223372036854775807 + startNs
+      return 9223372036854775807
+    end
+    return endNs - startNs
+  end
+
+  function minCivilDay() returns Int64
+    effects none
+    ensures result == -719528
+  do
+    return -719528
+  end
+
+  function maxCivilDay() returns Int64
+    effects none
+    ensures result == 2932896
+  do
+    return 2932896
+  end
+
+  function daysToCivilDate(daysSinceEpoch: Int64) returns CivilDate
+    effects none
+    requires daysSinceEpoch >= -719528 and daysSinceEpoch <= 2932896
+  do
+    let z = daysSinceEpoch + 719468
+    let era = if z >= 0
+      z / 146097
+    else
+      (z - 146096) / 146097
+    end
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10
+      mp + 3
+    else
+      mp - 9
+    end
+    let y = yoe + era * 400
+    if m <= 2
+      return CivilDate(year: y + 1, month: m, day: d)
+    end
+    return CivilDate(year: y, month: m, day: d)
+  end
+
+  function civilDateToDays(year: Int64, month: Int64, day: Int64) returns Int64
+    effects none
+    requires year >= 0 and year <= 9999 and month >= 1 and month <= 12 and day >= 1 and day <= 31
+  do
+    let y = if month <= 2
+      year - 1
+    else
+      year
+    end
+    let era = if y >= 0
+      y / 400
+    else
+      (y - 399) / 400
+    end
+    let yoe = y - era * 400
+    let mp = if month > 2
+      month - 3
+    else
+      month + 9
+    end
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+  end
+
+  law elapsedIsSaturatingDifference(a: Int64, b: Int64)
+    requires a >= -1000000000000 and a <= 1000000000000 and b >= -1000000000000 and b <= 1000000000000
+    ensures b <= a and elapsedNs(a, b) == 0 or b > a and elapsedNs(a, b) == b - a
+  end
+end

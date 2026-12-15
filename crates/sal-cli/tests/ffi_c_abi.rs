@@ -12,38 +12,11 @@
 //! slices, empty strings).
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Command;
+use common::{TempDir, output_text as text, runtime_link, sal};
 
 #[path = "ffi_c_abi/hostile.rs"]
 mod hostile;
-
-static FFI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct FfiTempDir(PathBuf);
-
-impl Drop for FfiTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn ffi_temp_dir(tag: &str) -> FfiTempDir {
-    let n = FFI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("sal_ffi_c_abi_{tag}_{}_{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    FfiTempDir(dir)
-}
-
-fn sal(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(dir).args(args).output().expect("run sal")
-}
-
-fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-}
 
 const ROWS_SAL: &str = "\
 record Pt
@@ -224,29 +197,11 @@ int main(void) {
 /// The values `main` prints, computed by hand from `ROWS_SAL` and `ROWS_C`.
 const EXPECTED: &str = "3999994947 4 337 1 9 75093027 42 1234 21 -196960 34 11999 41993 9038";
 
-/// Runtime archive path and native link flags `sal build` reported for `obj` (if any).
-fn runtime_link(stdout: &str) -> Vec<String> {
-    let Some(line) = stdout.lines().find(|l| l.contains("runtime archive: `")) else { return Vec::new() };
-    let mut args = Vec::new();
-    if let Some(path) = line.split('`').nth(1) {
-        args.push(path.to_string());
-    }
-    if let Some(flags) = line.split("link flags: ").nth(1) {
-        args.extend(flags.trim_end_matches(')').split_whitespace().map(str::to_string));
-    }
-    args
-}
-
+// @sace-calls build_both
 #[test]
 fn every_c_abi_row_links_header_c_and_both_native_backends() {
-    let tmp = ffi_temp_dir("rows");
-    fs::write(tmp.0.join("ffi.sal"), ROWS_SAL).expect("write ffi.sal");
-    let checked = sal(&tmp.0, &["check", "ffi.sal"]);
-    assert!(checked.status.success(), "sal check: {}", text(&checked));
-    let header = sal(&tmp.0, &["emit", "c", "--header", "ffi.sal"]);
-    assert!(header.status.success(), "sal emit c --header: {}", text(&header));
-    let hdr = String::from_utf8_lossy(&header.stdout).to_string();
-    for proto in [
+    let tmp = TempDir::new("ffi_rows");
+    let protos = [
         "int64_t c_narrow(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f);",
         "int64_t c_bool(int64_t b);",
         "void c_unit(int64_t x);",
@@ -256,26 +211,10 @@ fn every_c_abi_row_links_header_c_and_both_native_backends() {
         "int32_t c_find(int64_t k, int64_t *sal_out);",
         "int32_t c_div(int64_t a, int64_t b, int64_t *sal_out);",
         "int32_t c_opt_pt(int32_t k, Pt *sal_out);",
-    ] {
-        assert!(hdr.contains(proto), "missing `{proto}` in header:\n{hdr}");
-    }
-    fs::write(tmp.0.join("ffi.h"), &hdr).expect("write ffi.h");
-    fs::write(tmp.0.join("host.c"), ROWS_C).expect("write host.c");
-    let cc = Command::new("cc").current_dir(&tmp.0).args(["-std=c11", "-Wall", "-Werror", "-c", "host.c", "-o", "host.o"]).output().expect("cc");
-    assert!(cc.status.success(), "header + C impl must compile:\n{hdr}\n{}", text(&cc));
+    ];
+    let exes = hostile::build_both(&tmp.0, ROWS_SAL, ROWS_C, &protos);
     let mut results = Vec::new();
-    for (tag, flags) in [("llvm", &["build", "--release"][..]), ("aot", &["build"][..])] {
-        if tag == "llvm" && sal_codegen::llvm::find_clang().is_none() {
-            eprintln!("skipping LLVM release row: no clang");
-            continue;
-        }
-        let obj = format!("ffi_{tag}.o");
-        let built = sal(&tmp.0, &[flags, &["ffi.sal", "-o", &obj]].concat());
-        assert!(built.status.success(), "sal {flags:?}: {}", text(&built));
-        let exe = tmp.0.join(format!("ffi_{tag}"));
-        let link = Command::new("cc").current_dir(&tmp.0).args(["host.o", &obj, "-o"]).arg(&exe)
-            .args(runtime_link(&String::from_utf8_lossy(&built.stdout))).output().expect("link");
-        assert!(link.status.success(), "link {tag}: {}", text(&link));
+    for (tag, exe) in exes {
         let run = Command::new(&exe).output().expect("run linked binary");
         assert!(run.status.success(), "{tag} binary failed: {}", text(&run));
         let got = String::from_utf8_lossy(&run.stdout).trim().to_string();
@@ -287,7 +226,7 @@ fn every_c_abi_row_links_header_c_and_both_native_backends() {
 
 #[test]
 fn list_backed_slice_traps_instead_of_passing_a_list_index() {
-    let tmp = ffi_temp_dir("list");
+    let tmp = TempDir::new("ffi_list");
     fs::write(tmp.0.join("l.sal"), "extern function c_len(s: Slice<Int64>) returns Int64 effects [ffi]\n\
         function viaList() returns Int64 effects [ffi, alloc] do\n  let xs: List<Int64> = listNew()\n  let _ = listPush(xs, 5)\n  return c_len(asSlice(xs))\nend\n").expect("write l.sal");
     fs::write(tmp.0.join("l.c"), "#include <stdint.h>\n#include <stdio.h>\nint64_t viaList(void);\n\
@@ -311,7 +250,7 @@ fn list_backed_slice_traps_instead_of_passing_a_list_index() {
 
 #[test]
 fn sal_check_rejects_ffi_violations() {
-    let tmp = ffi_temp_dir("neg");
+    let tmp = TempDir::new("ffi_neg");
     for (label, src, want) in [
         ("missing ffi", "extern function hostTick(x: Int) returns Int effects [io]\n", "extern function `hostTick` must declare effects [ffi]"),
         (
@@ -336,3 +275,5 @@ fn sal_check_rejects_ffi_violations() {
         assert!(text(&out).contains(want), "{label}: expected `{want}` in:\n{}", text(&out));
     }
 }
+
+mod common;

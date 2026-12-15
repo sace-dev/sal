@@ -9,7 +9,6 @@ const STR_CORPUS: [&str; 10] = [
     "alpha", "SAL-42", "café", "🦀rust", "日本語", "naïve", "Δx=7", "héllo🚀", "aβγδ", "",
 ];
 
-const SECRET_SINKS: [&str; 5] = ["log", "net", "io", "ffi", "hw"];
 const CMP_OPS: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
 
 #[path = "gen_heap_decimal.rs"]
@@ -412,7 +411,8 @@ pub fn generate_heap_ast_case(rng: &mut Rng, seed: u64, family: HeapAstFamily) -
 
 pub fn generate_negative_secret_must_case(rng: &mut Rng, seed: u64) -> NegativeSecretMustCase {
     let k = rng.range_i64(1, 500);
-    let eff = SECRET_SINKS[rng.range(SECRET_SINKS.len())];
+    let sinks = sal_core::builtins::effects::SECRET_SINK_EFFECTS;
+    let eff = sinks[rng.range(sinks.len())];
     let hdr = "must record Token\n  id: Int\nend\nextern function finish(take t: Token) returns Int effects [ffi]\n";
     let (label, source) = match rng.range(10) {
         0 => {

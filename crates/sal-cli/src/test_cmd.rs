@@ -10,6 +10,7 @@
 //! `--prop-seed <0xhex|u64>`, `--exhaustive-limit <n>` (default 4096), `--no-prop-cache`.
 
 use super::{load_and_check, usage};
+use crate::flags::{ArgCursor, require_inputs};
 use crate::prop_exec::{LawSource, PropOptions, run_module_laws};
 use sal_codegen::jit::run_module_tests_native;
 use sal_core::Module;
@@ -54,38 +55,37 @@ fn apply_prop_flag(prop: &mut PropOptions, flag: &str, value: &str) -> Result<()
 }
 
 // @sace-calls apply_prop_flag
+// @sace-calls require_inputs
+// @sace-calls format_flag
 /// Parses `[--filter <s>] [--prop-cases <n>] [--prop-seed <s>] [--exhaustive-limit <n>]
 /// [--no-prop-cache] <path>...` (every valued flag also accepts `--flag=value`).
 fn parse_test_args(args: &[String]) -> Result<TestRequest<'_>, ExitCode> {
     const VALUED: [&str; 4] = ["--filter", "--prop-cases", "--prop-seed", "--exhaustive-limit"];
     let (mut filter, mut input, mut prop) = (None, Vec::new(), PropOptions::default());
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        let (flag, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
+    let mut cur = ArgCursor::new(args);
+    while let Some((flag, inline)) = cur.next_arg() {
         if VALUED.contains(&flag) {
-            let Some(value) = inline.or_else(|| iter.next().map(String::as_str)) else {
-                eprintln!("`{flag}` requires a value");
-                return Err(ExitCode::FAILURE);
-            };
+            let value = cur.value(flag, inline).map_err(|e| {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            })?;
             if flag == "--filter" {
                 filter = Some(value);
             } else {
                 apply_prop_flag(&mut prop, flag, value)?;
             }
-        } else if arg == "--no-prop-cache" {
+        } else if flag == "--no-prop-cache" && inline.is_none() {
             prop.cache = false;
-        } else if arg.starts_with("--") {
-            eprintln!("unknown `sal test` flag `{arg}`");
+        } else if flag.starts_with("--") {
+            let shown = crate::flags::format_flag(flag, inline);
+            eprintln!("unknown `sal test` flag `{shown}`");
             usage();
             return Err(ExitCode::FAILURE);
         } else {
-            input.push(arg.clone());
+            input.push(flag.to_owned());
         }
     }
-    if input.is_empty() {
-        usage();
-        return Err(ExitCode::FAILURE);
-    }
+    require_inputs(&input, None)?;
     Ok(TestRequest { filter, input, prop })
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let Ok(crate::source::Loaded { mut module, anchor, .. }) = load_and_check(&req.input) else {
         return ExitCode::FAILURE;
     };
-    let label = req.input.join(" ").replace(['\r', '\n'], " ");
+    let label = if req.input.is_empty() { "--stdlib".to_string() } else { req.input.join(" ").replace(['\r', '\n'], " ") };
     let sel = select_items(&mut module, req.filter);
     let total = sel.tests_total + sel.laws_total;
     let laws_note = |n: usize| if n == 0 { String::new() } else { format!(" and {n} law(s)") };

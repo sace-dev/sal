@@ -46,7 +46,7 @@ mod poly;
 pub mod prop_shape;
 pub mod props;
 mod reach;
-mod refs;
+pub(crate) mod refs;
 mod scope;
 pub mod secret_scrub;
 mod specs;
@@ -387,7 +387,7 @@ pub fn lower_module_to_mir(
 /// Name prefix of the synthetic `SAL-MIR` function lowered for the `i`-th `test` item.
 pub const MIR_TEST_FN_PREFIX: &str = "__sal_test#";
 
-// @sace-calls monomorphize_module
+// @sace-calls resolve_module
 // @sace-calls lower_module_to_mir
 /// Lower every `test` item as a zero-parameter `Unit` function named `{MIR_TEST_FN_PREFIX}{i}`
 /// (declaration order), tree-shaken to the tests and their transitive callees.
@@ -398,11 +398,12 @@ pub const MIR_TEST_FN_PREFIX: &str = "__sal_test#";
 /// # Errors
 /// Returns [`MirError`] if monomorphization, lowering, or verification fails.
 pub fn lower_test_fns_to_mir(module: &Module) -> Result<(MirModule, Vec<String>), MirError> {
-    let mono = crate::mono::monomorphize_module(module)
-        .map_err(|e| MirError::Lower { function: "<monomorphize>".to_string(), message: e.to_string() })?;
+    // Resolve namespaces once without pre-monomorphizing so `lower_module_to_mir` sees the real
+    // user declarations and classifies synthesized `Option`/`Result` choices as built-in (for FFI).
+    let resolved = sal_core::checker::resolve_module(module);
     let mut names = Vec::new();
-    let mut items = Vec::with_capacity(mono.items.len());
-    for item in mono.items {
+    let mut items = Vec::with_capacity(resolved.items.len());
+    for item in resolved.items {
         if let Item::Test(test) = item {
             let mut decl = test.as_fn();
             decl.sig.name = format!("{MIR_TEST_FN_PREFIX}{}", names.len());

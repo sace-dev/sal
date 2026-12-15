@@ -4,7 +4,7 @@ mod js;
 mod kotlin;
 mod lean;
 mod mir_common;
-mod order;
+mod mir_gate;
 mod p111_walk;
 mod p112;
 mod p112_views;
@@ -14,10 +14,25 @@ mod swift;
 mod wgsl;
 
 pub use c::{CAbi, CEmitOptions, emit_c_with_abi};
-pub use lean::{LEAN_PROOF_NS, LeanEmitOptions, LeanEmitted, LeanGoal, LeanGoalPlan, LeanGoalSet, LeanLoopCandidates, LeanTheoremTarget, emit_lean, emit_lean_from_module, emit_lean_goals, lean_proof_name, lean_rt_prelude_text};
+pub use lean::{
+    LEAN_PROOF_NS, LeanEmitOptions, LeanEmitted, LeanGoal, LeanGoalPlan, LeanGoalSet,
+    LeanLoopCandidates, LeanTheoremTarget, emit_lean, emit_lean_from_module, emit_lean_goals,
+    lean_proof_name, lean_rt_prelude_text,
+};
 pub use sal_mir::targets::EmitTarget;
 
-use common::{check_call_aliasing, check_choice_no_payload, escape_quoted_str, unsupported};
+/// All seven source-emitter targets in canonical capability-matrix order.
+pub const ALL_EMIT_TARGETS: [EmitTarget; 7] = [
+    EmitTarget::C,
+    EmitTarget::Rust,
+    EmitTarget::Swift,
+    EmitTarget::Kotlin,
+    EmitTarget::Js,
+    EmitTarget::Wgsl,
+    EmitTarget::St,
+];
+
+use common::{escape_quoted_str, unsupported};
 use sal_core::ast::Module;
 use std::fmt;
 

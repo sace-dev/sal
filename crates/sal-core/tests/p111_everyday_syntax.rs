@@ -1,23 +1,6 @@
+mod common;
+
 use sal_core::{Item, Stmt, TokenKind, check_module, parse_module, pretty_print_module, tokenize};
-
-fn check_ok(src: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    if let Err(e) = check_module(&module) {
-        panic!("check failed: {:?}\n{src}", e.diagnostics);
-    }
-}
-
-fn check_err(src: &str, needle: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    let Err(err) = check_module(&module) else {
-        panic!("expected check error containing `{needle}`\n{src}");
-    };
-    assert!(
-        err.diagnostics.iter().any(|d| d.message.contains(needle)),
-        "expected `{needle}` in {:?}",
-        err.diagnostics
-    );
-}
 
 #[test]
 fn lexes_new_operators_and_keywords() {
@@ -67,8 +50,8 @@ fn var_is_mutable_let_shorthand_and_contextual() {
     assert!(matches!(&f.body[0], Stmt::Let { mutable: true, ty: None, .. }));
     assert!(matches!(&f.body[1], Stmt::Let { mutable: true, ty: Some(_), .. }));
     // `var` remains usable as an ordinary identifier.
-    check_ok("function g() returns Int do\n  let var: Int = 4\n  return var + 1\nend\n");
-    check_err(
+    common::check_ok("function g() returns Int do\n  let var: Int = 4\n  return var + 1\nend\n");
+    common::check_err(
         "function h() returns Int do\n  let fixed = 1\n  fixed = 2\n  return fixed\nend\n",
         "cannot mutate immutable binding",
     );
@@ -76,11 +59,11 @@ fn var_is_mutable_let_shorthand_and_contextual() {
 
 #[test]
 fn do_is_optional_before_function_bodies() {
-    check_ok("function a(x: Int) returns Int\n  requires x > 0\n  return x\nend\n");
-    check_ok("function b() returns Int effects none\n  return 1\nend\n");
-    check_ok("function c()\nend\n");
-    check_ok("function d() returns Int\ndo\n  return 1\nend\n");
-    check_ok("function e() returns Int do return 2 end\n");
+    common::check_ok("function a(x: Int) returns Int\n  requires x > 0\n  return x\nend\n");
+    common::check_ok("function b() returns Int effects none\n  return 1\nend\n");
+    common::check_ok("function c()\nend\n");
+    common::check_ok("function d() returns Int\ndo\n  return 1\nend\n");
+    common::check_ok("function e() returns Int do return 2 end\n");
     let module = parse_module("function f() returns Int\n  return 1\nend\n").expect("parse");
     let printed = pretty_print_module(&module);
     let reprinted = pretty_print_module(&parse_module(&printed).expect("reparse"));
@@ -89,7 +72,7 @@ fn do_is_optional_before_function_bodies() {
 
 #[test]
 fn nested_generic_types_still_close_with_shift_token() {
-    check_ok(
+    common::check_ok(
         "function f(value: Option<Option<Int>>) returns Option<Result<Int, Option<Int>>>\n  let inner: Option<Option<Int>> = value\n  return None\nend\n",
     );
 }
@@ -99,45 +82,45 @@ const TICKET: &str = "must record Ticket\n  id: Int\nend\nextern function redeem
 #[test]
 fn for_range_loops_type_check_and_roundtrip() {
     let src = "function sum(limit: Int) returns Int\n  var total = 0\n  for index in 0..limit\n    if index == 3\n      continue\n    end\n    if index > 7\n      break\n    end\n    total = total + index\n  end\n  return total\nend\n";
-    check_ok(src);
+    common::check_ok(src);
     let printed = pretty_print_module(&parse_module(src).expect("parse"));
     assert!(printed.contains("for index in 0..limit"), "{printed}");
     assert!(printed.contains("continue") && printed.contains("break"), "{printed}");
     assert_eq!(pretty_print_module(&parse_module(&printed).expect("reparse")), printed);
     // Untyped literal bounds default to `Int` or take the sibling bound's width.
-    check_ok("function f(limit: UInt8) returns UInt8\n  var last: UInt8 = 0\n  for index in 0..limit\n    last = index\n  end\n  return last\nend\n");
-    check_ok("function f(first: Int16) returns Int16\n  var last: Int16 = 0\n  for index in first..10\n    last = index\n  end\n  return last\nend\n");
-    check_ok("function f() returns Int\n  var count = 0\n  for index in 0..10\n    count = count + index\n  end\n  return count\nend\n");
+    common::check_ok("function f(limit: UInt8) returns UInt8\n  var last: UInt8 = 0\n  for index in 0..limit\n    last = index\n  end\n  return last\nend\n");
+    common::check_ok("function f(first: Int16) returns Int16\n  var last: Int16 = 0\n  for index in first..10\n    last = index\n  end\n  return last\nend\n");
+    common::check_ok("function f() returns Int\n  var count = 0\n  for index in 0..10\n    count = count + index\n  end\n  return count\nend\n");
 }
 
 #[test]
 fn for_range_rejects_bad_bounds_and_mutating_the_loop_variable() {
-    check_err("function f(limit: Float) returns Int\n  for index in 0.0..limit\n  end\n  return 0\nend\n", "range bounds must share one integer type");
-    check_err("function f(a: Int8, b: Int16) returns Int\n  for index in a..b\n  end\n  return 0\nend\n", "range bounds must share one integer type");
-    check_err("function f() returns Int\n  for index in 0..3\n    index = 5\n  end\n  return 0\nend\n", "cannot mutate immutable binding `index`");
+    common::check_err("function f(limit: Float) returns Int\n  for index in 0.0..limit\n  end\n  return 0\nend\n", "range bounds must share one integer type");
+    common::check_err("function f(a: Int8, b: Int16) returns Int\n  for index in a..b\n  end\n  return 0\nend\n", "range bounds must share one integer type");
+    common::check_err("function f() returns Int\n  for index in 0..3\n    index = 5\n  end\n  return 0\nend\n", "cannot mutate immutable binding `index`");
 }
 
 #[test]
 fn break_and_continue_are_only_valid_inside_loops() {
-    check_err("function f() returns Int\n  break\nend\n", "`break` is only valid inside a `while` or `for` loop");
-    check_err("function f() returns Int\n  if true\n    continue\n  end\n  return 1\nend\n", "`continue` is only valid inside a `while` or `for` loop");
-    check_ok("function f() returns Int\n  var n = 0\n  while true\n    n = n + 1\n    if n > 3\n      break\n    end\n  end\n  return n\nend\n");
+    common::check_err("function f() returns Int\n  break\nend\n", "`break` is only valid inside a `while` or `for` loop");
+    common::check_err("function f() returns Int\n  if true\n    continue\n  end\n  return 1\nend\n", "`continue` is only valid inside a `while` or `for` loop");
+    common::check_ok("function f() returns Int\n  var n = 0\n  while true\n    n = n + 1\n    if n > 3\n      break\n    end\n  end\n  return n\nend\n");
 }
 
 #[test]
 fn break_and_continue_cannot_abandon_loop_local_must_values() {
-    check_err(
+    common::check_err(
         &format!("{TICKET}function f() returns Int effects [ffi]\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    if index == 1\n      break\n    end\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
         "`break` cannot abandon unconsumed linear `must` value `ticket",
     );
-    check_err(
+    common::check_err(
         &format!("{TICKET}function f() returns Int\n  var n = 0\n  while n < 3\n    n = n + 1\n    let ticket = Ticket(id: n)\n    continue\n  end\n  return 0\nend\n"),
         "`continue` cannot abandon unconsumed linear `must` value `ticket",
     );
-    check_ok(&format!(
+    common::check_ok(&format!(
         "{TICKET}function f() returns Int effects [ffi]\n  var total = 0\n  for index in 0..3\n    let ticket = Ticket(id: index)\n    total = total + redeem(take ticket)\n    if total > 1\n      break\n    end\n  end\n  return total\nend\n"
     ));
-    check_err(
+    common::check_err(
         &format!("{TICKET}function f(take ticket: Ticket) returns Int effects [ffi]\n  for index in 0..3\n    let _ = redeem(take ticket)\n  end\n  return 0\nend\n"),
         "cannot consume outer linear `must` value `ticket` inside a `for` loop",
     );

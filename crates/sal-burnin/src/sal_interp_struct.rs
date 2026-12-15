@@ -11,20 +11,9 @@
 use super::super::Interpreter;
 use crate::sal_interp::ops::numeric;
 use crate::sal_interp::{Eval, Value, runtime};
-use sal_core::{BinOp, Item};
+use sal_codegen::runtime::{sal_rt_hash_init, sal_rt_hash_mix};
+use sal_core::{BinOp, Decimal128, Item};
 use std::cmp::Ordering;
-
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
-
-/// `sal_rt_hash_mix`: FNV-style fold followed by the SplitMix64 finalizer.
-fn hash_mix(acc: u64, word: i64) -> u64 {
-    let mut z = acc.wrapping_mul(FNV_PRIME) ^ word.cast_unsigned().wrapping_add(GOLDEN_GAMMA);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
 
 /// The `i64` word of an integer of any width (unsigned values zero-extend).
 fn int_word(n: i128) -> i64 {
@@ -37,11 +26,9 @@ fn byte_words(bytes: &[u8], out: &mut Vec<i64>) {
 }
 
 /// Decimal words after stripping trailing zeros, so `1.0` and `1.00` hash alike.
-fn decimal_words(mut mantissa: i128, mut scale: u8, out: &mut Vec<i64>) {
-    while scale > 0 && mantissa % 10 == 0 {
-        mantissa /= 10;
-        scale -= 1;
-    }
+fn decimal_words(mantissa: i128, scale: u8, out: &mut Vec<i64>) {
+    let (mantissa, scale) = Decimal128::from_scaled(mantissa, scale)
+        .map_or((mantissa, scale), |d| { let n = d.normalize(); (n.mantissa(), n.scale()) });
     let bits = mantissa.cast_unsigned();
     let low = u64::try_from(bits & u128::from(u64::MAX)).unwrap_or(0);
     let high = u64::try_from(bits >> 64).unwrap_or(0);
@@ -157,11 +144,10 @@ impl<'a> Interpreter<'a> {
 
     /// `hash(x)`: the structural word stream folded with `sal_rt_hash_mix`.
     // @sace-calls hash_words
-    // @sace-calls hash_mix
     pub(super) fn hash_value(&self, value: &Value) -> Eval<u64> {
         let mut words = Vec::new();
         self.hash_words(value, &mut words)?;
-        Ok(words.into_iter().fold(FNV_OFFSET_BASIS, hash_mix))
+        Ok(words.into_iter().fold(sal_rt_hash_init(), |acc, w| sal_rt_hash_mix(acc, w)).cast_unsigned())
     }
 
     /// The structural word stream in pre-order, walked with an explicit stack.

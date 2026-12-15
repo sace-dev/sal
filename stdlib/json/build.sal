@@ -1,0 +1,189 @@
+namespace stdlib.json
+  function docNew() returns JsonDoc effects [alloc]
+  do
+    return JsonDoc(nodes: listNew(), entries: listNew(), text: bytesNew(), rootId: -1)
+  end
+
+  function docDrop(take doc: JsonDoc) returns Unit effects [alloc]
+  do
+    let nodes = listDrop(doc.nodes)
+    let entries = listDrop(doc.entries)
+    let text = bytesDrop(doc.text)
+  end
+
+  private function newNode(kind: JsonKind, parent: Int) returns JsonNode effects none
+  do
+    return JsonNode(kind: kind, boolVal: false, intVal: 0, textStart: 0, textLen: 0, first: -1, last: -1, count: 0, dense: true, parent: parent)
+  end
+
+  private function pushNode(edit doc: JsonDoc, node: JsonNode) returns Int effects [alloc]
+  do
+    let id = listLength(doc.nodes)
+    listPush(doc.nodes, node)
+    return id
+  end
+
+  private function setParent(edit doc: JsonDoc, id: Int, parent: Int) returns Unit effects [alloc]
+  do
+    var n = listGet(doc.nodes, id)
+    n.parent = parent
+    listSet(doc.nodes, id, n)
+  end
+
+  private record StringSlice
+    source: String
+    start: Int
+    stop: Int
+  end
+
+  private record AttachSpec
+    containerId: Int
+    childId: Int
+    expectedKind: JsonKind
+  end
+
+  private function appendText(edit doc: JsonDoc, slice: StringSlice) returns Int
+    effects [alloc]
+    requires slice.start >= 0 and slice.start <= slice.stop
+  do
+    let at = bytesLength(doc.text)
+    for k in slice.start..slice.stop
+      bytesPush(doc.text, stringByteAt(slice.source, k) as UInt8)
+    end
+    return at
+  end
+
+  function setRoot(edit doc: JsonDoc, id: Int) returns Bool effects none
+  do
+    if not isNode(doc, id)
+      return false
+    end
+    doc.rootId = id
+    return true
+  end
+
+  function addNull(edit doc: JsonDoc) returns Int effects [alloc]
+  do
+    return pushNode(edit doc, newNode(JsonKind::Null, -1))
+  end
+
+  function addBool(edit doc: JsonDoc, value: Bool) returns Int effects [alloc]
+  do
+    var n = newNode(JsonKind::Bool, -1)
+    n.boolVal = value
+    return pushNode(edit doc, n)
+  end
+
+  function addInt(edit doc: JsonDoc, value: Int64) returns Int effects [alloc]
+  do
+    var n = newNode(JsonKind::Int, -1)
+    n.intVal = value
+    return pushNode(edit doc, n)
+  end
+
+  function addNumberText(edit doc: JsonDoc, text: String) returns Option<Int>
+    effects [alloc]
+  do
+    let len = stringLength(text)
+    return match scanNumber(text, 0)
+      case Ok(stop)
+        if stop == len
+          let n = numberNode(edit doc, NumberSlice(source: text, start: 0, stop: stop, parentId: -1))
+          Some(pushNode(edit doc, n))
+        else
+          None
+        end
+      case Err(_)
+        None
+    end
+  end
+
+  function addString(edit doc: JsonDoc, value: String) returns Int effects [alloc]
+  do
+    var n = newNode(JsonKind::Str, -1)
+    n.textLen = stringLength(value)
+    n.textStart = appendText(edit doc, StringSlice(source: value, start: 0, stop: n.textLen))
+    return pushNode(edit doc, n)
+  end
+
+  function addArray(edit doc: JsonDoc) returns Int effects [alloc]
+  do
+    return pushNode(edit doc, newNode(JsonKind::Array, -1))
+  end
+
+  function addObject(edit doc: JsonDoc) returns Int effects [alloc]
+  do
+    return pushNode(edit doc, newNode(JsonKind::Object, -1))
+  end
+
+  private function canAttach(doc: JsonDoc, spec: AttachSpec) returns Bool effects none
+  do
+    if not isNode(doc, spec.containerId) or not isNode(doc, spec.childId) or spec.containerId == spec.childId
+      return false
+    end
+    if listGet(doc.nodes, spec.containerId).kind != spec.expectedKind or listGet(doc.nodes, spec.childId).parent >= 0
+      return false
+    end
+    var up = listGet(doc.nodes, spec.containerId).parent
+    while up >= 0
+      if up == spec.childId
+        return false
+      end
+      up = listGet(doc.nodes, up).parent
+    end
+    return true
+  end
+
+  private function appendEntry(edit doc: JsonDoc, container: Int, entry: JsonEntry) returns Unit
+    effects [alloc]
+  do
+    var n = listGet(doc.nodes, container)
+    let idx = listLength(doc.entries)
+    listPush(doc.entries, entry)
+    if n.count == 0
+      n.first = idx
+      n.dense = true
+    else
+      var prev = listGet(doc.entries, n.last)
+      prev.next = idx
+      listSet(doc.entries, n.last, prev)
+      if idx != n.last + 1
+        n.dense = false
+      end
+    end
+    n.last = idx
+    n.count = n.count + 1
+    listSet(doc.nodes, container, n)
+    setParent(edit doc, entry.val, container)
+  end
+
+  function arrayPush(edit doc: JsonDoc, arrId: Int, child: Int) returns Bool effects [alloc]
+  do
+    if not canAttach(doc, AttachSpec(containerId: arrId, childId: child, expectedKind: JsonKind::Array))
+      return false
+    end
+    appendEntry(edit doc, arrId, JsonEntry(keyStart: 0, keyLen: 0, val: child, next: -1))
+    return true
+  end
+
+  function objectSet(edit doc: JsonDoc, objId: Int, key: String, child: Int) returns Bool
+    effects [alloc]
+  do
+    if not canAttach(doc, AttachSpec(containerId: objId, childId: child, expectedKind: JsonKind::Object))
+      return false
+    end
+    let e = findEntry(doc, listGet(doc.nodes, objId), key)
+    if e >= 0
+      var entry = listGet(doc.entries, e)
+      setParent(edit doc, entry.val, -1)
+      entry.val = child
+      listSet(doc.entries, e, entry)
+      setParent(edit doc, child, objId)
+      return true
+    end
+    let len = stringLength(key)
+    let start = appendText(edit doc, StringSlice(source: key, start: 0, stop: len))
+    appendEntry(edit doc, objId, JsonEntry(keyStart: start, keyLen: len, val: child, next: -1))
+    return true
+  end
+end

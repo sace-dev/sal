@@ -18,26 +18,7 @@ pub fn unknown_type_diag(symbol: &str, span: Span, label: String, ty: &TypeExpr)
 }
 
 pub fn is_primitive_numeric_type(ty: &TypeExpr) -> bool {
-    matches!(
-        ty,
-        TypeExpr::Named(n)
-            if matches!(
-                n.as_str(),
-                "Int"
-                    | "Int8"
-                    | "Int16"
-                    | "Int32"
-                    | "Int64"
-                    | "UInt8"
-                    | "UInt16"
-                    | "UInt32"
-                    | "UInt64" | "Int128" | "UInt128"
-                    | "Float"
-                    | "Float32"
-                    | "Float64"
-                    | "Decimal"
-            )
-    )
+    matches!(ty, TypeExpr::Named(n) if crate::builtins::types::has_flag(n, crate::builtins::types::NUMERIC))
 }
 
 /// `Secret<T>` taint reachable from `ty` (generic instantiations substituted).
@@ -124,6 +105,7 @@ impl SymbolTable {
                         ));
                     }
                 }
+                Item::Use(_) => {}
                 Item::Law(l) => {
                     let name = crate::ast::qualify(&l.namespace, &l.name);
                     if !table.laws.insert(name.clone()) {
@@ -221,21 +203,8 @@ impl SymbolTable {
         self.is_valid_type_in(ty, &self.scope_params)
     }
 
+        // @sace-calls peel_units
     pub fn is_numeric_type(&self, ty: &TypeExpr) -> bool {
-        let mut visited = BTreeSet::new();
-        let mut cur = ty;
-        loop {
-            if is_primitive_numeric_type(cur) {
-                return true;
-            }
-            if let TypeExpr::Named(n) = cur
-                && visited.insert(n.as_str())
-                && let Some(u) = self.units.get(n)
-            {
-                cur = &u.base;
-                continue;
-            }
-            return false;
-        }
+        is_primitive_numeric_type(self.peel_units(ty))
     }
 }

@@ -9,7 +9,7 @@
 use super::FnChecker;
 use super::branch_expr::walk_branch_expr;
 use super::calls::CallAliasTracker;
-use super::closure_rules::{branch_tails, holds_fn, merge_borrow};
+use super::closure_rules::{branch_tails, merge_borrow};
 use super::closures::syntactic_captures;
 use crate::ast::{CallArg, Expr, ParamMode, Span, Stmt, TypeExpr};
 
@@ -296,7 +296,7 @@ impl FnChecker<'_> {
             }
             Expr::Call { args, .. } | Expr::CallExpr { args, .. } | Expr::MethodCall { args, .. } => {
                 let ret = self.call_result_type(expr);
-                if ret.is_some_and(|r| r.has_type_param() || holds_fn(self.table, &r)) {
+                if ret.is_some_and(|r| r.has_type_param() || self.table.holds_fn(&r)) {
                     args.iter().flat_map(|a| self.closure_edit_origins(&a.expr)).collect()
                 } else {
                     Vec::new()
@@ -314,7 +314,7 @@ impl FnChecker<'_> {
     // @sace-calls holds_fn
     // @sace-calls merge_borrow
     pub(super) fn note_closure_edits(&mut self, name: &str, value: &Expr) {
-        let Some(id) = self.locals.get(name).filter(|b| holds_fn(self.table, &b.ty)).map(|b| b.id) else {
+        let Some(id) = self.locals.get(name).filter(|b| self.table.holds_fn(&b.ty)).map(|b| b.id) else {
             return;
         };
         let origins = self.closure_edit_origins(value);
@@ -347,7 +347,7 @@ impl FnChecker<'_> {
     // @sace-calls value_type
     // @sace-calls holds_fn
     pub(super) fn may_hold_fn(&self, expr: &Expr) -> bool {
-        self.value_type(expr).is_none_or(|ty| ty.has_type_param() || holds_fn(self.table, &ty))
+        self.value_type(expr).is_none_or(|ty| ty.has_type_param() || self.table.holds_fn(&ty))
     }
 
     /// Pattern bindings (ids from `first`) of a `match` on a closure-holding scrutinee hold
@@ -366,7 +366,7 @@ impl FnChecker<'_> {
         let bound: Vec<(String, u64)> = self
             .locals
             .iter()
-            .filter(|(_, b)| b.id >= first && holds_fn(table, &b.ty))
+            .filter(|(_, b)| b.id >= first && table.holds_fn(&b.ty))
             .map(|(name, b)| (name.clone(), b.id))
             .collect();
         for (name, id) in bound {

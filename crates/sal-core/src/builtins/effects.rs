@@ -1,6 +1,6 @@
 //! `EFFECT_SPECS`: the single table of SAL effect names and what each one means to the checker:
-//! `Secret<T>` information-flow sinks, effects that may block or suspend the caller, and effects
-//! that need a hosted (operating-system) target.
+//! `Secret<T>` information-flow sinks, effects that may block or suspend the caller, effects
+//! that raise the capability tier to `Alloc`, and effects that need a hosted target.
 
 /// One SAL effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,22 +10,30 @@ pub struct EffectSpec {
     pub is_secret_sink: bool,
     /// May block or suspend the caller (`ResourceFacts::may_suspend`).
     pub may_suspend: bool,
-    /// Needs a hosted target (an operating system or foreign runtime).
+    /// Needs a hosted target (`TargetProfile::hosted_effects`: `alloc`, `io`, `log`, `net`, `ffi`).
     pub is_hosted: bool,
+    /// Raises the symbol's capability tier to `CapabilityTier::Alloc` (`alloc`, `io`, `log`, `net`).
+    pub needs_alloc_tier: bool,
 }
 
-const fn e(name: &'static str, is_secret_sink: bool, may_suspend: bool, is_hosted: bool) -> EffectSpec {
-    EffectSpec { name, is_secret_sink, may_suspend, is_hosted }
+const fn e(
+    name: &'static str,
+    is_secret_sink: bool,
+    may_suspend: bool,
+    is_hosted: bool,
+    needs_alloc_tier: bool,
+) -> EffectSpec {
+    EffectSpec { name, is_secret_sink, may_suspend, is_hosted, needs_alloc_tier }
 }
 
 /// Every effect a signature or function type may name, in canonical order.
 pub const EFFECT_SPECS: &[EffectSpec] = &[
-    e("alloc", false, false, false),
-    e("io", true, true, true),
-    e("log", true, false, true),
-    e("net", true, true, true),
-    e("hw", true, false, false),
-    e("ffi", true, false, true),
+    e("alloc", false, false, true, true),
+    e("io", true, true, true, true),
+    e("log", true, false, true, true),
+    e("net", true, true, true, true),
+    e("hw", true, false, false, false),
+    e("ffi", true, false, true, false),
 ];
 
 /// Which [`EffectSpec`] flag a derived name list selects.
@@ -97,7 +105,7 @@ pub fn effect_list() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{EFFECT_NAMES, SECRET_SINK_EFFECTS, SUSPEND_EFFECTS, is_known_effect};
+    use super::{EFFECT_NAMES, SECRET_SINK_EFFECTS, SUSPEND_EFFECTS, effect_spec, is_known_effect};
     use crate::ast::EffectSet;
 
     #[test]
@@ -107,5 +115,8 @@ mod tests {
         }
         assert!(!is_known_effect("async") && !EffectSet::is_valid_effect("async"));
         assert_eq!((SECRET_SINK_EFFECTS.len(), SUSPEND_EFFECTS), (5, ["io", "net"]));
+        assert!(effect_spec("alloc").is_some_and(|s| s.is_hosted && s.needs_alloc_tier));
+        assert!(effect_spec("ffi").is_some_and(|s| s.is_hosted && !s.needs_alloc_tier));
+        assert!(effect_spec("hw").is_some_and(|s| !s.is_hosted && !s.needs_alloc_tier));
     }
 }

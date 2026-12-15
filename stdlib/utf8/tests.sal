@@ -1,0 +1,290 @@
+namespace stdlib.utf8
+  private function utf8TestDigit(c: Int) returns Int effects none
+  do
+    if c <= 57
+      return c - 48
+    end
+    if c <= 70
+      return c - 55
+    end
+    return c - 87
+  end
+
+  private function utf8TestHex(text: String) returns Bytes effects [alloc]
+  do
+    let output = bytesNew()
+    var i = 0
+    while i < stringLength(text)
+      if stringByteAt(text, i) == 32
+        i = i + 1
+      else
+        let v = utf8TestDigit(stringByteAt(text, i)) * 16 + utf8TestDigit(stringByteAt(text, i + 1))
+        bytesPush(output, v as UInt8)
+        i = i + 2
+      end
+    end
+    return output
+  end
+
+  private function utf8TestText(hex: String) returns String effects [alloc]
+  do
+    return unwrapOr(fromBytes(utf8TestHex(hex)), "")
+  end
+
+  private function utf8TestFails(hex: String, offset: Int, kind: Utf8ErrorKind) returns Bool
+    effects [alloc]
+  do
+    match validate(utf8TestHex(hex))
+      case Ok(_)
+        return false
+      case Err(e)
+        return e.offset == offset and e.kind == kind and not isValid(utf8TestHex(hex))
+    end
+  end
+
+  private function utf8TestSame(a: Bytes, b: Bytes) returns Bool effects none
+  do
+    if bytesLength(a) != bytesLength(b)
+      return false
+    end
+    for i in 0..bytesLength(a)
+      if bytesGet(a, i) != bytesGet(b, i)
+        return false
+      end
+    end
+    return true
+  end
+
+  private function utf8TestEncodes(cp: UInt32, hex: String) returns Bool effects [alloc]
+  do
+    var dst = bytesNew()
+    let want = utf8TestHex(hex)
+    if unwrapOr(encodeCodepoint(cp, edit dst), 0) != bytesLength(want) or not utf8TestSame(dst, want)
+      return false
+    end
+    match decodeAt(dst, 0)
+      case Ok(ch)
+        return ch.codepoint == cp and ch.width == bytesLength(want) and unwrapOr(validate(dst), 0) == 1
+      case Err(_)
+        return false
+    end
+  end
+
+  test "RFC 3629 boundary code points encode and decode exactly" effects [alloc]
+  do
+    assert(utf8TestEncodes(0, "00"))
+    assert(utf8TestEncodes(127, "7F"))
+    assert(utf8TestEncodes(128, "C2 80"))
+    assert(utf8TestEncodes(2047, "DF BF"))
+    assert(utf8TestEncodes(2048, "E0 A0 80"))
+    assert(utf8TestEncodes(55295, "ED 9F BF"))
+    assert(utf8TestEncodes(57344, "EE 80 80"))
+    assert(utf8TestEncodes(65535, "EF BF BF"))
+    assert(utf8TestEncodes(65536, "F0 90 80 80"))
+    assert(utf8TestEncodes(1114111, "F4 8F BF BF"))
+  end
+
+  test "overlong encodings are rejected" effects [alloc]
+  do
+    assert(utf8TestFails("C0 AF", 0, Overlong))
+    assert(utf8TestFails("C1 BF", 0, Overlong))
+    assert(utf8TestFails("E0 80 AF", 0, Overlong))
+    assert(utf8TestFails("E0 9F BF", 0, Overlong))
+    assert(utf8TestFails("F0 80 80 AF", 0, Overlong))
+    assert(utf8TestFails("F0 8F BF BF", 0, Overlong))
+  end
+
+  test "surrogates and values above U+10FFFF are rejected" effects [alloc]
+  do
+    assert(utf8TestFails("ED A0 80", 0, Surrogate))
+    assert(utf8TestFails("ED BF BF", 0, Surrogate))
+    assert(utf8TestFails("F4 90 80 80", 0, OutOfRange))
+    assert(utf8TestFails("F4 BF BF BF", 0, OutOfRange))
+    assert(utf8TestFails("F5 80 80 80", 0, OutOfRange))
+    assert(utf8TestFails("F7 BF BF BF", 0, OutOfRange))
+    assert(utf8TestFails("F8 88 80 80 80", 0, InvalidLead))
+    assert(utf8TestFails("FF", 0, InvalidLead))
+  end
+
+  test "truncated sequences report the start of the sequence" effects [alloc]
+  do
+    assert(utf8TestFails("C2", 0, Truncated))
+    assert(utf8TestFails("E0 A0", 0, Truncated))
+    assert(utf8TestFails("F0 90 80", 0, Truncated))
+    assert(utf8TestFails("61 E2 82", 1, Truncated))
+    assert(utf8TestFails("61 62 F4 8F BF", 2, Truncated))
+  end
+
+  test "bad continuation and lone continuation bytes" effects [alloc]
+  do
+    assert(utf8TestFails("80", 0, InvalidLead))
+    assert(utf8TestFails("61 BF 62", 1, InvalidLead))
+    assert(utf8TestFails("C2 41", 0, InvalidContinuation))
+    assert(utf8TestFails("E2 41 AC", 0, InvalidContinuation))
+    assert(utf8TestFails("E2 82 41", 0, InvalidContinuation))
+    assert(utf8TestFails("F0 90 80 41", 0, InvalidContinuation))
+    assert(utf8TestFails("41 42 C3 28 43", 2, InvalidContinuation))
+    assert(utf8TestFails("C2 C2 80", 0, InvalidContinuation))
+  end
+
+  test "decodeAt handles every offset without trapping" effects [alloc]
+  do
+    let data = utf8TestHex("41 E2 82 AC")
+    assert(isErr(decodeAt(data, -1)))
+    assert(isErr(decodeAt(data, 4)))
+    match decodeAt(data, 2)
+      case Ok(_)
+        assert(false)
+      case Err(e)
+        assert(e.offset == 2 and e.kind == InvalidLead)
+    end
+    match decodeAt(data, 1)
+      case Ok(ch)
+        assert(ch.codepoint == 8364 and ch.width == 3)
+      case Err(_)
+        assert(false)
+    end
+    match decodeAt(data, 4)
+      case Ok(_)
+        assert(false)
+      case Err(e)
+        assert(e.offset == 4 and e.kind == Truncated)
+    end
+  end
+
+  test "validate counts code points and isAscii classifies" effects [alloc]
+  do
+    let mixed = toBytes(utf8TestText("68 C3 A9 6C 6C 6F 20 E2 82 AC F0 9D 84 9E"))
+    assertEq(unwrapOr(validate(mixed), -1), 8)
+    assert(isValid(mixed))
+    assert(not isAscii(mixed))
+    assert(isAscii(toBytes("plain ascii")))
+    assert(isAscii(bytesNew()))
+    assertEq(unwrapOr(validate(bytesNew()), -1), 0)
+    let euro = utf8TestText("E2 82 AC")
+    assertEq(stringLength(euro), 3)
+    assert(utf8TestSame(toBytes(euro), utf8TestHex("E2 82 AC")))
+  end
+
+  test "fromBytes validates before converting" effects [alloc]
+  do
+    match fromBytes(utf8TestHex("68 C3 A9 F0 9D 84 9E"))
+      case Ok(s)
+        assert(utf8TestSame(toBytes(s), utf8TestHex("68 C3 A9 F0 9D 84 9E")))
+        assertEq(codepointCount(s), 3)
+      case Err(_)
+        assert(false)
+    end
+    match fromBytes(utf8TestHex("68 69 ED A0 80"))
+      case Ok(_)
+        assert(false)
+      case Err(e)
+        assert(e.offset == 2 and e.kind == Surrogate)
+    end
+    assert(isErr(fromBytes(utf8TestHex("C0 AF"))))
+    assert(isErr(fromBytes(utf8TestHex("E2 82"))))
+  end
+
+  test "encodeCodepoint rejects non-scalar values and leaves dst unchanged" effects [alloc]
+  do
+    var dst = toBytes("ab")
+    let errs: Array<UInt32, 4> = [55296, 57343, 1114112, 4294967295]
+    let kinds: Array<Utf8ErrorKind, 4> = [Surrogate, Surrogate, OutOfRange, OutOfRange]
+    for i in 0..4
+      match encodeCodepoint(arrayGet(errs, i), edit dst)
+        case Ok(_)
+          assert(false)
+        case Err(e)
+          assert(e.offset == 2 and e.kind == arrayGet(kinds, i))
+      end
+    end
+    assertEq(bytesLength(dst), 2)
+  end
+
+  test "codepointCount counts scalar values of a String" effects [alloc]
+  do
+    assertEq(codepointCount(""), 0)
+    assertEq(codepointCount("abc"), 3)
+    assertEq(codepointCount(utf8TestText("E2 82 AC F0 9D 84 9E")), 2)
+    assertEq(codepointCount(utf8TestText("61 DF BF E0 A0 80 EF BF BF F0 90 80 80 F4 8F BF BF")), 6)
+  end
+
+  test "every Unicode scalar value round trips" effects [alloc]
+  do
+    var dst = bytesNew()
+    var scalars = 0
+    for cp in 0..1114112
+      let v = cp as UInt32
+      if isScalarValue(v)
+        assertEq(unwrapOr(encodeCodepoint(v, edit dst), 0), encodedLen(v))
+        scalars = scalars + 1
+      else
+        assert(isErr(encodeCodepoint(v, edit dst)))
+      end
+    end
+    assertEq(scalars, 1112064)
+    assertEq(unwrapOr(validate(dst), -1), 1112064)
+    var off = 0
+    var expect: UInt32 = 0
+    while off < bytesLength(dst)
+      if expect == 55296
+        expect = 57344
+      end
+      match decodeAt(dst, off)
+        case Ok(ch)
+          assertEq(ch.codepoint, expect)
+          off = off + ch.width
+        case Err(_)
+          assert(false)
+          off = bytesLength(dst)
+      end
+      expect = expect + 1
+    end
+    assertEq(expect, 1114112)
+  end
+
+  law oneByteRoundTrip(cp: UInt32)
+    requires cp <= 127
+    let u = encodeUnits(cp)
+    ensures u.len == 1 and leadWidth(u.b0) == 1 and u.b0 as UInt32 == cp
+  end
+
+  law twoByteRoundTrip(cp: UInt32)
+    requires cp >= 128 and cp <= 2047
+    let u = encodeUnits(cp)
+    ensures u.len == 2 and leadWidth(u.b0) == 2 and isContinuation(u.b1) and decode2(u.b0, u.b1) == cp
+  end
+
+  law threeByteRoundTripLow(cp: UInt32)
+    requires cp >= 2048 and cp <= 55295
+    let u = encodeUnits(cp)
+    ensures u.len == 3 and leadWidth(u.b0) == 3 and secondByteOk(u.b0, u.b1) and isContinuation(u.b2) and decode3(u.b0, u.b1, u.b2) == cp
+  end
+
+  law threeByteRoundTripHigh(cp: UInt32)
+    requires cp >= 57344 and cp <= 65535
+    let u = encodeUnits(cp)
+    ensures u.len == 3 and leadWidth(u.b0) == 3 and secondByteOk(u.b0, u.b1) and isContinuation(u.b2) and decode3(u.b0, u.b1, u.b2) == cp
+  end
+
+  law fourByteRoundTrip(cp: UInt32)
+    requires cp >= 65536 and cp <= 1114111
+    let u = encodeUnits(cp)
+    ensures u.len == 4 and leadWidth(u.b0) == 4 and secondByteOk(u.b0, u.b1) and isContinuation(u.b2) and isContinuation(u.b3) and decode4(u.b0, u.b1, u.b2, u.b3) == cp
+  end
+
+  law invalidScalarHasNoEncoding(cp: UInt32)
+    requires cp >= 55296
+    ensures isScalarValue(cp) == (encodeUnits(cp).len != 0)
+  end
+
+  law fourByteDecodeIsSupplementary(b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8)
+    requires b0 >= 240 and b0 <= 244 and b1 >= 128 and b1 <= 191 and b2 >= 128 and b2 <= 191 and b3 >= 128 and b3 <= 191
+    ensures secondByteOk(b0, b1) == (decode4(b0, b1, b2, b3) >= 65536 and decode4(b0, b1, b2, b3) <= 1114111)
+  end
+
+  law leadWidthMatchesEncodedLen(cp: UInt32)
+    requires cp <= 1114111
+    ensures encodedLen(cp) == 0 or leadWidth(encodeUnits(cp).b0) == encodedLen(cp)
+  end
+end

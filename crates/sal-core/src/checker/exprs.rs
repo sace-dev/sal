@@ -8,7 +8,7 @@ use super::const_eval::{
     check_const_int_for_type, check_float_literal, check_int_literal, check_old_expr, check_try_expr,
 };
 use super::{FnChecker, MAX_CHECK_DEPTH};
-use crate::ast::{Expr, Span, TypeExpr, UnaryOp};
+use crate::ast::{AstChild, Expr, Span, TypeExpr, UnaryOp};
 use crate::numeric::IntWidth;
 use std::collections::BTreeSet;
 
@@ -22,24 +22,17 @@ pub(super) enum LinearSink {
 pub(super) fn expr_contains_try(expr: &Expr) -> bool {
     match expr {
         Expr::Try { .. } => true,
-        Expr::IntLit(_, _)
-        | Expr::FloatLit(_, _, _)
-        | Expr::BoolLit(_, _)
-        | Expr::StrLit(_, _)
-        | Expr::Var(_, _)
-        | Expr::Closure { .. } => false,
-        Expr::UnitWrap { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::Unary { expr, .. }
-        | Expr::FieldAccess { base: expr, .. }
-        | Expr::Old { expr, .. } => expr_contains_try(expr),
-        Expr::Binary { lhs, rhs, .. } => expr_contains_try(lhs) || expr_contains_try(rhs),
-        Expr::Call { args, .. } => args.iter().any(|a| expr_contains_try(&a.expr)),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            expr_contains_try(receiver) || args.iter().any(|a| expr_contains_try(&a.expr))
-        }
         // @sace-calls branch_expr_may_exit
-        Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => branch_expr_may_exit(expr),
+        Expr::If { .. } | Expr::Match { .. } => branch_expr_may_exit(expr),
+        _ => {
+            let mut found = false;
+            expr.visit_children(|child| {
+                if let AstChild::Expr(e) = child {
+                    found |= expr_contains_try(e);
+                }
+            });
+            found
+        }
     }
 }
 
@@ -48,27 +41,16 @@ pub(super) fn collect_expr_root_vars(expr: &Expr, out: &mut BTreeSet<String>) {
         Expr::Var(name, _) => {
             out.insert(name.clone());
         }
-        Expr::FieldAccess { base, .. }
-        | Expr::UnitWrap { expr: base, .. }
-        | Expr::Cast { expr: base, .. }
-        | Expr::Unary { expr: base, .. }
-        | Expr::Old { expr: base, .. }
-        | Expr::Try { expr: base, .. } => collect_expr_root_vars(base, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_expr_root_vars(lhs, out);
-            collect_expr_root_vars(rhs, out);
-        }
-        Expr::Call { args, .. } => args.iter().for_each(|a| collect_expr_root_vars(&a.expr, out)),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            collect_expr_root_vars(receiver, out);
-            args.iter().for_each(|a| collect_expr_root_vars(&a.expr, out));
-        }
         // @sace-calls collect_branch_root_vars
-        Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => collect_branch_root_vars(expr, out),
+        Expr::If { .. } | Expr::Match { .. } => collect_branch_root_vars(expr, out),
         // A closure mentions every outer place it captures.
         // @sace-calls syntactic_captures
         Expr::Closure { params, body, .. } => out.extend(syntactic_captures(params, body).into_keys()),
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
+        _ => expr.visit_children(|child| {
+            if let AstChild::Expr(e) = child {
+                collect_expr_root_vars(e, out);
+            }
+        }),
     }
 }
 
@@ -341,7 +323,7 @@ impl<'a> FnChecker<'a> {
                 self.check_call(callee, type_args, args, *span, expected)
             }
             Expr::MethodCall { receiver, method, args, span } => {
-                self.check_method_call(receiver, method, args, *span)
+                self.check_method_call(receiver, method, args, *span, expected)
             }
             // @sace-calls check_old_expr
             Expr::Old { expr, span } => check_old_expr(self, expr, *span, expected),

@@ -45,7 +45,7 @@ fn habit_aware_diagnostics_guide_agents() {
     assert!(err_struct.message.contains("record"), "got: {}", err_struct.message);
 
     let err_import = parse_module("import foo").unwrap_err();
-    assert!(err_import.message.contains("no `import`/`use`"), "got: {}", err_import.message);
+    assert!(err_import.message.contains("no `import`"), "got: {}", err_import.message);
 
     let err_semi = parse_module("function f() returns Int do\n  return 1;\nend").unwrap_err();
     assert!(err_semi.message.contains("no semicolons"), "got: {}", err_semi.message);

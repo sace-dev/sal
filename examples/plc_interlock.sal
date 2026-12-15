@@ -1,6 +1,7 @@
 -- SAL Example: Zero-Alloc Industrial Safety Interlock (ESP32 / PLC Scan Cycle)
 
 unit Psi: Int
+
 unit Millis: Int
 
 record PressInputs
@@ -29,7 +30,6 @@ do
   else if inputs.guardClosed and inputs.startPressed
     return PressOutputs(motorRun: true, faultLamp: false, reliefValveOpen: false)
   end
-
   return PressOutputs(motorRun: false, faultLamp: false, reliefValveOpen: false)
 end
 

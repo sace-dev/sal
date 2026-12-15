@@ -29,18 +29,13 @@ fn function<'m>(mir: &'m MirModule, name: &str) -> Result<&'m MirFunction, Strin
 
 /// Every whole-local `Drop` in `body` (nested bodies included), in order.
 fn drops(body: &[MirStmt], out: &mut Vec<String>) {
-    for stmt in body {
-        match stmt {
-            MirStmt::Drop(place) if place.fields.is_empty() => out.push(place.local.clone()),
-            MirStmt::If { then_body, else_body, .. } => {
-                drops(then_body, out);
-                drops(else_body, out);
-            }
-            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => drops(body, out),
-            MirStmt::Match { arms, .. } => arms.iter().for_each(|a| drops(&a.body, out)),
-            _ => {}
+    crate::mir::refs::for_each_stmt(body, &mut |stmt| {
+        if let MirStmt::Drop(place) = stmt
+            && place.fields.is_empty()
+        {
+            out.push(place.local.clone());
         }
-    }
+    });
 }
 
 // @sace-calls drops
@@ -188,27 +183,20 @@ fn verify_rejects_a_missing_scrub_and_every_scrub_has_a_plan() -> Result<(), Str
 }
 
 /// The type of local `name` of `f` (a parameter, or a top-level / nested `let` or binding).
-// @sace-calls find_let
 fn local_type(f: &MirFunction, name: &str) -> Option<MirType> {
-    let param = f.params.iter().find(|p| p.name == name).map(|p| p.ty.clone());
-    param.or_else(|| find_let(&f.body, name))
-}
-
-// @sace-calls find_let
-fn find_let(body: &[MirStmt], name: &str) -> Option<MirType> {
-    body.iter().find_map(|s| match s {
-        MirStmt::Let { name: n, ty, .. } if n == name => Some(ty.clone()),
-        MirStmt::If { then_body, else_body, .. } => find_let(then_body, name).or_else(|| find_let(else_body, name)),
-        MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => find_let(body, name),
-        MirStmt::Match { arms, .. } => arms.iter().find_map(|a| {
-            let bound = match &a.pattern {
-                crate::mir::MirPattern::Variant { bindings, .. } => bindings.iter().find(|b| b.local == name).map(|b| b.ty.clone()),
-                _ => None,
-            };
-            bound.or_else(|| find_let(&a.body, name))
-        }),
-        _ => None,
-    })
+    let mut found = f.params.iter().find(|p| p.name == name).map(|p| p.ty.clone());
+    crate::mir::refs::for_each_stmt(&f.body, &mut |s| match s {
+        MirStmt::Let { name: n, ty, .. } if n == name => found = Some(ty.clone()),
+        MirStmt::Match { arms, .. } => {
+            for a in arms {
+                if let crate::mir::MirPattern::Variant { bindings, .. } = &a.pattern {
+                    found = bindings.iter().find(|b| b.local == name).map(|b| b.ty.clone()).or(found.take());
+                }
+            }
+        }
+        _ => {}
+    });
+    found
 }
 
 // @sace-calls lower
@@ -246,4 +234,77 @@ fn drop_is_allowed_only_on_owning_or_secret_places() {
     let plain = f(U64, SecretQual::Plain);
     assert!(matches!(plain, Err(MirError::Verify { message, .. }) if message.contains("without `Own` boxes or secret storage")));
     assert_eq!(f(U64, sec()), Ok(()));
+}
+
+/// A call result `Result<record with a Secret<Bytes> field, _>` matched by user code.
+const SECRET_RESULT: &str = "record KeyPair
+  pk: Bytes
+  sk: Secret<Bytes>
+end
+function keygen() returns Result<KeyPair, Int> effects [alloc]
+  let k = KeyPair(pk: bytesNew(), sk: secret(bytesNew()))
+  return Ok(k)
+end
+function useKey(k: Secret<Bytes>) returns Int
+  return 1
+end
+function signWith() returns Int effects [alloc]
+  match keygen()
+    case Ok(kp)
+      return useKey(kp.sk) + 41
+    case Err(_)
+      return 0
+  end
+end
+";
+
+/// `body` without its whole-local `Drop`s of locals named `prefix..` (nested bodies included).
+fn strip_drops(body: &mut Vec<MirStmt>, prefix: &str) {
+    body.retain(|s| !matches!(s, MirStmt::Drop(p) if p.fields.is_empty() && p.local.starts_with(prefix)));
+    for stmt in body {
+        match stmt {
+            MirStmt::If { then_body, else_body, .. } => {
+                strip_drops(then_body, prefix);
+                strip_drops(else_body, prefix);
+            }
+            MirStmt::While { body, .. } | MirStmt::ForRange { body, .. } => strip_drops(body, prefix),
+            MirStmt::Match { arms, .. } => arms.iter_mut().for_each(|a| strip_drops(&mut a.body, prefix)),
+            _ => {}
+        }
+    }
+}
+
+// @sace-calls lower
+// @sace-calls function
+// @sace-calls drops
+// @sace-calls drop_count
+// @sace-calls strip_drops
+// @sace-calls apply_direct_ownership
+// @sace-calls insert_scope_releases
+// @sace-calls verify_mir_native
+/// SAL 1.1.5 W4A: the scrubbed scrutinee of such a `match` is released through a `$sec` copy
+/// saved before its scrub `Drop` (whose handle words it zeroes), and the copy is scrubbed after
+/// the release on both arms. Neon Sign-Off P0-2: each release `match` payload binding (`$rb.N`,
+/// a stack copy of the `KeyPair` payload) is scrubbed after its releases too, and
+/// `verify_mir_native` exempts no compiler binding: without those `Drop`s it rejects the body.
+#[test]
+fn released_secret_choice_payloads_verify_natively() -> Result<(), String> {
+    let mut mir = lower(SECRET_RESULT)?;
+    crate::mir::own_pass::apply_direct_ownership(&mut mir).map_err(|e| e.to_string())?;
+    assert!(crate::mir::own_pass::insert_scope_releases(&mut mir) >= 4, "pk + sk released on both arms");
+    crate::mir::verify_mir_native(&mir).map_err(|e| e.to_string())?;
+    let f = function(&mir, "signWith")?;
+    let mut dropped = Vec::new();
+    drops(&f.body, &mut dropped);
+    let copies: Vec<&String> = dropped.iter().filter(|n| n.starts_with("$sec.")).collect();
+    assert_eq!(copies.len(), 2, "one scrubbed copy per arm: {dropped:?}");
+    assert_eq!(drop_count(f, "$sec"), 2, "the scrutinee is still scrubbed on both arms: {dropped:?}");
+    assert_eq!(dropped.iter().filter(|n| n.starts_with("$rb.")).count(), 2, "one scrubbed payload binding per arm: {dropped:?}");
+    let mut bypass = mir.clone();
+    for g in &mut bypass.functions {
+        strip_drops(&mut g.body, "$rb.");
+    }
+    let err = crate::mir::verify_mir_native(&bypass).map_or_else(|e| e.to_string(), |()| "accepted".to_string());
+    assert!(err.contains("secret local `$rb."), "an unscrubbed payload binding is rejected: {err}");
+    Ok(())
 }

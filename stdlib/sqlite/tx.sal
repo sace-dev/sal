@@ -1,0 +1,55 @@
+namespace stdlib.sqlite
+  private function sqlBegin(conn: Int64, immediate: Int64) returns Result<Transaction, SqlError>
+    effects [io]
+  do
+    match sal_std_sqlite_tx_begin(conn, immediate)
+      case Ok(h)
+        return Ok(Transaction(handle: h))
+      case Err(code)
+        return Err(sqlError(code))
+    end
+  end
+
+  function begin(edit conn: Connection) returns Result<Transaction, SqlError> effects [io]
+  do
+    return sqlBegin(conn.handle, 0)
+  end
+
+  function beginImmediate(edit conn: Connection) returns Result<Transaction, SqlError>
+    effects [io]
+  do
+    return sqlBegin(conn.handle, 1)
+  end
+
+  function txExec(
+    edit tx: Transaction,
+    sql: String,
+    params: List<SqlValue>
+  ) returns Result<Int64, SqlError>
+    effects [alloc, io]
+  do
+    return sqlExecOn(SqlRequest(handle: tx.handle, viaTransaction: true, sql: sql, params: params))
+  end
+
+  function txQuery(
+    edit tx: Transaction,
+    sql: String,
+    params: List<SqlValue>
+  ) returns Result<SqlTable, SqlError>
+    effects [alloc, io]
+  do
+    return sqlQueryOn(SqlRequest(handle: tx.handle, viaTransaction: true, sql: sql, params: params))
+  end
+
+  function commit(take tx: Transaction) returns Result<Unit, SqlError> effects [io]
+  do
+    let Transaction(handle: h) = take tx
+    return sqlUnit(sal_std_sqlite_tx_commit(h))
+  end
+
+  function rollback(take tx: Transaction) returns Result<Unit, SqlError> effects [io]
+  do
+    let Transaction(handle: h) = take tx
+    return sqlUnit(sal_std_sqlite_tx_rollback(h))
+  end
+end

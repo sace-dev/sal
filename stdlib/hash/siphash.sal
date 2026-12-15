@@ -1,0 +1,25 @@
+namespace stdlib.hash
+  function sipHash24(k0: UInt64, k1: UInt64, data: Bytes) returns UInt64 effects none
+  do
+    let n = bytesLength(data)
+    let words = n / 8
+    var s = sipInit(k0, k1)
+    for w in 0..words
+      s = sipCompress(s, hashLoad64(data, 8 * w))
+    end
+    let lenByte = (n & 255) as UInt64 << 56
+    return sipFinalize(s, lenByte | hashLoadTail(data, 8 * words, n - 8 * words))
+  end
+
+  function sipHash24String(k0: UInt64, k1: UInt64, text: String) returns UInt64 effects none
+  do
+    let n = stringLength(text)
+    let words = n / 8
+    var s = sipInit(k0, k1)
+    for w in 0..words
+      s = sipCompress(s, hashLoad64Text(text, 8 * w))
+    end
+    let lenByte = (n & 255) as UInt64 << 56
+    return sipFinalize(s, lenByte | hashLoadTailText(text, 8 * words, n - 8 * words))
+  end
+end

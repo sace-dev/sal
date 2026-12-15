@@ -1,0 +1,221 @@
+namespace stdlib.proc
+  extern function sal_std_proc_args_new() returns Int64 effects [io]
+
+  extern function sal_std_proc_args_push(args: Int64, arg: String) returns Int32 effects [io]
+
+  extern function sal_std_proc_args_free(args: Int64) returns Int32 effects [io]
+
+  extern function sal_std_proc_spawn(program: String, args: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_proc_try_wait(child: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_proc_wait(child: Int64, timeoutMs: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_proc_kill(child: Int64) returns Int32 effects [io]
+
+  extern function sal_std_proc_close(child: Int64) returns Int32 effects [io]
+
+  extern function sal_std_proc_open_count() returns Int64 effects [io]
+
+  extern function sal_std_proc_run_capture(
+    program: String,
+    args: Int64,
+    stdinData: Bytes,
+    timeoutMs: Int64,
+    maxOutputBytes: Int64
+  ) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_proc_cap_exit(cap: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_proc_cap_stdout(cap: Int64) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_proc_cap_stderr(cap: Int64) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_proc_cap_close(cap: Int64) returns Int32 effects [io]
+
+  choice ProcError
+    NotFound
+    Permission
+    Io
+    Timeout
+    InvalidArg
+    Limit
+  end
+
+  record RunOutput
+    exitCode: Int32
+    stdout: Bytes
+    stderr: Bytes
+  end
+
+  must record ChildProcess
+    handle: Int64
+  end
+
+  function procError(code: Int32) returns ProcError effects none
+  do
+    if code == stdlib::errNotFound()
+      return ProcError::NotFound
+    end
+    if code == stdlib::errPermission()
+      return ProcError::Permission
+    end
+    if code == stdlib::errTimeout()
+      return ProcError::Timeout
+    end
+    if code == stdlib::errInvalidHandle() or code == stdlib::errInvalidArg()
+      return ProcError::InvalidArg
+    end
+    if code == stdlib::errLimit()
+      return ProcError::Limit
+    end
+    return ProcError::Io
+  end
+
+  private function procUnit(code: Int32) returns Result<Unit, ProcError> effects none
+  do
+    if code != stdlib::errOk()
+      return Err(procError(code))
+    end
+    return Ok()
+  end
+
+  private function procFillArgs(argv: Int64, args: List<String>) returns Result<Unit, ProcError>
+    effects [io]
+  do
+    if argv == 0
+      return Err(ProcError::Limit)
+    end
+    for i in 0..listLength(args)
+      let code = sal_std_proc_args_push(argv, listGet(args, i))
+      if code != 0
+        return Err(procError(code))
+      end
+    end
+    return Ok()
+  end
+
+  function spawn(program: String, args: List<String>) returns Result<ChildProcess, ProcError>
+    effects [alloc, io]
+  do
+    let argv = sal_std_proc_args_new()
+    defer sal_std_proc_args_free(argv)
+    try procFillArgs(argv, args)
+    match sal_std_proc_spawn(program, argv)
+      case Ok(h)
+        return Ok(ChildProcess(handle: h))
+      case Err(code)
+        return Err(procError(code))
+    end
+  end
+
+  function tryWait(edit child: ChildProcess) returns Result<Option<Int32>, ProcError>
+    effects [io]
+  do
+    match sal_std_proc_try_wait(child.handle)
+      case Ok(exitCode)
+        return Ok(Some(exitCode as Int32))
+      case Err(code)
+        if code == 6
+          return Ok(None)
+        end
+        return Err(procError(code))
+    end
+  end
+
+  function wait(edit child: ChildProcess, timeoutMs: Int64) returns Result<Int32, ProcError>
+    effects [io]
+  do
+    match sal_std_proc_wait(child.handle, timeoutMs)
+      case Ok(v)
+        return Ok(v as Int32)
+      case Err(code)
+        return Err(procError(code))
+    end
+  end
+
+  function kill(edit child: ChildProcess) returns Result<Unit, ProcError> effects [io]
+  do
+    return procUnit(sal_std_proc_kill(child.handle))
+  end
+
+  function close(take child: ChildProcess) returns Result<Unit, ProcError> effects [io]
+  do
+    let ChildProcess(handle: h) = take child
+    return procUnit(sal_std_proc_close(h))
+  end
+
+  function procOpenCount() returns Int64 effects [io]
+  do
+    return sal_std_proc_open_count()
+  end
+
+  function defaultCaptureLimit() returns Int64 effects none
+  do
+    return 16777216
+  end
+
+  private function captureStreams(cap: Int64, exitCode: Int32) returns Result<RunOutput, ProcError>
+    effects [alloc, io]
+  do
+    match sal_std_proc_cap_stdout(cap)
+      case Err(code)
+        return Err(procError(code))
+      case Ok(out)
+        match sal_std_proc_cap_stderr(cap)
+          case Err(code)
+            return Err(procError(code))
+          case Ok(err)
+            return Ok(RunOutput(exitCode: exitCode, stdout: out, stderr: err))
+        end
+    end
+  end
+
+  private function captureOutput(cap: Int64) returns Result<RunOutput, ProcError>
+    effects [alloc, io]
+  do
+    defer sal_std_proc_cap_close(cap)
+    match sal_std_proc_cap_exit(cap)
+      case Ok(exitCode)
+        return captureStreams(cap, exitCode as Int32)
+      case Err(code)
+        return Err(procError(code))
+    end
+  end
+
+  function runCaptureCapped(
+    program: String,
+    args: List<String>,
+    stdinData: Bytes,
+    timeoutMs: Int64,
+    maxOutputBytes: Int64
+  ) returns Result<RunOutput, ProcError>
+    effects [alloc, io]
+  do
+    let argv = sal_std_proc_args_new()
+    defer sal_std_proc_args_free(argv)
+    try procFillArgs(argv, args)
+    match sal_std_proc_run_capture(program, argv, stdinData, timeoutMs, maxOutputBytes)
+      case Ok(cap)
+        return captureOutput(cap)
+      case Err(code)
+        return Err(procError(code))
+    end
+  end
+
+  function runCapture(
+    program: String,
+    args: List<String>,
+    stdinData: Bytes,
+    timeoutMs: Int64
+  ) returns Result<RunOutput, ProcError>
+    effects [alloc, io]
+  do
+    return runCaptureCapped(program, args, stdinData, timeoutMs, defaultCaptureLimit())
+  end
+end

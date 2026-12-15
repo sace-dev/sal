@@ -9,7 +9,6 @@
 use sal_codegen::jit::compile_module_native;
 use sal_codegen::runtime::{reset_runtime_state, sal_rt_live_allocations};
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
@@ -197,25 +196,8 @@ fn arrays_of_up_to_256_handles_are_released_at_scope_exit() {
     run_cases(&hundred_lists(), &[("hundredLists", 3, Some(103))]);
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("sal_ssot_builtins_{tag}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `(success, stderr)` of `sal check` on `src`.
-fn sal_check(dir: &TempDir, name: &str, src: &str) -> (bool, String) {
+fn sal_check(dir: &common::TempDir, name: &str, src: &str) -> (bool, String) {
     let path = dir.0.join(format!("{name}.sal"));
     fs::write(&path, src).expect("write source");
     let out = Command::new(env!("CARGO_BIN_EXE_sal")).arg("check").arg(&path).output().expect("sal check");
@@ -224,7 +206,7 @@ fn sal_check(dir: &TempDir, name: &str, src: &str) -> (bool, String) {
 
 #[test]
 fn sal_check_rejects_container_elements_over_the_slot_limit() {
-    let dir = TempDir::new("slots");
+    let dir = common::TempDir::new("slots");
     let body = |ty: &str| format!("function f() returns Int effects [alloc]\n  let xs: List<{ty}> = listNew()\n  return listLength(xs)\nend\n");
     let big = format!("record Big\n  a: Array<Int, 4097>\nend\n{}", body("Big"));
     let map = "function g() returns Int effects [alloc]\n  let m: Map<Int, Array<Int32, 8200>> = mapNew()\n  return mapLength(m)\nend\n".to_string();
@@ -235,3 +217,5 @@ fn sal_check_rejects_container_elements_over_the_slot_limit() {
     let (ok, err) = sal_check(&dir, "fits", &body("Array<Int, 4096>"));
     assert!(ok, "a 4096-word element fits the slot limit: {err}");
 }
+
+mod common;

@@ -5,11 +5,11 @@
 
 mod common;
 
-use common::{TempDir, check_sal, node_available};
+use common::{TempDir, check_sal, emit_checked, find_kotlinc, find_rustc, find_swiftc, find_wgsl_runner, locate_matiec, node_available, run_checked};
 use sal_emit::{EmitTarget, emit_module};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const POP_ALL: &str = "function entry(k: Int32) returns Int
@@ -59,30 +59,14 @@ fn want_32(k: i32) -> i64 {
     i64::from(zeros) + 16 + ones(k - 2_147_483_648, 32) * 100
 }
 
-fn emit(src: &str, target: EmitTarget) -> String {
-    emit_module(&check_sal(src), target).unwrap_or_else(|e| panic!("emit {target:?}: {e}"))
-}
-
-fn tool(cands: &[&str], probes: &[&str]) -> Option<PathBuf> {
-    let ok = |c: &PathBuf, p: &str| Command::new(c).arg(p).output().is_ok_and(|o| o.status.success());
-    cands.iter().map(|c| PathBuf::from(c.replace('~', &std::env::var("HOME").unwrap_or_default()))).find(|c| probes.iter().any(|p| ok(c, p)))
-}
-
-fn run_ok(cmd: &mut Command, what: &str) -> String {
-    let out = cmd.output().unwrap_or_else(|e| panic!("spawn {what}: {e}"));
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(out.status.success(), "{what} failed:\n{}\n{}", text(&out.stdout), text(&out.stderr));
-    text(&out.stdout)
-}
-
 /// Compiles `source` with `compiler args.. file -o prog`, then checks every `k`.
 fn compile_and_check(target: &str, file: &str, source: &str, compiler: &Path, args: &[&str]) {
     let dir = TempDir::new(&format!("popcount_{target}"));
     let (src_path, bin) = (dir.path().join(file), dir.path().join("prog"));
     fs::write(&src_path, source).expect("write source");
-    run_ok(Command::new(compiler).args(args).arg(&src_path).arg("-o").arg(&bin), &format!("{target}:\n{source}"));
+    run_checked(Command::new(compiler).args(args).arg(&src_path).arg("-o").arg(&bin), &format!("{target}:\n{source}"));
     for k in KS {
-        let out = run_ok(Command::new(&bin).arg(k.to_string()), target);
+        let out = run_checked(Command::new(&bin).arg(k.to_string()), target);
         assert_eq!(out.trim(), want_all(k).to_string(), "{target} k={k}");
     }
 }
@@ -90,63 +74,63 @@ fn compile_and_check(target: &str, file: &str, source: &str, compiler: &Path, ar
 #[test]
 fn popcount_c11_and_rust_execute() {
     let main = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {\n  if (argc < 2) return 2;\n  printf(\"%lld\\n\", (long long)entry((int32_t)atoi(argv[1])));\n  return 0;\n}\n";
-    let c = format!("{}\n{main}", emit(POP_ALL, EmitTarget::C));
+    let c = format!("{}\n{main}", emit_checked(POP_ALL, EmitTarget::C));
     assert!(c.contains("sal_popcnt_i8") || c.contains("sal_popcnt_"), "{c}");
     compile_and_check("c11", "prog.c", &c, Path::new("cc"), &["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]);
-    let rustc = PathBuf::from(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
+    let rustc = find_rustc();
     let main = "fn main() {\n    let k: i32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{}\", entry(k));\n}\n";
-    compile_and_check("rust", "prog.rs", &format!("{}\n{main}", emit(POP_ALL, EmitTarget::Rust)), &rustc, &["-O", "-D", "warnings"]);
+    compile_and_check("rust", "prog.rs", &format!("{}\n{main}", emit_checked(POP_ALL, EmitTarget::Rust)), &rustc, &["-O", "-D", "warnings"]);
 }
 
 #[test]
 fn popcount_swift_executes() {
-    let Some(swiftc) = tool(&["swiftc", "~/.local/bin/swiftc"], &["--version"]) else { return };
+    let Some(swiftc) = find_swiftc() else { return };
     let main = "let k = Int32(CommandLine.arguments[1]) ?? 0\nprint(entry(k))\n";
-    compile_and_check("swift", "main.swift", &format!("{}\n{main}", emit(POP_ALL, EmitTarget::Swift)), &swiftc, &["-Onone"]);
+    compile_and_check("swift", "main.swift", &format!("{}\n{main}", emit_checked(POP_ALL, EmitTarget::Swift)), &swiftc, &["-Onone"]);
 }
 
 #[test]
 fn popcount_js_executes() {
     if !node_available() { return }
     let dir = TempDir::new("popcount_js");
-    fs::write(dir.path().join("mod.mjs"), emit(POP_ALL, EmitTarget::Js)).expect("write JS");
+    fs::write(dir.path().join("mod.mjs"), emit_checked(POP_ALL, EmitTarget::Js)).expect("write JS");
     fs::write(dir.path().join("run.mjs"), "import { entry } from './mod.mjs';\nconsole.log(String(entry(BigInt(process.argv[2]))));\n").expect("write driver");
     for k in KS {
-        let out = run_ok(Command::new("node").arg(dir.path().join("run.mjs")).arg(k.to_string()), "node");
+        let out = run_checked(Command::new("node").arg(dir.path().join("run.mjs")).arg(k.to_string()), "node");
         assert_eq!(out.trim(), want_all(k).to_string(), "js k={k}");
     }
 }
 
 #[test]
 fn popcount_kotlin_executes() {
-    let Some(kotlinc) = tool(&["kotlinc", "~/.local/bin/kotlinc"], &["-version"]) else { return };
+    let Some(kotlinc) = find_kotlinc() else { return };
     let dir = TempDir::new("popcount_kotlin");
     let mut main = String::from("fun main() {\n");
     for k in KS {
         let _ = writeln!(main, "    println(entry({k}))");
     }
-    fs::write(dir.path().join("Pop.kt"), emit(POP_ALL, EmitTarget::Kotlin)).expect("write Kotlin");
+    fs::write(dir.path().join("Pop.kt"), emit_checked(POP_ALL, EmitTarget::Kotlin)).expect("write Kotlin");
     fs::write(dir.path().join("Main.kt"), main + "}\n").expect("write Kotlin main");
     let jar = dir.path().join("pop.jar");
-    run_ok(Command::new(&kotlinc).arg(dir.path().join("Pop.kt")).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar), "kotlinc");
-    let out = run_ok(Command::new("java").arg("-jar").arg(&jar), "java -jar");
+    run_checked(Command::new(&kotlinc).arg(dir.path().join("Pop.kt")).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar), "kotlinc");
+    let out = run_checked(Command::new("java").arg("-jar").arg(&jar), "java -jar");
     let want: Vec<String> = KS.iter().map(|&k| want_all(k).to_string()).collect();
     assert_eq!(out.lines().collect::<Vec<_>>(), want, "kotlin");
 }
 
 #[test]
 fn popcount_wgsl_subset() {
-    let wgsl = emit(POP_32, EmitTarget::Wgsl);
+    let wgsl = emit_checked(POP_32, EmitTarget::Wgsl);
     assert!(wgsl.contains("countOneBits") && wgsl.contains("countLeadingZeros") && wgsl.contains("countTrailingZeros"), "{wgsl}");
     let wide = "function entry(k: Int32) returns Int32\n  let x: Int = (k as Int) - 1\n  return popCount(x) as Int32\nend\n";
     let err = emit_module(&check_sal(wide), EmitTarget::Wgsl).expect_err("a 64-bit popCount must not narrow");
     assert!(err.to_string().contains("64") || err.to_string().contains("WGSL"), "{err}");
-    let Some(runner) = tool(&["sal-wgsl-runner", "~/.local/bin/sal-wgsl-runner"], &["--version"]) else { return };
+    let Some(runner) = find_wgsl_runner() else { return };
     let dir = TempDir::new("popcount_wgsl");
     for k in KS {
         let path = dir.path().join(format!("case_{k}.wgsl"));
         fs::write(&path, format!("{wgsl}\nfn p111_case() -> i32 {{\n    return entry({k});\n}}\n")).expect("write WGSL");
-        let out = run_ok(Command::new(&runner).arg(&path).args(["--entry", "p111_case"]), "wgsl runner");
+        let out = run_checked(Command::new(&runner).arg(&path).args(["--entry", "p111_case"]), "wgsl runner");
         let got = out.trim().strip_prefix("RESULT=").and_then(|r| r.split_whitespace().next()).unwrap_or(out.trim()).to_string();
         assert_eq!(got, want_32(k).to_string(), "wgsl k={k}");
     }
@@ -155,32 +139,12 @@ fn popcount_wgsl_subset() {
 /// MatIEC `iec2c` lowers the ST (one bit test per bit in `SAL_POPCNT_<T>`) to C.
 #[test]
 fn popcount_st_executes() {
-    let st = emit(POP_ALL, EmitTarget::St);
+    let st = emit_checked(POP_ALL, EmitTarget::St);
     assert!(st.contains("FUNCTION SAL_POPCNT_SINT : LINT") && st.contains("FUNCTION SAL_POPCNT_ULINT : LINT"), "{st}");
-    let Some(iec2c) = tool(&["iec2c", "~/.local/bin/iec2c"], &["-v", "-h"]) else { return };
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let libs = [PathBuf::from("/usr/share/matiec/lib"), PathBuf::from("/usr/local/share/matiec/lib"), home.join(".local/share/matiec/lib")];
-    let Some(lib) = libs.into_iter().find(|d| d.join("C/iec_std_lib.h").is_file()) else { return };
     let dir = TempDir::new("popcount_st");
-    let out_dir = dir.path().join("out");
-    fs::create_dir_all(&out_dir).and_then(|()| fs::write(dir.path().join("prog.st"), &st)).expect("write ST");
-    run_ok(Command::new(&iec2c).args(["-f", "-l", "-p", "-I"]).arg(&lib).arg("-T").arg(&out_dir).arg(dir.path().join("prog.st")), &format!("iec2c\n{st}"));
-    let pous = fs::read_to_string(out_dir.join("POUS.c")).expect("POUS.c");
-    let c_fn = pous.lines().find_map(|l| {
-        let (ty, rest) = l.trim_start().trim_start_matches("static ").split_once(' ')?;
-        let fname = rest.split_once('(')?.0.trim();
-        (matches!(ty, "LINT" | "DINT") && fname.trim_start_matches('_').eq_ignore_ascii_case("entry")).then(|| fname.to_string())
-    }).unwrap_or_else(|| panic!("no ENTRY in POUS.c:\n{pous}"));
-    let accessor = if lib.join("C/accessor.h").is_file() { "#include \"accessor.h\"\n" } else { "" };
-    let main = format!("#include \"iec_std_lib.h\"\n{accessor}#include \"POUS.h\"\n#include \"POUS.c\"\n#include <stdio.h>\n#include <stdlib.h>\n\
-        TIME __CURRENT_TIME;\nBOOL __DEBUG;\nint main(int argc, char **argv) {{\n  (void)argc;\n  BOOL eno = 0, fault = 0; DINT code = 0;\n\
-        long long v = (long long){c_fn}(1, &eno, (DINT)atoi(argv[1]), &fault, &code);\n  if (fault) return 3;\n  printf(\"%lld\\n\", v);\n  return 0;\n}}\n");
-    let inc = format!("-I{}", lib.join("C").display());
-    let main_path = out_dir.join("main.c");
-    fs::write(&main_path, main).expect("write main.c");
-    let bin = out_dir.join("prog");
-    run_ok(Command::new("cc").args(["-O1", "-w", &inc, &format!("-I{}", out_dir.display())]).arg(&main_path).arg("-o").arg(&bin), "cc st");
+    let Some(matiec) = locate_matiec() else { return };
+    let Some(bin) = matiec.compile_entry_i32_into(dir.path(), "popcount_st", &st, false) else { return };
     for k in KS {
-        assert_eq!(run_ok(Command::new(&bin).arg(k.to_string()), "st").trim(), want_all(k).to_string(), "st k={k}");
+        assert_eq!(run_checked(Command::new(&bin).arg(k.to_string()), "st").trim(), want_all(k).to_string(), "st k={k}");
     }
 }

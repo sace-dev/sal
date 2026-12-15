@@ -1,0 +1,81 @@
+namespace stdlib.sqlite
+  extern function sal_std_sqlite_open(path: String, flags: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_close(conn: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_last_insert_rowid(conn: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_last_error(conn: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_sqlite_last_error_kind() returns Int64 effects [io]
+
+  extern function sal_std_sqlite_tx_begin(conn: Int64, immediate: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_tx_commit(tx: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_tx_rollback(tx: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_params_new() returns Int64 effects [io]
+
+  extern function sal_std_sqlite_params_push_null(params: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_params_push_int(params: Int64, v: Int64) returns Int32
+    effects [io]
+
+  extern function sal_std_sqlite_params_push_float(params: Int64, v: Float64) returns Int32
+    effects [io]
+
+  extern function sal_std_sqlite_params_push_text(params: Int64, s: String) returns Int32
+    effects [io]
+
+  extern function sal_std_sqlite_params_push_blob(params: Int64, b: Bytes) returns Int32
+    effects [io]
+
+  extern function sal_std_sqlite_params_free(params: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_exec(conn: Int64, sql: String, params: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_tx_exec(tx: Int64, sql: String, params: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_query(conn: Int64, sql: String, params: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_tx_query(tx: Int64, sql: String, params: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_row_count(res: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_sqlite_col_count(res: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_sqlite_col_name(res: Int64, col: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_sqlite_cell_kind(res: Int64, row: Int64, col: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_cell_int(res: Int64, row: Int64, col: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_cell_float(
+    res: Int64,
+    row: Int64,
+    col: Int64
+  ) returns Result<Float64, Int32>
+    effects [io]
+
+  extern function sal_std_sqlite_cell_text(res: Int64, row: Int64, col: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_sqlite_cell_blob(res: Int64, row: Int64, col: Int64) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_sqlite_result_free(res: Int64) returns Int32 effects [io]
+
+  extern function sal_std_sqlite_open_count() returns Int64 effects [io]
+end

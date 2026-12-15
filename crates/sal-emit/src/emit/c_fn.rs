@@ -10,6 +10,7 @@
 use super::c_ops::{TARGET, c_decl, c_local, c_sizeof, c_type, c_zero, strip_outer_parens, trap};
 use super::c_secret::param_scrubs;
 use super::c_runtime::CUses;
+use super::super::mir_common::{MirNode, walk_block};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirParam, MirPattern, MirPlace, MirStmt, MirType};
 use sal_core::ast::ParamMode;
@@ -50,75 +51,6 @@ pub struct FnCx<'m> {
     pub live: Vec<String>,
     /// While a secret value is built: scrubs of the `sal_tN` temporaries staging it.
     pub secret_temps: Option<Vec<String>>,
-}
-
-// @sace-calls scan_expr
-fn scan_block<'m>(body: &'m [MirStmt], cx: &mut FnCx<'m>) {
-    for stmt in body {
-        let (exprs, blocks): (Vec<&MirExpr>, Vec<&[MirStmt]>) = match stmt {
-            MirStmt::Let { name, value, .. } => {
-                cx.names.insert(c_local(name));
-                (vec![value], Vec::new())
-            }
-            MirStmt::Assign { place, value } | MirStmt::ArraySet { place, value, .. } => {
-                cx.mentioned.insert(&place.local);
-                let index = if let MirStmt::ArraySet { index, .. } = stmt { Some(index) } else { None };
-                (index.into_iter().chain([value]).collect(), Vec::new())
-            }
-            MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body.as_slice(), else_body.as_slice()]),
-            MirStmt::While { cond, body } => (vec![cond], vec![body.as_slice()]),
-            MirStmt::ForRange { var, start, end, body, .. } => {
-                cx.names.insert(c_local(var));
-                (vec![start, end], vec![body.as_slice()])
-            }
-            MirStmt::Match { scrutinee, arms } => {
-                for arm in arms {
-                    if let MirPattern::Variant { bindings, .. } = &arm.pattern {
-                        cx.names.extend(bindings.iter().map(|b| c_local(&b.local)));
-                    }
-                }
-                (vec![scrutinee], arms.iter().map(|a| a.body.as_slice()).collect())
-            }
-            MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
-            MirStmt::Drop(place) => {
-                cx.mentioned.insert(&place.local);
-                (Vec::new(), Vec::new())
-            }
-            MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) => (Vec::new(), Vec::new()),
-        };
-        for e in exprs {
-            scan_expr(e, cx);
-        }
-        for b in blocks {
-            scan_block(b, cx);
-        }
-    }
-}
-
-fn scan_expr<'m>(e: &'m MirExpr, cx: &mut FnCx<'m>) {
-    let kids: Vec<&MirExpr> = match &e.kind {
-        MirExprKind::Local(n) => {
-            cx.reads.insert(n);
-            cx.mentioned.insert(n);
-            Vec::new()
-        }
-        MirExprKind::Field { base: a, .. } | MirExprKind::Unary { operand: a, .. } | MirExprKind::Cast(a) | MirExprKind::BitCount(_, a) | MirExprKind::OwnNew(a) | MirExprKind::Unbox { boxed: a, .. } | MirExprKind::DeepClone(a) => vec![&**a],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
-        MirExprKind::Call { args, .. } => args.iter().filter_map(|arg| match arg {
-            MirArg::Value(v) => Some(v),
-            MirArg::Place(p) => {
-                cx.reads.insert(&p.local);
-                cx.mentioned.insert(&p.local);
-                None
-            }
-        }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        _ => Vec::new(),
-    };
-    for k in kids {
-        scan_expr(k, cx);
-    }
 }
 
 /// `(params)` of a function or extern: arrays decay (`const` when a `read` 1-D array: C11 has
@@ -174,7 +106,7 @@ pub fn flush(out: &mut String, pre: &mut Vec<String>, pad: &str) {
 // @sace-calls fn_symbol
 // @sace-calls c_local
 // @sace-calls param_list
-// @sace-calls scan_block
+// @sace-calls walk_block
 // @sace-calls block
 // @sace-calls param_scrubs
 pub fn emit_fn(m: &MirModule, f: &MirFunction, uses: &mut CUses, out: &mut String) -> Result<(), EmitError> {
@@ -187,7 +119,34 @@ pub fn emit_fn(m: &MirModule, f: &MirFunction, uses: &mut CUses, out: &mut Strin
     let ptrs = f.params.iter().filter(|p| !matches!(p.ty, MirType::Array(..)) && (p.mode == ParamMode::Edit || (p.mode == ParamMode::Read && matches!(p.ty, MirType::Record(_))))).map(|p| p.name.as_str()).collect();
     let exit_scrub = param_scrubs(m, f, uses);
     let mut cx = FnCx { m, fname: &f.name, uses, ptrs, names: f.params.iter().map(|p| c_local(&p.name)).collect(), reads: BTreeSet::new(), mentioned: BTreeSet::new(), next_tmp: 0, loops: CLoops::default(), ret_tail, ret_ty: ret.clone(), exit_scrub, live: Vec::new(), secret_temps: None };
-    scan_block(&f.body, &mut cx);
+    walk_block(&f.body, &mut |node| match node {
+        MirNode::Stmt(MirStmt::Let { name, .. } | MirStmt::ForRange { var: name, .. }) => {
+            cx.names.insert(c_local(name));
+        }
+        MirNode::Stmt(MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. } | MirStmt::Drop(place)) => {
+            cx.mentioned.insert(&place.local);
+        }
+        MirNode::Stmt(MirStmt::Match { arms, .. }) => {
+            for arm in arms {
+                if let MirPattern::Variant { bindings, .. } = &arm.pattern {
+                    cx.names.extend(bindings.iter().map(|b| c_local(&b.local)));
+                }
+            }
+        }
+        MirNode::Expr(MirExpr { kind: MirExprKind::Local(n), .. }) => {
+            cx.reads.insert(n);
+            cx.mentioned.insert(n);
+        }
+        MirNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
+            for arg in args {
+                if let MirArg::Place(p) = arg {
+                    cx.reads.insert(&p.local);
+                    cx.mentioned.insert(&p.local);
+                }
+            }
+        }
+        _ => {}
+    });
     let _ = writeln!(out, "{}{ret} {}({params}) {{", cx.uses.fn_storage(f), cx.uses.fn_symbol(&f.name));
     for p in &f.params {
         let _ = writeln!(out, "    (void){};", c_local(&p.name));

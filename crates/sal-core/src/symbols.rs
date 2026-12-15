@@ -1,6 +1,16 @@
 //! Reserved identifier tables shared by the checker and every backend: C11 / C23 keywords and
 //! the C symbols a SAL export may never define ([`c`]), and the JavaScript names an emitted
-//! identifier or loader key must never spell ([`js`]).
+//! identifier or loader key must never spell ([`js`]), and the trusted standard-library extern
+//! boundary ([`STD_EXTERN_PREFIX`], [`STD_NAMESPACE`]).
+
+/// Name prefix of a trusted SAL standard-library `extern function` (SAL 1.1.5): reserved
+/// outside [`STD_NAMESPACE`]; inside it the extern declares its semantic effects instead of
+/// `ffi`, may pass and return `String` / `Bytes` handles, and each handle it returns is fresh and
+/// caller-owned (released at scope exit like an allocating builtin's result).
+pub const STD_EXTERN_PREFIX: &str = "sal_std_";
+
+/// Root namespace (`namespace stdlib.fs ... end`) whose externs may use [`STD_EXTERN_PREFIX`].
+pub const STD_NAMESPACE: &str = "stdlib";
 
 /// C keywords and reserved link-time symbols.
 pub mod c {

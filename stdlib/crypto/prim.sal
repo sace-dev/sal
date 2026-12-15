@@ -1,0 +1,122 @@
+namespace stdlib.crypto
+  function bytesResult(r: Result<Bytes, Int32>) returns Result<Bytes, CryptoError>
+    effects none
+  do
+    return match r
+      case Ok(data)
+        Ok(data)
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function secretResult(r: Result<Secret<Bytes>, Int32>) returns Result<Secret<Bytes>, CryptoError>
+    effects none
+  do
+    return match r
+      case Ok(key)
+        Ok(key)
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function randomBytes(n: Int) returns Result<Bytes, CryptoError> effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_random_bytes(n))
+  end
+
+  function sha3_256(data: Bytes) returns Result<Bytes, CryptoError> effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_sha3_256(data))
+  end
+
+  function sha3_512(data: Bytes) returns Result<Bytes, CryptoError> effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_sha3_512(data))
+  end
+
+  function shake256(data: Bytes, outLen: Int) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_shake256(data, outLen))
+  end
+
+  function blake3(data: Bytes) returns Result<Bytes, CryptoError> effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_blake3(data))
+  end
+
+  function blake3Keyed(key: Secret<Bytes>, data: Bytes) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_blake3_keyed(key, data))
+  end
+
+  function constantTimeEq(a: Bytes, b: Bytes) returns Bool effects [alloc]
+  do
+    return sal_std_crypto_ct_eq(a, b) == 1
+  end
+
+  function secretEq(a: Secret<Bytes>, b: Secret<Bytes>) returns Bool effects [alloc]
+  do
+    return sal_std_crypto_secret_eq(a, b) == 1
+  end
+
+  function nonceNew() returns Result<EphemeralNonce, CryptoError> effects [alloc]
+  do
+    return match sal_std_crypto_nonce_new()
+      case Ok(h)
+        Ok(EphemeralNonce(handle: h))
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function nonceDiscard(take nonce: EphemeralNonce) returns Result<Unit, CryptoError>
+    effects [alloc]
+  do
+    let EphemeralNonce(handle: h) = take nonce
+    return unitResult(sal_std_crypto_nonce_discard(h))
+  end
+
+  function aeadKeygen(alg: AeadAlg) returns Result<Secret<Bytes>, CryptoError>
+    effects [alloc]
+  do
+    return secretResult(sal_std_crypto_aead_keygen(aeadAlgId(alg)))
+  end
+
+  function aeadSeal(
+    alg: AeadAlg,
+    key: Secret<Bytes>,
+    take nonce: EphemeralNonce,
+    plaintext: Bytes,
+    aad: Bytes
+  ) returns Result<SealedBox, CryptoError>
+    effects [alloc]
+  do
+    let EphemeralNonce(handle: h) = take nonce
+    return match sal_std_crypto_aead_seal(aeadAlgId(alg), key, h, plaintext, aad)
+      case Ok(wire)
+        Ok(SealedBox(nonce: bytesSlice(wire, 0, 12), ciphertext: bytesSlice(wire, 12, bytesLength(wire))))
+      case Err(code)
+        Err(cryptoError(code))
+    end
+  end
+
+  function aeadOpen(
+    alg: AeadAlg,
+    key: Secret<Bytes>,
+    sealed: SealedBox,
+    aad: Bytes
+  ) returns Result<Bytes, CryptoError>
+    effects [alloc]
+  do
+    return bytesResult(sal_std_crypto_aead_open(aeadAlgId(alg), key, sealed.nonce, sealed.ciphertext, aad))
+  end
+
+  function cryptoOpenCount() returns Int effects [alloc]
+  do
+    return sal_std_crypto_open_count()
+  end
+end

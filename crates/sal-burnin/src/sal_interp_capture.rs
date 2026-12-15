@@ -1,153 +1,116 @@
-//! Capture analysis: the free variables of a closure body, split by how the body uses them.
+//! Closure capture analysis built on `sal_core::checker::syntactic_captures`.
 
-use sal_core::ast::{CallArg, Param};
-use sal_core::{Expr, Item, MatchArm, Module, ParamMode, Pattern, Stmt};
-use std::collections::BTreeSet;
+use sal_core::ast::{AstChild, MatchArm, Param};
+use sal_core::checker::syntactic_captures;
+use sal_core::{Expr, Item, Module, ParamMode, Pattern, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Free variables of a closure body, split by how the body uses them.
-pub(super) struct CaptureWalk<'m> {
-    module: &'m Module,
-    bound: Vec<BTreeSet<String>>,
-    pub(super) reads: BTreeSet<String>,
-    pub(super) edits: BTreeSet<String>,
-    pub(super) takes: BTreeSet<String>,
+/// Free variables of a closure body with their strongest capture mode (`Read`/`Edit`/`Take`),
+/// augmenting `sal_core::checker::syntactic_captures` with declared module parameter modes and
+/// `arraySet`/`sliceSet`/`asEditSlice`/`subSliceEdit` for unchecked test ASTs.
+pub(super) fn closure_captures(
+    module: &Module,
+    params: &[Param],
+    body: &[Stmt],
+) -> BTreeMap<String, ParamMode> {
+    let mut captures = syntactic_captures(params, body);
+    let mut bound: Vec<BTreeSet<String>> = vec![params.iter().map(|p| p.name.clone()).collect()];
+    walk_stmts(module, body, &mut bound, &mut captures);
+    captures
 }
 
-impl<'m> CaptureWalk<'m> {
-    pub(super) fn new(module: &'m Module, params: &[Param]) -> Self {
-        let bound = vec![params.iter().map(|param| param.name.clone()).collect()];
-        Self { module, bound, reads: BTreeSet::new(), edits: BTreeSet::new(), takes: BTreeSet::new() }
-    }
+fn scoped(
+    module: &Module,
+    names: impl IntoIterator<Item = String>,
+    body: &[Stmt],
+    bound: &mut Vec<BTreeSet<String>>,
+    captures: &mut BTreeMap<String, ParamMode>,
+) {
+    bound.push(names.into_iter().collect());
+    walk_stmts(module, body, bound, captures);
+    bound.pop();
+}
 
-    fn note(&mut self, name: &str, mode: ParamMode) {
-        if self.bound.iter().any(|scope| scope.contains(name)) {
-            return;
-        }
-        let set = match mode {
-            ParamMode::Read => &mut self.reads,
-            ParamMode::Edit => &mut self.edits,
-            ParamMode::Take => &mut self.takes,
+fn walk_arms(
+    module: &Module,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    bound: &mut Vec<BTreeSet<String>>,
+    captures: &mut BTreeMap<String, ParamMode>,
+) {
+    walk_expr(module, scrutinee, bound, captures);
+    for arm in arms {
+        let names = match &arm.pattern {
+            Pattern::Variant { bindings, .. } => bindings.clone(),
+            _ => Vec::new(),
         };
-        set.insert(name.to_string());
+        scoped(module, names, &arm.body, bound, captures);
     }
+}
 
-    fn scoped(&mut self, names: impl IntoIterator<Item = String>, body: &[Stmt]) {
-        self.bound.push(names.into_iter().collect());
-        self.stmts(body);
-        self.bound.pop();
-    }
-
-    pub(super) fn stmts(&mut self, body: &[Stmt]) {
-        for stmt in body {
-            match stmt {
-                Stmt::Let { name, value, .. } => {
-                    self.expr(value);
-                    if let Some(scope) = self.bound.last_mut() {
-                        scope.insert(name.clone());
-                    }
-                }
-                Stmt::Assign { target, value, .. } => {
-                    self.place(target, ParamMode::Edit);
-                    self.expr(value);
-                }
-                Stmt::If { cond, then_body, else_body, .. } => self.branches(cond, then_body, else_body),
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond);
-                    self.scoped([], body);
-                }
-                Stmt::ForRange { var, start, end, body, .. } => {
-                    self.expr(start);
-                    self.expr(end);
-                    self.scoped([var.clone()], body);
-                }
-                Stmt::Match { scrutinee, arms, .. } => self.arms(scrutinee, arms),
-                Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.expr(expr),
-                Stmt::Defer { body, .. } => self.scoped([], body),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+fn walk_stmts(
+    module: &Module,
+    stmts: &[Stmt],
+    bound: &mut Vec<BTreeSet<String>>,
+    captures: &mut BTreeMap<String, ParamMode>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                walk_expr(module, value, bound, captures);
+                if let Some(scope) = bound.last_mut() { scope.insert(name.clone()); }
             }
+            Stmt::ForRange { var, start, end, body, .. } => {
+                walk_expr(module, start, bound, captures);
+                walk_expr(module, end, bound, captures);
+                scoped(module, [var.clone()], body, bound, captures);
+            }
+            Stmt::Match { scrutinee, arms, .. } => walk_arms(module, scrutinee, arms, bound, captures),
+            _ => stmt.visit_children(|child| match child {
+                AstChild::Expr(e) => walk_expr(module, e, bound, captures),
+                AstChild::Block(b) => scoped(module, [], b, bound, captures),
+            }),
         }
     }
+}
 
-    fn branches(&mut self, cond: &Expr, then_body: &[Stmt], else_body: &[Stmt]) {
-        self.expr(cond);
-        self.scoped([], then_body);
-        self.scoped([], else_body);
-    }
-
-    fn arms(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
-        self.expr(scrutinee);
-        for arm in arms {
-            let names = match &arm.pattern {
-                Pattern::Variant { bindings, .. } => bindings.clone(),
-                _ => Vec::new(),
-            };
-            self.scoped(names, &arm.body);
-        }
-    }
-
-    /// A written or moved place captures its root variable.
-    fn place(&mut self, target: &Expr, mode: ParamMode) {
-        let (base, path) = target.array_place();
-        for step in path {
-            if let sal_core::ast::ArrayProjection::Index(arg) = step {
-                self.expr(&arg.expr);
-            }
-        }
-        match base.root_var() {
-            Some(root) => self.note(root, mode),
-            None => self.expr(target),
-        }
-    }
-
-    fn expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
-            Expr::Var(name, _) => self.note(name, ParamMode::Read),
-            Expr::UnitWrap { expr: inner, .. }
-            | Expr::Cast { expr: inner, .. }
-            | Expr::Unary { expr: inner, .. }
-            | Expr::Old { expr: inner, .. }
-            | Expr::Try { expr: inner, .. }
-            | Expr::FieldAccess { base: inner, .. } => self.expr(inner),
-            Expr::Binary { lhs, rhs, .. } => {
-                self.expr(lhs);
-                self.expr(rhs);
-            }
-            Expr::Call { callee, args, .. } => {
-                self.note(callee, ParamMode::Read);
-                self.args(Some(callee), args);
-            }
-            Expr::MethodCall { receiver: callee, args, .. } | Expr::CallExpr { callee, args, .. } => {
-                self.expr(callee);
-                self.args(None, args);
-            }
-            Expr::If { cond, then_body, else_body, .. } => self.branches(cond, then_body, else_body),
-            Expr::Match { scrutinee, arms, .. } => self.arms(scrutinee, arms),
-            Expr::ArrayLit { elements, .. } => elements.iter().for_each(|element| self.expr(element)),
-            Expr::Closure { params, body, .. } => self.scoped(params.iter().map(|param| param.name.clone()), body),
-        }
-    }
-
-    /// Arguments in `edit` / `take` position (written at the call, declared by a module
-    /// function, or `arraySet`'s array) capture their place by that mode.
-    fn args(&mut self, callee: Option<&str>, args: &[CallArg]) {
-        let declared = callee.and_then(|name| {
-            self.module.items.iter().find_map(|item| match item {
-                Item::Fn(f) if f.sig.name == name => Some(f.sig.params.as_slice()),
+fn walk_expr(
+    module: &Module,
+    expr: &Expr,
+    bound: &mut Vec<BTreeSet<String>>,
+    captures: &mut BTreeMap<String, ParamMode>,
+) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let declared = module.items.iter().find_map(|item| match item {
+                Item::Fn(f) if f.sig.name == *callee => Some(f.sig.params.as_slice()),
                 _ => None,
-            })
-        });
-        for (i, arg) in args.iter().enumerate() {
-            let mode = match declared.and_then(|params| params.get(i)) {
-                _ if matches!(callee, Some("arraySet" | "sliceSet" | "asEditSlice" | "subSliceEdit")) && i == 0 => ParamMode::Edit,
-                Some(param) if arg.mode == ParamMode::Read => param.mode,
-                _ => arg.mode,
-            };
-            if mode == ParamMode::Read {
-                self.expr(&arg.expr);
-            } else {
-                self.place(&arg.expr, mode);
+            });
+            for (i, arg) in args.iter().enumerate() {
+                let mode = if i == 0 && matches!(callee.as_str(), "arraySet" | "sliceSet" | "asEditSlice" | "subSliceEdit") {
+                    ParamMode::Edit
+                } else if arg.mode == ParamMode::Read {
+                    declared.and_then(|ps| ps.get(i)).map_or(ParamMode::Read, |p| p.mode)
+                } else {
+                    arg.mode
+                };
+                if mode != ParamMode::Read
+                    && let Some(root) = arg.expr.array_place().0.root_var()
+                    && !bound.iter().any(|s| s.contains(root))
+                {
+                    let slot = captures.entry(root.to_string()).or_insert(ParamMode::Read);
+                    if mode == ParamMode::Take || *slot == ParamMode::Read { *slot = mode; }
+                }
+                walk_expr(module, &arg.expr, bound, captures);
             }
         }
+        Expr::Closure { params, body, .. } => {
+            scoped(module, params.iter().map(|p| p.name.clone()), body, bound, captures);
+        }
+        Expr::Match { scrutinee, arms, .. } => walk_arms(module, scrutinee, arms, bound, captures),
+        _ => expr.visit_children(|child| match child {
+            AstChild::Expr(e) => walk_expr(module, e, bound, captures),
+            AstChild::Block(b) => scoped(module, [], b, bound, captures),
+        }),
     }
 }

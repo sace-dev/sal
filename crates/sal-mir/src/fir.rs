@@ -53,47 +53,8 @@ pub enum FirError {
     Mir(#[from] MirError),
 }
 
-/// The fault a failed check raises (the `TRAP_*` code of the native backends).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FaultKind {
-    /// Integer overflow, signed `MIN / -1`, shift / rotate count, runtime arithmetic.
-    Overflow,
-    DivZero,
-    Cast,
-    Bounds,
-    Contract,
-    Assert,
-}
-
-impl FaultKind {
-    /// The fault of a site of `kind`.
-    #[must_use]
-    pub const fn of_site(kind: SiteKind) -> Self {
-        match kind {
-            SiteKind::DivZero | SiteKind::RemZero => Self::DivZero,
-            SiteKind::CastOverflow => Self::Cast,
-            SiteKind::ArrayBounds | SiteKind::SliceBounds => Self::Bounds,
-            SiteKind::Requires | SiteKind::Ensures | SiteKind::Contract => Self::Contract,
-            SiteKind::Assert => Self::Assert,
-            _ => Self::Overflow,
-        }
-    }
-
-    // @sace-calls code
-    /// The `TRAP_*` code of this fault (its [`TrapCode`]).
-    #[must_use]
-    pub const fn trap_code(self) -> u8 {
-        match self {
-            Self::Overflow => TrapCode::Overflow,
-            Self::DivZero => TrapCode::DivZero,
-            Self::Cast => TrapCode::Cast,
-            Self::Bounds => TrapCode::Bounds,
-            Self::Contract => TrapCode::Contract,
-            Self::Assert => TrapCode::Assert,
-        }
-        .code()
-    }
-}
+/// The fault a failed check raises (the single [`TrapCode`] authority of the native backends).
+pub type FaultKind = TrapCode;
 
 /// `FIR` value types (nominal records and choices are defined in [`FirModule`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -438,4 +399,43 @@ pub fn lower_fir_law(spec: &SpecModule, law: &MirLaw) -> Result<FirLaw, FirError
 /// [`FirError::UnknownFunction`] if `spec` has no function `name`.
 pub fn fn_obligation_sites(spec: &SpecModule, name: &str) -> Result<Vec<ObligationSite>, FirError> {
     Ok(lower::fir_number_sites(spec, name)?.sites)
+}
+
+impl FirExpr {
+    /// Visit every direct child expression of `self` in deterministic left-to-right order.
+    pub fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Self)) {
+        match self {
+            Self::Lit(_) | Self::Var(_) | Self::Default(_) => {}
+            Self::Field { base: x, .. } | Self::Ret(x) => f(x),
+            Self::Let { value: a, body: b, .. } | Self::With { base: a, value: b, .. } | Self::Check { cond: a, then: b, .. } => {
+                f(a);
+                f(b);
+            }
+            Self::Ite { cond: a, then_e: b, else_e: c } | Self::Forall { lo: a, hi: b, body: c, .. } | Self::Exists { lo: a, hi: b, body: c, .. } => {
+                f(a);
+                f(b);
+                f(c);
+            }
+            Self::Match { scrutinee, arms } => {
+                f(scrutinee);
+                arms.iter().for_each(|a| f(&a.body));
+            }
+            Self::Ctor { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            Self::Call { args, .. } | Self::Requires { args, .. } | Self::Tuple(args) | Self::Array(args) | Self::Prim { args, .. } => {
+                args.iter().for_each(f);
+            }
+            Self::While { cond, invariants, decreases, body, init, .. } => {
+                f(cond);
+                init.iter().chain(invariants).chain(decreases.as_deref()).for_each(&mut *f);
+                f(body);
+            }
+            Self::ForRange { start, end, invariants, init, body, .. } => {
+                invariants.iter().for_each(&mut *f);
+                f(start);
+                f(end);
+                init.iter().for_each(&mut *f);
+                f(body);
+            }
+        }
+    }
 }

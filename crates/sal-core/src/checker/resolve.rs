@@ -10,12 +10,12 @@
 
 mod variants;
 
-use super::{Diagnostic, SymbolTable, diag};
+use super::{Diagnostic, diag};
 use crate::ast::{
     ContractClause, Expr, FnSig, Item, MatchArm, Module, Pattern, Span, Stmt, TypeExpr, Visibility, qualify,
 };
 use crate::builtins::lookup_builtin;
-use crate::builtins::poly::POLY_BUILTINS;
+use crate::builtins::poly::{CORE_INTRINSICS, POLY_BUILTINS};
 use crate::builtins::types::{self, is_builtin_type_name};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,14 +78,10 @@ impl NameIndex {
 // @sace-calls is_builtin_type_name
 fn is_builtin_name(name: &str) -> bool {
     lookup_builtin(name).is_some()
-        || SymbolTable::default().is_valid_type(&TypeExpr::named(name))
         || is_builtin_type_name(name)
         || POLY_BUILTINS.contains(&name)
-        || matches!(
-            name,
-            "Some" | "None" | "Ok" | "Err" | "unwrapOrResult"
-                | "arrayGet" | "arraySet" | "arrayLength" | "rotateLeft" | "rotateRight" | "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul" | "popCount" | "leadingZeros" | "trailingZeros" | "assert" | "assertEq"
-        )
+        || CORE_INTRINSICS.contains(&name)
+        || matches!(name, "Some" | "None" | "Ok" | "Err")
 }
 
 /// The qualified name of a declaration; already-qualified names are kept, so
@@ -339,7 +335,7 @@ impl Resolver<'_> {
                 self.stmts(&mut test.body);
                 test.name = own_name(&ns, &test.name);
             }
-            Item::Law(_) => {}
+            Item::Law(_) | Item::Use(_) => {}
         }
     }
 }
@@ -367,28 +363,14 @@ impl Resolver<'_> {
         }
     }
 
-    /// A `public` item may not expose a `private` type in its signature, fields or variants.
+        /// A `public` item may not expose a `private` type in its signature, fields or variants.
     // @sace-calls private_types_in
     fn check_exposure(&mut self, item: &Item) {
         if item.visibility() != Visibility::Public {
             return;
         }
-        fn sig_types(sig: &FnSig) -> Vec<TypeExpr> {
-            sig.params.iter().map(|p| p.ty.clone()).chain(std::iter::once(sig.ret.clone())).collect()
-        }
-        let types: Vec<TypeExpr> = match item {
-            Item::Unit(unit) => vec![unit.base.clone()],
-            Item::Record(record) => record.fields.iter().map(|f| f.ty.clone()).collect(),
-            Item::Choice(choice) => choice.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())).collect(),
-            Item::Interface(iface) => iface.methods.iter().flat_map(sig_types).collect(),
-            Item::Fn(function) => sig_types(&function.sig),
-            Item::ExternFn(sig) => sig_types(sig),
-            Item::Test(_) | Item::Law(_) => Vec::new(),
-        };
         let mut private = BTreeSet::new();
-        for ty in &types {
-            self.private_types_in(ty, &mut private);
-        }
+        item.visit_signature_types(|ty| self.private_types_in(ty, &mut private));
         for ty in private {
             let owner = item.name();
             self.diags.push(diag(
@@ -424,13 +406,18 @@ pub(super) fn resolve_item<'i>(item: &'i Item, index: &NameIndex) -> (Cow<'i, It
     (Cow::Owned(resolved), resolver.diags)
 }
 
-/// Rewrites a module so every declaration and reference uses its qualified name.
-/// Use it before running or analyzing a checked module that contains namespaces.
+/// Rewrites a module so every declaration and reference uses its qualified name, expanding any
+/// `Item::Use` namespace shorthands first. Use it before running or analyzing a checked module
+/// that contains namespaces or `use` declarations.
+// @sace-calls expand_uses_in_module
 // @sace-calls resolve_item
 #[must_use]
 pub fn resolve_module(module: &Module) -> Module {
-    let index = NameIndex::from_items(&module.items);
+    let expanded = super::uses::expand_uses_in_module(module).unwrap_or_else(|_| Module {
+        items: module.items.iter().filter(|i| !matches!(i, Item::Use(_))).cloned().collect(),
+    });
+    let index = NameIndex::from_items(&expanded.items);
     Module {
-        items: module.items.iter().map(|item| resolve_item(item, &index).0.into_owned()).collect(),
+        items: expanded.items.iter().map(|item| resolve_item(item, &index).0.into_owned()).collect(),
     }
 }

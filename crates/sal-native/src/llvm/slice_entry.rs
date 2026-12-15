@@ -1,9 +1,10 @@
-//! Validate foreign descriptors before crossing into the MVS body. SAL calls target
-//! the body directly: they already obey MVS and may pass list-backed read views.
+//! Validate foreign descriptors before crossing into the MVS body, driven by the shared
+//! [`crate::plan::entry::EntryGuardPlan`]. SAL calls target the body directly: they already
+//! obey MVS and may pass list-backed read views.
 
 use super::{FnEmitter, by_pointer, callable_symbol, global, ret_sig_llvm};
 use crate::llvm::{ret_llvm, scalar_param_llvm};
-use sal_core::ast::ParamMode;
+use crate::plan::entry::{EntryAddr, EntrySpan, EntryTarget, entry_guard_plan};
 use sal_mir::mir::{MirFunction, MirType, TRAP_OVERFLOW};
 use std::fmt::Write as _;
 
@@ -11,10 +12,10 @@ struct Span {
     base: String,
     end: String,
     nonempty: String,
-    edit: bool,
 }
 
 impl FnEmitter<'_> {
+    // @sace-calls entry_guard_plan
     // @sace-calls checked_span
     // @sace-calls reject_overlap
     // @sace-calls finish_definition
@@ -22,36 +23,33 @@ impl FnEmitter<'_> {
     /// The checked public signature deliberately carries no pointer attributes. Only the
     /// successful edge calls the private implementation with its original attributes.
     pub(super) fn slice_entry(&mut self, f: &MirFunction, body: &str, checked: bool) -> String {
-        let mut args = Vec::new();
-        let mut spans = Vec::new();
+        let mut args = Vec::with_capacity(f.params.len() + 1);
         for (i, p) in f.params.iter().enumerate() {
-            let addr = format!("%p{i}");
-            if !by_pointer(p) {
-                args.push(format!("{} {addr}", scalar_param_llvm(&p.ty)));
-                continue;
-            }
-            args.push(format!("ptr {addr}"));
-            if !checked { continue; }
-            let edit = p.mode == ParamMode::Edit;
-            let size = self.mir.size_of(&p.ty);
-            if let MirType::Slice(elem) = &p.ty {
-                // Validate the descriptor address before loading any of its words.
-                spans.push(self.fixed_span(&addr, size, false));
-                spans.push(self.checked_span(&addr, elem, edit));
+            if by_pointer(p) {
+                args.push(format!("ptr %p{i}"));
             } else {
-                spans.push(self.fixed_span(&addr, size, edit));
-                if p.ty == MirType::StrSlice {
-                    self.check_string(&addr);
-                }
+                args.push(format!("{} %p{i}", scalar_param_llvm(&p.ty)));
             }
         }
         if f.ret.is_aggregate() {
             args.push("ptr %sret".to_owned());
-            if checked { spans.push(self.fixed_span("%sret", self.mir.size_of(&f.ret), true)); }
         }
-        for (i, a) in spans.iter().enumerate() {
-            for b in &spans[..i] {
-                if a.edit || b.edit {
+        if checked {
+            let plan = entry_guard_plan(self.mir, f, EntryTarget::Native);
+            let mut spans = Vec::with_capacity(plan.spans.len());
+            for spec in &plan.spans {
+                let span = match *spec {
+                    EntrySpan::Fixed { at: EntryAddr::Param(i), size, .. } => self.fixed_span(&format!("%p{i}"), size),
+                    EntrySpan::Fixed { at: EntryAddr::Sret, size, .. } => self.fixed_span("%sret", size),
+                    EntrySpan::Slice { param, stride, .. } => self.checked_span(&format!("%p{param}"), stride),
+                };
+                spans.push(span);
+            }
+            for &idx in &plan.strings {
+                self.check_string(&format!("%p{idx}"));
+            }
+            for &(i, j) in &plan.overlaps {
+                if let (Some(a), Some(b)) = (spans.get(i), spans.get(j)) {
                     self.reject_overlap(a, b);
                 }
             }
@@ -96,19 +94,17 @@ impl FnEmitter<'_> {
     pub(in crate::llvm) fn check_view_arg(&mut self, addr: &str, ty: &MirType) {
         if self.slices.contains_key(addr) { return; }
         match ty {
-            MirType::Slice(elem) => { self.checked_span(addr, elem, false); }
+            MirType::Slice(elem) => { self.checked_span(addr, self.mir.size_of(elem)); }
             MirType::StrSlice => self.check_string(addr),
             _ => {}
         }
     }
 
-    // @sace-calls checked_arithmetic
-    fn checked_span(&mut self, addr: &str, elem: &MirType, edit: bool) -> Span {
+    fn checked_span(&mut self, addr: &str, stride: u32) -> Span {
         let [base, len, list] = self.view_words(addr);
         // C callers never supply runtime list handles, even in mixed modules.
         let foreign_list = self.assign(&format!("icmp ne i64 {list}, 0"));
         self.trap_if(&foreign_list, TRAP_OVERFLOW);
-        let stride = self.mir.size_of(elem);
         let limit = i64::MAX.unsigned_abs() / u64::from(stride.max(1));
         let invalid = self.assign(&format!("icmp ugt i64 {len}, {limit}"));
         self.trap_if(&invalid, TRAP_OVERFLOW);
@@ -119,7 +115,7 @@ impl FnEmitter<'_> {
         // Exactly the stride used by slice_elem_ptr, including aggregate padding.
         let bytes = self.assign(&format!("mul nsw i64 {len}, {stride}"));
         let end = crate::llvm::checked::checked_integer_op(self, "llvm.uadd.with.overflow.i64", "i64", &base, &bytes);
-        Span { base, end, nonempty, edit }
+        Span { base, end, nonempty }
     }
 
     fn reject_overlap(&mut self, a: &Span, b: &Span) {
@@ -130,14 +126,15 @@ impl FnEmitter<'_> {
         let overlap = self.assign(&format!("and i1 {both}, {intersect}"));
         self.trap_if(&overlap, TRAP_OVERFLOW);
     }
+
     /// MIR gives every fixed ABI object a positive size, including empty arrays.
-    fn fixed_span(&mut self, addr: &str, size: u32, edit: bool) -> Span {
+    fn fixed_span(&mut self, addr: &str, size: u32) -> Span {
         let base = self.assign(&format!("ptrtoint ptr {addr} to i64"));
         let null = self.assign(&format!("icmp eq i64 {base}, 0"));
         self.trap_if(&null, TRAP_OVERFLOW);
         let end = crate::llvm::checked::checked_integer_op(
             self, "llvm.uadd.with.overflow.i64", "i64", &base, &size.to_string(),
         );
-        Span { base, end, nonempty: "true".to_owned(), edit }
+        Span { base, end, nonempty: "true".to_owned() }
     }
 }

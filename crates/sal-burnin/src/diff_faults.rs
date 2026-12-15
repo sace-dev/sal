@@ -9,7 +9,7 @@ use crate::diff_exec::{SUBPROCESS_TIMEOUT, node_available, st_validator_tool};
 #[cfg(unix)]
 use crate::diff_exec::{cc_available, verify_aot_trap};
 use crate::rng::Rng;
-use crate::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_checked_module_with_args, eval_sal_int_entry};
+use crate::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_checked_module_with_args};
 use crate::telemetry::TelemetrySink;
 use sal_codegen::jit::JitError;
 use sal_codegen::wasm::{WasmError, run_wasm_with_runtime};
@@ -52,21 +52,45 @@ struct FaultCase {
 /// Returns interpreter, compiler, validator, or runtime mismatches with their seed and SAL input.
 pub fn run_fault_parity_batch(seed: u64, cases: usize) -> Result<FaultParitySummary, String> {
     let mut rng = Rng::new(seed);
+    let generated: Vec<(usize, FaultCase)> = (0..cases).map(|index| (index, generate_fault_case(&mut rng, index))).collect();
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 12));
+    let chunk_size = generated.len().div_ceil(workers).max(1);
     let mut summary = FaultParitySummary { cases, ..FaultParitySummary::default() };
     let mut failures = Vec::new();
-    for index in 0..cases {
-        let case = generate_fault_case(&mut rng, index);
-        let mut verified = |backend| *summary.backend_traps.entry(backend).or_default() += 1;
-        let mut errors = check_fault_case(&case, &mut verified);
-        match check_st_fault(&case, &mut verified) {
-            Ok(unobservable) => summary.st_unobservable += usize::from(unobservable),
-            Err(error) => errors.push(error),
+    std::thread::scope(|s| {
+        let handles: Vec<_> = generated.chunks(chunk_size).map(|chunk| {
+            s.spawn(move || {
+                let mut traps: BTreeMap<&'static str, usize> = BTreeMap::new();
+                let mut st_unobs = 0usize;
+                let mut errs = Vec::new();
+                for (index, case) in chunk {
+                    let mut verified = |backend| *traps.entry(backend).or_default() += 1;
+                    let mut errors = check_fault_case(case, &mut verified);
+                    match check_st_fault(case, &mut verified) {
+                        Ok(unobservable) => st_unobs += usize::from(unobservable),
+                        Err(error) => errors.push(error),
+                    }
+                    if !errors.is_empty() {
+                        errs.push(format!("seed {seed:#x}, case {index} ({}):\n{}\n{}",
+                            case.label, errors.join("\n"), case.source));
+                    }
+                }
+                (traps, st_unobs, errs)
+            })
+        }).collect();
+        for h in handles {
+            match h.join() {
+                Ok((traps, st_unobs, errs)) => {
+                    for (backend, count) in traps {
+                        *summary.backend_traps.entry(backend).or_default() += count;
+                    }
+                    summary.st_unobservable += st_unobs;
+                    failures.extend(errs);
+                }
+                Err(_) => failures.push("fault_parity worker thread panicked".to_string()),
+            }
         }
-        if !errors.is_empty() {
-            failures.push(format!("seed {seed:#x}, case {index} ({}):\n{}\n{}",
-                case.label, errors.join("\n"), case.source));
-        }
-    }
+    });
     if failures.is_empty() { Ok(summary) } else { Err(failures.join("\n\n")) }
 }
 
@@ -118,12 +142,8 @@ fn check_fault_case(case: &FaultCase, verified: &mut impl FnMut(&'static str)) -
         return vec![format!("check: {error}")];
     }
     let array = matches!(case.input, EntryInput::Array);
-    let actual = if array {
-        let items = EvalValue::List(vec![EvalValue::Int(7), EvalValue::Int(9)]);
-        eval_checked_module_with_args(&module, "entry", &[items], 100_000)
-    } else {
-        eval_sal_int_entry(&case.source)
-    };
+    let args = if array { vec![EvalValue::List(vec![EvalValue::Int(7), EvalValue::Int(9)])] } else { Vec::new() };
+    let actual = eval_checked_module_with_args(&module, "entry", &args, 100_000);
     if actual != Ok(EvalOutcome::Fault(case.fault.clone())) {
         return vec![format!("interpreter expected {:?}, got {actual:?}", case.fault)];
     }

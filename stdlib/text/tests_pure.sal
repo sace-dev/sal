@@ -1,0 +1,122 @@
+namespace stdlib.text
+  test "text pure: ASCII whitespace is exactly space, tab, LF and CR" effects none
+  do
+    assert(isAsciiWhitespace(32))
+    assert(isAsciiWhitespace(9))
+    assert(isAsciiWhitespace(10))
+    assert(isAsciiWhitespace(13))
+    assert(not isAsciiWhitespace(11))
+    assert(not isAsciiWhitespace(12))
+    assert(not isAsciiWhitespace(0))
+    assert(not isAsciiWhitespace(160))
+    var count = 0
+    for i in 0..256
+      if isAsciiWhitespace(i as UInt8)
+        count = count + 1
+      end
+    end
+    assertEq(count, 4)
+  end
+
+  test "text pure: digit, hex, letter and alnum classes have exact sizes" effects none
+  do
+    var digits = 0
+    var hex = 0
+    var upper = 0
+    var lower = 0
+    var alpha = 0
+    var alnum = 0
+    for i in 0..256
+      let b = i as UInt8
+      if isAsciiDigit(b)
+        digits = digits + 1
+      end
+      if isAsciiHexDigit(b)
+        hex = hex + 1
+      end
+      if isAsciiUpper(b)
+        upper = upper + 1
+      end
+      if isAsciiLower(b)
+        lower = lower + 1
+      end
+      if isAsciiAlpha(b)
+        alpha = alpha + 1
+      end
+      if isAsciiAlnum(b)
+        alnum = alnum + 1
+      end
+    end
+    assertEq(digits, 10)
+    assertEq(hex, 22)
+    assertEq(upper, 26)
+    assertEq(lower, 26)
+    assertEq(alpha, 52)
+    assertEq(alnum, 62)
+  end
+
+  test "text pure: class boundaries" effects none
+  do
+    assert(isAsciiDigit(48) and isAsciiDigit(57))
+    assert(not isAsciiDigit(47) and not isAsciiDigit(58))
+    assert(isAsciiHexDigit(97) and isAsciiHexDigit(102) and isAsciiHexDigit(65) and isAsciiHexDigit(70))
+    assert(not isAsciiHexDigit(103) and not isAsciiHexDigit(71) and not isAsciiHexDigit(96))
+    assert(isAsciiUpper(65) and isAsciiUpper(90) and not isAsciiUpper(64) and not isAsciiUpper(91))
+    assert(isAsciiLower(97) and isAsciiLower(122) and not isAsciiLower(96) and not isAsciiLower(123))
+    assert(isAsciiAlpha(65) and isAsciiAlpha(122) and not isAsciiAlpha(91) and not isAsciiAlpha(195))
+    assert(isAsciiAlnum(48) and isAsciiAlnum(90) and not isAsciiAlnum(95) and not isAsciiAlnum(255))
+  end
+
+  test "text pure: ASCII case mapping touches letters only" effects none
+  do
+    assertEq(asciiToLowerByte(65), 97)
+    assertEq(asciiToLowerByte(90), 122)
+    assertEq(asciiToLowerByte(64), 64)
+    assertEq(asciiToLowerByte(91), 91)
+    assertEq(asciiToLowerByte(97), 97)
+    assertEq(asciiToLowerByte(195), 195)
+    assertEq(asciiToUpperByte(97), 65)
+    assertEq(asciiToUpperByte(122), 90)
+    assertEq(asciiToUpperByte(96), 96)
+    assertEq(asciiToUpperByte(123), 123)
+    assertEq(asciiToUpperByte(65), 65)
+    assertEq(asciiToUpperByte(255), 255)
+    var changed = 0
+    for i in 0..256
+      let b = i as UInt8
+      if asciiToLowerByte(b) != b
+        changed = changed + 1
+        assertEq(asciiToUpperByte(asciiToLowerByte(b)), b)
+      end
+      if asciiToUpperByte(b) != b
+        changed = changed + 1
+        assertEq(asciiToLowerByte(asciiToUpperByte(b)), b)
+      end
+    end
+    assertEq(changed, 52)
+  end
+
+  test "text pure: digitValue and hexValue" effects none
+  do
+    assertEq(digitValue(48), Some(0))
+    assertEq(digitValue(57), Some(9))
+    assertEq(digitValue(47), None)
+    assertEq(digitValue(58), None)
+    assertEq(digitValue(97), None)
+    assertEq(hexValue(48), Some(0))
+    assertEq(hexValue(57), Some(9))
+    assertEq(hexValue(97), Some(10))
+    assertEq(hexValue(102), Some(15))
+    assertEq(hexValue(65), Some(10))
+    assertEq(hexValue(70), Some(15))
+    assertEq(hexValue(103), None)
+    assertEq(hexValue(71), None)
+    assertEq(hexValue(120), None)
+    assertEq(hexValue(200), None)
+    for i in 0..256
+      let b = i as UInt8
+      assertEq(isSome(digitValue(b)), isAsciiDigit(b))
+      assertEq(isSome(hexValue(b)), isAsciiHexDigit(b))
+    end
+  end
+end

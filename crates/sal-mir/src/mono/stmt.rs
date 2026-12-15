@@ -4,7 +4,7 @@
 use super::MonoResult;
 use super::build::named;
 use super::expr::FnCx;
-use sal_core::ast::{ContractClause, Expr, FnDecl, MatchArm, Param, Pattern, Stmt, TypeExpr};
+use sal_core::ast::{AstChild, ContractClause, Expr, FnDecl, MatchArm, Param, Pattern, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
 /// Whether an inferred type spells `Secret` (MIR re-infers un-annotated `let`s from the
@@ -29,34 +29,18 @@ fn note(name: &str, out: &mut BTreeSet<String>) {
 fn expr_names(e: &Expr, out: &mut BTreeSet<String>) {
     match e {
         Expr::Var(name, _) => note(name, out),
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
         Expr::Closure { params, body, .. } => {
             params.iter().for_each(|p| note(&p.name, out));
             stmt_names(body, out);
-        }
-        Expr::UnitWrap { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { expr, .. } | Expr::Old { expr, .. } | Expr::Try { expr, .. } => {
-            expr_names(expr, out);
-        }
-        Expr::FieldAccess { base, .. } => expr_names(base, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_names(lhs, out);
-            expr_names(rhs, out);
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(|x| expr_names(x, out)),
-        Expr::Call { args, .. } => args.iter().for_each(|a| expr_names(&a.expr, out)),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            expr_names(receiver, out);
-            args.iter().for_each(|a| expr_names(&a.expr, out));
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            expr_names(cond, out);
-            stmt_names(then_body, out);
-            stmt_names(else_body, out);
         }
         Expr::Match { scrutinee, arms, .. } => {
             expr_names(scrutinee, out);
             arm_names(arms, out);
         }
+        _ => e.visit_children(|child| match child {
+            AstChild::Expr(c) => expr_names(c, out),
+            AstChild::Block(stmts) => stmt_names(stmts, out),
+        }),
     }
 }
 
@@ -81,32 +65,20 @@ fn stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 note(name, out);
                 expr_names(value, out);
             }
-            Stmt::Assign { target, value, .. } => {
-                expr_names(target, out);
-                expr_names(value, out);
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                expr_names(cond, out);
-                stmt_names(then_body, out);
-                stmt_names(else_body, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                expr_names(cond, out);
-                stmt_names(body, out);
-            }
             Stmt::ForRange { var, start, end, body, .. } => {
                 note(var, out);
                 expr_names(start, out);
                 expr_names(end, out);
                 stmt_names(body, out);
             }
-            Stmt::Defer { body, .. } => stmt_names(body, out),
-            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
             Stmt::Match { scrutinee, arms, .. } => {
                 expr_names(scrutinee, out);
                 arm_names(arms, out);
             }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => expr_names(e, out),
+            _ => s.visit_children(|child| match child {
+                AstChild::Expr(e) => expr_names(e, out),
+                AstChild::Block(body) => stmt_names(body, out),
+            }),
         }
     }
 }

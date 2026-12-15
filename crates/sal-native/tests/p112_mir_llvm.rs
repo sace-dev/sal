@@ -5,25 +5,19 @@
 //! interpreter's word stream, typed and legacy deterministic containers with their traps, and
 //! zero-allocation `Slice` / `StrSlice` views with bounds traps.
 
-use sal_native::llvm::find_clang;
 use sal_mir::mir::{lower_module_to_mir, verify_mir};
 use sal_native::runtime::{sal_rt_hash_init, sal_rt_hash_mix};
-use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object};
 use sal_core::ast::Module;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 mod common;
 mod p112_mir_llvm_sal;
 
-use common::{TempDir, check_sal};
+use common::native::{ParityCase, ParityExp, fn_ir_exact, run_llvm_o3_oz_cases};
+use common::check_sal;
 use p112_mir_llvm_sal::{
     CONTAINERS_MORE_SAL, CONTAINERS_SAL, DEC_HASH_SAL, INFER_FIX_SAL, MONO_FIX_SAL, NODE_SAL, OWN_EDGE_SAL, OWN_FIX_SAL, PIPELINE_SAL,
     SLICES_SAL, STRUCTURAL_MORE_SAL, STRUCTURAL_SAL, VIEW_FIX_SAL,
 };
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exp {
@@ -33,73 +27,22 @@ enum Exp {
 
 type Case = (&'static str, &'static [i64], Exp);
 
-fn harness(cases: &[Case]) -> String {
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| format!("{a}LL")).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let params = if params.is_empty() { "void".to_string() } else { params };
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  signal(SIGILL, on_trap); signal(SIGABRT, on_trap);\n\
-         \x20 signal(SIGFPE, on_trap);\n#ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n\
-         \x20 int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn outcome(exe: &Path, idx: usize) -> Exp {
-    let out = Command::new(exe).arg(idx.to_string()).output().expect("run native case");
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Exp::V(text.trim().parse().unwrap_or_else(|_| panic!("bad output `{text}`")));
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => Exp::Trap,
-        other => panic!("{} case {idx} crashed ({other:?}): {}", exe.display(), String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
 /// Check, lower (MIR verified), then build with LLVM `-O3` and `-Oz` linked against
 /// `libsal_rt.a` and pin every case.
 fn run_native(label: &str, src: &str, cases: &[Case]) {
     run_module(label, &check_sal(src), cases);
 }
 
+// @sace-calls run_llvm_o3_oz_cases
 /// [`run_native`] over an already parsed (and possibly unchecked) module.
 fn run_module(label: &str, module: &Module, cases: &[Case]) {
     let mir = lower_module_to_mir(module, None).unwrap_or_else(|e| panic!("{label}: lower: {e}"));
     verify_mir(&mir).unwrap_or_else(|e| panic!("{label}: verify: {e}"));
-    if find_clang().is_none() {
-        eprintln!("skipping `{label}` LLVM execution: no clang found");
-        return;
-    }
-    let dir = TempDir::new(label);
-    let archive = dir.path().join("libsal_rt.a");
-    let flags = build_runtime_staticlib(&archive).expect("build libsal_rt.a");
-    let c_main = harness(cases);
-    for opt in [LlvmOptLevel::O3, LlvmOptLevel::Oz] {
-        let options = LlvmBuildOptions { opt, entries: None, ..LlvmBuildOptions::default() };
-        let art = compile_module_llvm_object(module, &options).unwrap_or_else(|e| panic!("{label}: LLVM {opt:?}: {e}"));
-        let (obj, exe) = (dir.path().join(format!("{opt:?}.o")), dir.path().join(format!("{opt:?}")));
-        fs::write(&obj, &art.object_bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, &c_main, &exe)
-            .unwrap_or_else(|e| panic!("link {label}/{opt:?}: {e}\n{}", art.ir));
-        for (idx, (name, args, exp)) in cases.iter().enumerate() {
-            assert_eq!(outcome(&exe, idx), *exp, "{label}: {opt:?} {name}{args:?}");
-        }
-    }
+    let mapped: Vec<ParityCase> = cases
+        .iter()
+        .map(|&(name, args, exp)| (name, args, match exp { Exp::V(v) => ParityExp::V(v), Exp::Trap => ParityExp::Trap }))
+        .collect();
+    run_llvm_o3_oz_cases(label, module, None, &mapped, true);
 }
 
 #[test]
@@ -250,15 +193,6 @@ fn redteam_mono_hygiene_and_contextual_typing_run_natively() {
     run_module("p112_redteam_infer", &parsed, infer);
 }
 
-/// The body of `define ... @<name>(` in `ir`.
-fn ir_function<'a>(ir: &'a str, name: &str) -> &'a str {
-    let symbol = format!("@\"{name}\"(");
-    let head = ir.lines().find(|l| l.starts_with("define") && l.contains(&symbol)).unwrap_or_else(|| panic!("no `{name}` in\n{ir}"));
-    let start = ir.find(head).unwrap_or(0);
-    let end = ir[start..].find("\n}").map_or(ir.len(), |e| start + e);
-    &ir[start..end]
-}
-
 /// P0-6 (an `edit` array sliced after a write reads the new value at `-O3` / `-Oz`: no
 /// `nocapture` on a sliced pointer parameter, no `ptrtoint` / `inttoptr` round-trip) and P2-1
 /// (`subSlice` length after its range check, `take`-unbox detach checks the runtime error flag).
@@ -272,14 +206,14 @@ fn redteam_slice_provenance_and_detach_checks() {
     run_native("p112_redteam_views", VIEW_FIX_SAL, cases);
     let ir = sal_native::emit_module_llvm_ir(&check_sal(VIEW_FIX_SAL), None).expect("emit LLVM IR");
     assert!(!ir.contains("ptrtoint") && !ir.contains("inttoptr"), "{ir}");
-    let sliced = ir_function(&ir, "editThenSlice");
+    let sliced = fn_ir_exact(&ir, "editThenSlice");
     let head = sliced.lines().next().unwrap_or_default();
     assert!(!head.contains("nocapture") && head.contains("noalias"), "{head}");
-    let sub = ir_function(&ir, "subRange");
+    let sub = fn_ir_exact(&ir, "subRange");
     let (check, len) = (sub.find("or i1").expect("range check"), sub.find("sub nsw i64").expect("length"));
     assert!(check < len, "`subSlice` length computed before its range check:\n{sub}");
     // detachLeaks calls the private implementation through the SAL ABI.
-    let det = ir_function(&ir, ".sal.body.detach");
+    let det = fn_ir_exact(&ir, ".sal.body.detach");
     let take = det.find("sal_rt_own_take_child").expect("detach");
     let checked = det[take..].find("sal_rt_take_arith_error").expect("error check after detach");
     let dropped = det[take..].find("sal_rt_own_drop").expect("box drop after detach");

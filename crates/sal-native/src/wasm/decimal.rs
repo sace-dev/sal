@@ -1,15 +1,17 @@
-//! Exact base-10 `Decimal128` WebAssembly 1.0 lowering via `"env"` host imports (including
-//! `sal_rt_dec_hash` for structural hashing), arithmetic error trap checks, and recursive
-//! frame-scoped handle cleanup over `SAL-MIR` types.
+//! Exact base-10 `Decimal128` WebAssembly 1.0 lowering via `"env"` host imports (derived from
+//! [`sal_mir::rt_manifest`]), arithmetic error trap checks, and counted-loop frame-scoped
+//! handle cleanup driven by [`crate::plan::walk_decimal_slots`].
 
 use super::encode::{FuncType, ValType};
 use super::layout::RetShape;
 use super::lower::{Binding, MemLoc, WasmEmitter};
 use super::numeric::{WasmScalar, emit_checked_wasm_int_cast};
 use super::WasmError;
-use sal_mir::mir::{MirDecFrame, MirType};
+use crate::plan::{DecimalBinOp, DecimalCmp, WalkStep, decimal_binop_plan, walk_decimal_slots};
 use sal_core::ast::BinOp;
 use sal_core::numeric::{Decimal128, IntWidth};
+use sal_mir::mir::{MirDecFrame, MirType};
+use sal_mir::rt_manifest::{RtTy, rt_symbol};
 
 const DEC_SPLIT_BASE: i128 = 1_000_000_000_000_000_000;
 
@@ -24,25 +26,25 @@ pub fn is_wasm_dec_symbol(symbol: &str) -> bool {
     DEC_BUILTINS.contains(&symbol)
 }
 
+const fn wasm_rt_ty(ty: RtTy) -> Option<ValType> {
+    match ty {
+        RtTy::I64 => Some(ValType::I64),
+        RtTy::F64 => Some(ValType::F64),
+        RtTy::Ptr | RtTy::Void => None,
+    }
+}
+
+// @sace-calls rt_symbol
+// @sace-calls wasm_rt_ty
+/// WebAssembly `"env"` import signature of a supported `sal_rt_*` symbol, derived directly from
+/// [`sal_mir::rt_manifest`] (pointer-taking symbols fail closed and return `None`).
 pub fn rt_import_signature(name: &str) -> Option<FuncType> {
-    let (params, results) = match name {
-        "sal_rt_has_arith_error" | "sal_rt_dec_mark" | "sal_rt_live_allocations" => {
-            (vec![], vec![ValType::I64])
-        }
-        "sal_rt_dec_from_int" | "sal_rt_dec_from_u64" | "sal_rt_dec_neg"
-        | "sal_rt_dec_mantissa" | "sal_rt_dec_scale" | "sal_rt_dec_to_int"
-        | "sal_rt_dec_to_u64" | "sal_rt_dec_drop" | "sal_rt_dec_keep" => {
-            (vec![ValType::I64], vec![ValType::I64])
-        }
-        "sal_rt_dec_from_scaled" | "sal_rt_dec_add" | "sal_rt_dec_sub" | "sal_rt_dec_mul"
-        | "sal_rt_dec_eq" | "sal_rt_dec_lt" | "sal_rt_dec_cmp" | "sal_rt_dec_release_from"
-        | "sal_rt_dec_hash" => {
-            (vec![ValType::I64, ValType::I64], vec![ValType::I64])
-        }
-        "sal_rt_dec_from_f64" => (vec![ValType::F64], vec![ValType::I64]),
-        "sal_rt_dec_to_f64" => (vec![ValType::I64], vec![ValType::F64]),
-        _ => return None,
-    };
+    if !name.starts_with("sal_rt_dec_") && !matches!(name, "sal_rt_has_arith_error" | "sal_rt_live_allocations") {
+        return None;
+    }
+    let spec = rt_symbol(name)?;
+    let params = spec.params.iter().map(|&t| wasm_rt_ty(t)).collect::<Option<Vec<_>>>()?;
+    let results = vec![wasm_rt_ty(spec.ret)?];
     Some(FuncType { params, results })
 }
 
@@ -104,51 +106,40 @@ pub fn emit_dec_neg(emitter: &mut WasmEmitter<'_>) {
     emit_check_arith_error(emitter);
 }
 
+// @sace-calls decimal_binop_plan
 pub fn emit_dec_binop(
     emitter: &mut WasmEmitter<'_>,
     op: BinOp,
 ) -> Result<WasmScalar, &'static str> {
-    match op {
-        BinOp::Add | BinOp::Sub | BinOp::Mul => {
-            let sym = match op {
-                BinOp::Add => "sal_rt_dec_add",
-                BinOp::Sub => "sal_rt_dec_sub",
-                _ => "sal_rt_dec_mul",
-            };
+    match decimal_binop_plan(op) {
+        Some(DecimalBinOp::Arith(sym)) => {
             emitter.call_rt(sym);
             emit_check_arith_error(emitter);
             Ok(WasmScalar::Decimal)
         }
-        BinOp::Eq => { emitter.call_rt("sal_rt_dec_eq"); Ok(WasmScalar::Bool) }
-        BinOp::Ne => {
+        Some(DecimalBinOp::DirectBool(sym)) => {
+            emitter.call_rt(sym);
+            Ok(WasmScalar::Bool)
+        }
+        Some(DecimalBinOp::NotEq) => {
             emitter.call_rt("sal_rt_dec_eq");
             emitter.code.op(0x50);
             emitter.code.op(0xAD);
             Ok(WasmScalar::Bool)
         }
-        BinOp::Lt => { emitter.call_rt("sal_rt_dec_lt"); Ok(WasmScalar::Bool) }
-        BinOp::Gt | BinOp::Ge => {
+        Some(DecimalBinOp::Cmp(cmp)) => {
             emitter.call_rt("sal_rt_dec_cmp");
-            emitter.code.i64_const(i64::from(matches!(op, BinOp::Gt)));
-            emitter.code.op(if matches!(op, BinOp::Gt) { 0x51 } else { 0x59 });
+            let (rhs, opcode) = match cmp {
+                DecimalCmp::Le => (0, 0x57), // i64.le_s
+                DecimalCmp::Gt => (1, 0x51), // i64.eq
+                DecimalCmp::Ge => (0, 0x59), // i64.ge_s
+            };
+            emitter.code.i64_const(rhs);
+            emitter.code.op(opcode);
             emitter.code.op(0xAD);
             Ok(WasmScalar::Bool)
         }
-        BinOp::Le => {
-            let (cmp, _, _) = emitter.scratch_i64_triple();
-            emitter.call_rt("sal_rt_dec_cmp");
-            emitter.code.local_set(cmp);
-            emitter.code.local_get(cmp);
-            emitter.code.i64_const(-1);
-            emitter.code.op(0x51);
-            emitter.code.local_get(cmp);
-            emitter.code.i64_const(0);
-            emitter.code.op(0x51);
-            emitter.code.op(0x72);
-            emitter.code.op(0xAD);
-            Ok(WasmScalar::Bool)
-        }
-        _ => Err("operator is unsupported on exact Decimal in WebAssembly 1.0"),
+        None => Err("operator is unsupported on exact Decimal in WebAssembly 1.0"),
     }
 }
 
@@ -194,56 +185,66 @@ pub fn emit_dec_cast(emitter: &mut WasmEmitter<'_>, src: WasmScalar, dst: WasmSc
     }
 }
 
-// @sace-calls emit_keep_decimals
+// @sace-calls walk_decimal_slots
 // @sace-calls wasm_tag_bytes
-// @sace-calls wasm_load_mem
-/// Marks every `Decimal128` handle stored in the value of type `ty` at `loc` as surviving.
-fn emit_keep_decimals(emitter: &mut WasmEmitter<'_>, ty: &MirType, loc: &MemLoc) -> Result<(), WasmError> {
-    let mir = emitter.mir;
-    if !mir.contains_decimal(ty) {
-        return Ok(());
-    }
-    match ty {
-        MirType::Decimal => {
-            let off = emitter.push_loc_base(loc, 0);
-            emitter.code.load_val(ValType::I64, off);
-            emitter.call_rt("sal_rt_dec_keep");
-            emitter.code.drop_();
-        }
-        MirType::Record(n) => {
-            for f in mir.records.get(n).into_iter().flat_map(|r| &r.fields) {
-                emit_keep_decimals(emitter, &f.ty, &loc.add_offset(f.offset))?;
-            }
-        }
-        MirType::Choice(n) => {
-            let off = emitter.push_loc_base(loc, 0);
-            let tag_bytes = emitter.wasm_tag_bytes(ty);
-            emitter.code.wasm_load_mem(ValType::I64, tag_bytes, off);
-            let tag = emitter.fresh_local(ValType::I64);
-            emitter.code.local_set(tag);
-            for v in mir.choices.get(n).into_iter().flat_map(|c| &c.variants) {
-                if !v.fields.iter().any(|f| mir.contains_decimal(&f.ty)) {
-                    continue;
+// @sace-calls push_mem_addr
+/// Marks every `Decimal128` handle stored in the value of type `ty` at `loc` as surviving,
+/// using a counted loop for arrays (O(1) bytecode size).
+fn emit_keep_decimals(emitter: &mut WasmEmitter<'_>, ty: &MirType, loc: &MemLoc) {
+    fn emit_steps(emitter: &mut WasmEmitter<'_>, loc: &MemLoc, steps: &[WalkStep]) {
+        for step in steps {
+            match step {
+                WalkStep::Slot { offset } => {
+                    let off = emitter.push_loc_base(loc, *offset);
+                    emitter.code.load_val(ValType::I64, off);
+                    emitter.call_rt("sal_rt_dec_keep");
+                    emitter.code.drop_();
                 }
-                emitter.code.local_get(tag);
-                emitter.code.i64_const(v.tag);
-                emitter.code.op(0x51);
-                emitter.code.if_void();
-                for f in &v.fields {
-                    emit_keep_decimals(emitter, &f.ty, &loc.add_offset(f.offset))?;
+                WalkStep::Choice { offset, tag_ty, arms } => {
+                    let off = emitter.push_loc_base(loc, *offset);
+                    let tag_bytes = emitter.wasm_tag_bytes(tag_ty);
+                    emitter.code.wasm_load_mem(ValType::I64, tag_bytes, off);
+                    let tag = emitter.fresh_local(ValType::I64);
+                    emitter.code.local_set(tag);
+                    for (vtag, body) in arms {
+                        emitter.code.local_get(tag);
+                        emitter.code.i64_const(*vtag);
+                        emitter.code.op(0x51);
+                        emitter.code.if_void();
+                        emit_steps(emitter, loc, body);
+                        emitter.code.end();
+                    }
                 }
-                emitter.code.end();
+                WalkStep::Array { offset, len, stride, elem } => {
+                    let bytes = stride.saturating_mul(u32::try_from(*len).unwrap_or(u32::MAX));
+                    let (at, end) = (emitter.fresh_local(ValType::I32), emitter.fresh_local(ValType::I32));
+                    let start_loc = loc.add_offset(*offset);
+                    emitter.push_mem_addr(&start_loc);
+                    emitter.code.local_set(at);
+                    emitter.code.local_get(at);
+                    emitter.code.i32_const(bytes.cast_signed());
+                    emitter.code.op(0x6A);
+                    emitter.code.local_set(end);
+                    emitter.code.block_void();
+                    emitter.code.loop_void();
+                    emitter.code.local_get(at);
+                    emitter.code.local_get(end);
+                    emitter.code.op(0x4F); // i32.ge_u
+                    emitter.code.br_if(1);
+                    emit_steps(emitter, &MemLoc::PtrLocal { idx: at, offset: 0 }, elem);
+                    emitter.code.local_get(at);
+                    emitter.code.i32_const(stride.cast_signed());
+                    emitter.code.op(0x6A);
+                    emitter.code.local_set(at);
+                    emitter.code.br(0);
+                    emitter.code.end();
+                    emitter.code.end();
+                }
             }
         }
-        MirType::Array(elem, len) => {
-            let stride = mir.size_of(elem);
-            for idx in (0u32..).take(*len) {
-                emit_keep_decimals(emitter, elem, &loc.add_offset(idx * stride))?;
-            }
-        }
-        _ => {}
     }
-    Ok(())
+    let steps = walk_decimal_slots(emitter.mir, ty);
+    emit_steps(emitter, loc, &steps);
 }
 
 // @sace-calls emit_keep_decimals
@@ -260,7 +261,7 @@ pub fn emit_dec_frame_release(
         && emitter.ret == RetShape::Sret
         && let Some(sret_idx) = emitter.sret_local
     {
-        emit_keep_decimals(emitter, &f.ret, &MemLoc::PtrLocal { idx: sret_idx, offset: 0 })?;
+        emit_keep_decimals(emitter, &f.ret, &MemLoc::PtrLocal { idx: sret_idx, offset: 0 });
     }
     for name in &f.keep_decimals {
         let (ty, loc) = match emitter.locals.get(name).cloned() {
@@ -268,7 +269,7 @@ pub fn emit_dec_frame_release(
             Some(Binding::Mem { ty, loc }) => (ty, loc),
             _ => continue,
         };
-        emit_keep_decimals(emitter, &ty, &loc)?;
+        emit_keep_decimals(emitter, &ty, &loc);
     }
     emitter.code.local_get(mark);
     match keep_ret_local {

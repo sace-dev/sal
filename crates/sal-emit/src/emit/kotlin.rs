@@ -6,6 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+use sal_mir::mir::{MirModule, MirType};
+use sal_core::ast::Module;
+use sal_core::numeric::IntWidth;
+use std::fmt::Write as _;
+
 #[path = "kotlin_agg.rs"]
 mod kotlin_agg;
 
@@ -33,25 +38,13 @@ mod kotlin_stmt;
 use super::mir_common::{
     MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, mir_ident_mangle, mir_uses_decimal, mir_uses_views, topo_type_order,
 };
-use super::{EmitError, unsupported};
-use sal_mir::mir::{MirModule, MirType};
-use sal_core::ast::Module;
-use sal_core::numeric::IntWidth;
-use std::fmt::Write as _;
+use super::common::{check_module_ast_aliasing, unsupported};
+use super::mir_common::{is_hash_fn, mir_uses_text};
+use super::p112_views::check_module_view_places;
+use super::EmitError;
+use sal_core::targets::TargetId;
 
 pub const TARGET: &str = "kotlin";
-
-/// Kotlin lowers every scalar width, `Decimal`, UTF-8 `String`, payload choices, `match`,
-/// recursion, effects, structural `hash`, `Slice<T>` views and externs. `Bytes` values are
-/// `ByteArray`s (no runtime builtin can build or mutate one, so they are shared, never copied);
-/// `Own<T>`, typed containers, handles and every runtime builtin but the `String` / `Decimal`
-/// ones fail closed (`kotlin_check` first, with SAL names, then [`gate_mir`]).
-const KOTLIN_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_128bit: false, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
-    allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
-    allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
-    allow_containers: false, allow_externs: true,
-};
 
 pub fn kt_ident(name: &str) -> String {
     match name {
@@ -110,14 +103,14 @@ fn emit_decls(out: &mut String, mir: &MirModule) -> Result<(), EmitError> {
     for (name, ty) in &mir.units {
         let _ = writeln!(out, "typealias {} = {}\n", kt_name(name), kt_type(ty)?);
     }
-    for (name, is_choice) in topo_type_order(mir) {
+    for (name, is_choice) in topo_type_order(mir, TARGET)? {
         match (mir.choices.get(name), mir.records.get(name)) {
             (Some(c), _) if is_choice => kotlin_agg::emit_kt_choice(out, c)?,
             (_, Some(r)) if !is_choice => kotlin_agg::emit_kt_record(out, r)?,
             _ => return Err(unsupported(TARGET, format!("unknown type `{name}`"))),
         }
     }
-    let mut externs: Vec<_> = mir.externs.iter().filter(|e| !kotlin_check::HASH_EXTERNS.contains(&e.name.as_str())).collect();
+    let mut externs: Vec<_> = mir.externs.iter().filter(|e| !is_hash_fn(&e.name)).collect();
     externs.sort_by(|a, b| a.name.cmp(&b.name));
     for e in externs {
         let mut params = Vec::with_capacity(e.params.len());
@@ -133,7 +126,7 @@ fn emit_decls(out: &mut String, mir: &MirModule) -> Result<(), EmitError> {
 // @sace-calls emit_kt_arith_rt
 // @sace-calls emit_kt_decimal_rt
 // @sace-calls emit_kt_fn
-// @sace-calls uses_text
+// @sace-calls mir_uses_text
 // @sace-calls attach_view_helpers
 // @sace-calls attach_hash_helpers
 fn emit_mir(mir: &MirModule) -> Result<String, EmitError> {
@@ -159,21 +152,22 @@ fn emit_mir(mir: &MirModule) -> Result<String, EmitError> {
     for f in functions {
         kotlin_stmt::emit_kt_fn(&mut out, f, mir)?;
     }
-    let views = mir_uses_views(mir) || kotlin_check::uses_text(mir);
+    let views = mir_uses_views(mir) || mir_uses_text(mir);
     let out = super::p112_views::attach_view_helpers(TARGET, out, views);
     Ok(super::p112::attach_hash_helpers(TARGET, out, mir_hash_use(mir)))
 }
 
-/// Emit `module` for `kotlin` (`emit::emit_module` dispatches here): source-level `edit` /
-/// aliasing checks, `SAL-MIR` lowering, the Kotlin heap pre-gate, [`gate_mir`], then printing.
-// @sace-calls check_source
+/// Emit `module` for `kotlin` (`emit::emit_module` dispatches here): `SAL-MIR` lowering,
+/// [`gate_mir`] (driven by `TargetProfile`), AST aliasing / view checks, then printing.
 // @sace-calls explain
-// @sace-calls check_mir
+// @sace-calls gate_mir
+// @sace-calls check_module_ast_aliasing
+// @sace-calls check_module_view_places
 // @sace-calls emit_mir
 pub fn emit_kotlin_from_module(module: &Module) -> Result<String, EmitError> {
-    kotlin_check::check_source(module)?;
     let mir = lower_for_emit(module, TARGET).map_err(|e| kotlin_check::explain(module, e))?;
-    kotlin_check::check_mir(&mir)?;
-    gate_mir(&mir, TARGET, &KOTLIN_FEATURES)?;
+    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Kotlin))?;
+    check_module_ast_aliasing(module, TARGET)?;
+    check_module_view_places(module, TARGET)?;
     emit_mir(&mir)
 }

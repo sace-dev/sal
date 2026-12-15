@@ -11,44 +11,28 @@ use super::scan::Node;
 use super::{CapabilityTier, TargetId, TargetIncompatibilityReason as Why, TargetProfile};
 use crate::ast::{CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Stmt, TypeExpr};
 use crate::builtins::lookup_builtin;
+use crate::builtins::poly::{CORE_INTRINSICS, PolyTargetCap, poly_spec};
+use crate::builtins::types::{self, VIEW_SCALAR};
 use crate::checker::SymbolTable;
 use crate::checker::generic_calls::poly_builtin_sig;
 use crate::targets::{SecretSupport, lowers_builtin};
 
-/// Phase 1.1.1 bit, extremum, fixed-array and assertion intrinsics that every backend lowers.
-const INTRINSICS: &[&str] = &[
-    "rotateLeft", "rotateRight", "min", "max", "wrappingAdd", "wrappingSub", "wrappingMul", "popCount", "leadingZeros",
-    "trailingZeros", "arrayGet", "arraySet", "arrayLength", "assert", "assertEq",
-];
-
 /// The capability a target needs to lower a Phase 1.1.2 polymorphic builtin once the module is
-/// monomorphized.
-///
-/// The `Option` / `Result` helpers become `match`es over payload choices, structural `hash`
-/// folds 64-bit wrapping words, and `Slice<T>` views need array references. `secret` follows
-/// `Secret<T>` (its argument's storage is checked by `Node::use_secret_call`). `own` / `unbox`
-/// and the `StrSlice` builtins need the heap runtime.
+/// monomorphized, read from [`crate::builtins::poly::POLY_SPECS`].
 fn poly_builtin_support(callee: &str) -> fn(&TargetProfile) -> bool {
-    match callee {
-        "secret" => |p| p.secret != SecretSupport::None,
-        "isSome" | "isNone" | "isOk" | "isErr" | "unwrapOr" | "unwrapOrResult" | "okOr" | "withContext" => |p| p.payload_choice,
-        "hash" => |p| p.hash,
-        "asEditSlice" | "subSliceEdit" | "sliceSet" | "asSlice" | "subSlice" | "sliceGet" | "sliceLength" => |p| p.slice,
-        _ => |p| p.heap,
+    match poly_spec(callee).map_or(PolyTargetCap::Heap, |spec| spec.target_cap) {
+        PolyTargetCap::Secret => |p| p.secret != SecretSupport::None,
+        PolyTargetCap::PayloadChoice => |p| p.payload_choice,
+        PolyTargetCap::Hash => |p| p.hash,
+        PolyTargetCap::Slice => |p| p.slice,
+        PolyTargetCap::Heap => |p| p.heap,
     }
 }
 
 /// Whether C11 and WASM can view elements of type `ty` through a `Slice<T>` (non-`Decimal`
 /// scalars; nominal units fail closed because their base is not resolved here).
 pub(super) fn is_view_scalar(ty: &TypeExpr) -> bool {
-    matches!(
-        ty,
-        TypeExpr::Named(n) if matches!(
-            n.as_str(),
-            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32"
-                | "UInt64" | "Int128" | "UInt128" | "Bool" | "Float" | "Float32" | "Float64"
-        )
-    )
+    matches!(ty, TypeExpr::Named(n) if types::has_flag(n, VIEW_SCALAR))
 }
 
 impl Node {
@@ -79,7 +63,7 @@ impl Node {
                 self.use_named_type("UInt64");
             }
             self.reject_unless(poly_builtin_support(callee), &Why::UsesBuiltin(callee.to_string()));
-        } else if INTRINSICS.contains(&callee) {
+        } else if CORE_INTRINSICS.contains(&callee) {
             // Lowered by every backend; operand types are checked via their declarations.
         } else if lookup_builtin(callee).is_some() {
             self.use_builtin(callee);

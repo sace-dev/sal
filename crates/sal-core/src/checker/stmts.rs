@@ -129,9 +129,9 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                     self.push(
                         span,
                         format!(
-                            "cannot mutate immutable binding `{root}` (declare `let mut` or `edit` parameter)"
+                            "cannot mutate immutable binding `{root}` (declare `var` or `edit` parameter)"
                         ),
-                        Some(format!("mark `{root}` as `let mut` or `edit`")),
+                        Some(format!("mark `{root}` as `var` or `edit`")),
                     );
                 }
                 None => {

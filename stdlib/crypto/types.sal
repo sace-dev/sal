@@ -1,0 +1,171 @@
+namespace stdlib.crypto
+  choice CryptoPolicy
+    PostQuantumStrict
+    HybridPreferred
+  end
+
+  choice KemAlg
+    MlKem768
+    MlKem1024
+    X25519MlKem768
+  end
+
+  choice SigAlg
+    MlDsa65
+    MlDsa87
+    SlhDsa128s
+  end
+
+  choice AeadAlg
+    ChaCha20Poly1305
+    Aes256Gcm
+  end
+
+  choice CryptoError
+    PolicyRejected
+    AuthFailed
+    InvalidKey
+    InvalidParam
+    RevokedKey
+    NoActiveKey
+    Internal
+  end
+
+  choice KeyStatus
+    Active
+    Retired
+    Revoked
+  end
+
+  must record EphemeralNonce
+    handle: Int64
+  end
+
+  must record KeyRing
+    handle: Int64
+  end
+
+  record KemKeypair
+    publicKey: Bytes
+    secretKey: Secret<Bytes>
+  end
+
+  record KemEncap
+    ciphertext: Bytes
+    sharedSecret: Secret<Bytes>
+  end
+
+  record SigKeypair
+    publicKey: Bytes
+    secretKey: Secret<Bytes>
+  end
+
+  record SealedBox
+    nonce: Bytes
+    ciphertext: Bytes
+  end
+
+  record SealedEnvelope
+    version: UInt32
+    algId: UInt32
+    keyId: UInt64
+    nonce: Bytes
+    ciphertext: Bytes
+  end
+
+  record SignedEnvelope
+    version: UInt32
+    algId: UInt32
+    keyId: UInt64
+    payload: Bytes
+    signature: Bytes
+  end
+
+  function cryptoError(code: Int32) returns CryptoError effects none
+  do
+    if code == stdlib::errPolicy()
+      return CryptoError::PolicyRejected
+    end
+    if code == stdlib::errCrypto()
+      return CryptoError::AuthFailed
+    end
+    if code == stdlib::errPermission()
+      return CryptoError::InvalidKey
+    end
+    if code == stdlib::errNotFound()
+      return CryptoError::NoActiveKey
+    end
+    if code == stdlib::errInvalidHandle() or code == stdlib::errInvalidArg() or code == stdlib::errLimit()
+      return CryptoError::InvalidParam
+    end
+    return CryptoError::Internal
+  end
+
+  function verdict(code: Int32) returns Result<Bool, CryptoError> effects none
+  do
+    if code == stdlib::errOk()
+      return Ok(true)
+    end
+    if code == stdlib::errCrypto()
+      return Ok(false)
+    end
+    return Err(cryptoError(code))
+  end
+
+  function unitResult(code: Int32) returns Result<Unit, CryptoError> effects none
+  do
+    if code == stdlib::errOk()
+      return Ok()
+    end
+    return Err(cryptoError(code))
+  end
+
+  function policyCode(policy: CryptoPolicy) returns Int effects none
+  do
+    return match policy
+      case CryptoPolicy::PostQuantumStrict
+        0
+      case CryptoPolicy::HybridPreferred
+        1
+    end
+  end
+
+  function kemAlgId(alg: KemAlg) returns Int effects none
+  do
+    return match alg
+      case KemAlg::MlKem768
+        32
+      case KemAlg::MlKem1024
+        33
+      case KemAlg::X25519MlKem768
+        34
+    end
+  end
+
+  function sigAlgId(alg: SigAlg) returns Int effects none
+  do
+    return match alg
+      case SigAlg::MlDsa65
+        16
+      case SigAlg::MlDsa87
+        17
+      case SigAlg::SlhDsa128s
+        18
+    end
+  end
+
+  function aeadAlgId(alg: AeadAlg) returns Int effects none
+  do
+    return match alg
+      case AeadAlg::ChaCha20Poly1305
+        1
+      case AeadAlg::Aes256Gcm
+        2
+    end
+  end
+
+  function envelopeVersion() returns UInt32 effects none
+  do
+    return 1
+  end
+end

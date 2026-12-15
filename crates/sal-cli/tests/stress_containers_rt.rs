@@ -11,6 +11,7 @@
 //! (P0-4), a stale `listSet` traps at any index (P2-1), a null `sal_rt_list_set_words` is a
 //! no-op (P2-2) and popped nested containers are released (P2-3).
 
+use common::{build_and_link_c, cc_available};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,27 +85,6 @@ const THREAD_C: &str = "static int64_t foreign;\nstatic void *make(void *u) { (v
     static int64_t cross_thread(void) { pthread_t t; pthread_create(&t, 0, make, 0); pthread_join(t, 0);\n  \
     int64_t mine = mkList(1); return total(foreign) + mine; }\n";
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("sal_stress_rt_{tag}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn sal() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_sal"))
-}
-
 fn write_src(dir: &Path) -> PathBuf {
     let path = dir.join("stress.sal");
     let src = [
@@ -118,7 +98,7 @@ fn write_src(dir: &Path) -> PathBuf {
 
 /// `Ok(result)` of `name(arg)` on the JIT, or `Err(stderr)` when it fails.
 fn jit(src: &Path, name: &str, arg: i64) -> Result<i64, String> {
-    let out = sal().arg("run").arg(src).arg(name).arg(arg.to_string()).output().expect("sal run");
+    let out = common::sal_cmd().arg("run").arg(src).arg(name).arg(arg.to_string()).output().expect("sal run");
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
@@ -129,7 +109,7 @@ fn jit(src: &Path, name: &str, arg: i64) -> Result<i64, String> {
 
 #[test]
 fn jit_matches_every_case() {
-    let dir = TempDir::new("jit");
+    let dir = common::TempDir::new("jit");
     let src = write_src(&dir.0);
     for &(name, arg, want, _) in CASES {
         match (jit(&src, name, arg), want) {
@@ -172,26 +152,6 @@ fn harness() -> String {
     c
 }
 
-/// Build the stress module (`release`: LLVM -O3) and link it with the driver.
-fn build(dir: &Path, release: bool) -> PathBuf {
-    let (src, obj) = (write_src(dir), dir.join("stress.o"));
-    let mut cmd = sal();
-    cmd.current_dir(dir).args(["build", "--target", "native"]);
-    if release {
-        cmd.arg("--release");
-    }
-    let out = cmd.arg(&src).arg("-o").arg(&obj).output().expect("sal build");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "sal build: {}{text}", String::from_utf8_lossy(&out.stderr));
-    let flags = text.split_once("(link flags: ").and_then(|(_, rest)| rest.split_once(')')).map_or("", |(f, _)| f);
-    let (main_c, exe) = (dir.join("main.c"), dir.join("stress"));
-    fs::write(&main_c, harness()).expect("write driver");
-    let link = Command::new("cc").arg(&main_c).arg(&obj).arg(dir.join("libsal_rt.a")).args(flags.split_whitespace())
-        .arg("-lpthread").arg("-o").arg(&exe).output().expect("cc");
-    assert!(link.status.success(), "link: {}", String::from_utf8_lossy(&link.stderr));
-    exe
-}
-
 /// `[result, live, error flag]` of driver case `case`, or `None` when it trapped.
 fn native(exe: &Path, case: &str, arg: i64) -> (Option<Vec<i64>>, Duration) {
     let start = Instant::now();
@@ -201,15 +161,18 @@ fn native(exe: &Path, case: &str, arg: i64) -> (Option<Vec<i64>>, Duration) {
     (out.status.success().then_some(words), took)
 }
 
+// @sace-calls cc_available
+// @sace-calls build_and_link_c
 #[test]
 fn aot_and_llvm_o3_match_values_traps_and_leaks() {
-    if !Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    if !cc_available() {
         eprintln!("skipping native execution: no C compiler");
         return;
     }
     for (label, release) in [("aot", false), ("o3", true)] {
-        let dir = TempDir::new(label);
-        let exe = build(&dir.0, release);
+        let dir = common::TempDir::new(label);
+        let src = write_src(&dir.0);
+        let exe = build_and_link_c(&dir.0, "stress", &src, &harness(), release);
         for (idx, &(name, arg, want, live)) in CASES.iter().enumerate() {
             let (got, took) = native(&exe, &idx.to_string(), arg);
             match want {
@@ -228,11 +191,11 @@ fn aot_and_llvm_o3_match_values_traps_and_leaks() {
 
 #[test]
 fn oversized_container_slots_fail_before_running() {
-    let dir = TempDir::new("big");
+    let dir = common::TempDir::new("big");
     let src = dir.0.join("big.sal");
     fs::write(&src, SRC_TOO_BIG).expect("write source");
     for args in [&["run"][..], &["build", "--target", "native", "--release"][..]] {
-        let mut cmd = sal();
+        let mut cmd = common::sal_cmd();
         cmd.current_dir(&dir.0).args(args).arg(&src);
         if args[0] == "run" {
             cmd.arg("tooBig");
@@ -244,3 +207,5 @@ fn oversized_container_slots_fail_before_running() {
         assert!(!out.status.success() && err.contains("slot limit"), "{args:?}: {err}");
     }
 }
+
+mod common;

@@ -4,16 +4,13 @@
 
 mod common;
 
-use common::{TempDir, check_sal, compile_and_link_aot, lock_and_reset, node_available, run_aot_case, run_node_wasm};
+use common::{TempDir, check_sal, compile_and_link_aot, lock_and_reset, node_available, run_aot_case, run_hosted_emitted, run_node_wasm};
 use sal_codegen::aot::build_runtime_staticlib;
 use sal_codegen::jit::compile_module_native;
 use sal_codegen::wasm::compile_module_wasm;
 use sal_codegen::runtime::sal_rt_live_allocations;
 use sal_codegen::{EmitError, EmitTarget, emit_module};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const OWN: &str = "\
 function flag(b: Bool) returns Int\n  if b\n    return 1\n  end\n  return 0\nend\n\
@@ -268,82 +265,11 @@ fn text_reference() -> Vec<(i64, Option<i64>)> {
     want.to_vec()
 }
 
-/// Writes `source` to `dir/file` and compiles it with `compiler args.. file -o prog`.
-fn build(dir: &Path, file: &str, source: &str, compiler: &str, args: &[&str]) -> PathBuf {
-    let (src, bin) = (dir.join(file), dir.join("prog"));
-    fs::write(&src, source).unwrap_or_else(|e| panic!("write {file}: {e}"));
-    let out = Command::new(compiler).args(args).arg(&src).arg("-o").arg(&bin).output().unwrap_or_else(|e| panic!("spawn {compiler}: {e}"));
-    assert!(out.status.success(), "{compiler} failed:\n{}\n{source}", String::from_utf8_lossy(&out.stderr));
-    bin
-}
-
-fn tool(name: &str) -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    [PathBuf::from(name), PathBuf::from(format!("{home}/.local/bin/{name}"))]
-        .into_iter()
-        .find(|c| Command::new(c).arg("-version").output().is_ok() || Command::new(c).arg("--version").output().is_ok())
-}
-
-/// Emits `src` for `target`, runs `entry(k)` for every `k` and yields its printed result (or
-/// `None` for a trap); `None` overall when the target toolchain is unavailable.
-fn run_emitted(target: EmitTarget, src: &str, ks: &[i64]) -> Option<Vec<Option<String>>> {
-    let code = emit_module(&check_sal(src), target).unwrap_or_else(|e| panic!("emit {target:?}: {e}"));
-    let dir = TempDir::new(&format!("p112_{target:?}"));
-    let one = |mut cmd: Command| {
-        let out = cmd.output().unwrap_or_else(|e| panic!("run {target:?}: {e}"));
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let native = |bin: PathBuf| -> Vec<Option<String>> { ks.iter().map(|k| { let mut c = Command::new(&bin); c.arg(k.to_string()); one(c) }).collect() };
-    Some(match target {
-        EmitTarget::C => {
-            let main = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {\n  if (argc < 2) return 2;\n  printf(\"%lld\\n\", (long long)entry((int64_t)atoll(argv[1])));\n  return 0;\n}\n";
-            native(build(dir.path(), "prog.c", &format!("{code}\n{main}"), "cc", &["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]))
-        }
-        EmitTarget::Rust => {
-            let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-            let main = "fn main() {\n    let k: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{}\", entry(k));\n}\n";
-            native(build(dir.path(), "prog.rs", &format!("{code}\n{main}"), &rustc, &["-O", "-D", "warnings"]))
-        }
-        EmitTarget::Swift => {
-            let swiftc = tool("swiftc")?;
-            let main = "print(entry(Int64(CommandLine.arguments[1]) ?? 0))\n";
-            native(build(dir.path(), "main.swift", &format!("{code}\n{main}"), &swiftc.to_string_lossy(), &["-Onone"]))
-        }
-        EmitTarget::Js => {
-            if !node_available() {
-                return None;
-            }
-            fs::write(dir.path().join("mod.mjs"), code).unwrap_or_else(|e| panic!("write JS: {e}"));
-            let driver = "import { entry } from './mod.mjs';\nconsole.log(String(entry(BigInt(process.argv[2]))));\n";
-            fs::write(dir.path().join("run.mjs"), driver).unwrap_or_else(|e| panic!("write JS driver: {e}"));
-            ks.iter().map(|k| { let mut c = Command::new("node"); c.arg(dir.path().join("run.mjs")).arg(k.to_string()); one(c) }).collect()
-        }
-        // Kotlin compiles slowly, so one JVM run evaluates every `entry(k)`.
-        EmitTarget::Kotlin => {
-            let kotlinc = tool("kotlinc")?;
-            let mut main = String::from("fun main() {\n");
-            for k in ks {
-                let _ = writeln!(main, "    println(try {{ entry({k}L).toString() }} catch (e: Throwable) {{ \"TRAP\" }})");
-            }
-            fs::write(dir.path().join("Prog.kt"), code).unwrap_or_else(|e| panic!("write Kotlin: {e}"));
-            fs::write(dir.path().join("Main.kt"), main + "}\n").unwrap_or_else(|e| panic!("write Kotlin main: {e}"));
-            let jar = dir.path().join("p112.jar");
-            let mut cmd = Command::new(&kotlinc);
-            cmd.arg(dir.path().join("Prog.kt")).arg(dir.path().join("Main.kt")).args(["-include-runtime", "-nowarn", "-d"]).arg(&jar);
-            assert!(one(cmd).is_some(), "kotlinc failed");
-            let mut java = Command::new("java");
-            java.arg("-jar").arg(&jar);
-            let text = one(java).unwrap_or_default();
-            text.lines().map(|l| (l != "TRAP").then(|| l.to_string())).collect()
-        }
-        EmitTarget::Wgsl | EmitTarget::St => return None,
-    })
-}
-
-/// `run_emitted` compared against `expected` (`None` = must trap).
+// @sace-calls run_hosted_emitted
+/// `run_hosted_emitted` compared against `expected` (`None` = must trap).
 fn assert_emitted(target: EmitTarget, src: &str, expected: &[(i64, Option<i64>)]) {
     let ks: Vec<i64> = expected.iter().map(|(k, _)| *k).collect();
-    let Some(got) = run_emitted(target, src, &ks) else { return };
+    let Some(got) = run_hosted_emitted(target, &check_sal(src), "entry", false, "p112", &ks) else { return };
     assert_eq!(got.len(), expected.len(), "{target:?} printed {got:?}");
     for (&(k, want), got) in expected.iter().zip(got) {
         assert_eq!(got, want.map(|v| v.to_string()), "{target:?} entry({k})");

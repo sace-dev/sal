@@ -1,9 +1,9 @@
-//! Shared `SAL-MIR` scaffolding for the seven source emitters: each migrates by replacing its
-//! `emit_<target>_from_module` body with [`lower_for_emit`] (fail-closed on `interface` and
-//! `Secret<T>`, [`sal_mir::mir::MirError`] -> [`EmitError::Unsupported`]) + [`gate_mir`] (per-target
-//! [`MirTargetFeatures`] over every declaration, signature, local, statement, expression, and the
-//! call graph) + its own printer, reusing [`topo_type_order`], [`mir_hash_use`],
-//! [`mir_uses_decimal`], [`mir_uses_views`], and [`mir_ident_mangle`].
+//! Shared `SAL-MIR` scaffolding for the seven source emitters: allocation-free MIR walkers
+//! ([`walk_block`], [`walk_expr`], [`walk_module`]), lexical Kahn topological ordering
+//! ([`kahn_order`], [`topo_type_order`], [`topo_fn_order`]), place-path extraction
+//! ([`mir_place_path`], [`mir_local_path`], [`mir_root_local`]), fail-closed lowering
+//! ([`lower_for_emit`]), feature scans ([`mir_hash_use`], [`mir_uses_decimal`],
+//! [`mir_uses_views`], [`mir_uses_text`]), and [`mir_ident_mangle`].
 
 #![forbid(unsafe_code)]
 
@@ -11,56 +11,136 @@ use super::EmitError;
 use super::common::unsupported;
 use super::p111_walk::node_types;
 use super::p112::{DEC_HASH, HashUse, walk_fn};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
 use sal_core::ast::{Item, Module, TypeExpr};
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// `sal_rt_hash_init` / `sal_rt_hash_mix`: the structural-hash mixing externs.
-const MIX_FNS: [&str; 2] = ["sal_rt_hash_init", "sal_rt_hash_mix"];
+pub(crate) use super::mir_gate::{HEAP_WHY, MirTargetFeatures, check_mir_aliasing, gate_mir};
+
+/// The structural-hash externs monomorphization declares (`p112::attach_hash_helpers` defines them).
+pub(crate) const HASH_EXTERNS: [&str; 3] = ["sal_rt_hash_init", "sal_rt_hash_mix", DEC_HASH];
+
+/// `true` for any structural-hash runtime helper.
+pub(crate) fn is_hash_fn(name: &str) -> bool { HASH_EXTERNS.contains(&name) }
 
 /// One node visited by [`walk_block`] / [`walk_expr`] (pre-order, source order).
 #[derive(Clone, Copy)]
-pub(super) enum MirNode<'a> { Stmt(&'a MirStmt), Expr(&'a MirExpr) }
-
-// @sace-calls walk_stmt
-fn walk_block<'a>(body: &'a [MirStmt], visit: &mut dyn FnMut(MirNode<'a>)) {
-    for stmt in body { walk_stmt(stmt, visit); }
+pub(crate) enum MirNode<'a> {
+    Stmt(&'a MirStmt),
+    Expr(&'a MirExpr),
 }
 
+/// Visits every statement and expression of `body` (allocation-free, pre-order, source order).
+// @sace-calls walk_stmt
+pub(crate) fn walk_block<'a>(body: &'a [MirStmt], visit: &mut dyn FnMut(MirNode<'a>)) {
+    body.iter().for_each(|stmt| walk_stmt(stmt, visit));
+}
+
+/// Visits `stmt` and all of its nested expressions and blocks.
 // @sace-calls walk_expr
 // @sace-calls walk_block
-fn walk_stmt<'a>(stmt: &'a MirStmt, visit: &mut dyn FnMut(MirNode<'a>)) {
+pub(crate) fn walk_stmt<'a>(stmt: &'a MirStmt, visit: &mut dyn FnMut(MirNode<'a>)) {
     visit(MirNode::Stmt(stmt));
-    let (exprs, blocks): (Vec<&MirExpr>, Vec<&[MirStmt]>) = match stmt {
-        MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
-        MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body.as_slice(), else_body.as_slice()]),
-        MirStmt::While { cond, body } => (vec![cond], vec![body.as_slice()]),
-        MirStmt::ForRange { start, end, body, .. } => (vec![start, end], vec![body.as_slice()]),
-        MirStmt::ArraySet { index, value, .. } => (vec![index, value], Vec::new()),
-        MirStmt::Match { scrutinee, arms } => (vec![scrutinee], arms.iter().map(|arm| arm.body.as_slice()).collect()),
-        MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) | MirStmt::Drop(_) => (Vec::new(), Vec::new()),
-    };
-    for e in exprs { walk_expr(e, visit); }
-    for b in blocks { walk_block(b, visit); }
+    match stmt {
+        MirStmt::Let { value: e, .. }
+        | MirStmt::Assign { value: e, .. }
+        | MirStmt::TrapIf { cond: e, .. }
+        | MirStmt::Expr(e)
+        | MirStmt::Return(Some(e)) => walk_expr(e, visit),
+        MirStmt::If { cond, then_body, else_body } => {
+            walk_expr(cond, visit);
+            walk_block(then_body, visit);
+            walk_block(else_body, visit);
+        }
+        MirStmt::While { cond, body } => {
+            walk_expr(cond, visit);
+            walk_block(body, visit);
+        }
+        MirStmt::ForRange { start, end, body, .. } => {
+            walk_expr(start, visit);
+            walk_expr(end, visit);
+            walk_block(body, visit);
+        }
+        MirStmt::ArraySet { index, value, .. } => {
+            walk_expr(index, visit);
+            walk_expr(value, visit);
+        }
+        MirStmt::Match { scrutinee, arms } => {
+            walk_expr(scrutinee, visit);
+            arms.iter().for_each(|arm| walk_block(&arm.body, visit));
+        }
+        MirStmt::Break | MirStmt::Continue | MirStmt::Return(None) | MirStmt::Drop(_) => {}
+    }
 }
 
-fn walk_expr<'a>(expr: &'a MirExpr, visit: &mut dyn FnMut(MirNode<'a>)) {
+/// Visits `expr` and all of its child value expressions (allocation-free, pre-order).
+pub(crate) fn walk_expr<'a>(expr: &'a MirExpr, visit: &mut dyn FnMut(MirNode<'a>)) {
     visit(MirNode::Expr(expr));
-    let kids: Vec<&MirExpr> = match &expr.kind {
-        MirExprKind::Field { base: e, .. } | MirExprKind::Unary { operand: e, .. } | MirExprKind::Cast(e) | MirExprKind::BitCount(_, e) | MirExprKind::OwnNew(e) | MirExprKind::Unbox { boxed: e, .. } | MirExprKind::DeepClone(e) => vec![&**e],
-        MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&**a, &**b],
-        MirExprKind::Call { args, .. } => args.iter().filter_map(|arg| match arg { MirArg::Value(v) => Some(v), MirArg::Place(_) => None }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::DecLit(_) | MirExprKind::Zero | MirExprKind::Local(_) => Vec::new(),
-    };
-    for e in kids { walk_expr(e, visit); }
+    match &expr.kind {
+        MirExprKind::Field { base: e, .. }
+        | MirExprKind::Unary { operand: e, .. }
+        | MirExprKind::Cast(e)
+        | MirExprKind::BitCount(_, e)
+        | MirExprKind::OwnNew(e)
+        | MirExprKind::Unbox { boxed: e, .. }
+        | MirExprKind::DeepClone(e) => walk_expr(e, visit),
+        MirExprKind::Binary { lhs: a, rhs: b, .. }
+        | MirExprKind::ArrayGet { array: a, index: b }
+        | MirExprKind::Rotate { value: a, count: b, .. }
+        | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => {
+            walk_expr(a, visit);
+            walk_expr(b, visit);
+        }
+        MirExprKind::Call { args, .. } => args.iter().for_each(|a| if let MirArg::Value(v) = a { walk_expr(v, visit); }),
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => {
+            args.iter().for_each(|a| walk_expr(a, visit));
+        }
+        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {
+            fields.iter().for_each(|(_, v)| walk_expr(v, visit));
+        }
+        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_)
+        | MirExprKind::Str(_) | MirExprKind::DecLit(_) | MirExprKind::Zero | MirExprKind::Local(_) => {}
+    }
 }
 
 /// Visits every statement and expression of every function body in `mir`.
 // @sace-calls walk_block
-pub(super) fn walk_module<'a>(mir: &'a MirModule, visit: &mut dyn FnMut(MirNode<'a>)) {
+pub(crate) fn walk_module<'a>(mir: &'a MirModule, visit: &mut dyn FnMut(MirNode<'a>)) {
     mir.functions.iter().for_each(|f| walk_block(&f.body, visit));
+}
+
+/// `x.a.b` as `["x", "a", "b"]` when `e` reads a local place.
+pub(crate) fn mir_place_path(e: &MirExpr) -> Option<Vec<&str>> {
+    match &e.kind {
+        MirExprKind::Local(local) => Some(vec![local.as_str()]),
+        MirExprKind::Field { base, field } => {
+            let mut path = mir_place_path(base)?;
+            path.push(field.as_str());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// `x.a.b` as `("x", ["a", "b"])` when `e` reads a local place.
+pub(crate) fn mir_local_path(e: &MirExpr) -> Option<(&str, Vec<&str>)> {
+    match &e.kind {
+        MirExprKind::Local(l) => Some((l.as_str(), Vec::new())),
+        MirExprKind::Field { base, field } => mir_local_path(base).map(|(l, mut fs)| {
+            fs.push(field.as_str());
+            (l, fs)
+        }),
+        _ => None,
+    }
+}
+
+/// The root local of a place expression (`"a"` of `a.b.c`).
+pub(crate) fn mir_root_local(e: &MirExpr) -> Option<&str> {
+    match &e.kind {
+        MirExprKind::Local(n) => Some(n.as_str()),
+        MirExprKind::Field { base, .. } => mir_root_local(base),
+        _ => None,
+    }
 }
 
 fn mentions_secret(ty: &TypeExpr) -> bool {
@@ -68,7 +148,9 @@ fn mentions_secret(ty: &TypeExpr) -> bool {
         TypeExpr::Named(_) => false,
         TypeExpr::Generic { name, args } => name == "Secret" || args.iter().any(mentions_secret),
         TypeExpr::Array { elem, .. } => mentions_secret(elem),
-        TypeExpr::Fn { params, ret, .. } => params.iter().any(|p| mentions_secret(&p.ty)) || mentions_secret(ret),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(|p| mentions_secret(&p.ty)) || mentions_secret(ret)
+        }
     }
 }
 
@@ -79,34 +161,40 @@ fn mentions_secret(ty: &TypeExpr) -> bool {
 // @sace-calls node_types
 fn find_secret(module: &Module) -> Option<String> {
     let user_secret = module.items.iter().any(|item| matches!(item, Item::Fn(f) if f.sig.name == "secret"));
-    let secret_call = TypeExpr::Generic { name: "Secret".to_string(), args: vec![TypeExpr::named("_")] };
-    let mut found: Option<String> = None;
-    let mut note = |ty: &TypeExpr| {
-        if found.is_none() && mentions_secret(ty) {
-            found = Some(ty.to_string());
-        }
-    };
+    let check = |ty: &TypeExpr| mentions_secret(ty).then(|| ty.to_string());
     for item in &module.items {
         match item {
-            Item::Unit(u) => note(&u.base),
-            Item::Record(r) => r.fields.iter().for_each(|f| note(&f.ty)),
-            Item::Choice(c) => c.variants.iter().flat_map(|v| &v.fields).for_each(|f| note(&f.ty)),
-            Item::ExternFn(sig) => sig.params.iter().map(|p| &p.ty).chain([&sig.ret]).for_each(&mut note),
+            Item::Record(r) => {
+                if let Some(t) = r.fields.iter().find_map(|f| check(&f.ty)) { return Some(t); }
+            }
+            Item::Choice(c) => {
+                if let Some(t) = c.variants.iter().flat_map(|v| &v.fields).find_map(|f| check(&f.ty)) { return Some(t); }
+            }
+            Item::Unit(u) => {
+                if let Some(t) = check(&u.base) { return Some(t); }
+            }
+            Item::ExternFn(sig) => {
+                if let Some(t) = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]).find_map(check) { return Some(t); }
+            }
             Item::Fn(f) => {
-                f.sig.params.iter().map(|p| &p.ty).chain([&f.sig.ret]).for_each(&mut note);
+                if let Some(t) = f.sig.params.iter().map(|p| &p.ty).chain([&f.sig.ret]).find_map(check) { return Some(t); }
+                let mut found = None;
                 walk_fn(f, &mut |node| {
-                    node_types(node).into_iter().for_each(&mut note);
+                    if found.is_some() { return; }
                     if !user_secret
                         && matches!(node, super::p111_walk::Node::Expr(sal_core::ast::Expr::Call { callee, .. }) if callee == "secret")
                     {
-                        note(&secret_call);
+                        found = Some("secret(...)".to_string());
+                    } else {
+                        found = node_types(node).into_iter().find_map(check);
                     }
                 });
+                if found.is_some() { return found; }
             }
-            Item::Interface(_) | Item::Test(_) | Item::Law(_) => {}
+            Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
         }
     }
-    found
+    None
 }
 
 /// Fail-closed `SAL-MIR` front door for `target`: rejects `interface` items and `Secret<T>` (host
@@ -124,77 +212,9 @@ pub(crate) fn lower_for_emit(module: &Module, target: &'static str) -> Result<Mi
     sal_mir::mir::lower_module_to_mir(module, None).map_err(|e| unsupported(target, e.to_string()))
 }
 
-/// Which `SAL-MIR` constructs a source target lowers; a `false` flag fails closed in
-/// [`gate_mir`]. `allow_64bit` covers `Int64` / `UInt64` / `Float64`; `allow_slice_scalar`
-/// covers `Slice<T>` over scalars (and `StrSlice` with `allow_string`); `allow_slice_agg`
-/// covers `Slice<T>` over aggregates; `allow_containers` covers typed runtime containers,
-/// opaque handles, and non-decimal runtime builtins; `allow_externs` covers user externs
-/// (structural-hash externs fall under `allow_hash`); `allow_impure` admits functions without
-/// `effects none`.
-#[allow(clippy::struct_excessive_bools)] // Independent capability flags, not a state machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MirTargetFeatures {
-    pub allow_128bit: bool, pub allow_64bit: bool, pub allow_decimal: bool, pub allow_string: bool, pub allow_bytes: bool,
-    pub allow_choice_payload: bool, pub allow_match: bool, pub allow_recursion: bool, pub allow_impure: bool,
-    pub allow_hash: bool, pub allow_slice_scalar: bool, pub allow_slice_agg: bool, pub allow_own: bool,
-    pub allow_containers: bool, pub allow_externs: bool,
-}
-
-fn is_hash_fn(name: &str) -> bool { MIX_FNS.contains(&name) || name == DEC_HASH }
-fn is_scalar(ty: &MirType) -> bool { matches!(ty, MirType::Int(_) | MirType::Float32 | MirType::Float64 | MirType::Bool) }
-
-/// Why `ty` (or a type nested in it) is outside `feats`, if it is.
-// @sace-calls is_scalar
-fn type_denial(ty: &MirType, feats: &MirTargetFeatures) -> Option<&'static str> {
-    let wide = matches!(ty, MirType::Int(w) if w.bit_width() == 64) || *ty == MirType::Float64;
-    match ty {
-        MirType::Int(w) if w.bit_width() == 128 && !feats.allow_128bit => Some("128-bit integers"),
-        _ if wide && !feats.allow_64bit => Some("64-bit scalars"),
-        MirType::Decimal if !feats.allow_decimal => Some("Decimal"),
-        MirType::String if !feats.allow_string => Some("String"),
-        MirType::Bytes if !feats.allow_bytes => Some("Bytes"),
-        MirType::Handle | MirType::Container(..) if !feats.allow_containers => Some("runtime containers"),
-        MirType::Own(_) if !feats.allow_own => Some("Own<T> boxes"),
-        MirType::StrSlice if !(feats.allow_string && feats.allow_slice_scalar) => Some("StrSlice views"),
-        MirType::Slice(e) if is_scalar(e) && !feats.allow_slice_scalar => Some("scalar Slice views"),
-        MirType::Slice(e) if !is_scalar(e) && !feats.allow_slice_agg => Some("aggregate Slice views"),
-        MirType::Array(e, _) | MirType::Own(e) | MirType::Slice(e) => type_denial(e, feats),
-        MirType::Container(_, args) => args.iter().find_map(|a| type_denial(a, feats)),
-        _ => None,
-    }
-}
-
-// @sace-calls type_denial
-fn gate_ty(ty: &MirType, at: &str, target: &'static str, feats: &MirTargetFeatures) -> Result<(), EmitError> {
-    type_denial(ty, feats).map_or(Ok(()), |why| Err(unsupported(target, format!("{why} (`{ty:?}`) in {at}"))))
-}
-
-/// Why the statement or expression `node` is outside `feats` (its own type included), if it is.
-// @sace-calls is_hash_fn
-// @sace-calls type_denial
-fn node_denial(mir: &MirModule, node: MirNode<'_>, feats: &MirTargetFeatures) -> Option<String> {
-    let deny = |ok: bool, why: &str| (!ok).then(|| why.to_string());
-    match node {
-        MirNode::Stmt(MirStmt::Let { ty, .. } | MirStmt::ForRange { ty, .. }) => type_denial(ty, feats).map(|w| format!("{w} (`{ty:?}`)")),
-        MirNode::Stmt(MirStmt::Match { .. }) => deny(feats.allow_match, "match"),
-        MirNode::Stmt(MirStmt::Drop(p)) => deny(feats.allow_own || !mir.needs_drop(&p.ty), "Own<T> drops"),
-        MirNode::Stmt(_) => None,
-        MirNode::Expr(e) => type_denial(&e.ty, feats).map(|w| format!("{w} (`{:?}`)", e.ty)).or_else(|| match &e.kind {
-            MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => deny(feats.allow_own, "Own<T> boxes"),
-            MirExprKind::DecLit(_) => deny(feats.allow_decimal, "Decimal"),
-            MirExprKind::Str(_) => deny(feats.allow_string, "String"),
-            MirExprKind::Call { callee: s, .. } | MirExprKind::Runtime { symbol: s, .. } if is_hash_fn(s) => deny(feats.allow_hash, "structural `hash`"),
-            MirExprKind::Runtime { symbol, .. } if symbol.starts_with("sal_rt_str_") => deny(feats.allow_string, "String"),
-            MirExprKind::Runtime { symbol, .. } if symbol.starts_with("sal_rt_dec_") => deny(feats.allow_decimal, "Decimal"),
-            MirExprKind::Runtime { symbol, .. } => deny(feats.allow_containers, &format!("runtime builtin `{symbol}`")),
-            _ => None,
-        }),
-    }
-}
-
-/// The direct callees of `f` (user functions and externs).
+/// Direct function callees of `f`.
 // @sace-calls walk_block
-fn callees(f: &MirFunction) -> BTreeSet<&str> {
+pub(crate) fn fn_callees(f: &MirFunction) -> BTreeSet<&str> {
     let mut out = BTreeSet::new();
     walk_block(&f.body, &mut |node| {
         if let MirNode::Expr(MirExpr { kind: MirExprKind::Call { callee, .. }, .. }) = node {
@@ -204,117 +224,76 @@ fn callees(f: &MirFunction) -> BTreeSet<&str> {
     out
 }
 
-/// The first function on a call-graph cycle reachable from `node` (`state`: `true` while on the
-/// DFS stack, `false` once finished).
-fn on_cycle<'a>(graph: &BTreeMap<&'a str, BTreeSet<&'a str>>, node: &'a str, state: &mut BTreeMap<&'a str, bool>) -> Option<&'a str> {
-    if let Some(&on_stack) = state.get(node) {
-        return on_stack.then_some(node);
+/// Kahn's algorithm over `graph` (`node -> dependencies`), always taking the lexically first
+/// ready node (`deps` outside `graph` ignored); `None` on any cycle (including self-loops).
+pub(crate) fn kahn_order<'a>(graph: &BTreeMap<&'a str, BTreeSet<&'a str>>) -> Option<Vec<&'a str>> {
+    let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut pending: BTreeMap<&str, usize> = BTreeMap::new();
+    for (&name, deps) in graph {
+        let mut count = 0usize;
+        for &dep in deps.iter().filter(|d| graph.contains_key(*d)) {
+            users.entry(dep).or_default().push(name);
+            count += 1;
+        }
+        pending.insert(name, count);
     }
-    state.insert(node, true);
-    let found = graph.get(node).into_iter().flatten().find_map(|&next| on_cycle(graph, next, state));
-    state.insert(node, false);
-    found
+    let mut ready: BTreeSet<&str> = pending.iter().filter(|(_, n)| **n == 0).map(|(&k, _)| k).collect();
+    let mut order = Vec::with_capacity(graph.len());
+    while let Some(name) = ready.pop_first() {
+        order.push(name);
+        for user in users.remove(name).into_iter().flatten() {
+            if let Some(n) = pending.get_mut(user) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.insert(user);
+                }
+            }
+        }
+    }
+    (order.len() == graph.len()).then_some(order)
 }
 
-/// A function on a call-graph cycle (deterministic: first found in name order), if any.
-// @sace-calls callees
-// @sace-calls on_cycle
-fn recursive_fn(mir: &MirModule) -> Option<&str> {
-    let graph: BTreeMap<&str, BTreeSet<&str>> = mir.functions.iter().map(|f| (f.name.as_str(), callees(f))).collect();
-    let mut state = BTreeMap::new();
-    graph.keys().find_map(|&root| on_cycle(&graph, root, &mut state))
+fn collect_value_deps<'a>(ty: &'a MirType, out: &mut BTreeSet<&'a str>) {
+    match ty {
+        MirType::Record(n) | MirType::Choice(n) => {
+            out.insert(n.as_str());
+        }
+        MirType::Array(elem, _) => collect_value_deps(elem, out),
+        _ => {}
+    }
 }
 
-/// Fail closed on the first construct of `mir` outside `feats`: `unit` bases, aggregate fields, payload
-/// choices, externs, signatures, locals, statements, expressions, purity, and recursion.
-// @sace-calls gate_ty
-// @sace-calls node_denial
-// @sace-calls is_hash_fn
-// @sace-calls recursive_fn
-// @sace-calls walk_block
-pub(crate) fn gate_mir(mir: &MirModule, target: &'static str, feats: &MirTargetFeatures) -> Result<(), EmitError> {
-    for (name, ty) in &mir.units {
-        gate_ty(ty, &format!("unit `{name}`"), target, feats)?;
-    }
+/// Every record / choice as `(name, is_choice)` in lexical Kahn dependency order (each after the
+/// types it holds by value), failing closed with `"cyclic type"` on a by-value cycle.
+// @sace-calls collect_value_deps
+// @sace-calls kahn_order
+// @sace-calls unsupported
+pub(crate) fn topo_type_order<'m>(mir: &'m MirModule, target: &'static str) -> Result<Vec<(&'m str, bool)>, EmitError> {
+    let mut graph: BTreeMap<&'m str, BTreeSet<&'m str>> = BTreeMap::new();
     for r in mir.records.values() {
-        r.fields.iter().try_for_each(|f| gate_ty(&f.ty, &format!("record `{}`", r.name), target, feats))?;
+        let deps = graph.entry(r.name.as_str()).or_default();
+        r.fields.iter().for_each(|f| collect_value_deps(&f.ty, deps));
     }
     for c in mir.choices.values() {
-        if !feats.allow_choice_payload && c.variants.iter().any(|v| !v.fields.is_empty()) {
-            return Err(unsupported(target, format!("payload choice `{}`", c.name)));
-        }
-        let mut fields = c.variants.iter().flat_map(|v| &v.fields);
-        fields.try_for_each(|f| gate_ty(&f.ty, &format!("choice `{}`", c.name), target, feats))?;
+        let deps = graph.entry(c.name.as_str()).or_default();
+        c.variants.iter().flat_map(|v| &v.fields).for_each(|f| collect_value_deps(&f.ty, deps));
     }
-    for e in &mir.externs {
-        let at = format!("extern function `{}`", e.name);
-        match (is_hash_fn(&e.name), feats.allow_hash, feats.allow_externs) {
-            (true, false, _) => return Err(unsupported(target, format!("structural `hash` ({at})"))),
-            (false, _, false) => return Err(unsupported(target, at)),
-            (true, true, _) => {}
-            (false, _, true) => e.params.iter().map(|p| &p.ty).chain([&e.ret]).try_for_each(|t| gate_ty(t, &at, target, feats))?,
-        }
-    }
-    for f in &mir.functions {
-        let at = format!("function `{}`", f.name);
-        if !feats.allow_impure && !f.pure {
-            return Err(unsupported(target, format!("effectful {at}")));
-        }
-        f.params.iter().map(|p| &p.ty).chain([&f.ret]).try_for_each(|t| gate_ty(t, &at, target, feats))?;
-        let mut found: Option<String> = None;
-        walk_block(&f.body, &mut |node| {
-            if found.is_none() {
-                found = node_denial(mir, node, feats);
-            }
-        });
-        if let Some(why) = found {
-            return Err(unsupported(target, format!("{why} in {at}")));
-        }
-    }
-    match recursive_fn(mir) {
-        Some(name) if !feats.allow_recursion => Err(unsupported(target, format!("recursive function `{name}`"))),
-        _ => Ok(()),
-    }
+    let ordered = kahn_order(&graph).ok_or_else(|| unsupported(target, "cyclic type"))?;
+    Ok(ordered.into_iter().map(|n| (n, mir.choices.contains_key(n))).collect())
 }
 
-/// The by-value record (`false`) / choice (`true`) a field of type `ty` must be declared after.
-fn value_dep(ty: &MirType) -> Option<(&str, bool)> {
-    match ty {
-        MirType::Record(n) => Some((n.as_str(), false)),
-        MirType::Choice(n) => Some((n.as_str(), true)),
-        MirType::Array(elem, _) => value_dep(elem),
-        _ => None,
-    }
+/// Functions callee-first in lexical Kahn order, failing closed with `"recursive call"` on cycles.
+// @sace-calls fn_callees
+// @sace-calls kahn_order
+// @sace-calls unsupported
+pub(crate) fn topo_fn_order<'m>(mir: &'m MirModule, target: &'static str) -> Result<Vec<&'m MirFunction>, EmitError> {
+    let by_name: BTreeMap<&str, &MirFunction> = mir.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let graph: BTreeMap<&str, BTreeSet<&str>> = by_name.iter().map(|(&n, f)| (n, fn_callees(f))).collect();
+    let order = kahn_order(&graph).ok_or_else(|| unsupported(target, "recursive call"))?;
+    Ok(order.into_iter().filter_map(|name| by_name.get(name).copied()).collect())
 }
 
-// @sace-calls value_dep
-fn visit_type<'m>(mir: &'m MirModule, name: &'m str, is_choice: bool, seen: &mut BTreeSet<&'m str>, order: &mut Vec<(&'m str, bool)>) {
-    if !seen.insert(name) {
-        return;
-    }
-    let record_fields = mir.records.get(name).filter(|_| !is_choice).into_iter().flat_map(|r| &r.fields);
-    let choice_fields = mir.choices.get(name).filter(|_| is_choice).into_iter().flat_map(|c| &c.variants).flat_map(|v| &v.fields);
-    for (dep, dep_choice) in record_fields.chain(choice_fields).filter_map(|f| value_dep(&f.ty)) {
-        visit_type(mir, dep, dep_choice, seen, order);
-    }
-    order.push((name, is_choice));
-}
-
-/// Every record / choice as `(name, is_choice)`, each after the types it holds by value
-/// (deterministic: roots in name order) — the declaration order C11, WGSL, and ST need.
-// @sace-calls visit_type
-pub(crate) fn topo_type_order(mir: &MirModule) -> Vec<(&str, bool)> {
-    let mut roots: Vec<(&str, bool)> = mir.records.keys().map(|n| (n.as_str(), false)).collect();
-    roots.extend(mir.choices.keys().map(|n| (n.as_str(), true)));
-    roots.sort_unstable();
-    let (mut seen, mut order) = (BTreeSet::new(), Vec::with_capacity(roots.len()));
-    for (name, is_choice) in roots {
-        visit_type(mir, name, is_choice, &mut seen, &mut order);
-    }
-    order
-}
-
-/// Structural-hash externs `mir` declares or calls (same contract as `p112::strip_hash_externs`).
+/// Structural-hash externs `mir` declares or calls.
 // @sace-calls walk_module
 // @sace-calls is_hash_fn
 pub(crate) fn mir_hash_use(mir: &MirModule) -> HashUse {
@@ -347,7 +326,14 @@ pub(crate) fn mir_uses_decimal(mir: &MirModule) -> bool {
     uses
 }
 
-fn is_view_ty(ty: &MirType) -> bool { matches!(ty, MirType::Slice(_) | MirType::StrSlice) }
+fn is_view_ty(ty: &MirType) -> bool {
+    match ty {
+        MirType::Slice(_) | MirType::StrSlice => true,
+        MirType::Array(e, _) | MirType::Own(e) => is_view_ty(e),
+        MirType::Container(_, args) => args.iter().any(is_view_ty),
+        _ => false,
+    }
+}
 
 /// `true` if `mir` performs a `Slice` / `StrSlice` view operation or passes a view around.
 // @sace-calls walk_module
@@ -361,31 +347,39 @@ pub(crate) fn mir_uses_views(mir: &MirModule) -> bool {
     uses
 }
 
-/// Native identifier for a `SAL-MIR` function / record / choice name: qualified `a::b` names
+/// `true` if any function in `mir` calls a UTF-8 text runtime builtin (`sal_rt_str_*`).
+// @sace-calls walk_module
+pub(crate) fn mir_uses_text(mir: &MirModule) -> bool {
+    let mut uses = false;
+    walk_module(mir, &mut |node| {
+        uses |= matches!(node, MirNode::Expr(MirExpr { kind: MirExprKind::Runtime { symbol, .. }, .. }) if symbol.starts_with("sal_rt_str_"));
+    });
+    uses
+}
+
+/// Namespaced `SAL-MIR` identifier mangling: plain identifiers stay untouched; qualified names
 /// become `sal_ns_1a1b` exactly as the SAL-MIR / LLVM linkers mangle.
 // @sace-calls mangle_symbol
-pub(crate) fn mir_ident_mangle(name: &str) -> String { sal_mir::mir::mangle_symbol(name) }
+pub(crate) fn mir_ident_mangle(name: &str) -> String {
+    sal_mir::mir::mangle_symbol(name)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sal_mir::mir::{MirExtern, MirParam, TRAP_ASSERT, TRAP_BOUNDS, is_trap_code, lower_test_fns_to_mir};
     use sal_core::numeric::IntWidth;
+    use sal_core::targets::{BuiltinSupport, TargetId};
+    use sal_mir::mir::{MirExtern, MirParam, TRAP_ASSERT, TRAP_BOUNDS, is_trap_code, lower_test_fns_to_mir};
 
-    const ALL: MirTargetFeatures = MirTargetFeatures {
-        allow_128bit: true, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true, allow_choice_payload: true, allow_match: true, allow_recursion: true,
-        allow_impure: true, allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: true, allow_containers: true, allow_externs: true,
-    };
+    const ALL: MirTargetFeatures = MirTargetFeatures::from_target(TargetId::Native);
 
     fn checked(src: &str) -> Result<Module, String> {
-        let module = sal_core::parse_module(src).map_err(|e| format!("parse: {e}"))?;
-        sal_core::check_module(&module).map(|()| module).map_err(|e| format!("check: {e}"))
+        let m = sal_core::parse_module(src).map_err(|e| e.to_string())?;
+        sal_core::check_module(&m).map_err(|e| e.to_string())?;
+        Ok(m)
     }
-
     fn mir(src: &str) -> Result<MirModule, String> { lower_for_emit(&checked(src)?, "c").map_err(|e| e.to_string()) }
-
     fn denied(mir: &MirModule, feats: MirTargetFeatures) -> String { gate_mir(mir, "wgsl", &feats).err().map_or_else(String::new, |e| e.to_string()) }
-
     fn word_extern(name: &str) -> MirExtern { MirExtern { name: name.into(), params: Vec::new(), ret: MirType::Int(IntWidth::Int64) } }
 
     #[test]
@@ -413,7 +407,7 @@ mod tests {
         m.functions.iter_mut().for_each(|f| f.body = vec![rt(DEC_HASH)]);
         assert!(denied(&m, MirTargetFeatures { allow_hash: false, ..ALL }).contains("structural `hash`"));
         m.functions.iter_mut().for_each(|f| f.body = vec![rt("sal_rt_str_len")]);
-        assert!(denied(&m, MirTargetFeatures { allow_string: false, ..ALL }).contains("String"));
+        assert!(denied(&m, MirTargetFeatures { allow_string: false, builtins: BuiltinSupport { all: false, string_view: false, decimal: true, string_concat: false }, ..ALL }).contains("String"));
         assert_eq!(gate_mir(&m, "c", &MirTargetFeatures { allow_containers: false, ..ALL }), Ok(()));
         Ok(())
     }
@@ -421,7 +415,7 @@ mod tests {
     #[test]
     fn type_order_hash_decimal_view_and_mangle_scans() -> Result<(), String> {
         let types = mir("record A\n  b: B\n  c: C\nend\nrecord B\n  x: Int\nend\nchoice C\n  Red\n  Green\nend\n")?;
-        assert_eq!(topo_type_order(&types), [("B", false), ("C", true), ("A", false)]);
+        assert_eq!(topo_type_order(&types, "c").map_err(|e| e.to_string())?, [("B", false), ("C", true), ("A", false)]);
         let mut m = mir("function add(a: Int, b: Int) returns Int\n  return a + b\nend\nfunction yes() returns Bool\n  return true\nend\n")?;
         assert!(!mir_hash_use(&m).mix && !mir_uses_decimal(&m) && !mir_uses_views(&m));
         m.externs.push(word_extern(DEC_HASH));

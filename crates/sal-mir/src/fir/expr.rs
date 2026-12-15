@@ -81,10 +81,10 @@ fn int_width(cx: &FnCx<'_>, ty: &MirType) -> Result<IntWidth, FirError> {
 impl FnCx<'_> {
     // @sace-calls internal
     // @sace-calls lookup
-    /// Pushes the check of site `(addr, kind, sub)` that `cond` holds.
+        /// Pushes the check of site `(addr, kind, sub)` that `cond` holds.
     pub(super) fn fir_check(&mut self, b: &mut Builder, addr: usize, kind: SiteKind, sub: u32, cond: FirExpr) -> Result<(), FirError> {
         let site = self.sites.lookup((addr, kind, sub)).ok_or_else(|| internal(&self.fn_name, format!("no {kind:?} site numbered here")))?;
-        b.items.push(BItem::Check(site, cond, FaultKind::of_site(kind)));
+        b.items.push(BItem::Check(site, cond, crate::trap::TrapCode::of_site(kind)));
         Ok(())
     }
 

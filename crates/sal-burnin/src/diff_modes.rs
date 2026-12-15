@@ -27,9 +27,7 @@ use crate::rng::Rng;
 use crate::shrink::BugRegistry;
 use crate::telemetry::Telemetry;
 use sal_codegen::runtime::sal_rt_dec_mark;
-use sal_codegen::{
-    EmitError, EmitTarget, compile_module_native, compile_module_object, emit_module,
-};
+use sal_codegen::{EmitError, compile_module_native, compile_module_object, emit_module};
 use sal_core::{Module, check_module, parse_module};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,12 +224,9 @@ pub fn run_emit_step(rng: &mut Rng, telemetry: &Telemetry, bugs: &BugRegistry, r
 
     let (elabel, esrc) = generate_emit_edge_case(rng);
     if let Some(m) = parse_checked_module(&esrc) {
-        for target in [
-            EmitTarget::C, EmitTarget::Rust, EmitTarget::Swift, EmitTarget::Kotlin,
-            EmitTarget::Js, EmitTarget::St, EmitTarget::Wgsl,
-        ] {
+        for target in crate::quality_suites::TARGETS {
             match emit_module(&m, target) {
-                Ok(code) if !code.is_empty() && !code.contains("/* match */") && !code.contains("unsupported") => {
+                Ok(code) if !crate::diff_emit::is_placeholder_output(&code) => {
                     telemetry.emit_checks.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(EmitError::Unsupported { .. }) => { telemetry.emit_checks.fetch_add(1, Ordering::Relaxed); }

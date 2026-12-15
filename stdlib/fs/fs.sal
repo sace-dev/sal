@@ -1,0 +1,93 @@
+namespace stdlib.fs
+  choice FsError
+    NotFound
+    Permission
+    Io
+    InvalidArg
+    WouldBlock
+    Limit
+  end
+
+  choice LockMode
+    Shared
+    Exclusive
+  end
+
+  must record FileLock
+    handle: Int64
+  end
+
+  extern function sal_std_fs_read_bytes(path: String) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_fs_read_text(path: String) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_fs_write_atomic(path: String, data: Bytes) returns Int32 effects [io]
+
+  extern function sal_std_fs_write_text_atomic(path: String, text: String) returns Int32
+    effects [io]
+
+  extern function sal_std_fs_exists(path: String) returns Int effects [io]
+
+  extern function sal_std_fs_is_file(path: String) returns Int effects [io]
+
+  extern function sal_std_fs_is_dir(path: String) returns Int effects [io]
+
+  extern function sal_std_fs_file_size(path: String) returns Result<Int, Int32> effects [io]
+
+  extern function sal_std_fs_mkdir_all(path: String) returns Int32 effects [io]
+
+  extern function sal_std_fs_remove_file(path: String) returns Int32 effects [io]
+
+  extern function sal_std_fs_remove_dir_all(path: String) returns Int32 effects [io]
+
+  extern function sal_std_fs_temp_dir() returns Result<String, Int32> effects [alloc, io]
+
+  extern function sal_std_fs_walk_open(root: String, maxDepth: Int) returns Result<Int, Int32>
+    effects [io]
+
+  extern function sal_std_fs_walk_len(h: Int) returns Int effects [io]
+
+  extern function sal_std_fs_walk_get(h: Int, idx: Int) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_fs_walk_close(h: Int) returns Int32 effects [io]
+
+  extern function sal_std_fs_open_walk_count() returns Int effects [io]
+
+  extern function sal_std_fs_lock(path: String, exclusive: Int, nonBlocking: Int) returns Result<Int, Int32>
+    effects [io]
+
+  extern function sal_std_fs_unlock(h: Int) returns Int32 effects [io]
+
+  extern function sal_std_fs_open_lock_count() returns Int effects [io]
+
+  function fsError(code: Int32) returns FsError effects none
+  do
+    if code == stdlib::errNotFound()
+      return FsError::NotFound
+    end
+    if code == stdlib::errPermission()
+      return FsError::Permission
+    end
+    if code == stdlib::errInvalidHandle() or code == stdlib::errInvalidArg()
+      return FsError::InvalidArg
+    end
+    if code == stdlib::errTimeout()
+      return FsError::WouldBlock
+    end
+    if code == stdlib::errLimit()
+      return FsError::Limit
+    end
+    return FsError::Io
+  end
+
+  private function fsUnit(code: Int32) returns Result<Unit, FsError> effects none
+  do
+    if code == stdlib::errOk()
+      return Ok()
+    end
+    return Err(fsError(code))
+  end
+end

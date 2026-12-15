@@ -1,0 +1,148 @@
+namespace stdlib.crypto
+  private function testRing(alg: AeadAlg) returns KeyRing effects [alloc]
+  do
+    match keyringNew(CryptoPolicy::PostQuantumStrict, alg)
+      case Ok(ring)
+        return ring
+      case Err(_)
+        assert(false)
+        return KeyRing(handle: 0)
+    end
+  end
+
+  private function testSeal(
+    edit ring: KeyRing,
+    text: String,
+    context: String
+  ) returns Result<SealedEnvelope, CryptoError>
+    effects [alloc]
+  do
+    match nonceNew()
+      case Ok(nonce)
+        return keyringSeal(edit ring, take nonce, bytesFromString(text), bytesFromString(context))
+      case Err(e)
+        return Err(e)
+    end
+  end
+
+  private function okEnvelope(r: Result<SealedEnvelope, CryptoError>) returns SealedEnvelope
+    effects [alloc]
+  do
+    match r
+      case Ok(envelope)
+        return envelope
+      case Err(_)
+        assert(false)
+        return SealedEnvelope(version: 0, algId: 0, keyId: 0, nonce: bytesNew(), ciphertext: bytesNew())
+    end
+  end
+
+  private function checkRing(alg: AeadAlg) returns Unit effects [alloc]
+  do
+    var ring = testRing(alg)
+    let tenant = bytesFromString("tenant-a")
+    assertEq(keyringActiveId(edit ring), Ok(1))
+    let first = okEnvelope(testSeal(edit ring, "ledger row 1", "tenant-a"))
+    assertEq(first.keyId, 1)
+    assertEq(first.algId, aeadAlgId(alg) as UInt32)
+    assertEq(keyringRotate(edit ring), Ok(2))
+    assertEq(keyringKeyStatus(edit ring, 1), Some(KeyStatus::Retired))
+    assertEq(bytesToString(okBytes(keyringOpen(edit ring, first, tenant))), "ledger row 1")
+    let fresh = okEnvelope(testSeal(edit ring, "ledger row 2", "tenant-a"))
+    assertEq(fresh.keyId, 2)
+    assertEq(errOf(keyringOpen(edit ring, fresh, bytesFromString("tenant-b"))), Some(CryptoError::AuthFailed))
+    let swapped = SealedEnvelope(version: fresh.version, algId: fresh.algId, keyId: 1, nonce: fresh.nonce, ciphertext: fresh.ciphertext)
+    assertEq(errOf(keyringOpen(edit ring, swapped, tenant)), Some(CryptoError::AuthFailed))
+    let future = SealedEnvelope(version: 9, algId: fresh.algId, keyId: fresh.keyId, nonce: fresh.nonce, ciphertext: fresh.ciphertext)
+    assertEq(errOf(keyringOpen(edit ring, future, tenant)), Some(CryptoError::PolicyRejected))
+    assert(isOk(keyringRevoke(edit ring, 1)))
+    assertEq(keyringKeyStatus(edit ring, 1), Some(KeyStatus::Revoked))
+    assertEq(errOf(keyringOpen(edit ring, first, tenant)), Some(CryptoError::RevokedKey))
+    assertEq(keyringRetire(edit ring, 1), Err(CryptoError::RevokedKey))
+    assertEq(bytesToString(okBytes(keyringOpen(edit ring, fresh, tenant))), "ledger row 2")
+    assert(isOk(keyringRetire(edit ring, 2)))
+    assertEq(keyringActiveId(edit ring), Err(CryptoError::NoActiveKey))
+    assert(isErr(testSeal(edit ring, "x", "y")))
+    assertEq(keyringKeyStatus(edit ring, 99), None)
+    assert(isOk(keyringClose(take ring)))
+  end
+
+  test "keyring rotation keeps old envelopes readable until revocation" effects [alloc]
+  do
+    checkRing(AeadAlg::ChaCha20Poly1305)
+    checkRing(AeadAlg::Aes256Gcm)
+    assertEq(cryptoOpenCount(), 0)
+  end
+
+  test "sealed envelopes round-trip through the wire form" effects [alloc]
+  do
+    let envelope = SealedEnvelope(version: 1, algId: 2, keyId: 72623859790382856, nonce: bytesFromString("123456789012"), ciphertext: bytesFromString("ct"))
+    let wire = envelopeEncode(envelope)
+    assertEq(bytesLength(wire), 30)
+    assertEq(bytesGet(wire, 3), 1)
+    assertEq(bytesGet(wire, 8), 1)
+    assertEq(bytesGet(wire, 15), 8)
+    match envelopeDecode(wire)
+      case Ok(back)
+        assertEq(back.version, 1)
+        assertEq(back.algId, 2)
+        assertEq(back.keyId, 72623859790382856)
+        assert(constantTimeEq(back.nonce, envelope.nonce))
+        assert(constantTimeEq(back.ciphertext, envelope.ciphertext))
+      case Err(_)
+        assert(false)
+    end
+    assert(isErr(envelopeDecode(bytesFromString("short"))))
+  end
+
+  test "compat is rejected under PostQuantumStrict" effects [alloc]
+  do
+    let strict = CryptoPolicy::PostQuantumStrict
+    let m = bytesFromString("m")
+    assert(isErr(stdlib::crypto::compat::ed25519Keygen(strict)))
+    assert(isErr(stdlib::crypto::compat::p256Keygen(strict)))
+    assertEq(stdlib::crypto::compat::ed25519Verify(strict, m, m, m), Err(CryptoError::PolicyRejected))
+    assertEq(stdlib::crypto::compat::p256Verify(strict, m, m, m), Err(CryptoError::PolicyRejected))
+    assertEq(stdlib::crypto::compat::rsaPssVerify(strict, m, m, m), Err(CryptoError::PolicyRejected))
+    assertEq(errOf(stdlib::crypto::compat::sha256(strict, m)), Some(CryptoError::PolicyRejected))
+  end
+
+  test "compat ed25519, p256 and sha256 work under HybridPreferred" effects [alloc]
+  do
+    let hybrid = CryptoPolicy::HybridPreferred
+    let msg = bytesFromString("hello")
+    let digest = okBytes(stdlib::crypto::compat::sha256(hybrid, bytesFromString("abc")))
+    assert(constantTimeEq(digest, testHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")))
+    match stdlib::crypto::compat::ed25519Keygen(hybrid)
+      case Ok(kp)
+        let sig = okBytes(stdlib::crypto::compat::ed25519Sign(hybrid, kp.secretKey, msg))
+        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, kp.publicKey, msg, sig), Ok(true))
+        assertEq(stdlib::crypto::compat::ed25519Verify(hybrid, kp.publicKey, bytesFromString("hellO"), sig), Ok(false))
+      case Err(_)
+        assert(false)
+    end
+    match stdlib::crypto::compat::p256Keygen(hybrid)
+      case Ok(alice)
+        let sig = okBytes(stdlib::crypto::compat::p256Sign(hybrid, alice.secretKey, msg))
+        assertEq(stdlib::crypto::compat::p256Verify(hybrid, alice.publicKey, msg, sig), Ok(true))
+        match stdlib::crypto::compat::p256Keygen(hybrid)
+          case Ok(bob)
+            match stdlib::crypto::compat::p256Ecdh(hybrid, alice.secretKey, bob.publicKey)
+              case Ok(ab)
+                match stdlib::crypto::compat::p256Ecdh(hybrid, bob.secretKey, alice.publicKey)
+                  case Ok(ba)
+                    assert(secretEq(ab, ba))
+                  case Err(_)
+                    assert(false)
+                end
+              case Err(_)
+                assert(false)
+            end
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+  end
+end

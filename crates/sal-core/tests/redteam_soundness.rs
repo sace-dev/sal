@@ -1,22 +1,4 @@
-use sal_core::{check_module, parse_module};
-
-fn assert_rejects(label: &str, src: &str, expected_msg: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
-    let err = check_module(&module)
-        .expect_err(&format!("{label}: expected type-check error containing `{expected_msg}`"));
-    assert!(
-        err.diagnostics.iter().any(|d| d.message.contains(expected_msg)),
-        "{label}: expected diagnostic containing `{expected_msg}`, got {:?}",
-        err.diagnostics
-    );
-}
-
-fn assert_accepts(label: &str, src: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("{label}: parse failed: {e:?}"));
-    if let Err(err) = check_module(&module) {
-        panic!("{label}: expected clean check, got {:?}", err.diagnostics);
-    }
-}
+mod common;
 
 #[test]
 fn p0_1_rejects_equality_comparison_on_linear_must_values() {
@@ -28,7 +10,7 @@ fn p0_1_rejects_equality_comparison_on_linear_must_values() {
         ("ticket_rvalue_eq_ticket_rvalue", "function bad() returns Bool do\n  return Ticket(id: 1) == Ticket(id: 2)\nend"),
         ("ticket_rvalue_ne_ticket_rvalue", "function bad() returns Bool do\n  return Ticket(id: 1) != Ticket(id: 2)\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "cannot be discarded outside a consuming sink",
@@ -58,18 +40,18 @@ extern function makeTicket() returns Result<Ticket, Int> effects [ffi]
         ("call_nested_try_with_must_sibling", "function bad(take t: Ticket, r: Result<Int, Int>) returns Result<Int, Int> effects [ffi] do\n  return Ok(usePair(take t, 1 + try r))\nend"),
         ("ctor_try_must_with_try_sibling", "function bad(r: Result<Int, Int>) returns Result<Pair, Int> effects [ffi] do\n  return Ok(Pair(a: try makeTicket(), b: try r))\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "cannot combine `try` with linear `must` argument",
         );
     }
 
-    assert_accepts(
+    common::assert_accepts(
         "bind_try_before_constructing_must_pair",
         &format!("{base}\nfunction good(r: Result<Int, Int>) returns Result<Pair, Int> do\n  let x = try r\n  let t = Ticket(id: 1)\n  return Ok(Pair(a: take t, b: x))\nend\n"),
     );
-    assert_accepts(
+    common::assert_accepts(
         "single_arg_ok_of_try_must",
         &format!("{base}\nfunction good() returns Result<Ticket, Int> effects [ffi] do\n  return Ok(try makeTicket())\nend\n"),
     );
@@ -99,14 +81,14 @@ extern function makePair() returns Pair effects [ffi]
         ("ticket_ctor_rvalue_field_projection", "function bad() returns Int do\n  return Ticket(id: 7).id\nend"),
         ("call_result_must_field_projection", "function bad() returns Int effects [ffi] do\n  return makePair().tag\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "cannot be discarded outside a consuming sink",
         );
     }
 
-    assert_accepts(
+    common::assert_accepts(
         "plain_record_rvalue_field_projection_allowed",
         &format!("{base}\nfunction ok() returns Int do\n  return Plain(a: 1, b: 2).a\nend\n"),
     );
@@ -128,7 +110,7 @@ end
         ("wildcard_discards_must_record", "function bad(take t: Ticket) returns Int do\n  match t\n    else\n      return 0\n  end\nend"),
         ("wildcard_discards_record_containing_must", "function bad(take h: Holder) returns Int do\n  match h\n    else\n      return 0\n  end\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "wildcard `else` arm discards linear `must` value",
@@ -193,10 +175,10 @@ end
         ("call_edit_then_compound_read", "function bad() returns Int do\n  let mut r = Rec(id: 1)\n  return editFirst(edit r, r.id + 1)\nend"),
         ("call_fn_read_then_edit", "function bad() returns Int do\n  let mut r = Rec(id: 1)\n  return editWithInt(inspect(r), edit r)\nend"),
     ] {
-        assert_rejects(label, &format!("{base}\n{fn_src}\n"), "MVS aliasing violation");
+        common::assert_rejects(label, &format!("{base}\n{fn_src}\n"), "MVS aliasing violation");
     }
 
-    assert_accepts(
+    common::assert_accepts(
         "shared_read_only_compound_args_allowed",
         &format!("{base}\nfunction good(r: Rec) returns Int do\n  return readBoth(r.id + 1, r.id + 2)\nend\n"),
     );
@@ -211,7 +193,7 @@ fn p1_4_rejects_take_from_non_variable_in_ctors_and_builtin_variants() {
         ("ok_take_field_access", "function bad(r: Box) returns Result<Int, Int> do\n  return Ok(take r.x)\nend"),
         ("err_take_compound_expr", "function bad(r: Box) returns Result<Int, Int> do\n  return Err(take r.x)\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "cannot `take` from non-variable expression",
@@ -237,8 +219,8 @@ function checkSymmetric(
   return a and b and c and d and e and f and g
 end
 "#;
-    assert_accepts("symmetric_some_comparisons", ok_src);
-    assert_rejects(
+    common::assert_accepts("symmetric_some_comparisons", ok_src);
+    common::assert_rejects(
         "some_lhs_hint_enforces_u8_range",
         "function bad(optU8: Option<UInt8>) returns Bool do\n  return Some(256) == optU8\nend\n",
         "out of range",
@@ -277,7 +259,7 @@ extern function makeTickets() returns Array<Ticket, 2> effects [ffi]
         ("choice_unit_variant_eq_drops_must_type", "function bad() returns Bool do\n  return Empty == Empty\nend"),
         ("array_builtin_drops_must_array_rvalue", "function bad() returns Int effects [ffi] do\n  return arrayLength(makeTickets())\nend"),
     ] {
-        assert_rejects(
+        common::assert_rejects(
             label,
             &format!("{base}\n{fn_src}\n"),
             "cannot be discarded outside a consuming sink",
@@ -304,22 +286,22 @@ function goodSinks() returns Result<Int, Int> effects [ffi] do\n\
   end\n\
 end\n"
     );
-    assert_accepts("whitelisted_linear_sinks_and_local_borrows_pass", &valid_sinks);
+    common::assert_accepts("whitelisted_linear_sinks_and_local_borrows_pass", &valid_sinks);
 }
 
 #[test]
 fn p1_5_rejects_old_result_and_nested_old_in_ensures() {
-    assert_rejects(
+    common::assert_rejects(
         "old_result",
         "function badOldResult() returns Int\n  ensures old(result) == 1\ndo\n  return 1\nend\n",
         "cannot reference `result` inside `old(...)`",
     );
-    assert_rejects(
+    common::assert_rejects(
         "old_nested",
         "function badNestedOld(x: Int) returns Int\n  ensures old(old(x)) == 1\ndo\n  return x\nend\n",
         "`old(...)` is only allowed inside `ensures`",
     );
-    assert_accepts(
+    common::assert_accepts(
         "valid_old_and_result",
         "function goodOld(edit x: Int) returns Int\n  ensures result == old(x) + 1\ndo\n  x = x + 1\n  return x\nend\n",
     );

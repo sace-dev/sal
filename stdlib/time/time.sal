@@ -1,0 +1,110 @@
+namespace stdlib.time
+  extern function sal_std_time_monotonic_ns() returns Int64 effects [io]
+
+  extern function sal_std_time_unix_ms() returns Int64 effects [io]
+
+  extern function sal_std_time_sleep_ms(ms: Int64) returns Int64 effects [io]
+
+  record Instant
+    ns: Int64
+  end
+
+  record Duration
+    ns: Int64
+  end
+
+  function nowMonotonic() returns Instant effects [io]
+  do
+    return Instant(ns: sal_std_time_monotonic_ns())
+  end
+
+  function elapsed(since: Instant) returns Duration effects [io]
+  do
+    let now = sal_std_time_monotonic_ns()
+    return Duration(ns: elapsedNs(since.ns, now))
+  end
+
+  function durationNs(d: Duration) returns Int64 effects none
+  do
+    return d.ns
+  end
+
+  function durationMs(d: Duration) returns Int64 effects none
+  do
+    return d.ns / 1000000
+  end
+
+  function fromMs(ms: Int64) returns Duration
+    effects none
+    ensures result.ns >= 0
+  do
+    if ms <= 0
+      return Duration(ns: 0)
+    end
+    return Duration(ns: msToNs(ms))
+  end
+
+  function deadlineExceeded(start: Instant, timeout: Duration) returns Bool effects [io]
+  do
+    let now = sal_std_time_monotonic_ns()
+    return elapsedNs(start.ns, now) >= timeout.ns
+  end
+
+  function sleepMs(ms: Int64) returns Unit effects [io]
+  do
+    let done = sal_std_time_sleep_ms(ms)
+  end
+
+  function unixTimeMs() returns Int64 effects [io]
+  do
+    return sal_std_time_unix_ms()
+  end
+
+  private function timePushPadded(edit output: Bytes, v: Int64, width: Int64) returns Unit
+    effects [alloc]
+    requires v >= 0 and width >= 1 and width <= 4
+  do
+    var scale: Int64 = 1
+    for i in 1..width
+      scale = scale * 10
+    end
+    while scale > 0
+      bytesPush(output, (v / scale % 10) as UInt8 + 48)
+      scale = scale / 10
+    end
+  end
+
+  function formatRfc3339Utc(unixMs: Int64) returns String
+    effects [alloc]
+    ensures stringLength(result) == 24
+  do
+    let lo = -62167219200000
+    let hi = 253402300799999
+    var ms = unixMs
+    if ms < lo
+      ms = lo
+    end
+    if ms > hi
+      ms = hi
+    end
+    let sinceMin = ms - lo
+    let date = daysToCivilDate(sinceMin / 86400000 + minCivilDay())
+    let ofDay = sinceMin % 86400000
+    var output = bytesNew()
+    timePushPadded(edit output, date.year, 4)
+    bytesPush(output, 45)
+    timePushPadded(edit output, date.month, 2)
+    bytesPush(output, 45)
+    timePushPadded(edit output, date.day, 2)
+    bytesPush(output, 84)
+    timePushPadded(edit output, ofDay / 3600000, 2)
+    bytesPush(output, 58)
+    timePushPadded(edit output, ofDay / 60000 % 60, 2)
+    bytesPush(output, 58)
+    timePushPadded(edit output, ofDay / 1000 % 60, 2)
+    bytesPush(output, 46)
+    timePushPadded(edit output, ofDay % 1000, 3)
+    bytesPush(output, 90)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+end

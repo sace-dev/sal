@@ -10,35 +10,19 @@
 
 use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use sal_burnin::rng::Rng;
-use sal_core::{check_module, parse_module};
 use std::fmt::Write as _;
 use std::time::Duration;
+mod common;
 
 /// A Lean query, its SAL program, and (for targeted cases) the exact expected Lean verdict.
 struct Case(String, String, Option<&'static str>);
 
-/// The Lean oracle. On Linux it is Lake-built on first use and must exist; elsewhere a missing
-/// executable skips the suite.
 fn oracle() -> Option<LeanBatchOracle> {
-    match LeanBatchOracle::discover_or_build() {
-        Ok(oracle) => Some(oracle.with_timeout(Duration::from_mins(1))),
-        Err(error) => {
-            let linux = cfg!(target_os = "linux");
-            assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/: {error}");
-            eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
-            None
-        }
-    }
+    common::lean_oracle(Duration::from_mins(1))
 }
 
-/// `sal-core`'s verdict: `Ok`, or its diagnostics, one per line.
 fn core_verdict(source: &str) -> Result<(), String> {
-    let module = parse_module(source)
-        .unwrap_or_else(|error| panic!("generated SAL must parse: {error:?}\n{source}"));
-    check_module(&module).map_err(|error| {
-        let messages = error.diagnostics.iter().map(|d| d.message.as_str());
-        messages.collect::<Vec<_>>().join("\n")
-    })
+    common::core_verdict(source)
 }
 
 /// Per suite, the `sal-core` diagnostic categories a rejection may carry. Every diagnostic must
@@ -270,10 +254,6 @@ fn must_obligations_match_lean() {
     differential("must", MUST_FAULTS, &cases, 50);
 }
 
-// ---------------------------------------------------------------- `Secret<T>` flow
-
-const EFFECTS: [&str; 6] = ["alloc", "io", "net", "log", "ffi", "hw"];
-
 const SECRET_SINKS: &str = "log io net ffi hw alloc pure return_secret return_plain branch eq";
 
 #[rustfmt::skip]
@@ -306,7 +286,7 @@ fn secret_flow_matches_lean() {
 // ---------------------------------------------------------------- effect budgets
 
 fn effect_set(mask: usize) -> Vec<&'static str> {
-    EFFECTS
+    sal_core::builtins::effects::EFFECT_NAMES
         .iter()
         .enumerate()
         .filter(|(bit, _)| mask & (1 << bit) != 0)

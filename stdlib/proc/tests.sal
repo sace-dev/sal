@@ -1,0 +1,158 @@
+namespace stdlib.proc
+  private function procTestArgs(a: String, b: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a)
+    listPush(xs, b)
+    return xs
+  end
+
+  private function procTestSpawn(program: String, args: List<String>) returns ChildProcess
+    effects [alloc, io]
+  do
+    match spawn(program, args)
+      case Ok(child)
+        return child
+      case Err(e)
+        assert(false)
+        return ChildProcess(handle: 0)
+    end
+  end
+
+  private function procTestLetters(n: Int) returns Bytes
+    effects [alloc]
+    requires n >= 0
+  do
+    var output = bytesNew()
+    for i in 0..n
+      bytesPush(output, (97 + i % 26) as UInt8)
+    end
+    return output
+  end
+
+  private function procTestZeros(data: Bytes, n: Int) returns Bool
+    effects none
+    requires n >= 0
+  do
+    if bytesLength(data) < n
+      return false
+    end
+    for i in 0..n
+      if bytesGet(data, i) != 0
+        return false
+      end
+    end
+    return true
+  end
+
+  private function procTestTail(data: Bytes, from: Int, want: Bytes) returns Bool
+    effects none
+    requires from >= 0
+  do
+    if bytesLength(data) != from + bytesLength(want)
+      return false
+    end
+    for i in 0..bytesLength(want)
+      if bytesGet(data, from + i) != bytesGet(want, i)
+        return false
+      end
+    end
+    return true
+  end
+
+  test "runCapture feeds stdin and captures stdout, stderr and the exit code" effects [alloc, io]
+  do
+    let before = procOpenCount()
+    let args = procTestArgs("-c", "cat; echo oops >&2; exit 7")
+    match runCapture("sh", args, bytesFromString("hello\n"), 10000)
+      case Ok(output)
+        assertEq(output.exitCode, 7)
+        assertEq(output.stdout, bytesFromString("hello\n"))
+        assertEq(output.stderr, bytesFromString("oops\n"))
+      case Err(e)
+        assert(false)
+    end
+    assertEq(procOpenCount(), before)
+  end
+
+  test "runCapture never deadlocks on full stdout, stderr and stdin pipes" effects [alloc, io]
+  do
+    let before = procOpenCount()
+    let input = procTestLetters(140000)
+    let script = "head -c 270000 /dev/zero >&2; head -c 270000 /dev/zero; tee /dev/stderr"
+    match runCapture("sh", procTestArgs("-c", script), input, 20000)
+      case Ok(output)
+        assertEq(output.exitCode, 0)
+        assert(procTestZeros(output.stdout, 270000))
+        assert(procTestTail(output.stdout, 270000, input))
+        assert(procTestZeros(output.stderr, 270000))
+        assert(procTestTail(output.stderr, 270000, input))
+      case Err(e)
+        assert(false)
+    end
+    assertEq(procOpenCount(), before)
+  end
+
+  test "runCapture enforces the timeout and the output cap" effects [alloc, io]
+  do
+    let before = procOpenCount()
+    let sleepArgs: List<String> = listNew()
+    listPush(sleepArgs, "60")
+    match runCapture("sleep", sleepArgs, bytesNew(), 100)
+      case Ok(output)
+        assert(false)
+      case Err(e)
+        assertEq(e, ProcError::Timeout)
+    end
+    match runCaptureCapped("sh", procTestArgs("-c", "head -c 10000000 /dev/zero"), bytesNew(), 20000, 4096)
+      case Ok(output)
+        assert(false)
+      case Err(e)
+        assertEq(e, ProcError::Limit)
+    end
+    match runCaptureCapped("true", listNew(), bytesNew(), 1000, 0)
+      case Ok(output)
+        assert(false)
+      case Err(e)
+        assertEq(e, ProcError::InvalidArg)
+    end
+    match runCapture("/nonexistent/sal-proc-missing", listNew(), bytesNew(), 1000)
+      case Ok(output)
+        assert(false)
+      case Err(e)
+        assertEq(e, ProcError::NotFound)
+    end
+    assertEq(procOpenCount(), before)
+  end
+
+  test "a ChildProcess is waited, killed and closed exactly once" effects [alloc, io]
+  do
+    let before = procOpenCount()
+    let sleepArgs: List<String> = listNew()
+    listPush(sleepArgs, "60")
+    var child = procTestSpawn("sleep", sleepArgs)
+    assertEq(procOpenCount(), before + 1)
+    assertEq(tryWait(edit child), Ok(None))
+    assertEq(wait(edit child, 20), Err(ProcError::Timeout))
+    assertEq(kill(edit child), Ok())
+    assertEq(tryWait(edit child), Ok(Some(137)))
+    assertEq(close(take child), Ok())
+    var quick = procTestSpawn("sh", procTestArgs("-c", "exit 5"))
+    assertEq(wait(edit quick, 0), Ok(5))
+    assertEq(close(take quick), Ok())
+    let running = procTestSpawn("sleep", sleepArgs)
+    assertEq(close(take running), Ok())
+    assertEq(procOpenCount(), before)
+  end
+
+  test "spawn reports a missing program" effects [alloc, io]
+  do
+    match spawn("/nonexistent/sal-proc-missing", listNew())
+      case Ok(child)
+        assert(false)
+        let _ = close(take child)
+      case Err(e)
+        assertEq(e, ProcError::NotFound)
+    end
+  end
+end

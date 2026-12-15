@@ -1,0 +1,282 @@
+namespace stdlib.json
+  extern function sal_rt_live_allocations() returns Int effects none
+
+  function testSample() returns JsonDoc effects [alloc]
+  do
+    var doc = docNew()
+    let objectId = addObject(edit doc)
+    let list = addArray(edit doc)
+    let one = addInt(edit doc, 1)
+    let quarter = unwrapOr(addNumberText(edit doc, "2.5e-1"), -1)
+    let nothing = addNull(edit doc)
+    let text = addString(edit doc, "tab\there \"q\"")
+    let yes = addBool(edit doc, true)
+    let inner = addObject(edit doc)
+    let no = addBool(edit doc, false)
+    let empty = addObject(edit doc)
+    assert(arrayPush(edit doc, list, one))
+    assert(arrayPush(edit doc, list, quarter))
+    assert(arrayPush(edit doc, list, nothing))
+    assert(objectSet(edit doc, objectId, "zeta", list))
+    assert(objectSet(edit doc, objectId, "alpha", text))
+    assert(objectSet(edit doc, objectId, "mid", yes))
+    assert(objectSet(edit doc, inner, "y", no))
+    assert(objectSet(edit doc, inner, "x", empty))
+    assert(objectSet(edit doc, objectId, "inner", inner))
+    assert(setRoot(edit doc, objectId))
+    return doc
+  end
+
+  function testLeakWork() returns Int effects [alloc]
+  do
+    var total = 0
+    match parse("{\"b\": [1, 2.5, {\"z\": \"q\\n\", \"z\": 1}, true], \"a\": \"\\u00e9\\uD83D\\uDE00\"}")
+      case Ok(doc)
+        let a = stringifyCanonical(doc)
+        let b = stringifyPretty(doc, 2)
+        let c = asString(doc, 9)
+        total = stringLength(a) + stringLength(b)
+        docDrop(take doc)
+      case Err(e)
+        total = -1
+    end
+    match parse("[1, {\"a\": \"\\uD800\"}]")
+      case Ok(doc)
+        docDrop(take doc)
+      case Err(e)
+        total = total + e.col
+    end
+    var built = testSample()
+    let d = objectKeyAt(built, 0, 0)
+    let e = asNumberText(built, 3)
+    let f = asNumberText(built, 4)
+    let g = stringify(built)
+    docDrop(take built)
+    return total
+  end
+
+  test "builder output in all three formats" effects [alloc]
+  do
+    let doc = testSample()
+    assertEq(stringify(doc), "{\"zeta\":[1,2.5e-1,null],\"alpha\":\"tab\\there \\\"q\\\"\",\"mid\":true,\"inner\":{\"y\":false,\"x\":{}}}")
+    assertEq(stringifyCanonical(doc), "{\"alpha\":\"tab\\there \\\"q\\\"\",\"inner\":{\"x\":{},\"y\":false},\"mid\":true,\"zeta\":[1,2.5e-1,null]}")
+    let pretty = "{\n  \"zeta\": [\n    1,\n    2.5e-1,\n    null\n  ],\n  \"alpha\": \"tab\\there \\\"q\\\"\",\n  \"mid\": true,\n  \"inner\": {\n    \"y\": false,\n    \"x\": {}\n  }\n}"
+    assertEq(stringifyPretty(doc, 2), pretty)
+    assertEq(stringifyPretty(testDoc("[1,{\"a\":[]}]"), 0), "[\n1,\n{\n\"a\": []\n}\n]")
+    assertEq(stringifyPretty(testDoc("[[1]]"), 8), "[\n        [\n                1\n        ]\n]")
+    assertEq(stringifyPretty(testDoc("7"), 4), "7")
+  end
+
+  test "builder round-trips through canonical text byte for byte" effects [alloc]
+  do
+    let canon = stringifyCanonical(testSample())
+    let reparsed = testDoc(canon)
+    assertEq(stringifyCanonical(reparsed), canon)
+    assertEq(testCanon(stringify(testSample())), canon)
+    assertEq(testCanon(stringifyPretty(testSample(), 3)), canon)
+  end
+
+  test "canonical form ignores key order and sorts by UTF-8 bytes" effects [alloc]
+  do
+    let a = testCanon("{\"b\": 1, \"a\": {\"d\": [true, {\"y\": 1, \"x\": 2}], \"c\": null}}")
+    let b = testCanon("{\"a\": {\"c\": null, \"d\": [true, {\"x\": 2, \"y\": 1}]}, \"b\": 1}")
+    assertEq(a, b)
+    assertEq(a, "{\"a\":{\"c\":null,\"d\":[true,{\"x\":2,\"y\":1}]},\"b\":1}")
+    assertEq(testCanon(a), a)
+    assertEq(testCanon("{\"b\":1,\"a\":2,\"aa\":3,\"A\":4,\"é\":5,\"\":6,\"ab\":7}"), "{\"\":6,\"A\":4,\"a\":2,\"aa\":3,\"ab\":7,\"b\":1,\"é\":5}")
+    assertEq(testCanon("[3, 1, 2]"), "[3,1,2]")
+  end
+
+  test "canonical form sorts large objects stably" effects [alloc]
+  do
+    var doc = docNew()
+    let objectId = addObject(edit doc)
+    for i in 0..40
+      let key = formatInt((i * 17 % 40) as Int64)
+      let v = addInt(edit doc, i as Int64)
+      assert(objectSet(edit doc, objectId, key, v))
+    end
+    assert(setRoot(edit doc, objectId))
+    let canon = stringifyCanonical(doc)
+    assertEq(stringSlice(canon, 0, 21), "{\"0\":0,\"1\":33,\"10\":10")
+    assertEq(testCanon(stringify(doc)), canon)
+    assertEq(objectLen(testDoc(canon), 0), Some(40))
+  end
+
+  test "string escaping is minimal and exact" effects [alloc]
+  do
+    var raw = bytesNew()
+    for b in 0..32
+      bytesPush(raw, b as UInt8)
+    end
+    bytesPush(raw, 34)
+    bytesPush(raw, 92)
+    bytesPush(raw, 47)
+    bytesPush(raw, 127)
+    var doc = docNew()
+    let str = addString(edit doc, bytesToString(raw))
+    assert(setRoot(edit doc, str))
+    let output = stringify(doc)
+    assertEq(stringSlice(output, 0, 178), "\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\/")
+    assertEq(stringLength(output), 180)
+    assertEq(stringByteAt(output, 178), 127)
+    assertEq(stringByteAt(output, 179), 34)
+    assertEq(asString(testDoc(output), 0), Some(bytesToString(raw)))
+  end
+
+  test "number text builder validates RFC 8259 grammar" effects [alloc]
+  do
+    var doc = docNew()
+    let one = unwrapOr(addNumberText(edit doc, "1"), -1)
+    assertEq(kind(doc, one), Some(JsonKind::Int))
+    let min = unwrapOr(addNumberText(edit doc, "-9223372036854775808"), -1)
+    assertEq(asNumberText(doc, min), Some("-9223372036854775808"))
+    let frac = unwrapOr(addNumberText(edit doc, "-0.5E+10"), -1)
+    assertEq(asNumberText(doc, frac), Some("-0.5E+10"))
+    assertEq(addNumberText(edit doc, "007"), None)
+    assertEq(addNumberText(edit doc, ""), None)
+    assertEq(addNumberText(edit doc, "1 "), None)
+    assertEq(addNumberText(edit doc, "abc"), None)
+    assertEq(addNumberText(edit doc, "1.5."), None)
+    assertEq(addNumberText(edit doc, "Infinity"), None)
+    assertEq(nodeCount(doc), 3)
+  end
+
+  test "builder refuses cycles, shared children and wrong kinds" effects [alloc]
+  do
+    var doc = docNew()
+    let outer = addArray(edit doc)
+    let inner = addArray(edit doc)
+    let objectId = addObject(edit doc)
+    let leaf = addInt(edit doc, 5)
+    assert(arrayPush(edit doc, outer, inner))
+    assert(arrayPush(edit doc, inner, objectId))
+    assertEq(arrayPush(edit doc, objectId, leaf), false)
+    assertEq(objectSet(edit doc, inner, "k", leaf), false)
+    assertEq(arrayPush(edit doc, inner, outer), false)
+    assertEq(objectSet(edit doc, objectId, "loop", outer), false)
+    assertEq(arrayPush(edit doc, outer, outer), false)
+    assertEq(arrayPush(edit doc, outer, inner), false)
+    assertEq(arrayPush(edit doc, outer, 99), false)
+    assertEq(arrayPush(edit doc, -1, leaf), false)
+    assertEq(setRoot(edit doc, 99), false)
+    assert(objectSet(edit doc, objectId, "v", leaf))
+    assertEq(arrayPush(edit doc, outer, leaf), false)
+    assert(setRoot(edit doc, outer))
+    assertEq(stringify(doc), "[[{\"v\":5}]]")
+    assertEq(root(doc), outer)
+  end
+
+  test "objectSet replaces values and detaches the old child" effects [alloc]
+  do
+    var doc = docNew()
+    let objectId = addObject(edit doc)
+    let first = addString(edit doc, "old")
+    assert(objectSet(edit doc, objectId, "k", first))
+    let nothing = addNull(edit doc)
+    let two = addInt(edit doc, 2)
+    assert(objectSet(edit doc, objectId, "j", nothing))
+    assert(objectSet(edit doc, objectId, "k", two))
+    assertEq(objectLen(doc, objectId), Some(2))
+    assertEq(objectKeyAt(doc, objectId, 0), Some("k"))
+    let list = addArray(edit doc)
+    assert(arrayPush(edit doc, list, first))
+    assert(objectSet(edit doc, objectId, "list", list))
+    assert(setRoot(edit doc, objectId))
+    assertEq(stringify(doc), "{\"k\":2,\"j\":null,\"list\":[\"old\"]}")
+  end
+
+  test "interleaved building keeps array order" effects [alloc]
+  do
+    var doc = docNew()
+    let a = addArray(edit doc)
+    let b = addArray(edit doc)
+    for i in 0..5
+      let x = addInt(edit doc, i as Int64)
+      assert(arrayPush(edit doc, a, x))
+      let y = addInt(edit doc, (10 + i) as Int64)
+      assert(arrayPush(edit doc, b, y))
+    end
+    assert(arrayPush(edit doc, a, b))
+    assert(setRoot(edit doc, a))
+    assertEq(arrayLen(doc, a), Some(6))
+    assertEq(asInt(doc, unwrapOr(arrayGet(doc, a, 3), -1)), Some(3))
+    assertEq(asInt(doc, unwrapOr(arrayGet(doc, b, 4), -1)), Some(14))
+    assertEq(arrayGet(doc, a, 5), Some(b))
+    assertEq(stringify(doc), "[0,1,2,3,4,[10,11,12,13,14]]")
+  end
+
+  test "an empty document serializes as null" effects [alloc]
+  do
+    let doc = docNew()
+    assertEq(root(doc), -1)
+    assertEq(nodeCount(doc), 0)
+    assertEq(stringify(doc), "null")
+    assertEq(stringifyCanonical(doc), "null")
+  end
+
+  test "formatInt covers the whole Int64 range" effects [alloc]
+  do
+    let max: Int64 = 9223372036854775807
+    assertEq(formatInt(0), "0")
+    assertEq(formatInt(-1), "-1")
+    assertEq(formatInt(10), "10")
+    assertEq(formatInt(max), "9223372036854775807")
+    assertEq(formatInt(0 - max - 1), "-9223372036854775808")
+    assertEq(formatInt(-1000000000000000000), "-1000000000000000000")
+  end
+
+  test "pure lexer helpers match RFC 8259" effects [alloc]
+  do
+    var ws = 0
+    var hex = 0
+    var esc = 0
+    var digits = 0
+    for b in 0..256
+      let u = b as UInt8
+      if isJsonWs(u)
+        ws = ws + 1
+      end
+      if isHexByte(u)
+        hex = hex + 1
+        assertEq(hexDigit(hexVal(u)) == u, u < 65 or u > 70)
+      end
+      if needsJsonEscape(u)
+        esc = esc + 1
+      end
+      if isDigitByte(u)
+        digits = digits + 1
+      end
+    end
+    assertEq(ws, 4)
+    assertEq(hex, 22)
+    assertEq(esc, 34)
+    assertEq(digits, 10)
+    assertEq(isJsonWs(11) or isJsonWs(12), false)
+    for n in 0..16
+      assertEq(hexVal(hexDigit(n)), n)
+    end
+    assertEq(maxDepth(), 128)
+  end
+
+  test "surrogate helpers" effects [alloc]
+  do
+    assert(isHighSurrogate(55296) and isHighSurrogate(56319))
+    assert(not isHighSurrogate(55295) and not isHighSurrogate(56320))
+    assert(isLowSurrogate(56320) and isLowSurrogate(57343))
+    assert(not isLowSurrogate(56319) and not isLowSurrogate(57344))
+    assertEq(combineSurrogates(55357, 56832), 128512)
+    assertEq(combineSurrogates(55296, 56320), 65536)
+    assertEq(combineSurrogates(56319, 57343), 1114111)
+  end
+
+  test "parse, query and stringify release every container" effects [alloc]
+  do
+    let warm = testLeakWork()
+    let before = sal_rt_live_allocations()
+    for i in 0..20
+      let n = testLeakWork()
+    end
+    assertEq(sal_rt_live_allocations() - before, 0)
+  end
+end

@@ -358,19 +358,6 @@ function avgAndCheck(s: Sensor, count: Int) returns Int\n  effects none\ndo\n\
     }
 }
 
-/// Validates `wgsl` with Naga when `SAL_NAGA_BIN` or a `naga` on `PATH` is available.
-fn naga_validate_if_available(wgsl: &str) {
-    let bin = std::env::var("SAL_NAGA_BIN").unwrap_or_else(|_| "naga".to_string());
-    if !Command::new(&bin).arg("--version").output().is_ok_and(|o| o.status.success()) {
-        return;
-    }
-    let dir = common::TempDir::new("mode_a_naga");
-    let path = dir.path().join("mode_a.wgsl");
-    std::fs::write(&path, wgsl).expect("write WGSL");
-    let out = Command::new(&bin).arg(&path).output().expect("spawn naga");
-    assert!(out.status.success(), "naga rejected Mode A WGSL:\n{wgsl}\nstderr: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// Neon Wave 2 P0-5: a pure Core32 Mode A closure (a closure literal passed to a higher-order
 /// function) specializes away before emission, so every emitter, WGSL and PLC ST included,
 /// emits it with no closure `choice` and no bogus heap-runtime error; an `Own<T>` or a view
@@ -385,7 +372,7 @@ function entry(k: Int32) returns Int32 do\n  return apply(function(x: Int32) ret
         let code = assert_emits_needles(&module, target, label, &["entry"]);
         assert!(!code.contains("__sal_fn_"), "{label}: Mode A must not defunctionalize:\n{code}");
         if matches!(target, EmitTarget::Wgsl) {
-            naga_validate_if_available(&code);
+            common::naga_validate_if_available(&code);
         }
     }
     let own = check_sal("function apply(f: Fn(Own<Int32>) returns Int32, x: Int32) returns Int32 do\n  return x\nend\n");

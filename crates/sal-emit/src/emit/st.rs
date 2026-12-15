@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
 #[path = "st_checked.rs"]
 mod st_checked;
 
@@ -20,95 +23,43 @@ mod st_p111;
 #[path = "st_stmt.rs"]
 mod st_stmt;
 
-use super::mir_common::{MirTargetFeatures, gate_mir, lower_for_emit, mir_ident_mangle, mir_uses_decimal};
+use super::common::check_module_ast_aliasing;
+use super::mir_common::{HEAP_WHY, MirTargetFeatures, gate_mir, lower_for_emit, mir_ident_mangle, topo_fn_order, topo_type_order};
+use sal_core::targets::TargetId;
 use super::p111_walk::Node;
-use super::p112::{gate, walk_fn};
-use super::{EmitError, check_call_aliasing, check_choice_no_payload, unsupported};
+use super::p112::walk_fn;
+use super::{EmitError, unsupported};
 use sal_mir::mir::{MirFunction, MirModule, MirType};
-use sal_core::ast::{Expr, Item, Module};
+use sal_core::ast::{Expr, Item, Module, TypeExpr};
 use st_checked::{
     ST_FAULT_GUARD, StGlobals, StModuleTracker, TARGET, emit_st_checked_helpers,
     st_register_unique, st_reserved, st_return_type, st_sanitize, st_type,
 };
 use st_expr::StFn;
-use st_frame::{StFrame, fn_callees, st_field};
+use st_frame::{StFrame, st_field};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
-/// Structured Text lowers 64-bit scalars, tag-only `match`, and effectful functions; no
-/// `Decimal`, `String`, `Bytes`, payload choices, recursion, `hash`, views, `Own`,
-/// containers, or externs.
-const ST_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_128bit: false, allow_64bit: true, allow_decimal: false, allow_string: false, allow_bytes: false,
-    allow_choice_payload: false, allow_match: true, allow_recursion: false, allow_impure: true,
-    allow_hash: false, allow_slice_scalar: false, allow_slice_agg: false, allow_own: false,
-    allow_containers: false, allow_externs: false,
-};
-
-/// Source-level checks `SAL-MIR` cannot see (or names less crisply): heap-runtime types and
-/// views ([`gate`]), payload choices, `try`, and MVS-aliased call arguments.
-// @sace-calls gate
+/// Source-level checks `SAL-MIR` cannot see (or names less crisply): `try (?)` and AST-level
+/// MVS-aliased call arguments.
+// @sace-calls check_module_ast_aliasing
+// @sace-calls st_ast_type_gate
 // @sace-calls walk_fn
-// @sace-calls check_choice_no_payload
-// @sace-calls check_call_aliasing
 fn st_ast_gate(module: &Module) -> Result<(), EmitError> {
-    let items: Vec<&Item> = module.items.iter().collect();
-    gate(&items, TARGET)?;
+    check_module_ast_aliasing(module, TARGET)?;
     let mut found = Ok(());
     for item in &module.items {
-        match item {
-            Item::Choice(c) => check_choice_no_payload(c, TARGET)?,
-            Item::Fn(f) => walk_fn(f, &mut |node| {
-                if found.is_ok() {
-                    found = match node {
-                        Node::Expr(Expr::Try { .. }) => Err(unsupported(TARGET, "try (?)")),
-                        Node::Expr(Expr::Call { args, .. }) => check_call_aliasing(args, TARGET),
-                        _ => Ok(()),
-                    };
+        if let Item::Fn(f) = item {
+            for ty in f.sig.params.iter().map(|p| &p.ty).chain([&f.sig.ret]) {
+                st_ast_type_gate(ty)?;
+            }
+            walk_fn(f, &mut |node| {
+                if let (Ok(()), Node::Expr(Expr::Try { .. })) = (&found, node) {
+                    found = Err(unsupported(TARGET, "try (?)"));
                 }
-            }),
-            _ => {}
+            });
         }
     }
     found
-}
-
-/// Kahn's algorithm, picking the lexically first ready node (`deps` outside `graph` ignored);
-/// `None` on a cycle.
-fn kahn_order<'a>(graph: &BTreeMap<&'a str, BTreeSet<&'a str>>) -> Option<Vec<&'a str>> {
-    let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut pending = BTreeMap::new();
-    for (&name, deps) in graph {
-        let deps: Vec<&str> = deps.iter().copied().filter(|d| graph.contains_key(d) && *d != name).collect();
-        deps.iter().for_each(|&d| users.entry(d).or_default().push(name));
-        pending.insert(name, deps.len());
-    }
-    let mut ready: BTreeSet<&str> = pending.iter().filter(|(_, n)| **n == 0).map(|(&k, _)| k).collect();
-    let mut order = Vec::with_capacity(graph.len());
-    while let Some(name) = ready.pop_first() {
-        order.push(name);
-        for user in users.remove(name).into_iter().flatten() {
-            if let Some(n) = pending.get_mut(user) {
-                *n -= 1;
-                if *n == 0 {
-                    ready.insert(user);
-                }
-            }
-        }
-    }
-    (order.len() == graph.len()).then_some(order)
-}
-
-/// The records / choices `ty` holds by value.
-fn value_deps<'a>(ty: &'a MirType, out: &mut BTreeSet<&'a str>) {
-    match ty {
-        MirType::Record(n) | MirType::Choice(n) => {
-            out.insert(n.as_str());
-        }
-        MirType::Array(elem, _) => value_deps(elem, out),
-        _ => {}
-    }
 }
 
 /// Registers a module-scope ST name (`TYPE`, enumerator, or `FUNCTION`) in the one shared,
@@ -131,8 +82,7 @@ fn st_register_global(seen: &mut BTreeSet<String>, raw: &str, kind: &str) -> Res
 /// `TYPE` declarations (each after the types it holds by value, named `ARRAY` types just before
 /// their first user); returns the type names. A variant name several choices share (`Open` in
 /// `Valve` and `Breaker`) becomes `<Type>_<Variant>` in each, since enumerators share one scope.
-// @sace-calls kahn_order
-// @sace-calls value_deps
+// @sace-calls topo_type_order
 // @sace-calls st_register_global
 // @sace-calls st_sanitize
 // @sace-calls mir_ident_mangle
@@ -140,18 +90,12 @@ fn st_register_global(seen: &mut BTreeSet<String>, raw: &str, kind: &str) -> Res
 // @sace-calls st_field
 // @sace-calls take_array_decls
 fn emit_types(mir: &MirModule, out: &mut String, seen: &mut BTreeSet<String>) -> Result<StGlobals, EmitError> {
-    let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for r in mir.records.values() {
-        let deps = graph.entry(r.name.as_str()).or_default();
-        r.fields.iter().for_each(|f| value_deps(&f.ty, deps));
-    }
     let base = |v: &str| v.rsplit("::").next().unwrap_or(v).to_string();
     let mut shared: BTreeMap<String, usize> = BTreeMap::new();
     for c in mir.choices.values() {
-        graph.entry(c.name.as_str()).or_default();
         c.variants.iter().for_each(|v| *shared.entry(base(&v.name).to_ascii_uppercase()).or_default() += 1);
     }
-    let order = kahn_order(&graph).ok_or_else(|| unsupported(TARGET, "cyclic type"))?;
+    let order: Vec<&str> = topo_type_order(mir, TARGET)?.into_iter().map(|(n, _)| n).collect();
     let mut g = StGlobals { types: BTreeMap::new(), fns: BTreeMap::new(), variants: BTreeMap::new(), taken: BTreeSet::new(), arrays: Cell::default() };
     for name in order {
         let st_name = st_register_global(seen, &st_sanitize(&mir_ident_mangle(name)), "type")?;
@@ -221,46 +165,60 @@ fn emit_fn(out: &mut String, f: &MirFunction, mir: &MirModule, g: &StGlobals, tr
 /// [`EmitError::Unsupported`] when the module uses a construct Structured Text cannot soundly lower.
 // @sace-calls st_ast_gate
 // @sace-calls lower_for_emit
-// @sace-calls mir_uses_decimal
 // @sace-calls gate_mir
 // @sace-calls emit_types
-// @sace-calls fn_callees
-// @sace-calls kahn_order
+// @sace-calls topo_fn_order
 // @sace-calls emit_fn
 // @sace-calls emit_st_checked_helpers
 // @sace-calls st_register_global
 // @sace-calls st_sanitize
 // @sace-calls mir_ident_mangle
-// @sace-calls contains_decimal
 // @sace-calls take_array_decls
 pub fn emit_st_from_module(module: &Module) -> Result<String, EmitError> {
     st_ast_gate(module)?;
     let mir = lower_for_emit(module, TARGET)?;
-    if mir_uses_decimal(&mir) || mir.units.values().any(|t| mir.contains_decimal(t)) {
-        return Err(unsupported(TARGET, "Decimal"));
-    }
-    gate_mir(&mir, TARGET, &ST_FEATURES)?;
+    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::St))?;
     let (mut types, mut seen) = (String::new(), BTreeSet::new());
     let mut g = emit_types(&mir, &mut types, &mut seen)?;
-    let graph: BTreeMap<&str, BTreeSet<&str>> = mir.functions.iter().map(|f| (f.name.as_str(), fn_callees(f))).collect();
-    let order = kahn_order(&graph).ok_or_else(|| unsupported(TARGET, "recursive call"))?;
-    for &name in &order {
-        let st_name = st_register_global(&mut seen, &st_sanitize(&mir_ident_mangle(name)), "function")?;
-        g.fns.insert(name.to_string(), st_name);
+    let order = topo_fn_order(&mir, TARGET)?;
+    for f in &order {
+        let st_name = st_register_global(&mut seen, &st_sanitize(&mir_ident_mangle(&f.name)), "function")?;
+        g.fns.insert(f.name.clone(), st_name);
     }
     g.taken = seen;
     let mut trk = StModuleTracker { helpers: BTreeSet::new(), p111: BTreeSet::new() };
     let mut fns = String::new();
-    for name in order {
-        if let Some(f) = mir.functions.iter().find(|f| f.name == name) {
-            emit_fn(&mut fns, f, &mir, &g, &mut trk)?;
-        }
+    for f in order {
+        emit_fn(&mut fns, f, &mir, &g, &mut trk)?;
     }
-    let mut out = String::from("(* Generated by SAL Stage 0 — IEC 61131-3 Structured Text for PLCs *)\n\n");
+    let mut out = String::from("(* Generated by SAL Stage 0 — IEC 61131-3 Structured Text for PLCs *)
+
+");
     out.push_str(&types);
     out.push_str(&g.take_array_decls());
     emit_st_checked_helpers(&mut out, &trk.helpers);
     trk.p111.iter().for_each(|helper| out.push_str(helper));
     out.push_str(&fns);
     Ok(out)
+}
+
+fn st_ast_type_gate(ty: &TypeExpr) -> Result<(), EmitError> {
+    match ty {
+        TypeExpr::Named(n) if n == "StrSlice" => Err(unsupported(TARGET, format!("`{n}`: {HEAP_WHY}"))),
+        TypeExpr::Generic { name, .. } if name == "Slice" => {
+            Err(unsupported(TARGET, format!("`{ty}`: borrowed Slice views")))
+        }
+        TypeExpr::Generic { name, .. }
+            if matches!(name.as_str(), "Own" | "Pool" | "Id" | "List" | "Map" | "Set") =>
+        {
+            Err(unsupported(TARGET, format!("`{ty}`: {HEAP_WHY}")))
+        }
+        TypeExpr::Generic { args, .. } => args.iter().try_for_each(st_ast_type_gate),
+        TypeExpr::Array { elem, .. } => st_ast_type_gate(elem),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().try_for_each(|p| st_ast_type_gate(&p.ty))?;
+            st_ast_type_gate(ret)
+        }
+        TypeExpr::Named(_) => Ok(()),
+    }
 }

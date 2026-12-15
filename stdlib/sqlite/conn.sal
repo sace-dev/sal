@@ -1,0 +1,213 @@
+namespace stdlib.sqlite
+  private function sqlOpen(path: String, flags: Int64) returns Result<Connection, SqlError>
+    effects [io]
+  do
+    match sal_std_sqlite_open(path, flags)
+      case Ok(h)
+        return Ok(Connection(handle: h))
+      case Err(code)
+        return Err(sqlError(code))
+    end
+  end
+
+  function open(path: String) returns Result<Connection, SqlError> effects [io]
+  do
+    return sqlOpen(path, 0)
+  end
+
+  function openReadOnly(path: String) returns Result<Connection, SqlError> effects [io]
+  do
+    return sqlOpen(path, 1)
+  end
+
+  function openMemory() returns Result<Connection, SqlError> effects [io]
+  do
+    return sqlOpen("", 2)
+  end
+
+  function close(take conn: Connection) returns Result<Unit, SqlError> effects [io]
+  do
+    let Connection(handle: h) = take conn
+    return sqlUnit(sal_std_sqlite_close(h))
+  end
+
+  private function sqlPush(p: Int64, v: SqlValue) returns Int32 effects [alloc, io]
+  do
+    match v
+      case SqlValue::Null
+        return sal_std_sqlite_params_push_null(p)
+      case SqlValue::Int(x)
+        return sal_std_sqlite_params_push_int(p, x)
+      case SqlValue::Float(x)
+        return sal_std_sqlite_params_push_float(p, x)
+      case SqlValue::Text(x)
+        return sal_std_sqlite_params_push_text(p, x)
+      case SqlValue::Blob(x)
+        return sal_std_sqlite_params_push_blob(p, blobBytes(x))
+    end
+  end
+
+  private function sqlFillParams(p: Int64, params: List<SqlValue>) returns Result<Unit, SqlError>
+    effects [alloc, io]
+  do
+    if p == 0
+      return Err(SqlError::Sql)
+    end
+    for i in 0..listLength(params)
+      let code = sqlPush(p, listGet(params, i))
+      if code != 0
+        return Err(sqlError(code))
+      end
+    end
+    return Ok()
+  end
+
+  private record SqlRequest
+    handle: Int64
+    viaTransaction: Bool
+    sql: String
+    params: List<SqlValue>
+  end
+
+  private function sqlCell(resultHandle: Int64, row: Int64, col: Int64) returns Result<SqlValue, SqlError>
+    effects [alloc, io]
+  do
+    let kind = try sqlInt(sal_std_sqlite_cell_kind(resultHandle, row, col))
+    if kind == 0
+      return Ok(SqlValue::Null)
+    end
+    if kind == 1
+      let v = try sqlInt(sal_std_sqlite_cell_int(resultHandle, row, col))
+      return Ok(SqlValue::Int(value: v))
+    end
+    if kind == 2
+      match sal_std_sqlite_cell_float(resultHandle, row, col)
+        case Ok(f)
+          return Ok(SqlValue::Float(value: f))
+        case Err(code)
+          return Err(sqlError(code))
+      end
+    end
+    if kind == 3
+      match sal_std_sqlite_cell_text(resultHandle, row, col)
+        case Ok(s)
+          return Ok(SqlValue::Text(value: s))
+        case Err(code)
+          return Err(sqlError(code))
+      end
+    end
+    match sal_std_sqlite_cell_blob(resultHandle, row, col)
+      case Ok(b)
+        return Ok(blobValue(b))
+      case Err(code)
+        return Err(sqlError(code))
+    end
+  end
+
+  private function sqlRow(resultHandle: Int64, row: Int64, cols: Int64) returns Result<SqlRow, SqlError>
+    effects [alloc, io]
+  do
+    var values: List<SqlValue> = listNew()
+    for c in 0..cols
+      let v = try sqlCell(resultHandle, row, c)
+      listPush(values, v)
+    end
+    return Ok(SqlRow(values: values))
+  end
+
+  private function sqlTable(resultHandle: Int64) returns Result<SqlTable, SqlError>
+    effects [alloc, io]
+  do
+    defer sal_std_sqlite_result_free(resultHandle)
+    let cols = try sqlInt(sal_std_sqlite_col_count(resultHandle))
+    let rows = try sqlInt(sal_std_sqlite_row_count(resultHandle))
+    var columns: List<String> = listNew()
+    for c in 0..cols
+      match sal_std_sqlite_col_name(resultHandle, c)
+        case Ok(name)
+          listPush(columns, name)
+        case Err(code)
+          return Err(sqlError(code))
+      end
+    end
+    var body: List<SqlRow> = listNew()
+    for r in 0..rows
+      let row = try sqlRow(resultHandle, r, cols)
+      listPush(body, row)
+    end
+    return Ok(SqlTable(columns: columns, rows: body))
+  end
+
+  private function sqlExecOn(request: SqlRequest) returns Result<Int64, SqlError>
+    effects [alloc, io]
+  do
+    let p = sal_std_sqlite_params_new()
+    defer sal_std_sqlite_params_free(p)
+    try sqlFillParams(p, request.params)
+    if request.viaTransaction
+      return sqlInt(sal_std_sqlite_tx_exec(request.handle, request.sql, p))
+    end
+    return sqlInt(sal_std_sqlite_exec(request.handle, request.sql, p))
+  end
+
+  private function sqlQueryOn(request: SqlRequest) returns Result<SqlTable, SqlError>
+    effects [alloc, io]
+  do
+    let p = sal_std_sqlite_params_new()
+    defer sal_std_sqlite_params_free(p)
+    try sqlFillParams(p, request.params)
+    if request.viaTransaction
+      let resultHandle = try sqlInt(sal_std_sqlite_tx_query(request.handle, request.sql, p))
+      return sqlTable(resultHandle)
+    end
+    let resultHandle = try sqlInt(sal_std_sqlite_query(request.handle, request.sql, p))
+    return sqlTable(resultHandle)
+  end
+
+  function exec(
+    edit conn: Connection,
+    sql: String,
+    params: List<SqlValue>
+  ) returns Result<Int64, SqlError>
+    effects [alloc, io]
+  do
+    return sqlExecOn(SqlRequest(handle: conn.handle, viaTransaction: false, sql: sql, params: params))
+  end
+
+  function execSimple(edit conn: Connection, sql: String) returns Result<Int64, SqlError>
+    effects [alloc, io]
+  do
+    return sqlInt(sal_std_sqlite_exec(conn.handle, sql, 0))
+  end
+
+  function query(
+    edit conn: Connection,
+    sql: String,
+    params: List<SqlValue>
+  ) returns Result<SqlTable, SqlError>
+    effects [alloc, io]
+  do
+    return sqlQueryOn(SqlRequest(handle: conn.handle, viaTransaction: false, sql: sql, params: params))
+  end
+
+  function lastInsertRowId(edit conn: Connection) returns Result<Int64, SqlError>
+    effects [io]
+  do
+    return sqlInt(sal_std_sqlite_last_insert_rowid(conn.handle))
+  end
+
+  function lastErrorMessage(edit conn: Connection) returns String effects [alloc, io]
+  do
+    match sal_std_sqlite_last_error(conn.handle)
+      case Ok(text)
+        return text
+      case Err(_)
+        return ""
+    end
+  end
+
+  function openCount() returns Int64 effects [io]
+  do
+    return sal_std_sqlite_open_count()
+  end
+end

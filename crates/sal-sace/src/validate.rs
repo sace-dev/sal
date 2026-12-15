@@ -1,16 +1,26 @@
 //! Scoped O(|to_check| + deg) semantic validation, symbol analysis, and parsing for SAL.
 
+mod uses;
+
 use crate::LANGUAGE;
+use crate::refs::{returns_fn_value, symbol_refs, symbol_refs_with};
 use sace_engine::{ParsedSymbol, SyntaxError};
 use sace_model::{
     Contract, DependencyEdge, Diagnostic, EdgeKind, Snapshot, SymbolId, SymbolVersion,
 };
 use sal_core::checker::SymbolTable;
-use crate::refs::{returns_fn_value, symbol_refs, symbol_refs_with};
 use sal_core::{
-    Item, SymbolRefKind, Visibility, check_symbol_against, extract_contract, parse_item, qualify,
+    Item, SymbolRefKind, UseDecl, Visibility, check_symbol_against, collect_use_ref_candidates,
+    extract_contract, parse_item, qualify,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// One item discovered while expanding a symbol dependency closure in [`expand_symbol_closure`].
+pub(crate) enum ClosureEvent<'a> {
+    Live(&'a SymbolId, &'a SymbolVersion, &'a mut BTreeSet<SymbolId>, &'a mut BTreeSet<String>),
+    MissingId(SymbolId),
+    UnresolvedName(String),
+}
 
 /// Qualified names a reference written inside `namespace` may denote: the same
 /// namespace first, then the top level. Qualified references denote themselves.
@@ -29,7 +39,11 @@ pub(crate) fn choice_variant_names(sv: &SymbolVersion) -> Vec<String> {
         return Vec::new();
     }
     match parse_item(&sv.body) {
-        Ok(Item::Choice(choice)) => choice.variants.iter().map(|v| qualify(&choice.namespace, &v.name)).collect(),
+        Ok(Item::Choice(choice)) => choice
+            .variants
+            .iter()
+            .map(|v| qualify(&choice.namespace, &v.name))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -43,24 +57,23 @@ pub(crate) fn visibility_label(item: &Item) -> &'static str {
 }
 
 /// Resolve extracted AST symbol references (closure bodies included) into SACE dependency edges.
-/// `returns_fn(id)` tells whether symbol `id` is a function declared to return `Fn` /
-/// `FnOnce`, so a local initialised by calling it shadows same-named callees.
-// @sace-calls ref_candidates
+// @sace-calls collect_use_ref_candidates
 // @sace-calls symbol_refs_with
 pub fn resolve_ref_edges(
     item: &Item,
+    container_uses: &[UseDecl],
     name_to_id: &BTreeMap<String, SymbolId>,
     returns_fn: &dyn Fn(&SymbolId) -> bool,
 ) -> BTreeSet<DependencyEdge> {
     let callee_returns_fn = |name: &str| {
-        ref_candidates(item.namespace_path(), name)
+        collect_use_ref_candidates(item.namespace_path(), container_uses, name)
             .iter()
             .find_map(|candidate| name_to_id.get(candidate))
             .is_some_and(returns_fn)
     };
     let mut refs = BTreeSet::new();
     for r in symbol_refs_with(item, &callee_returns_fn) {
-        let target = ref_candidates(item.namespace_path(), &r.name)
+        let target = collect_use_ref_candidates(item.namespace_path(), container_uses, &r.name)
             .iter()
             .find_map(|candidate| name_to_id.get(candidate));
         let edge = match target {
@@ -81,73 +94,90 @@ pub fn resolve_ref_edges(
     refs
 }
 
+// @sace-calls container_uses_for
+// @sace-calls collect_use_ref_candidates
+// @sace-calls collect_method_deps
 // @sace-calls symbol_refs
 fn collect_symbol_deps(
+    snapshot: &Snapshot,
     sv: &SymbolVersion,
     item: &Item,
     ids: &mut BTreeSet<SymbolId>,
     names: &mut BTreeSet<String>,
 ) {
+    let container_uses = uses::container_uses_for(snapshot, &sv.container_id);
     names.insert(sv.display_name.clone());
     for edge in &sv.refs {
         if edge.kind != EdgeKind::Unresolved {
             ids.insert(edge.to.clone());
         } else {
-            names.insert(edge.to.clone());
+            names.extend(collect_use_ref_candidates(item.namespace_path(), &container_uses, &edge.to));
         }
     }
     for r in symbol_refs(item) {
-        names.extend(ref_candidates(item.namespace_path(), &r.name));
+        names.extend(collect_use_ref_candidates(item.namespace_path(), &container_uses, &r.name));
     }
+    uses::collect_method_deps(item, &container_uses, names);
 }
 
-fn expand_context_items(
-    overlay_snapshot: &Snapshot,
-    target_items: &BTreeMap<SymbolId, Item>,
-    mut frontier_ids: BTreeSet<SymbolId>,
-    mut frontier_names: BTreeSet<String>,
-) -> BTreeMap<SymbolId, Item> {
-    let mut context_items = target_items.clone();
-    let mut visited_ids: BTreeSet<SymbolId> = context_items.keys().cloned().collect();
+/// Expands a transitive symbol dependency frontier `(frontier_ids, frontier_names)` in
+/// `snapshot`, resolving both symbol display names and choice variant names (`ns::Red` / `Red`).
+// @sace-calls choice_variant_names
+pub(crate) fn expand_symbol_closure(
+    snapshot: &Snapshot,
+    visited_ids: &mut BTreeSet<SymbolId>,
+    (mut frontier_ids, mut frontier_names): (BTreeSet<SymbolId>, BTreeSet<String>),
+    mut on_event: impl FnMut(ClosureEvent<'_>),
+) {
     let mut visited_names: BTreeSet<String> = BTreeSet::new();
 
     while !frontier_ids.is_empty() || !frontier_names.is_empty() {
-        let mut next_ids = BTreeSet::new();
-        let mut next_names = BTreeSet::new();
+        let (mut next_ids, mut next_names) = (BTreeSet::new(), BTreeSet::new());
 
         for dep_id in frontier_ids {
             if !visited_ids.insert(dep_id.clone()) {
                 continue;
             }
-            if let Some(sv) = overlay_snapshot.symbols.get(&dep_id)
-                && sv.alive
-                && sv.language == LANGUAGE
-                && let Ok(item) = parse_item(&sv.body)
+            if let Some(sv) = snapshot
+                .symbols
+                .get(&dep_id)
+                .filter(|sv| sv.alive && sv.language == LANGUAGE)
             {
-                collect_symbol_deps(sv, &item, &mut next_ids, &mut next_names);
-                context_items.insert(dep_id, item);
+                on_event(ClosureEvent::Live(&dep_id, sv, &mut next_ids, &mut next_names));
+            } else {
+                on_event(ClosureEvent::MissingId(dep_id));
             }
         }
 
-        let unseen_names: BTreeSet<String> = frontier_names
+        let unseen: BTreeSet<String> = frontier_names
             .into_iter()
             .filter(|name| visited_names.insert(name.clone()))
             .collect();
 
-        if !unseen_names.is_empty() {
-            // @sace-calls choice_variant_names
-            for (id, sv) in overlay_snapshot.live_symbols() {
-                let named = unseen_names.contains(&sv.display_name)
-                    || choice_variant_names(sv).iter().any(|v| unseen_names.contains(v));
-                if sv.language != LANGUAGE || !named {
+        if !unseen.is_empty() {
+            let mut matched = BTreeSet::new();
+            for (id, sv) in snapshot.live_symbols() {
+                if sv.language != LANGUAGE || sv.kind == "use" {
                     continue;
                 }
-                if !visited_ids.insert(id.clone()) {
-                    continue;
+                let mut hit = false;
+                if unseen.contains(&sv.display_name) {
+                    matched.insert(sv.display_name.clone());
+                    hit = true;
                 }
-                if let Ok(item) = parse_item(&sv.body) {
-                    collect_symbol_deps(sv, &item, &mut next_ids, &mut next_names);
-                    context_items.insert(id.clone(), item);
+                for variant in choice_variant_names(sv) {
+                    if unseen.contains(&variant) {
+                        matched.insert(variant);
+                        hit = true;
+                    }
+                }
+                if hit && visited_ids.insert(id.clone()) {
+                    on_event(ClosureEvent::Live(id, sv, &mut next_ids, &mut next_names));
+                }
+            }
+            for name in unseen {
+                if !matched.contains(&name) {
+                    on_event(ClosureEvent::UnresolvedName(name));
                 }
             }
         }
@@ -155,9 +185,38 @@ fn expand_context_items(
         frontier_ids = next_ids;
         frontier_names = next_names;
     }
+}
+
+// @sace-calls expand_symbol_closure
+// @sace-calls collect_symbol_deps
+fn expand_context_items(
+    overlay_snapshot: &Snapshot,
+    target_items: &BTreeMap<SymbolId, Item>,
+    frontier_ids: BTreeSet<SymbolId>,
+    frontier_names: BTreeSet<String>,
+) -> BTreeMap<SymbolId, Item> {
+    let mut context_items = target_items.clone();
+    let mut visited_ids: BTreeSet<SymbolId> = context_items.keys().cloned().collect();
+    expand_symbol_closure(
+        overlay_snapshot,
+        &mut visited_ids,
+        (frontier_ids, frontier_names),
+        |event| {
+            if let ClosureEvent::Live(dep_id, sv, next_ids, next_names) = event
+                && sv.kind != "use"
+                && let Ok(item) = parse_item(&sv.body)
+            {
+                collect_symbol_deps(overlay_snapshot, sv, &item, next_ids, next_names);
+                context_items.insert(dep_id.clone(), item);
+            }
+        },
+    );
     context_items
 }
 
+// @sace-calls collect_symbol_deps
+// @sace-calls expand_context_items
+// @sace-calls expand_context_uses
 pub fn check_scoped_snapshot(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
@@ -176,7 +235,9 @@ pub fn check_scoped_snapshot(
         }
         match parse_item(&sv.body) {
             Ok(item) => {
-                collect_symbol_deps(sv, &item, &mut needed_ids, &mut needed_names);
+                if !matches!(item, Item::Use(_)) {
+                    collect_symbol_deps(overlay_snapshot, sv, &item, &mut needed_ids, &mut needed_names);
+                }
                 target_items.insert(sym_id.clone(), item);
             }
             Err(e) => {
@@ -189,15 +250,19 @@ pub fn check_scoped_snapshot(
             }
         }
     }
-
     if !diags.is_empty() {
         return Err(diags);
     }
 
     let context_items =
         expand_context_items(overlay_snapshot, &target_items, needed_ids, needed_names);
+    let target_ids: BTreeSet<SymbolId> = target_items.keys().cloned().collect();
+    let expanded_context = uses::expand_context_uses(overlay_snapshot, &context_items, &target_ids, &mut diags);
+    if !diags.is_empty() {
+        return Err(diags);
+    }
 
-    let table = match SymbolTable::from_items(context_items.values()) {
+    let table = match SymbolTable::from_items(expanded_context.values()) {
         Ok(t) => t,
         Err(err) => {
             return Err(err
@@ -213,7 +278,10 @@ pub fn check_scoped_snapshot(
         }
     };
 
-    for (sym_id, item) in &target_items {
+    for sym_id in &target_ids {
+        let Some(item) = expanded_context.get(sym_id) else {
+            continue;
+        };
         if let Err(err) = check_symbol_against(item, &table) {
             for d in err.diagnostics {
                 diags.push(Diagnostic {
@@ -226,13 +294,11 @@ pub fn check_scoped_snapshot(
         }
     }
 
-    if diags.is_empty() {
-        Ok(())
-    } else {
-        Err(diags)
-    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
 }
 
+// @sace-calls container_uses_for
+// @sace-calls resolve_ref_edges
 pub fn inspect_symbol_edges(
     overlay_snapshot: &Snapshot,
     symbol: &SymbolVersion,
@@ -240,18 +306,20 @@ pub fn inspect_symbol_edges(
     let item = parse_item(&symbol.body).map_err(|e| e.to_string())?;
     let sc = extract_contract(&item);
     let contract = Contract::new(LANGUAGE, sc.surface);
+    let container_uses = uses::container_uses_for(overlay_snapshot, &symbol.container_id);
 
     let mut name_to_id: BTreeMap<String, SymbolId> = BTreeMap::new();
     let mut variant_owners: Vec<(String, SymbolId)> = Vec::new();
     // @sace-calls choice_variant_names
     for (id, sv) in overlay_snapshot.live_symbols() {
-        if sv.language == LANGUAGE {
+        if sv.language == LANGUAGE && sv.kind != "use" {
             name_to_id.insert(sv.display_name.clone(), id.clone());
             variant_owners.extend(choice_variant_names(sv).into_iter().map(|v| (v, id.clone())));
         }
     }
-    name_to_id.insert(item.qualified_name(), symbol.symbol_id.clone());
-    // A variant reference depends on its choice; real symbol names take precedence.
+    if !matches!(item, Item::Use(_)) {
+        name_to_id.insert(item.qualified_name(), symbol.symbol_id.clone());
+    }
     for (variant, owner) in variant_owners {
         name_to_id.entry(variant).or_insert(owner);
     }
@@ -268,7 +336,7 @@ pub fn inspect_symbol_edges(
             .and_then(|sv| parse_item(&sv.body).ok())
             .is_some_and(|callee| returns_fn_value(&callee))
     };
-    let refs = resolve_ref_edges(&item, &name_to_id, &returns_fn);
+    let refs = resolve_ref_edges(&item, &container_uses, &name_to_id, &returns_fn);
     Ok((refs, contract))
 }
 

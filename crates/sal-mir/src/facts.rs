@@ -51,60 +51,13 @@ impl Default for ProvedFacts {
     }
 }
 
+// @sace-calls for_each_child
 /// Every callee of `e` (`Call` and `Requires` targets), in first-occurrence order.
 pub fn fir_callees(e: &FirExpr, out: &mut Vec<String>) {
-    match e {
-        FirExpr::Call { callee, args } | FirExpr::Requires { callee, args, .. } => {
-            out.push(callee.clone());
-            for a in args {
-                fir_callees(a, out);
-            }
-        }
-        FirExpr::Lit(_) | FirExpr::Var(_) | FirExpr::Default(_) => {}
-        FirExpr::Let { value: a, body: b, .. } | FirExpr::With { base: a, value: b, .. } | FirExpr::Check { cond: a, then: b, .. } => {
-            fir_callees(a, out);
-            fir_callees(b, out);
-        }
-        FirExpr::Ite { cond, then_e, else_e } => {
-            for x in [cond, then_e, else_e] {
-                fir_callees(x, out);
-            }
-        }
-        FirExpr::Match { scrutinee, arms } => {
-            fir_callees(scrutinee, out);
-            for a in arms {
-                fir_callees(&a.body, out);
-            }
-        }
-        FirExpr::Ctor { fields, .. } => {
-            for (_, f) in fields {
-                fir_callees(f, out);
-            }
-        }
-        FirExpr::Field { base: x, .. } | FirExpr::Ret(x) => fir_callees(x, out),
-        FirExpr::Tuple(xs) | FirExpr::Array(xs) | FirExpr::Prim { args: xs, .. } => {
-            for x in xs {
-                fir_callees(x, out);
-            }
-        }
-        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => {
-            for x in [lo, hi, body] { fir_callees(x, out); }
-        }
-        FirExpr::While { cond, invariants, decreases, body, init, .. } => {
-            fir_callees(cond, out);
-            for x in init.iter().chain(invariants).chain(decreases.as_deref()) { fir_callees(x, out); }
-            fir_callees(body, out);
-        }
-        FirExpr::ForRange { start, end, init, body, invariants, .. } => {
-            for x in invariants { fir_callees(x, out); }
-            fir_callees(start, out);
-            fir_callees(end, out);
-            for x in init {
-                fir_callees(x, out);
-            }
-            fir_callees(body, out);
-        }
+    if let FirExpr::Call { callee, .. } | FirExpr::Requires { callee, .. } = e {
+        out.push(callee.clone());
     }
+    e.for_each_child(&mut |child| fir_callees(child, out));
 }
 
 /// Appends a tagged, length-prefixed field.

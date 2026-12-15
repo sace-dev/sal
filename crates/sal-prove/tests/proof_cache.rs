@@ -1,9 +1,10 @@
 //! Proof-cache keys and entries: keys move exactly when a verdict's inputs move, entries are
 //! authenticated, and tampered or foreign entries are rejected (fail closed).
 
-use sal_mir::fir::{FirModule, lower_module_to_fir};
-use std::fmt::Write as _;
-use sal_prove::cache::hmac::hmac_sha256;
+mod common;
+
+use sal_mir::fir::FirModule;
+use sal_prove::cache::hmac::{encode_hex, hmac_sha256};
 use sal_prove::cache::{CacheLookup, FsProofCache, ProofCache, cache_keys, cache_lookup, cache_store, owner_keys};
 use sal_prove::{ObligationVerdict, ProveInput, ProveOptions, TrustLevel, prove_module, prove_module_cached};
 
@@ -12,53 +13,37 @@ function clampSmall(x: Int32) returns Int32\n  ensures isSmall(result)\n  if x >
 function twice(x: Int32) returns Int32\n  let y = clampSmall(x)\n  return y + y\nend\n\
 function plain(x: Int16) returns Int32\n  return (x as Int32) + 1\nend\n";
 
-fn fir_of(src: &str) -> FirModule {
-    let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse: {e}"));
-    if let Err(e) = sal_core::check_module(&module) {
-        panic!("check: {:?}", e.diagnostics);
-    }
-    lower_module_to_fir(&module, None).expect("fir")
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().fold(String::new(), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
-}
-
 #[test]
 fn hmac_matches_rfc_4231() {
-    assert_eq!(hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
-    assert_eq!(hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    assert_eq!(encode_hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    assert_eq!(encode_hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
     let long = hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First");
-    assert_eq!(hex(&long), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    assert_eq!(encode_hex(&long), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
 }
 
 #[test]
 fn keys_track_exactly_what_a_verdict_reads() {
-    let base = fir_of(BASE);
+    let base = common::fir_of(BASE);
     let key = |fir: &FirModule, f: &str| owner_keys(fir, f, "tier0").expect("owner");
     // A spec helper's body is read by every clause that calls it.
-    let helper = fir_of(&BASE.replace("x < 1000 and x > -1000", "x < 2000 and x > -2000"));
+    let helper = common::fir_of(&BASE.replace("x < 1000 and x > -1000", "x < 2000 and x > -2000"));
     assert_ne!(key(&base, "clampSmall"), key(&helper, "clampSmall"), "changing a spec helper invalidates its callers");
     assert_eq!(key(&base, "plain"), key(&helper, "plain"), "unrelated functions keep their keys");
     // An opaque callee's body is not read by Tier 0 / SMT proofs of its callers, but is by
     // refutations and kernel proofs.
-    let body = fir_of(&BASE.replace("    return 999\n", "    return 998\n"));
+    let body = common::fir_of(&BASE.replace("    return 999\n", "    return 998\n"));
     assert_eq!(key(&base, "twice").shallow, key(&body, "twice").shallow, "callers depend on the callee's contract only");
     assert_ne!(key(&base, "twice").deep, key(&body, "twice").deep);
     assert_ne!(key(&base, "clampSmall"), key(&body, "clampSmall"));
     // The solver identity is part of the key.
     assert_ne!(owner_keys(&base, "plain", "tier0"), owner_keys(&base, "plain", "tier0+z3[4.13.4]"));
-    assert_eq!(key(&base, "plain"), key(&fir_of(BASE), "plain"), "keys are deterministic");
+    assert_eq!(key(&base, "plain"), key(&common::fir_of(BASE), "plain"), "keys are deterministic");
 }
 
 #[test]
 fn entries_round_trip_and_tampering_fails_closed() {
-    let dir = std::env::temp_dir().join(format!("sal_proof_cache_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let fir = fir_of(BASE);
+    let dir = common::scratch_dir("proof_cache");
+    let fir = common::fir_of(BASE);
     let keys = cache_keys(&fir, "tier0");
     let cache = FsProofCache::new(&dir, Some([7; 32]));
     let first = prove_module(ProveInput { fir: &fir, skipped: &[], laws: &[] }, None, &ProveOptions::default());

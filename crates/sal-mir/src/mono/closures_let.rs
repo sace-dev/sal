@@ -22,7 +22,7 @@
 use super::MonoResult;
 use super::captures::captures;
 use super::expr::FnCx;
-use sal_core::ast::{CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
+use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
 /// What the statements after a `let f = <closure>` do, nested closures included.
@@ -91,7 +91,7 @@ impl Touched<'_> {
         }
     }
 
-    /// The statements of the current block: a `let` shadows from the next statement on.
+        /// The statements of the current block: a `let` shadows from the next statement on.
     // @sace-calls arms
     // @sace-calls block
     // @sace-calls expr
@@ -110,15 +110,6 @@ impl Touched<'_> {
                     self.expr(target);
                     self.expr(value);
                 }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.block(&[], then_body);
-                    self.block(&[], else_body);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond);
-                    self.block(&[], body);
-                }
                 Stmt::ForRange { var, start, end, body, .. } => {
                     self.expr(start);
                     self.expr(end);
@@ -128,9 +119,10 @@ impl Touched<'_> {
                     self.expr(scrutinee);
                     self.arms(arms);
                 }
-                Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => self.expr(e),
-                Stmt::Defer { body, .. } => self.block(&[], body),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+                _ => stmt.visit_children(|child| match child {
+                    AstChild::Expr(e) => self.expr(e),
+                    AstChild::Block(b) => self.block(&[], b),
+                }),
             }
         }
     }
@@ -139,20 +131,14 @@ impl Touched<'_> {
     // @sace-calls arms
     // @sace-calls block
     // @sace-calls mention
+        // @sace-calls args
+    // @sace-calls arms
+    // @sace-calls block
+    // @sace-calls expr
+    // @sace-calls mention
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Var(name, _) => self.mention(name),
-            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
-            Expr::UnitWrap { expr, .. }
-            | Expr::Cast { expr, .. }
-            | Expr::Unary { expr, .. }
-            | Expr::Old { expr, .. }
-            | Expr::Try { expr, .. }
-            | Expr::FieldAccess { base: expr, .. } => self.expr(expr),
-            Expr::Binary { lhs, rhs, .. } => {
-                self.expr(lhs);
-                self.expr(rhs);
-            }
             Expr::Call { callee, args, .. } => {
                 self.mention(callee);
                 self.args(args);
@@ -161,20 +147,18 @@ impl Touched<'_> {
                 self.expr(callee);
                 self.args(args);
             }
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.block(&[], then_body);
-                self.block(&[], else_body);
-            }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
                 self.arms(arms);
             }
-            Expr::ArrayLit { elements, .. } => elements.iter().for_each(|x| self.expr(x)),
             Expr::Closure { params, body, .. } => {
                 let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
                 self.block(&names, body);
             }
+            _ => e.visit_children(|child| match child {
+                AstChild::Expr(c) => self.expr(c),
+                AstChild::Block(b) => self.block(&[], b),
+            }),
         }
     }
 }

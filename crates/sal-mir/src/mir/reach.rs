@@ -108,7 +108,25 @@ impl EntryExports {
 /// Returns [`MirError::EntryNotFound`] if an entry names no function.
 // @sace-calls resolve_entry
 pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Module, MirError> {
+    use sal_core::ast::{AstChild, Expr, Stmt};
     use sal_core::{SymbolRefKind, extract_refs};
+    fn collect_expr_methods(expr: &Expr, out: &mut BTreeSet<String>) {
+        if let Expr::MethodCall { method, .. } = expr {
+            out.insert(method.clone());
+        }
+        expr.visit_children(|child| match child {
+            AstChild::Expr(e) => collect_expr_methods(e, out),
+            AstChild::Block(stmts) => collect_block_methods(stmts, out),
+        });
+    }
+    fn collect_block_methods(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+        for stmt in stmts {
+            stmt.visit_children(|child| match child {
+                AstChild::Expr(e) => collect_expr_methods(e, out),
+                AstChild::Block(block) => collect_block_methods(block, out),
+            });
+        }
+    }
     let module = resolve_module(module);
     let mut by_key: BTreeMap<(&str, &str), &Item> = BTreeMap::new();
     let mut variant_owner: BTreeMap<&str, &str> = BTreeMap::new();
@@ -149,6 +167,17 @@ pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Modul
             }
             if let Some(&owner) = variant_owner.get(r.name.as_str()) {
                 work.push(("type", owner));
+            }
+        }
+        if let Item::Fn(function) = item {
+            let mut methods = BTreeSet::new();
+            collect_block_methods(&function.body, &mut methods);
+            for method in &methods {
+                for &(k_ns, k_name) in by_key.keys() {
+                    if k_ns == "value" && k_name.rsplit("::").next() == Some(method.as_str()) {
+                        work.push((k_ns, k_name));
+                    }
+                }
             }
         }
     }

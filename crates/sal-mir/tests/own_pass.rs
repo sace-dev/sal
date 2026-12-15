@@ -66,13 +66,12 @@ fn rewrite(mut module: MirModule) -> (MirModule, OwnPassStats) {
     (module, stats)
 }
 
+// @sace-calls runtime_symbols_in_body
 /// Container mutations / drops of `func`, in source order, without the `sal_rt_` prefix.
 fn ops(module: &MirModule, func: &str) -> Vec<String> {
     let f = module.functions.iter().find(|f| f.name == func).unwrap_or_else(|| panic!("no function `{func}`"));
-    let dbg = format!("{:?}", f.body);
-    dbg.split("symbol: \"")
-        .skip(1)
-        .filter_map(|s| s.split('"').next())
+    common::runtime_symbols_in_body(&f.body)
+        .into_iter()
         .filter(|s| direct_twin(s).is_some() || cow_twin(s).is_some())
         .map(|s| s.trim_start_matches("sal_rt_").to_string())
         .collect()
@@ -318,3 +317,5 @@ fn multi_word_slots_are_never_rewritten() {
         check(&rewrite(hand(body)).0, "main", &want);
     }
 }
+
+mod common;

@@ -1,6 +1,8 @@
 //! Flow-sensitive walk of one function for [`super::apply_direct_ownership`] (rules R1-R9).
 //! States: `None` is an unreachable point; a missing local reads as `MaybeNull` (fail closed).
 
+use std::collections::BTreeMap;
+
 mod flow;
 
 use super::links::{Links, handle_locals};
@@ -10,9 +12,9 @@ use crate::mir::own_state::{
     DropAction, MutAction, OwnState, after_mutation, entry_state, join_branch, on_borrow_slice, on_copy, on_end_borrow,
     on_move, plan_drop, plan_mutation,
 };
+use crate::mir::refs::expr_children_mut;
 use crate::mir::{MirArg, MirError, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
 use sal_core::ast::ParamMode;
-use std::collections::BTreeMap;
 
 type Env = BTreeMap<String, OwnState>;
 
@@ -221,7 +223,7 @@ impl Walk<'_> {
     // @sace-calls degrade
     // @sace-calls borrow
     // @sace-calls tracked
-    /// Visit `e` in evaluation order; returns the state its value would bind with.
+        /// Visit `e` in evaluation order; returns the state its value would bind with.
     fn expr(&mut self, env: &mut Env, e: &mut MirExpr) -> Result<OwnState, MirError> {
         match &mut e.kind {
             MirExprKind::Local(name) => {
@@ -246,26 +248,11 @@ impl Walk<'_> {
                     }
                 }
             }
-            MirExprKind::Field { base: x, .. } | MirExprKind::Unary { operand: x, .. } | MirExprKind::Cast(x) | MirExprKind::BitCount(_, x)
-            | MirExprKind::OwnNew(x) | MirExprKind::DeepClone(x) | MirExprKind::Unbox { boxed: x, .. } => {
-                self.expr(env, x)?;
-            }
-            MirExprKind::Binary { lhs, rhs, .. } | MirExprKind::Wrapping { lhs, rhs, .. } | MirExprKind::Rotate { value: lhs, count: rhs, .. }
-            | MirExprKind::ArrayGet { array: lhs, index: rhs } => {
-                self.expr(env, lhs)?;
-                self.expr(env, rhs)?;
-            }
-            MirExprKind::ArrayLit(items) => {
-                for item in items {
-                    self.expr(env, item)?;
+            _ => {
+                for child in expr_children_mut(e) {
+                    self.expr(env, child)?;
                 }
             }
-            MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {
-                for (_, field) in fields {
-                    self.expr(env, field)?;
-                }
-            }
-            MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::DecLit(_) | MirExprKind::Zero => {}
         }
         Ok(OwnState::MaybeNull)
     }

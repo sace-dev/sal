@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::kotlin_check::{KtNode, visit_body};
+use crate::emit::mir_common::{MirNode, walk_block};
 use super::kt_ident;
 use sal_mir::mir::{MirFunction, MirPattern, MirStmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,12 +65,12 @@ impl Names {
     pub fn for_fn(f: &MirFunction) -> Self {
         let mut order: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
         let mut assigned = BTreeSet::new();
-        visit_body(&f.body, &mut |node| match node {
-            KtNode::Stmt(MirStmt::Let { name, .. } | MirStmt::ForRange { var: name, .. }) => order.push(name),
-            KtNode::Stmt(MirStmt::Assign { place, .. }) if place.fields.is_empty() => {
+        walk_block(&f.body, &mut |node| match node {
+            MirNode::Stmt(MirStmt::Let { name, .. } | MirStmt::ForRange { var: name, .. }) => order.push(name),
+            MirNode::Stmt(MirStmt::Assign { place, .. }) if place.fields.is_empty() => {
                 assigned.insert(place.local.clone());
             }
-            KtNode::Stmt(MirStmt::Match { arms, .. }) => {
+            MirNode::Stmt(MirStmt::Match { arms, .. }) => {
                 for arm in arms {
                     if let MirPattern::Variant { bindings, .. } = &arm.pattern {
                         order.extend(bindings.iter().map(|b| b.local.as_str()));

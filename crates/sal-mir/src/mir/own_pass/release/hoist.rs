@@ -16,10 +16,10 @@
 //! listLength(bump(edit x))` reads `x` before `bump` runs. Nothing moves out of the right operand
 //! of `and` / `or`, a `while` condition, a view or an `Own` form.
 
-use super::{Names, fresh_result, holds_leaf, releasable_type};
+use super::{fresh_result, holds_leaf, releasable_type};
+use crate::mir::refs::LocalNames as Names;
 use crate::mir::secret_scrub::type_holds_secret;
 use crate::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirStmt};
-use sal_core::builtins::lookup_builtin_by_rt;
 use sal_core::ast::BinOp;
 
 struct Hoist<'a, 'm> {
@@ -218,7 +218,7 @@ impl Hoist<'_, '_> {
 /// A fresh owned handle value: an allocating builtin, or a user call returning a releasable value.
 fn fresh_candidate(module: &MirModule, e: &MirExpr) -> bool {
     match &e.kind {
-        MirExprKind::Runtime { symbol, .. } => fresh_result(module, symbol, &e.ty) && holds_leaf(module, &e.ty, 0),
+        MirExprKind::Runtime { symbol, .. } => fresh_result(module, symbol, &e.ty) && holds_leaf(module, &e.ty),
         MirExprKind::Call { .. } => releasable_type(module, &e.ty),
         _ => false,
     }
@@ -285,18 +285,8 @@ fn transparent(kind: &MirExprKind) -> bool {
 }
 
 /// `true` unless runtime `symbol` only reads or allocates (string ops, container lengths and
-/// element reads, fresh containers and clones, decimal arithmetic, hashing): it mutates a
-/// container, drops, prints, reads a reference count or touches the error flags. Builtins (and
-/// their direct twins) say so in `BUILTIN_SPECS` (`pure_for_hoist`); of the other runtime
-/// symbols only string, hashing and decimal ops outside the frame-release protocol are pure.
-// @sace-calls lookup_builtin_by_rt
+/// element reads, fresh containers and clones, decimal arithmetic, hashing): declared once in
+/// `BUILTIN_SPECS` and `RT_MANIFEST`.
 fn writes(symbol: &str) -> bool {
-    if let Some(spec) = lookup_builtin_by_rt(symbol) {
-        return !spec.pure_for_hoist;
-    }
-    match symbol.strip_prefix("sal_rt_").and_then(|s| s.split_once('_')) {
-        Some(("str" | "hash", _)) => false,
-        Some(("dec", verb)) => matches!(verb, "drop" | "mark" | "keep" | "release_from"),
-        _ => true,
-    }
+    !crate::rt_manifest::rt_is_pure_for_hoist(symbol)
 }

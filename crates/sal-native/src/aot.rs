@@ -3,7 +3,6 @@
 
 mod entry;
 mod link;
-mod symbols;
 
 pub use link::{build_runtime_staticlib, object_needs_sal_runtime};
 
@@ -12,7 +11,6 @@ use crate::jit::driver::{ClifTargetMode, define_mir, mir_error, native_mir};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 pub(crate) use link::run_tool_capture;
-pub(crate) use symbols::{internal_fn_symbol, reserved_export_error};
 use sal_core::ast::Module;
 use std::ffi::{OsStr, OsString};
 use std::fs;

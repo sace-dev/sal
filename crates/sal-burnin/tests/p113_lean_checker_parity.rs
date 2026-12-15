@@ -15,9 +15,9 @@
 
 use sal_burnin::lean_oracle::p113::{CaptureCase, CaptureMode, well_signed_query};
 use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
-use sal_core::{check_module, parse_module};
 use std::fmt::Write as _;
 use std::time::Duration;
+mod common;
 
 /// A Lean query and the SAL program it models.
 struct Case {
@@ -46,28 +46,12 @@ struct Suite {
     categories: &'static [&'static str],
 }
 
-/// The Lean oracle. On Linux it is Lake-built on first use and must exist; elsewhere a missing
-/// executable skips the suite.
 fn oracle() -> Option<LeanBatchOracle> {
-    match LeanBatchOracle::discover_or_build() {
-        Ok(oracle) => Some(oracle.with_timeout(Duration::from_mins(2))),
-        Err(error) => {
-            let linux = cfg!(target_os = "linux");
-            assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/: {error}");
-            eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
-            None
-        }
-    }
+    common::lean_oracle(Duration::from_mins(2))
 }
 
-/// `sal-core`'s verdict on a generated program: `Ok`, or its diagnostics, one per line.
 fn core_verdict(source: &str) -> Result<(), String> {
-    let module = parse_module(source)
-        .unwrap_or_else(|error| panic!("generated SAL must parse: {error:?}\n{source}"));
-    check_module(&module).map_err(|error| {
-        let messages = error.diagnostics.iter().map(|d| d.message.as_str());
-        messages.collect::<Vec<_>>().join("\n")
-    })
+    common::core_verdict(source)
 }
 
 /// Check every program with `sal-core`, ask Lean every query in one batch, and assert that

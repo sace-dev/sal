@@ -1,0 +1,146 @@
+namespace stdlib.os
+  choice OsError
+    NotFound
+    Permission
+    Io
+    InvalidArg
+    Eof
+  end
+
+  extern function sal_std_os_arg_count() returns Int effects [io]
+
+  extern function sal_std_os_arg_at(idx: Int) returns Result<String, Int32> effects [alloc, io]
+
+  extern function sal_std_os_env_get(name: String) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_os_cwd() returns Result<String, Int32> effects [alloc, io]
+
+  extern function sal_std_os_exit(code: Int) returns Int effects [io]
+
+  extern function sal_std_os_stdout_write(data: String) returns Int32 effects [io]
+
+  extern function sal_std_os_stderr_write(data: String) returns Int32 effects [io]
+
+  extern function sal_std_os_stdin_read_line() returns Result<String, Int32> effects [alloc, io]
+
+  extern function sal_std_os_install_shutdown_handler() returns Int32 effects [io]
+
+  extern function sal_std_os_shutdown_requested() returns Int effects [io]
+
+  extern function sal_std_os_request_shutdown_for_test() returns Int effects [io]
+
+  extern function sal_std_os_reset_shutdown_for_test() returns Int effects [io]
+
+  function osError(code: Int32) returns OsError effects none
+  do
+    if code == stdlib::errNotFound()
+      return OsError::NotFound
+    end
+    if code == stdlib::errPermission()
+      return OsError::Permission
+    end
+    if code == stdlib::errInvalidArg()
+      return OsError::InvalidArg
+    end
+    if code == stdlib::errEof()
+      return OsError::Eof
+    end
+    return OsError::Io
+  end
+
+  private function osUnit(code: Int32) returns Result<Unit, OsError> effects none
+  do
+    if code == stdlib::errOk()
+      return Ok()
+    end
+    return Err(osError(code))
+  end
+
+  function args() returns List<String> effects [alloc, io]
+  do
+    var output: List<String> = listNew()
+    let n = sal_std_os_arg_count()
+    for i in 0..n
+      match sal_std_os_arg_at(i)
+        case Ok(arg)
+          listPush(output, arg)
+        case Err(_)
+          break
+      end
+    end
+    return output
+  end
+
+  function envVar(name: String) returns Option<String> effects [alloc, io]
+  do
+    return match sal_std_os_env_get(name)
+      case Ok(value)
+        Some(value)
+      case Err(_)
+        None
+    end
+  end
+
+  function cwd() returns Result<String, OsError> effects [alloc, io]
+  do
+    return match sal_std_os_cwd()
+      case Ok(dir)
+        Ok(dir)
+      case Err(code)
+        Err(osError(code))
+    end
+  end
+
+  function exit(code: Int32) returns Unit effects [io]
+  do
+    sal_std_os_exit(code as Int)
+    return
+  end
+
+  function stdoutWrite(text: String) returns Result<Unit, OsError> effects [io]
+  do
+    return osUnit(sal_std_os_stdout_write(text))
+  end
+
+  function stderrWrite(text: String) returns Result<Unit, OsError> effects [io]
+  do
+    return osUnit(sal_std_os_stderr_write(text))
+  end
+
+  function stdinReadLine() returns Result<Option<String>, OsError> effects [alloc, io]
+  do
+    return match sal_std_os_stdin_read_line()
+      case Ok(line)
+        Ok(Some(line))
+      case Err(code)
+        if code == 7
+          Ok(None)
+        else
+          Err(osError(code))
+        end
+    end
+  end
+
+  function installShutdownHandler() returns Result<Unit, OsError> effects [io]
+  do
+    return osUnit(sal_std_os_install_shutdown_handler())
+  end
+
+  function shutdownRequested() returns Bool effects [io]
+  do
+    return sal_std_os_shutdown_requested() != 0
+  end
+
+  function requestShutdownForTest() returns Unit effects [io]
+  do
+    sal_std_os_request_shutdown_for_test()
+    return
+  end
+
+  function resetShutdownForTest() returns Unit effects [io]
+  do
+    sal_std_os_reset_shutdown_for_test()
+    return
+  end
+end

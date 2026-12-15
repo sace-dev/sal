@@ -17,6 +17,43 @@ struct Ctor<'c> {
 }
 
 impl<'a> FnChecker<'a> {
+    /// Checks a value-sink argument (`read` or `take` into a record/choice/Option/Result
+    /// constructor): rejects `take` in contracts or from non-variables, enforces borrow and
+    /// linearity moves, and checks `Own<T>` copies on `read`.
+    // @sace-calls check_take_var
+    // @sace-calls check_not_borrowed
+    // @sace-calls mark_must_moved
+    // @sace-calls check_expr_for_sink
+    // @sace-calls check_own_copy
+    pub(super) fn check_value_sink_arg(&mut self, arg: &CallArg, expected: Option<&TypeExpr>) -> Option<TypeExpr> {
+        if self.in_contract && arg.mode == ParamMode::Take {
+            self.push(arg.span, "cannot move (`take`) a value inside a `requires`/`ensures` contract clause", None);
+        }
+        let arg_ty = match (&arg.mode, &arg.expr) {
+            (ParamMode::Take, Expr::Var(vname, vspan)) => {
+                let ty = self.check_take_var(vname, *vspan, arg.span, expected);
+                self.check_not_borrowed(vname, arg.span, "move (`take`)");
+                if !self.in_contract && let Some(id) = self.locals.get(vname).map(|b| b.id) {
+                    self.mark_must_moved(vname, id, arg.span);
+                }
+                ty
+            }
+            (ParamMode::Take, _) => {
+                self.push(
+                    arg.span,
+                    "cannot `take` from non-variable expression; bind or `take` the whole variable",
+                    None,
+                );
+                self.check_expr_for_sink(&arg.expr, expected)
+            }
+            _ => self.check_expr_for_sink(&arg.expr, expected),
+        };
+        if let (ParamMode::Read, Some(ty)) = (arg.mode, &arg_ty) {
+            self.check_own_copy(&arg.expr, ty, arg.span, false);
+        }
+        arg_ty
+    }
+
     // @sace-calls collect_expr_root_vars
     // @sace-calls check_expr_for_sink
     // @sace-calls resolve
@@ -39,35 +76,9 @@ impl<'a> FnChecker<'a> {
         if arg.mode == ParamMode::Edit {
             self.push(arg.span, format!("cannot pass `edit` argument in {kind} `{callee}` constructor"), None);
         }
-        if self.in_contract && arg.mode == ParamMode::Take {
-            self.push(arg.span, "cannot move (`take`) a value inside a `requires`/`ensures` contract clause", None);
-        }
         let before_arg_moved = self.moved_ids.clone();
-        let arg_ty = match (&arg.mode, &arg.expr) {
-            (ParamMode::Take, Expr::Var(vname, vspan)) => {
-                // @sace-calls check_take_var
-                let ty = self.check_take_var(vname, *vspan, arg.span, expected.as_ref());
-                // @sace-calls check_not_borrowed
-                self.check_not_borrowed(vname, arg.span, "move (`take`)");
-                if !self.in_contract && let Some(id) = self.locals.get(vname).map(|b| b.id) {
-                    self.mark_must_moved(vname, id, arg.span);
-                }
-                ty
-            }
-            (ParamMode::Take, _) => {
-                self.push(
-                    arg.span,
-                    "cannot `take` from non-variable expression; bind or `take` the whole variable",
-                    None,
-                );
-                self.check_expr_for_sink(&arg.expr, expected.as_ref())
-            }
-            _ => self.check_expr_for_sink(&arg.expr, expected.as_ref()),
-        };
-        // @sace-calls check_own_copy
-        if let (ParamMode::Read, Some(ty)) = (arg.mode, &arg_ty) {
-            self.check_own_copy(&arg.expr, ty, arg.span, false);
-        }
+        // @sace-calls check_value_sink_arg
+        let arg_ty = self.check_value_sink_arg(arg, expected.as_ref());
         let mut arg_roots = BTreeSet::new();
         collect_expr_root_vars(&arg.expr, &mut arg_roots);
         for root in &arg_roots {

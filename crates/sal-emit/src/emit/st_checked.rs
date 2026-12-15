@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use super::super::common::float_int_bounds_lit;
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::MirType;
 use sal_core::numeric::IntWidth;
@@ -355,17 +356,8 @@ fn emit_float_cast_helper(out: &mut String, is_f32: bool, dst: IntWidth) {
     let src = if is_f32 { "REAL" } else { "LREAL" };
     let dt = st_int_width(dst);
     let name = format!("SAL_{src}_TO_{dt}");
-    let (lo_op, lo, hi) = match dst {
-        IntWidth::Int8 => (">", "-129.0", "128.0"),
-        IntWidth::Int16 => (">", "-32769.0", "32768.0"),
-        IntWidth::Int32 if is_f32 => (">=", "-2147483648.0", "2147483648.0"),
-        IntWidth::Int32 => (">", "-2147483649.0", "2147483648.0"),
-        IntWidth::Int64 => (">=", "-9223372036854775808.0", "9223372036854775808.0"),
-        IntWidth::UInt8 => (">", "-1.0", "256.0"),
-        IntWidth::UInt16 => (">", "-1.0", "65536.0"),
-        IntWidth::UInt32 => (">", "-1.0", "4294967296.0"),
-        IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => (">", "-1.0", "18446744073709551616.0"),
-    };
+    let (lo_inc, lo, hi, _) = float_int_bounds_lit(is_f32, dst);
+    let lo_op = if lo_inc { ">=" } else { ">" };
     // `TRUNC` is overloaded on its result type, and an untyped one defaults to `DINT` on many
     // PLCs: assign it only to a 64-bit `LINT` / `ULINT` (the result itself, or `t`), then narrow
     // the in-range value explicitly. (MatIEC's `LREAL_TO_*` round through the runtime's

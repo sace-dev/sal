@@ -7,12 +7,9 @@ use sal_mir::fir::{FaultKind, FirExpr, FirLit, FirPrim, FirType, SitePart, lower
 use sal_mir::lower_module_to_mir;
 use sal_mir::spec::{SPEC_LAW_PREFIX, is_spec_predicate, lower_module_to_spec_mir};
 
+// @sace-calls check_sal
 fn check_sal(src: &str) -> Module {
-    let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    if let Err(e) = sal_core::check_module(&module) {
-        panic!("check: {:?}\n{src}", e.diagnostics);
-    }
-    module
+    common::check_sal(src)
 }
 
 const SRC: &str = "record Rights\n  builtin: UInt16\n  custom: UInt64\nend\n\
@@ -58,14 +55,9 @@ fn laws_lower_to_spec_predicates_and_fir() {
     assert_eq!(print_fir_module(&lower_module_to_fir(&module, None).expect("fir")), printed, "deterministic");
 }
 
+// @sace-calls find_fir_ite
 fn find_ite(e: &FirExpr) -> Option<(&FirExpr, &FirExpr, &FirExpr)> {
-    match e {
-        FirExpr::Ite { cond, then_e, else_e } => Some((cond, then_e, else_e)),
-        FirExpr::Let { value, body, .. } => find_ite(value).or_else(|| find_ite(body)),
-        FirExpr::Ret(x) => find_ite(x),
-        FirExpr::Check { then, .. } => find_ite(then),
-        _ => None,
-    }
+    common::find_fir_ite(e)
 }
 
 #[test]
@@ -102,3 +94,5 @@ fn entries_select_laws_by_name() {
         assert!(one_law.function(helper).is_some(), "law helpers are kept: {helper}");
     }
 }
+
+mod common;

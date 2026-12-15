@@ -4,19 +4,12 @@
 
 mod common;
 
-use common::{TempDir, check_sal, node_available};
+use common::{TempDir, check_sal, find_kotlinc, find_swiftc, node_available};
 use sal_emit::{EmitError, EmitTarget, emit_module};
 use sal_core::ast::Module;
 use sal_core::parse_module;
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-
-/// The first candidate whose `<flag>` probe succeeds.
-fn find_tool(cands: &[&str], flag: &str) -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    cands.iter().map(|c| PathBuf::from(c.replace('~', &home))).find(|c| Command::new(c).arg(flag).output().is_ok_and(|o| o.status.success()))
-}
+use std::process::Command;
 
 /// Parses without the checker (the MIR emitters must still fail closed or trap soundly).
 fn unchecked(src: &str) -> Module {
@@ -34,36 +27,28 @@ fn emit_err(module: &Module, target: EmitTarget) -> String {
     }
 }
 
-/// Runs `bin args..` per case: `Ok(stdout)` on success, `Err(())` when it traps.
-fn run_cases(cmd: &[&std::ffi::OsStr], cases: &[&str]) -> Vec<Result<String, ()>> {
-    cases.iter().map(|case| {
-        let out: Output = Command::new(cmd[0]).args(&cmd[1..]).arg(case).output().expect("spawn program");
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()) } else { Err(()) }
-    }).collect()
-}
-
 /// Compiles `module` + a `switch CommandLine.arguments[1]` driver with `swiftc` and runs `cases`.
 fn run_swift(tag: &str, module: &Module, driver: &str, cases: &[&str]) -> Vec<Result<String, ()>> {
-    let swiftc = find_tool(&["swiftc", "~/.local/bin/swiftc"], "--version").expect("swiftc must be installed");
+    let swiftc = find_swiftc().expect("swiftc must be installed");
     let src = format!("{}\n// --- Driver ---\n{driver}\n", emit(module, EmitTarget::Swift));
     let dir = TempDir::new(&format!("redteam_sw_{tag}"));
     let (src_path, bin) = (dir.path().join("main.swift"), dir.path().join("main_bin"));
     fs::write(&src_path, &src).expect("write swift");
     let c = Command::new(&swiftc).arg(&src_path).arg("-o").arg(&bin).output().expect("spawn swiftc");
     assert!(c.status.success(), "{tag}: swiftc failed:\n{src}\n{}", String::from_utf8_lossy(&c.stderr));
-    run_cases(&[bin.as_os_str()], cases)
+    common::run_cases(&[bin.as_os_str()], cases)
 }
 
 /// Compiles `module` + a `main(args)` driver with `kotlinc` and runs `cases` on `java -jar`.
 fn run_kotlin(tag: &str, module: &Module, driver: &str, cases: &[&str]) -> Vec<Result<String, ()>> {
-    let kotlinc = find_tool(&["kotlinc", "~/.local/bin/kotlinc"], "-version").expect("kotlinc must be installed");
+    let kotlinc = find_kotlinc().expect("kotlinc must be installed");
     let src = format!("{}\n// --- Driver ---\n{driver}\n", emit(module, EmitTarget::Kotlin));
     let dir = TempDir::new(&format!("redteam_kt_{tag}"));
     let (src_path, jar) = (dir.path().join("Main.kt"), dir.path().join("main.jar"));
     fs::write(&src_path, &src).expect("write kotlin");
     let c = Command::new(&kotlinc).arg(&src_path).args(["-include-runtime", "-d"]).arg(&jar).output().expect("spawn kotlinc");
     assert!(c.status.success(), "{tag}: kotlinc failed:\n{src}\n{}", String::from_utf8_lossy(&c.stderr));
-    run_cases(&["java".as_ref(), "-jar".as_ref(), jar.as_os_str()], cases)
+    common::run_cases(&["java".as_ref(), "-jar".as_ref(), jar.as_os_str()], cases)
 }
 
 /// Runs the emitted ES module with `harness` appended in the same module scope (so it reaches the
@@ -76,7 +61,7 @@ fn run_js(tag: &str, module: &Module, harness: &str, cases: &[&str]) -> Vec<Resu
     fs::write(&path, &js).expect("write mod.mjs");
     let chk = Command::new("node").arg("--check").arg(&path).output().expect("spawn node");
     assert!(chk.status.success(), "{tag}: node --check failed:\n{js}\n{}", String::from_utf8_lossy(&chk.stderr));
-    run_cases(&["node".as_ref(), path.as_os_str()], cases)
+    common::run_cases(&["node".as_ref(), path.as_os_str()], cases)
 }
 
 /// `String` order by unsigned UTF-8 bytes on every target: `cmpCode` packs `<` `<=` `>` `>=`

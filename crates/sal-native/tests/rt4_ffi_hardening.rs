@@ -11,12 +11,11 @@
 
 mod common;
 
+use common::native::link_object;
 use common::{TempDir, check_sal};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
 use sal_native::llvm::find_clang;
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_object, emit_module_llvm_ir};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 const BOOL_SAL: &str = "record RB\n  b: Bool\n  n: Int\nend\n\
@@ -95,21 +94,6 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// Links `obj` with `c_main` (and `libsal_rt.a` when `rt` is set) into `dir/name`.
-fn link(dir: &Path, name: &str, obj_bytes: &[u8], c_main: &str, rt: bool) -> PathBuf {
-    let (obj, exe) = (dir.join(format!("{name}.o")), dir.join(name));
-    fs::write(&obj, obj_bytes).expect("write object");
-    if rt {
-        let archive = dir.join(format!("lib{name}_rt.a"));
-        let flags = build_runtime_staticlib(&archive).expect("build libsal_rt.a");
-        link_c_harness_with_libs(&obj, &[archive.as_path()], &flags, c_main, &exe)
-    } else {
-        link_c_harness_with_libs(&obj, &[], &[], c_main, &exe)
-    }
-    .unwrap_or_else(|e| panic!("{name}: link: {e}"));
-    exe
-}
-
 fn run(exe: &Path, arg: &str) -> Output {
     Command::new(exe).arg(arg).output().expect("run harness")
 }
@@ -139,7 +123,7 @@ fn bool_bytes_from_c_memory_are_canonical_on_llvm_and_aot() {
     let aot = compile_module_object(&check_sal(BOOL_SAL)).expect("Cranelift AOT object");
     builds.push(("aot".to_string(), aot.object_bytes, false));
     for (name, bytes, rt) in builds {
-        let exe = link(dir.path(), &format!("bool_{name}"), &bytes, BOOL_C, rt);
+        let exe = link_object(dir.path(), &format!("bool_{name}"), &bytes, BOOL_C, rt);
         let out = run(&exe, "0");
         assert!(out.status.success(), "{name}: crashed: {:?}", out.status);
         let text = String::from_utf8_lossy(&out.stdout);
@@ -172,7 +156,7 @@ fn negative_foreign_slice_len_traps_on_llvm_and_aot() {
     let aot = compile_module_object(&check_sal(SLICE_SAL)).expect("Cranelift AOT object");
     builds.push(("aot".to_string(), aot.object_bytes, true));
     for (name, bytes, rt) in builds {
-        let exe = link(dir.path(), &format!("slice_{name}"), &bytes, SLICE_C, rt);
+        let exe = link_object(dir.path(), &format!("slice_{name}"), &bytes, SLICE_C, rt);
         let ok = run(&exe, "0");
         assert!(ok.status.success(), "{name}: {:?}", ok.status);
         assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "22", "{name}");

@@ -1,0 +1,134 @@
+namespace stdlib.text
+  private function appendUInt64Digits(edit output: Bytes, v: UInt64) returns Unit effects [alloc]
+  do
+    var digits: Array<UInt8, 20> = [0; 20]
+    var count = 0
+    var rest = v
+    while rest >= 10
+      invariant count >= 0 and count < 20
+      arraySet(edit digits, count, (rest % 10) as UInt8)
+      rest = rest / 10
+      count = count + 1
+    end
+    bytesPush(output, rest as UInt8 + 48)
+    while count > 0
+      count = count - 1
+      bytesPush(output, arrayGet(digits, count) + 48)
+    end
+  end
+
+  private function appendUInt128Digits(edit output: Bytes, v: UInt128) returns Unit effects [alloc]
+  do
+    var digits: Array<UInt8, 39> = [0; 39]
+    var count = 0
+    var rest = v
+    while rest >= 10
+      invariant count >= 0 and count < 39
+      arraySet(edit digits, count, (rest % 10) as UInt8)
+      rest = rest / 10
+      count = count + 1
+    end
+    bytesPush(output, rest as UInt8 + 48)
+    while count > 0
+      count = count - 1
+      bytesPush(output, arrayGet(digits, count) + 48)
+    end
+  end
+
+  private function appendHexDigits(edit output: Bytes, v: UInt64, upper: Bool) returns Unit
+    effects [alloc]
+  do
+    var shift: UInt64 = 60
+    while shift > 0 and v >> shift == 0
+      shift = shift - 4
+    end
+    var more = true
+    while more
+      let nibble = (v >> shift & 15) as UInt8
+      if upper
+        bytesPush(output, stdlib::encoding::hexNibbleUpper(nibble))
+      else
+        bytesPush(output, stdlib::encoding::hexNibbleLower(nibble))
+      end
+      if shift == 0
+        more = false
+      else
+        shift = shift - 4
+      end
+    end
+  end
+
+  function formatInt64(v: Int64) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 20
+  do
+    var output = bytesNew()
+    if v < 0
+      bytesPush(output, 45)
+      appendUInt64Digits(edit output, (-(v + 1)) as UInt64 + 1)
+    else
+      appendUInt64Digits(edit output, v as UInt64)
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatUInt64(v: UInt64) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 20
+  do
+    var output = bytesNew()
+    appendUInt64Digits(edit output, v)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatInt128(v: Int128) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 40
+  do
+    var output = bytesNew()
+    if v < 0
+      bytesPush(output, 45)
+      appendUInt128Digits(edit output, (-(v + 1)) as UInt128 + 1)
+    else
+      appendUInt128Digits(edit output, v as UInt128)
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatUInt128(v: UInt128) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 39
+  do
+    var output = bytesNew()
+    appendUInt128Digits(edit output, v)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatHexLower(v: UInt64) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 16
+  do
+    var output = bytesNew()
+    appendHexDigits(edit output, v, false)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatHexUpper(v: UInt64) returns String
+    effects [alloc]
+    ensures stringLength(result) >= 1 and stringLength(result) <= 16
+  do
+    var output = bytesNew()
+    appendHexDigits(edit output, v, true)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatBool(v: Bool) returns String
+    effects none
+    ensures stringLength(result) == 4 or stringLength(result) == 5
+  do
+    if v
+      return "true"
+    end
+    return "false"
+  end
+end

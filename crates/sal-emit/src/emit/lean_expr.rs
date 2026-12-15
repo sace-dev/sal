@@ -28,23 +28,10 @@ pub(super) fn lean_is_eq_helper(callee: &str) -> bool {
     callee.starts_with("__sal_eq_")
 }
 
-/// The direct subexpressions of `e`.
+/// The direct subexpressions of `e` (delegated to `lean_fir::fir_parts` so `FirExpr` traversal
+/// has a single source of truth).
 pub(super) fn lean_children(e: &FirExpr) -> Vec<&FirExpr> {
-    match e {
-        FirExpr::Call { args, .. } | FirExpr::Requires { args, .. } | FirExpr::Tuple(args) | FirExpr::Array(args) => args.iter().collect(),
-        FirExpr::Prim { args, .. } => args.iter().collect(),
-        FirExpr::Let { value, body, .. } => vec![value, body],
-        FirExpr::Ite { cond, then_e, else_e } => vec![cond, then_e, else_e],
-        FirExpr::Match { scrutinee, arms } => std::iter::once(&**scrutinee).chain(arms.iter().map(|a| &a.body)).collect(),
-        FirExpr::Ctor { fields, .. } => fields.iter().map(|(_, x)| x).collect(),
-        FirExpr::Field { base, .. } | FirExpr::Ret(base) => vec![base],
-        FirExpr::With { base, value, .. } => vec![base, value],
-        FirExpr::Check { cond, then, .. } => vec![cond, then],
-        FirExpr::Forall { lo, hi, body, .. } | FirExpr::Exists { lo, hi, body, .. } => vec![lo, hi, body],
-        FirExpr::While { cond, invariants, decreases, body, init, .. } => [&**cond, &**body].into_iter().chain(init).chain(invariants).chain(decreases.as_deref()).collect(),
-        FirExpr::ForRange { start, end, init, body, invariants, .. } => [&**start, &**end, &**body].into_iter().chain(init.iter()).chain(invariants).collect(),
-        FirExpr::Lit(_) | FirExpr::Var(_) | FirExpr::Default(_) => Vec::new(),
-    }
+    super::lean_thm::lean_goal::lean_fir::fir_parts(e).into_iter().map(|(c, _)| c).collect()
 }
 
 /// Every user function `e` calls, and the functions whose `requires` clauses it checks.
@@ -402,7 +389,7 @@ fn lean_for_range(
 fn lean_quant(cx: &mut LeanExprCx<'_>, var: &FirBind, lo: &FirExpr, hi: &FirExpr, body: &FirExpr, all: bool) -> Result<String, EmitError> {
     let FirType::Int(w) = var.ty else { return Err(lean_unsupported("non-integer quantifier")) };
     let ty = int_lean(w);
-    let bits = super::lean_types::int_bits(w);
+    let bits = w.bit_width();
     let (l, h) = (lean_expr_arg(cx, lo)?, lean_expr_arg(cx, hi)?);
     let v = lean_bind_local(&mut cx.vars, var);
     let p = lean_indent(&lean_monadic(cx, body)?, 4);

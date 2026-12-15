@@ -1,0 +1,62 @@
+namespace stdlib.os
+  test "args lists the program name first" effects [alloc, io]
+  do
+    let xs = args()
+    assert(listLength(xs) >= 1)
+    assertEq(listLength(xs), sal_std_os_arg_count())
+    assert(stringLength(listGet(xs, 0)) > 0)
+  end
+
+  test "envVar reads set variables and misses unset ones" effects [alloc, io]
+  do
+    assert(isSome(envVar("PATH")))
+    assert(isNone(envVar("SAL_W2B_SURELY_UNSET_VARIABLE")))
+    assert(isNone(envVar("")))
+    assert(isNone(envVar("A=B")))
+  end
+
+  test "cwd is a non-empty absolute path" effects [alloc, io]
+  do
+    match cwd()
+      case Ok(dir)
+        assert(stringLength(dir) > 0)
+        assertEq(stringByteAt(dir, 0), 47)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "stdio writes succeed" effects [io]
+  do
+    assert(isOk(stdoutWrite("")))
+    assert(isOk(stderrWrite("")))
+  end
+
+  test "osError maps every stable status" effects none
+  do
+    assertEq(osError(4), OsError::NotFound)
+    assertEq(osError(5), OsError::Permission)
+    assertEq(osError(2), OsError::InvalidArg)
+    assertEq(osError(7), OsError::Eof)
+    assertEq(osError(3), OsError::Io)
+    assertEq(osError(99), OsError::Io)
+  end
+
+  test "the shutdown flag ends a poll loop" effects [io]
+  do
+    assert(isOk(installShutdownHandler()))
+    resetShutdownForTest()
+    assert(not shutdownRequested())
+    var ticks = 0
+    while not shutdownRequested()
+      ticks = ticks + 1
+      if ticks == 3
+        requestShutdownForTest()
+      end
+      assert(ticks <= 3)
+    end
+    assertEq(ticks, 3)
+    resetShutdownForTest()
+    assert(not shutdownRequested())
+  end
+end

@@ -105,6 +105,11 @@ impl Parser {
                 self.last_expr_height = 1;
                 Ok(Expr::StrLit(s, sp))
             }
+            TokenKind::InterpStr(parts) => {
+                let sp = self.advance().span;
+                // @sace-calls parse_interp_string
+                self.parse_interp_string(parts, sp)
+            }
             TokenKind::Old => {
                 let sp = self.advance().span;
                 self.consume(&TokenKind::LParen, "`(`")?;

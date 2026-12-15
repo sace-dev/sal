@@ -1,10 +1,8 @@
 mod common;
 
-use common::{TempDir, check_sal};
+use common::{check_sal, find_matiec_c_fn, locate_matiec, matiec_preamble};
 use sal_emit::{EmitError, EmitTarget, emit_module};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
 #[test]
@@ -196,113 +194,28 @@ fn rejects_case_insensitive_st_identifier_collisions() {
     ));
 }
 
-fn locate_iec2c_and_headers() -> Option<(PathBuf, Option<PathBuf>, PathBuf)> {
-    let mut bins: Vec<PathBuf> = std::env::var("SAL_IEC2C_BIN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .into_iter()
-        .collect();
-    bins.push(PathBuf::from("iec2c"));
-    if let Ok(home) = std::env::var("HOME") {
-        bins.push(PathBuf::from(home).join(".local/bin/iec2c"));
-    }
-    let iec2c = bins.into_iter().find(|bin| {
-        ["-v", "-h"]
-            .iter()
-            .any(|a| Command::new(bin).arg(a).output().is_ok_and(|o| o.status.success()))
-    })?;
-    let mut libs = Vec::new();
-    if let Ok(raw) = std::env::var("MATIEC_INCLUDE_PATH")
-        && !raw.trim().is_empty()
-    {
-        let p = PathBuf::from(raw.trim());
-        libs.push(p.clone());
-        if let Some(par) = p.parent() {
-            libs.push(par.to_path_buf());
-        }
-    }
-    if let Some(dir) = iec2c.parent() {
-        libs.push(dir.join("lib"));
-        if let Some(root) = dir.parent() {
-            libs.extend([root.join("lib/matiec"), root.join("share/matiec/lib")]);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        libs.push(PathBuf::from(home).join(".local/share/matiec/lib"));
-    }
-    libs.extend([
-        PathBuf::from("/usr/share/matiec/lib"),
-        PathBuf::from("/usr/local/share/matiec/lib"),
-    ]);
-    let lib_dir = libs.into_iter().find(|d| d.join("ieclib.txt").is_file());
-    let c_inc = lib_dir
-        .as_ref()
-        .and_then(|d| [d.join("C"), d.clone()].into_iter().find(|p| p.join("iec_std_lib.h").is_file()))
-        .or_else(|| {
-            ["/usr/share/matiec/lib/C", "/usr/local/share/matiec/lib/C"]
-                .into_iter()
-                .map(PathBuf::from)
-                .find(|p| p.join("iec_std_lib.h").is_file())
-        })?;
-    Some((iec2c, lib_dir, c_inc))
-}
-
-fn find_matiec_c_fn(source: &str, st_name: &str) -> Option<String> {
-    source.lines().find_map(|line| {
-        let decl = line.trim_start().strip_prefix("static ").unwrap_or(line.trim_start());
-        let (ty, rest) = decl.split_once(char::is_whitespace)?;
-        if !matches!(ty, "LINT" | "DINT" | "BOOL") {
-            return None;
-        }
-        let cname = rest.split_once("(")?.0.trim();
-        let base = cname.trim_start_matches("_").split("__").next()?;
-        (base.eq_ignore_ascii_case(st_name)
-            && cname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .then(|| cname.to_string())
-    })
-}
-
-// @sace-calls locate_iec2c_and_headers find_matiec_c_fn
 fn execute_st_contract_cases(st_src: &str, cases: &[(&str, i64, i32, i32)]) {
-    let Some((iec2c, lib_dir, c_inc)) = locate_iec2c_and_headers() else { return; };
-    if !Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success()) { return; }
-    let dir = TempDir::new("st_contracts_exec");
-    let (st_path, out_dir) = (dir.path().join("contracts.st"), dir.path().join("out"));
-    fs::create_dir_all(&out_dir).expect("create iec2c output dir");
-    fs::write(&st_path, st_src).expect("write ST source");
-    let mut iec = Command::new(&iec2c);
-    iec.args(["-f", "-l", "-p"]);
-    if let Some(ref lib) = lib_dir { iec.arg("-I").arg(lib); }
-    let iec_out = iec.arg("-T").arg(&out_dir).arg(&st_path).output().expect("run iec2c");
-    assert!(iec_out.status.success(), "iec2c failed:\n{}\n{}",
-        String::from_utf8_lossy(&iec_out.stdout), String::from_utf8_lossy(&iec_out.stderr));
-    let pous_c = fs::read_to_string(out_dir.join("POUS.c")).expect("read POUS.c");
-    let pous_h = fs::read_to_string(out_dir.join("POUS.h")).unwrap_or_default();
-    let std_hdr = fs::read_to_string(c_inc.join("iec_std_lib.h")).unwrap_or_default();
-    let mut main_c = String::from("#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include \"iec_std_lib.h\"\n");
-    if c_inc.join("accessor.h").is_file() { main_c.push_str("#include \"accessor.h\"\n"); }
-    if !pous_h.is_empty() { main_c.push_str("#include \"POUS.h\"\n"); }
-    main_c.push_str("#include \"POUS.c\"\n");
-    if std_hdr.contains("__CURRENT_TIME") { main_c.push_str("TIME __CURRENT_TIME = {0, 0};\n"); }
-    if pous_c.contains("__DEBUG") || pous_h.contains("__DEBUG") { main_c.push_str("BOOL __DEBUG = 0;\n"); }
-    main_c.push_str("int main(void) {\n");
-    for (idx, (st_fn, exp_val, exp_fault, exp_code)) in cases.iter().enumerate() {
-        let c_fn = find_matiec_c_fn(&pous_h, st_fn).or_else(|| find_matiec_c_fn(&pous_c, st_fn))
-            .unwrap_or_else(|| panic!("missing C symbol for `{st_fn}`"));
-        let _ = writeln!(main_c,
-            "    {{ BOOL eno = 0, fault = 0; DINT code = 0; long long val = (long long){c_fn}(1, &eno, &fault, &code); \
-             if ((int)fault != {exp_fault} || (int)code != {exp_code} || ({exp_fault} == 0 && val != {exp_val}LL)) {{ \
-             fprintf(stderr, \"case {idx} ({st_fn}): val=%lld fault=%d code=%ld\\n\", val, (int)fault, (long)code); return 1; }} }}");
-    }
-    main_c.push_str("    return 0;\n}\n");
-    let (main_path, exe_path) = (out_dir.join("main.c"), out_dir.join("runner"));
-    fs::write(&main_path, &main_c).expect("write main.c");
-    let cc_out = Command::new("cc").args(["-O2", "-Werror=implicit-function-declaration"])
-        .arg("-I").arg(&c_inc).arg("-I").arg(&out_dir).arg(&main_path).arg("-o").arg(&exe_path).arg("-lm")
-        .output().expect("run cc");
-    assert!(cc_out.status.success(), "cc -O2 failed:\n{}", String::from_utf8_lossy(&cc_out.stderr));
+    let Some(matiec) = locate_matiec() else { return; };
+    let Some((_dir, exe_path)) = matiec.compile_st_driver(
+        "st_contracts_exec",
+        st_src,
+        &["-O2", "-Werror=implicit-function-declaration"],
+        |pous_c, pous_h, c_inc| {
+            let mut main_c = matiec_preamble(c_inc, pous_c, pous_h);
+            main_c.push_str("int main(void) {\n");
+            for (idx, (st_fn, exp_val, exp_fault, exp_code)) in cases.iter().enumerate() {
+                let c_fn = find_matiec_c_fn(pous_h, st_fn)
+                    .or_else(|| find_matiec_c_fn(pous_c, st_fn))
+                    .unwrap_or_else(|| panic!("missing C symbol for `{st_fn}`"));
+                let _ = writeln!(main_c,
+                    "    {{ BOOL eno = 0, fault = 0; DINT code = 0; long long val = (long long){c_fn}(1, &eno, &fault, &code); \
+                     if ((int)fault != {exp_fault} || (int)code != {exp_code} || ({exp_fault} == 0 && val != {exp_val}LL)) {{ \
+                     fprintf(stderr, \"case {idx} ({st_fn}): val=%lld fault=%d code=%ld\\n\", val, (int)fault, (long)code); return 1; }} }}");
+            }
+            main_c.push_str("    return 0;\n}\n");
+            main_c
+        },
+    ) else { return; };
     let run_out = Command::new(&exe_path).output().expect("run ST binary");
     assert!(run_out.status.success(), "ST contract exec failed:\n{}", String::from_utf8_lossy(&run_out.stderr));
 }

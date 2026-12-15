@@ -1,0 +1,121 @@
+namespace stdlib.text
+  private function sampleText(i: UInt8) returns String effects none
+  do
+    return match i % 12
+      case 0
+        ""
+      case 1
+        "a"
+      case 2
+        "ab"
+      case 3
+        "abc"
+      case 4
+        "b"
+      case 5
+        "aa"
+      case 6
+        "é"
+      case 7
+        "aé"
+      case 8
+        "éa"
+      case 9
+        "a b"
+      case 10
+        "ABC"
+      else
+        "\t a\n"
+    end
+  end
+
+  law compareIsReflexive(i: UInt8)
+    let a = sampleText(i)
+    ensures compare(a, a) == 0
+    proof tested
+  end
+
+  law compareIsAntisymmetric(i: UInt8, j: UInt8)
+    let a = sampleText(i)
+    let b = sampleText(j)
+    ensures compare(a, b) == -compare(b, a)
+    ensures compare(a, b) == 0 == (a == b)
+    ensures compare(a, b) < 0 == (a < b)
+    proof tested
+  end
+
+  law compareIsTransitive(i: UInt8, j: UInt8)
+    let a = sampleText(i)
+    let b = sampleText(i / 12)
+    let c = sampleText(j)
+    ensures compare(a, b) <= 0 and compare(b, c) <= 0 implies compare(a, c) <= 0
+    proof tested
+  end
+
+  law searchFunctionsAgree(i: UInt8, j: UInt8)
+    let a = sampleText(i)
+    let b = sampleText(j)
+    ensures contains(a, b) == isSome(indexOf(a, b))
+    ensures isSome(indexOf(a, b)) == isSome(lastIndexOf(a, b))
+    ensures unwrapOr(indexOf(a, b), 0) <= unwrapOr(lastIndexOf(a, b), 0)
+    ensures startsWith(a, b) == (indexOf(a, b) == Some(0))
+    ensures endsWith(a, b) implies lastIndexOf(a, b) == Some(stringLength(a) - stringLength(b))
+    proof tested
+  end
+
+  test "text ops: isEmpty" effects none
+  do
+    assert(isEmpty(""))
+    assert(not isEmpty(" "))
+    assert(not isEmpty("é"))
+  end
+
+  test "text ops: compare is byte-lexicographic" effects none
+  do
+    assertEq(compare("", ""), 0)
+    assertEq(compare("", "a"), -1)
+    assertEq(compare("a", ""), 1)
+    assertEq(compare("ab", "abc"), -1)
+    assertEq(compare("abd", "abc"), 1)
+    assertEq(compare("Z", "a"), -1)
+    assertEq(compare("é", "z"), 1)
+    assertEq(compare("é", "é"), 0)
+    assertEq(compare("é", "ê"), -1)
+  end
+
+  test "text ops: prefix, suffix and containment" effects none
+  do
+    assert(startsWith("hello", ""))
+    assert(startsWith("hello", "he"))
+    assert(startsWith("hello", "hello"))
+    assert(not startsWith("hello", "hello!"))
+    assert(not startsWith("hello", "eh"))
+    assert(startsWith("élan", "é"))
+    assert(endsWith("hello", ""))
+    assert(endsWith("hello", "llo"))
+    assert(not endsWith("lo", "hello"))
+    assert(endsWith("café", "é"))
+    assert(contains("hello", "ell"))
+    assert(contains("", ""))
+    assert(not contains("", "a"))
+    assert(not contains("hello", "L"))
+  end
+
+  test "text ops: indexOf and lastIndexOf return byte offsets" effects none
+  do
+    assertEq(indexOf("hello", "l"), Some(2))
+    assertEq(lastIndexOf("hello", "l"), Some(3))
+    assertEq(indexOf("hello", ""), Some(0))
+    assertEq(lastIndexOf("hello", ""), Some(5))
+    assertEq(indexOf("", ""), Some(0))
+    assertEq(lastIndexOf("", ""), Some(0))
+    assertEq(indexOf("", "a"), None)
+    assertEq(lastIndexOf("", "a"), None)
+    assertEq(indexOf("abc", "abcd"), None)
+    assertEq(indexOf("aaaa", "aa"), Some(0))
+    assertEq(lastIndexOf("aaaa", "aa"), Some(2))
+    assertEq(indexOf("aé b é", "é"), Some(1))
+    assertEq(lastIndexOf("aé b é", "é"), Some(6))
+    assertEq(indexOf("hello", "z"), None)
+  end
+end

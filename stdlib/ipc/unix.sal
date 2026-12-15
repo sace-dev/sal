@@ -1,0 +1,163 @@
+namespace stdlib.ipc
+  extern function sal_std_ipc_unix_bind(path: String) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_ipc_unix_accept(listener: Int64, timeoutMs: Int64) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_ipc_unix_listener_close(listener: Int64) returns Int32 effects [io, net]
+
+  extern function sal_std_ipc_unix_connect(path: String) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_ipc_unix_set_timeout(stream: Int64, readMs: Int64, writeMs: Int64) returns Int32
+    effects [io, net]
+
+  extern function sal_std_ipc_unix_read(stream: Int64, maxBytes: Int64) returns Result<Bytes, Int32>
+    effects [alloc, io, net]
+
+  extern function sal_std_ipc_unix_write(stream: Int64, data: Bytes) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_ipc_unix_shutdown_write(stream: Int64) returns Int32 effects [io, net]
+
+  extern function sal_std_ipc_unix_stream_close(stream: Int64) returns Int32 effects [io, net]
+
+  extern function sal_std_ipc_open_count() returns Int64 effects [io]
+
+  choice IpcError
+    NotFound
+    Permission
+    Io
+    Timeout
+    InvalidArg
+    Closed
+  end
+
+  must record UnixListener
+    handle: Int64
+  end
+
+  must record UnixStream
+    handle: Int64
+  end
+
+  function ipcError(code: Int32) returns IpcError effects none
+  do
+    if code == stdlib::errNotFound()
+      return IpcError::NotFound
+    end
+    if code == stdlib::errPermission()
+      return IpcError::Permission
+    end
+    if code == stdlib::errTimeout()
+      return IpcError::Timeout
+    end
+    if code == stdlib::errInvalidArg()
+      return IpcError::InvalidArg
+    end
+    if code == stdlib::errInvalidHandle() or code == stdlib::errEof()
+      return IpcError::Closed
+    end
+    return IpcError::Io
+  end
+
+  private function ipcUnit(code: Int32) returns Result<Unit, IpcError> effects none
+  do
+    if code != stdlib::errOk()
+      return Err(ipcError(code))
+    end
+    return Ok()
+  end
+
+  function unixBind(path: String) returns Result<UnixListener, IpcError> effects [io, net]
+  do
+    match sal_std_ipc_unix_bind(path)
+      case Ok(v)
+        return Ok(UnixListener(handle: v))
+      case Err(code)
+        return Err(ipcError(code))
+    end
+  end
+
+  function unixAccept(
+    edit listener: UnixListener,
+    timeoutMs: Int64
+  ) returns Result<UnixStream, IpcError>
+    effects [io, net]
+  do
+    match sal_std_ipc_unix_accept(listener.handle, timeoutMs)
+      case Ok(v)
+        return Ok(UnixStream(handle: v))
+      case Err(code)
+        return Err(ipcError(code))
+    end
+  end
+
+  function unixListenerClose(take listener: UnixListener) returns Result<Unit, IpcError>
+    effects [io, net]
+  do
+    let UnixListener(handle: h) = take listener
+    return ipcUnit(sal_std_ipc_unix_listener_close(h))
+  end
+
+  function unixConnect(path: String) returns Result<UnixStream, IpcError> effects [io, net]
+  do
+    match sal_std_ipc_unix_connect(path)
+      case Ok(v)
+        return Ok(UnixStream(handle: v))
+      case Err(code)
+        return Err(ipcError(code))
+    end
+  end
+
+  function unixSetTimeout(
+    edit stream: UnixStream,
+    readMs: Int64,
+    writeMs: Int64
+  ) returns Result<Unit, IpcError>
+    effects [io, net]
+  do
+    return ipcUnit(sal_std_ipc_unix_set_timeout(stream.handle, readMs, writeMs))
+  end
+
+  function unixRead(edit stream: UnixStream, maxBytes: Int64) returns Result<Bytes, IpcError>
+    effects [alloc, io, net]
+  do
+    match sal_std_ipc_unix_read(stream.handle, maxBytes)
+      case Ok(v)
+        return Ok(v)
+      case Err(code)
+        return Err(ipcError(code))
+    end
+  end
+
+  function unixWriteAll(edit stream: UnixStream, data: Bytes) returns Result<Unit, IpcError>
+    effects [io, net]
+  do
+    match sal_std_ipc_unix_write(stream.handle, data)
+      case Ok(v)
+        return Ok()
+      case Err(code)
+        return Err(ipcError(code))
+    end
+  end
+
+  function unixShutdownWrite(edit stream: UnixStream) returns Result<Unit, IpcError>
+    effects [io, net]
+  do
+    return ipcUnit(sal_std_ipc_unix_shutdown_write(stream.handle))
+  end
+
+  function unixStreamClose(take stream: UnixStream) returns Result<Unit, IpcError>
+    effects [io, net]
+  do
+    let UnixStream(handle: h) = take stream
+    return ipcUnit(sal_std_ipc_unix_stream_close(h))
+  end
+
+  function ipcOpenCount() returns Int64 effects [io]
+  do
+    return sal_std_ipc_open_count()
+  end
+end

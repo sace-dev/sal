@@ -1,0 +1,99 @@
+namespace stdlib.http
+  extern function sal_std_http_headers_new() returns Int64 effects [io]
+
+  extern function sal_std_http_headers_push(list: Int64, name: String, value: String) returns Int32
+    effects [io]
+
+  extern function sal_std_http_headers_free(list: Int64) returns Int32 effects [io]
+
+  extern function sal_std_http_msg_status(msg: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_http_msg_method(msg: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_path(msg: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_header_count(msg: Int64) returns Result<Int64, Int32>
+    effects [io]
+
+  extern function sal_std_http_msg_header_name(msg: Int64, index: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_header_value(msg: Int64, index: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_body(msg: Int64) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_tls_flags(msg: Int64) returns Result<Int64, Int32> effects [io]
+
+  extern function sal_std_http_msg_tls_group(msg: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_tls_cipher(msg: Int64) returns Result<String, Int32>
+    effects [alloc, io]
+
+  extern function sal_std_http_msg_close(msg: Int64) returns Int32 effects [io]
+
+  extern function sal_std_http_request(
+    method: String,
+    url: String,
+    headers: Int64,
+    body: Bytes,
+    policy: Int64,
+    timeoutMs: Int64,
+    maxBodyBytes: Int64,
+    customCaPem: String
+  ) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_request_start(
+    method: String,
+    url: String,
+    headers: Int64,
+    body: Bytes,
+    policy: Int64,
+    timeoutMs: Int64,
+    maxBodyBytes: Int64,
+    customCaPem: String
+  ) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_request_finish(pending: Int64) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_server_bind(addr: String) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_server_bind_tls(
+    addr: String,
+    certPem: String,
+    keyPem: String,
+    policy: Int64
+  ) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_server_port(server: Int64) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_server_accept(server: Int64, timeoutMs: Int64) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_server_close(server: Int64) returns Int32 effects [io, net]
+
+  extern function sal_std_http_exchange_request(exchange: Int64) returns Result<Int64, Int32>
+    effects [io, net]
+
+  extern function sal_std_http_respond(
+    exchange: Int64,
+    status: Int64,
+    headers: Int64,
+    body: Bytes
+  ) returns Int32
+    effects [io, net]
+
+  extern function sal_std_http_exchange_close(exchange: Int64) returns Int32 effects [io, net]
+
+  extern function sal_std_http_open_count() returns Int64 effects [io]
+end

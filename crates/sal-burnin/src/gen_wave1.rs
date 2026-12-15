@@ -220,39 +220,7 @@ pub struct WgslIllegalCase {
 
 /// Generates valid SAL modules that violate GPU/WGSL admissibility rules and must fail closed.
 pub fn generate_wgsl_illegal_case(rng: &mut Rng) -> WgslIllegalCase {
-    const CASES: [(&str, &str); 7] = [
-        (
-            "wgsl_i64_f64",
-            "function bad64(x: Int, y: Float64) returns Int\n  effects none\ndo\n  return x + (y as Int)\nend\n",
-        ),
-        (
-            "wgsl_decimal",
-            "function badDec(a: Decimal, b: Decimal) returns Decimal\n  effects none\ndo\n  return a + b\nend\n",
-        ),
-        (
-            "wgsl_sub32_width",
-            "function badByte(x: UInt8) returns UInt8\n  effects none\ndo\n  return x + 1\nend\n",
-        ),
-        (
-            "wgsl_choice_match",
-            "choice Mode\n  Fast\n  Safe\nend\nfunction badMode(m: Mode) returns Int32\n  effects none\ndo\n  match m\n    case Fast\n      return 1\n    case Safe\n      return 2\n  end\n  return 0\nend\n",
-        ),
-        (
-            "wgsl_impure_effect",
-            "function badEffect(x: Float32) returns Float32\n  effects [io]\ndo\n  return x + 1.0\nend\n",
-        ),
-        (
-            "wgsl_direct_recursion",
-            "function badRec(n: Int32) returns Int32\n  effects none\ndo\n  if n <= 1\n    return 1\n  end\n  return n * badRec(n - 1)\nend\n",
-        ),
-        (
-            "wgsl_mutual_recursion",
-            "function ping(n: Int32) returns Int32\n  effects none\ndo\n  if n <= 0\n    return 0\n  end\n  return pong(n - 1)\nend\nfunction pong(n: Int32) returns Int32\n  effects none\ndo\n  if n <= 0\n    return 1\n  end\n  return ping(n - 1)\nend\n",
-        ),
-    ];
-    let (label, source) = CASES[rng.range(CASES.len())];
-    WgslIllegalCase {
-        label,
-        source: source.to_string(),
-    }
+    let seed = rng.next_u64();
+    let case = crate::gen_wgsl_ast::generate_wgsl_illegal_ast(rng, seed);
+    WgslIllegalCase { label: case.label, source: case.source }
 }

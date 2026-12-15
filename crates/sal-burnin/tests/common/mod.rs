@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, clippy::missing_errors_doc, clippy::missing_panics_doc, clippy::must_use_candidate)]
 
 use sal_core::{Module, check_module, parse_module};
 use serde_json::Value;
@@ -32,6 +32,31 @@ pub fn check_sal(source: &str) -> Module {
     check_module(&module)
         .unwrap_or_else(|e| panic!("check failed: {:?}\n{source}", e.diagnostics));
     module
+}
+
+/// `sal-core`'s verdict on a generated program: `Ok`, or its diagnostics joined by newline.
+pub fn core_verdict(source: &str) -> Result<(), String> {
+    let module = parse_module(source)
+        .unwrap_or_else(|error| panic!("generated SAL must parse: {error:?}\n{source}"));
+    check_module(&module).map_err(|error| {
+        let messages = error.diagnostics.iter().map(|d| d.message.as_str());
+        messages.collect::<Vec<_>>().join("\n")
+    })
+}
+
+/// The Lean batch oracle. On Linux it is Lake-built on first use and must exist; elsewhere a
+/// missing executable skips the suite.
+#[cfg(unix)]
+pub fn lean_oracle(timeout: std::time::Duration) -> Option<sal_burnin::lean_oracle::LeanBatchOracle> {
+    match sal_burnin::lean_oracle::LeanBatchOracle::discover_or_build() {
+        Ok(oracle) => Some(oracle.with_timeout(timeout)),
+        Err(error) => {
+            let linux = cfg!(target_os = "linux");
+            assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/: {error}");
+            eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
+            None
+        }
+    }
 }
 
 pub fn dump_bugs(out_dir: &Path, strip_shrunk: bool) -> String {

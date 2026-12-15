@@ -28,10 +28,6 @@ use std::cell::Cell;
 /// inside the stack whatever ran before the first guarded call.
 pub(crate) const SAL_STACK_BUDGET: i64 = 1 << 20;
 
-/// [`SAL_STACK_BUDGET`] of AOT/LLVM objects, which run on a host's (8 MiB) main thread: half
-/// of it, so 10k-deep `Own` list recursion still fits.
-pub(crate) const SAL_NATIVE_STACK_BUDGET: i64 = 4 << 20;
-
 /// Thread-local floor word of a Cranelift AOT object (`0` until the first guarded call).
 const AOT_STACK_FLOOR: &str = ".sal.stack_floor";
 
@@ -101,7 +97,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let (init, check) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(unset, init, &[], check, &[]);
         self.b.switch_to_block(init);
-        let fresh = self.b.ins().iadd_imm_s(sp, -SAL_NATIVE_STACK_BUDGET);
+        let fresh = self.b.ins().iadd_imm_s(sp, -crate::plan::linkage::SAL_NATIVE_STACK_BUDGET);
         self.b.ins().store(MemFlagsData::trusted(), fresh, slot, 0);
         self.b.def_var(floor_var, fresh);
         self.b.ins().jump(check, &[]);

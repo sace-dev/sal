@@ -14,26 +14,13 @@
 //! keep the check and abort exactly like the checked one.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
-
-fn lean_available() -> bool {
-    std::env::var_os("SAL_LEAN").is_some() || std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".elan/bin/lean").exists())
-}
+use std::process::{Command, ExitStatus};
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sal_rt5_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
-}
-
-/// Runs `sal <args>` with a private cache key in `dir`.
-fn sal(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sal")).args(args).env("SAL_CACHE_KEY_FILE", dir.join("cache.key")).output().expect("run sal")
-}
-
-fn text(out: &Output) -> String {
-    format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
 /// `true` when the `sal prove` report lists obligation `id` as proved by the Lean kernel.
@@ -67,11 +54,11 @@ fn prove_and_build(dir: &Path, name: &str, src: &str, extra: &[&str]) -> (String
     let mut args = vec!["prove", "--lean", "--no-cache", "--emit-facts", facts_s, "--entry", "probe"];
     args.extend_from_slice(extra);
     args.push(file_s);
-    let proved = sal(dir, &args);
-    let report = text(&proved);
+    let proved = common::sal_with_cache_key(dir, &args);
+    let report = common::output_text(&proved);
     assert!(facts.is_file(), "{name}: no facts written:\n{report}");
-    let built = sal(dir, &["build", "--release", "--proofs", facts_s, "--entry", "probe", file_s, "-o", obj_s]);
-    let log = text(&built);
+    let built = common::sal_with_cache_key(dir, &["build", "--release", "--proofs", facts_s, "--entry", "probe", file_s, "-o", obj_s]);
+    let log = common::output_text(&built);
     if !built.status.success() && log.contains("clang") {
         eprintln!("{name}: skipping the build (no clang)");
         return (report, None);
@@ -96,7 +83,7 @@ const P0A_ENSURES: &str = "namespace fee\n  function ensures_0_holds(x: Int) ret
 
 #[test]
 fn p0a_generated_theorem_names_cannot_be_forged_by_user_functions() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     }
@@ -117,7 +104,7 @@ const P0B_REQUIRES: &str = "function g(x: Int, y: Int) returns Int\n  requires x
 
 #[test]
 fn p0b_heartbeat_timed_out_theorems_stay_unknown() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     }
@@ -143,7 +130,7 @@ const NEST_DEF: &str = "namespace a\n  function g(n: Int) returns Int\n    if n 
 
 #[test]
 fn nested_namespaces_never_capture_theorem_or_definition_references() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     }
@@ -156,8 +143,8 @@ fn nested_namespaces_never_capture_theorem_or_definition_references() {
     }
     // `sal emit lean --prove` runs the same check: the nested-`def` module has a false theorem.
     let file = dir.join("def.sal");
-    let out = sal(&dir, &["emit", "lean", "--prove", file.to_str().expect("utf8")]);
-    assert!(!out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("proved "), "a false theorem was reported proved:\n{}", text(&out));
+    let out = common::sal_with_cache_key(&dir, &["emit", "lean", "--prove", file.to_str().expect("utf8")]);
+    assert!(!out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("proved "), "a false theorem was reported proved:\n{}", common::output_text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -165,19 +152,19 @@ const P1_DECIDE: &str = "function decide(x: Int) returns Int\n  return x\nend\n\
 
 #[test]
 fn p1_a_user_function_named_decide_keeps_every_kernel_proof() {
-    if !lean_available() {
+    if !common::lean_available() {
         eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     }
     let dir = scratch("p1");
     let file = dir.join("p1.sal");
     std::fs::write(&file, P1_DECIDE).expect("write sal");
-    let out = sal(&dir, &["prove", "--lean", "--no-cache", file.to_str().expect("utf8")]);
-    let report = text(&out);
+    let out = common::sal_with_cache_key(&dir, &["prove", "--lean", "--no-cache", file.to_str().expect("utf8")]);
+    let report = common::output_text(&out);
     for id in ["g#s0", "g#s1", "probe#s0"] {
         assert!(kernel_proved(&report, id), "`{id}` must be kernel-proved despite `function decide`:\n{report}");
     }
-    let lean = sal(&dir, &["emit", "lean", file.to_str().expect("utf8")]);
+    let lean = common::sal_with_cache_key(&dir, &["emit", "lean", file.to_str().expect("utf8")]);
     let lean_text = String::from_utf8_lossy(&lean.stdout);
     // The module part (after the prelude, which elaborates before any user declaration exists).
     let module = lean_text.split_once("namespace P1\n").map_or("", |(_, m)| m);
@@ -193,8 +180,8 @@ fn lean_extraction_rejects_name_collisions_and_core_name_shadowing() {
     for (name, src, why) in [("clash", clash, "two declarations named `f.requires_0`"), ("core", core, "would shadow a Lean core name")] {
         let file = dir.join(format!("{name}.sal"));
         std::fs::write(&file, src).expect("write sal");
-        let out = sal(&dir, &["emit", "lean", file.to_str().expect("utf8")]);
-        assert!(!out.status.success() && text(&out).contains(why), "{name}: expected `{why}`:\n{}", text(&out));
+        let out = common::sal_with_cache_key(&dir, &["emit", "lean", file.to_str().expect("utf8")]);
+        assert!(!out.status.success() && common::output_text(&out).contains(why), "{name}: expected `{why}`:\n{}", common::output_text(&out));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -233,9 +220,9 @@ fn p2_lean_scratch_dir_is_private_unpredictable_and_never_follows_a_planted_syml
     let pid = child.id();
     let _ = std::os::unix::fs::symlink(&victim, tmp.join(format!("sal-prove-lean-{pid}")));
     let out = child.wait_with_output().expect("wait sal");
-    assert_eq!(std::fs::read_dir(&victim).expect("victim").count(), 0, "lean input landed in a planted symlink target:\n{}", text(&out));
+    assert_eq!(std::fs::read_dir(&victim).expect("victim").count(), 0, "lean input landed in a planted symlink target:\n{}", common::output_text(&out));
     let log = std::fs::read_to_string(dir.join("fake_lean.log")).unwrap_or_default();
-    assert!(!log.is_empty(), "the fake lean never ran:\n{}", text(&out));
+    assert!(!log.is_empty(), "the fake lean never ran:\n{}", common::output_text(&out));
     for line in log.lines() {
         assert!(line.starts_with("drwx------"), "the scratch dir must be mode 0700: {line}");
         assert!(!line.trim_end().ends_with(&format!("/sal-prove-lean-{pid}")), "predictable scratch dir: {line}");
@@ -244,3 +231,5 @@ fn p2_lean_scratch_dir_is_private_unpredictable_and_never_follows_a_planted_syml
     assert!(left.is_empty(), "scratch dirs must be removed: {left:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod common;

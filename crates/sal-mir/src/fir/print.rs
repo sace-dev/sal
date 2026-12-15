@@ -349,7 +349,7 @@ impl Printer {
     }
 }
 
-// @sace-calls var
+// @sace-calls for_each_child
 /// Every type mentioned by binders, constructors and defaults inside `f` (clauses included).
 pub(super) fn fir_collect_types(f: &FirFn, out: &mut Vec<FirType>) {
     let mut stack: Vec<&FirExpr> = vec![&f.body];
@@ -359,50 +359,23 @@ pub(super) fn fir_collect_types(f: &FirFn, out: &mut Vec<FirType>) {
     }
     while let Some(e) = stack.pop() {
         match e {
-            FirExpr::Default(t) => out.push(t.clone()),
-            FirExpr::Let { binds, value, body } => {
-                out.extend(binds.iter().map(|b| b.ty.clone()));
-                stack.extend([value.as_ref(), body.as_ref()]);
-            }
-            FirExpr::Ite { cond, then_e, else_e } => stack.extend([cond.as_ref(), then_e.as_ref(), else_e.as_ref()]),
-            FirExpr::Match { scrutinee, arms } => {
-                stack.push(scrutinee);
+            FirExpr::Default(t) | FirExpr::Ctor { ty: t, .. } => out.push(t.clone()),
+            FirExpr::Let { binds, .. } => out.extend(binds.iter().map(|b| b.ty.clone())),
+            FirExpr::Match { arms, .. } => {
                 for a in arms {
                     if let FirPattern::Variant { binds, .. } = &a.pattern {
                         out.extend(binds.iter().map(|(_, b)| b.ty.clone()));
                     }
-                    stack.push(&a.body);
                 }
             }
-            FirExpr::Ctor { ty, fields, .. } => {
-                out.push(ty.clone());
-                stack.extend(fields.iter().map(|(_, v)| v));
-            }
-            FirExpr::Field { base, .. } | FirExpr::Ret(base) => stack.push(base),
-            FirExpr::With { base, value, .. } => stack.extend([base.as_ref(), value.as_ref()]),
-            FirExpr::Check { cond, then, .. } => stack.extend([cond.as_ref(), then.as_ref()]),
-            FirExpr::Call { args, .. } | FirExpr::Requires { args, .. } | FirExpr::Tuple(args) | FirExpr::Array(args) | FirExpr::Prim { args, .. } => {
-                stack.extend(args);
-            }
-            FirExpr::Forall { var, lo, hi, body } | FirExpr::Exists { var, lo, hi, body } => {
-                out.push(var.ty.clone());
-                stack.extend([lo.as_ref(), hi.as_ref(), body.as_ref()]);
-            }
-            FirExpr::While { cond, invariants, decreases, body, state, init, .. } => {
-                out.extend(state.iter().map(|b| b.ty.clone()));
-                stack.extend([cond.as_ref(), body.as_ref()]);
-                stack.extend(invariants);
-                stack.extend(decreases.as_deref());
-                stack.extend(init);
-            }
-            FirExpr::ForRange { var, start, end, state, init, body, invariants, .. } => {
-                stack.extend(invariants);
+            FirExpr::Forall { var, .. } | FirExpr::Exists { var, .. } => out.push(var.ty.clone()),
+            FirExpr::While { state, .. } => out.extend(state.iter().map(|b| b.ty.clone())),
+            FirExpr::ForRange { var, state, .. } => {
                 out.push(var.ty.clone());
                 out.extend(state.iter().map(|b| b.ty.clone()));
-                stack.extend([start.as_ref(), end.as_ref(), body.as_ref()]);
-                stack.extend(init);
             }
-            FirExpr::Lit(_) | FirExpr::Var(_) => {}
+            _ => {}
         }
+        e.for_each_child(&mut |child| stack.push(child));
     }
 }

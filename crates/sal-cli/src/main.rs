@@ -4,7 +4,7 @@
 
 use sal_codegen::emit::{CAbi, CEmitOptions, emit_c_with_abi};
 use sal_codegen::jit::compile_module_native_for_entry;
-use sal_codegen::mir::retain_reachable_items;
+use flags::{ArgCursor, require_inputs, shake_entries};
 use sal_codegen::{EmitTarget, emit_module};
 use std::env;
 use std::process::ExitCode;
@@ -18,6 +18,7 @@ mod prop_exec;
 mod prove_cmd;
 mod prove_lean;
 mod source;
+mod stdlib_resolve;
 mod test_cmd;
 mod test_guided;
 
@@ -34,13 +35,25 @@ fn usage() {
            sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
            sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
            sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
-           sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>..."
+           sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...\n\n\
+         `sal build` also takes `--link <lib_or_path>` (repeatable). Every command but `fmt` takes `--stdlib[=<dir>]`:\n\
+         add every .sal file under the stdlib (default: $SAL_STDLIB_DIR, ./stdlib, <exe_dir>/stdlib, <exe_dir>/../share/sal/stdlib)."
     );
 }
 
 // @sace-calls load_projection
+// @sace-calls register_extra_jit_symbols
+// @sace-calls stdlib_jit_symbols
+/// Load and check `inputs`. The `sal_std_*` JIT exports are registered only for a module that
+/// declares `sal_std_*` externs (each from the `--stdlib` tree or an exact audited stdlib
+/// signature, see `stdlib_resolve::provenance_errors`), never for other user code.
 pub(crate) fn load_and_check(inputs: &[String]) -> Result<source::Loaded, ExitCode> {
-    source::load_projection(inputs)
+    let loaded = source::load_projection(inputs)?;
+    let prefix = sal_core::symbols::STD_EXTERN_PREFIX;
+    if loaded.module.items.iter().any(|item| matches!(item, sal_core::ast::Item::ExternFn(sig) if sig.name.starts_with(prefix))) {
+        sal_codegen::jit::register_extra_jit_symbols(sal_stdlib_ffi::stdlib_jit_symbols());
+    }
+    Ok(loaded)
 }
 
 /// Unsigned integer width (at most 64 bits) of a named type, e.g. `UInt64`.
@@ -185,68 +198,74 @@ fn parse_fault_mode(val: &str, c_opts: &mut CEmitOptions) -> Result<(), ExitCode
     }
 }
 
-// @sace-calls parse_entry_flag
 // @sace-calls parse_fault_mode
+// @sace-calls next_arg
+// @sace-calls value
+// @sace-calls take_entry
+// @sace-calls require_inputs
 fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, ExitCode> {
     let mut c_opts = CEmitOptions::default();
     let mut abi = CAbi::Auto;
     let mut used_c_flag = false;
     let mut entries = Vec::new();
     let mut input = Vec::new();
-    let mut idx = 0;
-    while idx < args.len() {
-        let consumed = build::parse_entry_flag(args, idx, &mut entries)?;
-        if consumed > 0 {
-            idx += consumed;
-            continue;
-        }
-        let arg = args[idx].as_str();
-        if arg == "--header" {
-            c_opts.emit_header = true;
-            used_c_flag = true;
-        } else if let Some(val) = arg.strip_prefix("--abi=") {
-            used_c_flag = true;
-            abi = match val {
-                "auto" => CAbi::Auto,
-                "native" => CAbi::Native,
-                _ => {
-                    eprintln!("unknown `--abi` `{val}` (expected: auto, native)");
-                    return Err(ExitCode::FAILURE);
-                }
-            };
-        } else if let Some(val) = arg.strip_prefix("--fault=") {
-            used_c_flag = true;
-            parse_fault_mode(val, &mut c_opts)?;
-        } else if arg == "--fault" {
-            idx += 1;
-            let Some(val) = args.get(idx).map(String::as_str) else {
-                eprintln!("missing value after `--fault` (expected: abort, flag)");
+    let mut cur = ArgCursor::new(args);
+    while let Some((flag, inline)) = cur.next_arg() {
+        match cur.take_entry(flag, inline, &mut entries) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("error: {e}");
                 return Err(ExitCode::FAILURE);
-            };
-            used_c_flag = true;
-            parse_fault_mode(val, &mut c_opts)?;
-        } else if arg.starts_with('-') {
-            eprintln!("unknown option `{arg}`");
-            return Err(ExitCode::FAILURE);
-        } else {
-            input.push(arg.to_owned());
+            }
         }
-        idx += 1;
+        match flag {
+            "--header" if inline.is_none() => {
+                c_opts.emit_header = true;
+                used_c_flag = true;
+            }
+            "--abi" => {
+                let val = cur.value(flag, inline).map_err(|e| {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                })?;
+                used_c_flag = true;
+                abi = match val {
+                    "auto" => CAbi::Auto,
+                    "native" => CAbi::Native,
+                    _ => {
+                        eprintln!("unknown `--abi` `{val}` (expected: auto, native)");
+                        return Err(ExitCode::FAILURE);
+                    }
+                };
+            }
+            "--fault" => {
+                let val = cur.value(flag, inline).map_err(|e| {
+                    eprintln!("{e} (expected: abort, flag)");
+                    ExitCode::FAILURE
+                })?;
+                used_c_flag = true;
+                parse_fault_mode(val, &mut c_opts)?;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("unknown option `{other}`");
+                return Err(ExitCode::FAILURE);
+            }
+            path => input.push(path.to_owned()),
+        }
     }
     if used_c_flag && target != EmitTarget::C {
         eprintln!("error: `--header`, `--abi` and `--fault` are only supported for target `c`");
         return Err(ExitCode::FAILURE);
     }
-    if input.is_empty() {
-        usage();
-        return Err(ExitCode::FAILURE);
-    }
+    require_inputs(&input, None)?;
     Ok(EmitRequest { c_opts, abi, used_c_flag, entries, input })
 }
 
 // @sace-calls cmd_emit_llvm
 // @sace-calls cmd_emit_lean
 // @sace-calls parse_emit_flags
+// @sace-calls shake_entries
 fn cmd_emit(args: &[String]) -> ExitCode {
     if args.len() < 2 {
         usage();
@@ -271,22 +290,14 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     let Ok(crate::source::Loaded { module, .. }) = load_and_check(&req.input) else {
         return ExitCode::FAILURE;
     };
-    let module = if req.entries.is_empty() {
-        module
-    } else {
-        let roots: Vec<&str> = req.entries.iter().map(String::as_str).collect();
-        match retain_reachable_items(&module, &roots) {
-            Ok(shaken) => shaken,
-            Err(e) => {
-                eprintln!("emit error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
+    let Ok(shaken) = shake_entries(&module, &req.entries, "emit error") else {
+        return ExitCode::FAILURE;
     };
+    let module = shaken.as_ref().unwrap_or(&module);
     let emitted = if target == EmitTarget::C && req.used_c_flag {
-        emit_c_with_abi(&module, req.c_opts, req.abi)
+        emit_c_with_abi(module, req.c_opts, req.abi)
     } else {
-        emit_module(&module, target)
+        emit_module(module, target)
     };
     match emitted {
         Ok(code) => {
@@ -304,12 +315,18 @@ fn cmd_emit(args: &[String]) -> ExitCode {
 // @sace-calls cmd_emit
 // @sace-calls cmd_prove
 // @sace-calls cmd_fmt
+// @sace-calls take_stdlib_flag
+// @sace-calls active
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|cmd| cmd == "fmt") {
         return fmt_cmd::cmd_fmt(&args[2..]);
     }
-    if args.len() < 3 {
+    if let Err(e) = stdlib_resolve::take_stdlib_flag(&mut args) {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    if args.len() < 3 && !(args.len() == 2 && stdlib_resolve::active()) {
         usage();
         return ExitCode::FAILURE;
     }
@@ -318,7 +335,7 @@ fn main() -> ExitCode {
             Ok(source::Loaded { module, check_us: us, .. }) => {
                 crate::output::line!(
                     "OK `{}` — {} symbol(s) verified (types + units + MVS + effects + linear) in {us} µs",
-                    args[2..].join(" ").replace(['\r', '\n'], " "),
+                    if args.len() > 2 { args[2..].join(" ").replace(['\r', '\n'], " ") } else { "--stdlib".to_string() },
                     module.items.len()
                 );
                 ExitCode::SUCCESS
@@ -360,3 +377,5 @@ mod output {
     }
     pub(super) use line;
 }
+
+mod flags;

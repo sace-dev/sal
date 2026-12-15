@@ -28,15 +28,13 @@ use crate::mir::{MirModule, MirType};
 
 /// `true` if a value of `ty` holds an owned `List` / `Map` / `Set` / `Queue` child handle in
 /// some word of some variant.
+// @sace-calls type_any
 #[must_use]
 pub fn abi_holds_child(mir: &MirModule, ty: &MirType) -> bool {
-    match ty {
-        MirType::Container(..) => ChildKind::of(ty) != ChildKind::Plain,
-        MirType::Array(elem, _) => abi_holds_child(mir, elem),
-        MirType::Record(n) => mir.records.get(n).is_some_and(|r| r.fields.iter().any(|f| abi_holds_child(mir, &f.ty))),
-        MirType::Choice(n) => mir.choices.get(n).is_some_and(|c| c.variants.iter().flat_map(|v| &v.fields).any(|f| abi_holds_child(mir, &f.ty))),
-        _ => false,
-    }
+    mir.type_any(ty, 32, false, &|t| match t {
+        MirType::Container(..) => Some(ChildKind::of(t) != ChildKind::Plain),
+        _ => None,
+    })
 }
 
 // @sace-calls abi_holds_child

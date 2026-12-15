@@ -1,0 +1,238 @@
+namespace stdlib.json
+  private record WriteFrame
+    node: Int
+    start: Int
+    len: Int
+    idx: Int
+    isObj: Bool
+  end
+
+  private record FrameTarget
+    nodeId: Int
+    node: JsonNode
+  end
+
+  private record RenderOptions
+    canonical: Bool
+    indent: Int
+  end
+
+  private record Writer
+    output: Bytes
+    frames: List<WriteFrame>
+    depth: Int
+    sortBuffers: SortBuffers
+    orderTop: Int
+    canonical: Bool
+    indent: Int
+  end
+
+  function formatInt(v: Int64) returns String effects [alloc]
+  do
+    return stdlib::text::formatInt64(v)
+  end
+
+  private function writeEscape(edit output: Bytes, b: UInt8) returns Unit effects [alloc]
+  do
+    bytesPush(output, 92)
+    let short: UInt8 = match b
+      case 34
+        34
+      case 92
+        92
+      case 8
+        98
+      case 12
+        102
+      case 10
+        110
+      case 13
+        114
+      case 9
+        116
+      else
+        0
+    end
+    if short != 0
+      bytesPush(output, short)
+      return
+    end
+    bytesPush(output, 117)
+    bytesPush(output, 48)
+    bytesPush(output, 48)
+    bytesPush(output, hexDigit((b >> 4) as Int))
+    bytesPush(output, hexDigit((b & 15) as Int))
+  end
+
+  private function writeQuoted(edit output: Bytes, source: Bytes, range: TextRange) returns Unit
+    effects [alloc]
+    requires range.start >= 0 and range.length >= 0
+  do
+    bytesPush(output, 34)
+    for k in range.start..range.start + range.length
+      let b = bytesGet(source, k)
+      if needsJsonEscape(b)
+        writeEscape(edit output, b)
+      else
+        bytesPush(output, b)
+      end
+    end
+    bytesPush(output, 34)
+  end
+
+  function pushQuotedString(edit output: Bytes, s: String) returns Unit effects [alloc]
+  do
+    bytesPush(output, 34)
+    for k in 0..stringLength(s)
+      let b = stringByteAt(s, k) as UInt8
+      if needsJsonEscape(b)
+        writeEscape(edit output, b)
+      else
+        bytesPush(output, b)
+      end
+    end
+    bytesPush(output, 34)
+  end
+
+  private function copyRange(edit output: Bytes, source: Bytes, range: TextRange) returns Unit
+    effects [alloc]
+    requires range.start >= 0 and range.length >= 0
+  do
+    for k in range.start..range.start + range.length
+      bytesPush(output, bytesGet(source, k))
+    end
+  end
+
+  private function writeBreak(edit w: Writer, level: Int) returns Unit effects [alloc]
+  do
+    if w.indent < 0
+      return
+    end
+    bytesPush(w.output, 10)
+    for k in 0..level * w.indent
+      bytesPush(w.output, 32)
+    end
+  end
+
+  private function openFrame(doc: JsonDoc, edit w: Writer, target: FrameTarget) returns Unit
+    effects [alloc]
+  do
+    let isObj = target.node.kind == JsonKind::Object
+    bytesPush(w.output, if isObj
+      123
+    else
+      91
+    end)
+    if target.node.count == 0
+      bytesPush(w.output, if isObj
+        125
+      else
+        93
+      end)
+      return
+    end
+    var e = target.node.first
+    for k in 0..target.node.count
+      setSlot(edit w.sortBuffers.indices, w.orderTop + k, e)
+      e = listGet(doc.entries, e).next
+    end
+    if isObj and w.canonical
+      sortEntriesByKey(doc, edit w.sortBuffers, SortWindow(start: w.orderTop, length: target.node.count))
+    end
+    let frame = WriteFrame(node: target.nodeId, start: w.orderTop, len: target.node.count, idx: 0, isObj: isObj)
+    if w.depth < listLength(w.frames)
+      listSet(w.frames, w.depth, frame)
+    else
+      listPush(w.frames, frame)
+    end
+    w.depth = w.depth + 1
+    w.orderTop = w.orderTop + target.node.count
+  end
+
+  private function writeValue(doc: JsonDoc, edit w: Writer, id: Int) returns Unit effects [alloc]
+  do
+    if not isNode(doc, id)
+      stdlib::bytes::bytesPushString(edit w.output, "null")
+      return
+    end
+    let n = listGet(doc.nodes, id)
+    match n.kind
+      case JsonKind::Null
+        stdlib::bytes::bytesPushString(edit w.output, "null")
+      case JsonKind::Bool
+        if n.boolVal
+          stdlib::bytes::bytesPushString(edit w.output, "true")
+        else
+          stdlib::bytes::bytesPushString(edit w.output, "false")
+        end
+      case JsonKind::Int
+        stdlib::bytes::bytesPushString(edit w.output, stdlib::text::formatInt64(n.intVal))
+      case JsonKind::Number
+        copyRange(edit w.output, doc.text, TextRange(start: n.textStart, length: n.textLen))
+      case JsonKind::Str
+        writeQuoted(edit w.output, doc.text, TextRange(start: n.textStart, length: n.textLen))
+      else
+        openFrame(doc, edit w, FrameTarget(nodeId: id, node: n))
+    end
+  end
+
+  private function render(doc: JsonDoc, options: RenderOptions) returns String effects [alloc]
+  do
+    var w = Writer(output: bytesNew(), frames: listNew(), depth: 0, sortBuffers: SortBuffers(indices: listNew(), scratch: listNew()), orderTop: 0, canonical: options.canonical, indent: options.indent)
+    writeValue(doc, edit w, doc.rootId)
+    while w.depth > 0
+      var f = listGet(w.frames, w.depth - 1)
+      if f.idx == f.len
+        w.depth = w.depth - 1
+        w.orderTop = f.start
+        let level = w.depth
+        writeBreak(edit w, level)
+        bytesPush(w.output, if f.isObj
+          125
+        else
+          93
+        end)
+      else
+        if f.idx > 0
+          bytesPush(w.output, 44)
+        end
+        let level = w.depth
+        writeBreak(edit w, level)
+        let e = listGet(doc.entries, listGet(w.sortBuffers.indices, f.start + f.idx))
+        f.idx = f.idx + 1
+        listSet(w.frames, w.depth - 1, f)
+        if f.isObj
+          writeQuoted(edit w.output, doc.text, TextRange(start: e.keyStart, length: e.keyLen))
+          bytesPush(w.output, 58)
+          if w.indent >= 0
+            bytesPush(w.output, 32)
+          end
+        end
+        writeValue(doc, edit w, e.val)
+      end
+    end
+    let result = bytesToString(w.output)
+    let a = listDrop(w.frames)
+    let b = listDrop(w.sortBuffers.indices)
+    let c = listDrop(w.sortBuffers.scratch)
+    let d = bytesDrop(w.output)
+    return result
+  end
+
+  function stringify(doc: JsonDoc) returns String effects [alloc]
+  do
+    return render(doc, RenderOptions(canonical: false, indent: -1))
+  end
+
+  function stringifyCanonical(doc: JsonDoc) returns String effects [alloc]
+  do
+    return render(doc, RenderOptions(canonical: true, indent: -1))
+  end
+
+  function stringifyPretty(doc: JsonDoc, indentSpaces: Int) returns String
+    effects [alloc]
+    requires indentSpaces >= 0 and indentSpaces <= 8
+  do
+    return render(doc, RenderOptions(canonical: false, indent: indentSpaces))
+  end
+end

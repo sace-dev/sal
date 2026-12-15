@@ -326,6 +326,9 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                 // @sace-calls scan_namespace_header
                 scan_namespace_header(cur);
             }
+            TokenKind::Ident(word) if word == "use" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => {
+                while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::Eof) { bump_tok(cur); }
+            }
             // @sace-calls at_decl_keyword
             TokenKind::Ident(word)
                 if (word == "private" || word == "public") && at_decl_keyword(ahead_kind(cur, 1)) =>

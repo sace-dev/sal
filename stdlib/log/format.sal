@@ -1,0 +1,137 @@
+namespace stdlib.log
+  choice Level
+    Trace
+    Debug
+    Info
+    Warn
+    Error
+  end
+
+  record LogField
+    key: String
+    value: String
+  end
+
+  record Logger
+    minLevel: Level
+    jsonMode: Bool
+  end
+
+  function levelOrder(l: Level) returns Int
+    effects none
+    ensures result >= 0 and result <= 4
+  do
+    match l
+      case Trace
+        return 0
+      case Debug
+        return 1
+      case Info
+        return 2
+      case Warn
+        return 3
+      case Error
+        return 4
+    end
+  end
+
+  function levelName(l: Level) returns String effects none
+  do
+    match l
+      case Trace
+        return "trace"
+      case Debug
+        return "debug"
+      case Info
+        return "info"
+      case Warn
+        return "warn"
+      case Error
+        return "error"
+    end
+  end
+
+  function loggerNew(minLevel: Level, jsonMode: Bool) returns Logger effects none
+  do
+    return Logger(minLevel: minLevel, jsonMode: jsonMode)
+  end
+
+  function field(key: String, value: String) returns LogField effects none
+  do
+    return LogField(key: key, value: value)
+  end
+
+  function enabled(logger: Logger, level: Level) returns Bool effects none
+  do
+    return levelOrder(level) >= levelOrder(logger.minLevel)
+  end
+
+  function logfmtNeedsQuotes(s: String) returns Bool effects none
+  do
+    let n = stringLength(s)
+    if n == 0
+      return true
+    end
+    for k in 0..n
+      let b = stringByteAt(s, k)
+      if b <= 32 or b == 34 or b == 61 or b == 92 or b == 127
+        return true
+      end
+    end
+    return false
+  end
+
+  private function logPushTextValue(edit output: Bytes, s: String) returns Unit effects [alloc]
+  do
+    if logfmtNeedsQuotes(s)
+      stdlib::json::pushQuotedString(edit output, s)
+    else
+      stdlib::bytes::bytesPushString(edit output, s)
+    end
+  end
+
+  function fieldKeyName(key: String) returns String effects [alloc]
+  do
+    if key == "level" or key == "msg"
+      return stringConcat("field.", key)
+    end
+    return key
+  end
+
+  function formatTextLine(level: Level, msg: String, fields: List<LogField>) returns String
+    effects [alloc]
+  do
+    var output = bytesNew()
+    stdlib::bytes::bytesPushString(edit output, "level=")
+    stdlib::bytes::bytesPushString(edit output, levelName(level))
+    stdlib::bytes::bytesPushString(edit output, " msg=")
+    logPushTextValue(edit output, msg)
+    for i in 0..listLength(fields)
+      let f = listGet(fields, i)
+      bytesPush(output, 32)
+      logPushTextValue(edit output, fieldKeyName(f.key))
+      bytesPush(output, 61)
+      logPushTextValue(edit output, f.value)
+    end
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+
+  function formatJsonLine(level: Level, msg: String, fields: List<LogField>) returns String
+    effects [alloc]
+  do
+    var output = bytesNew()
+    stdlib::bytes::bytesPushString(edit output, "{\"level\":\"")
+    stdlib::bytes::bytesPushString(edit output, levelName(level))
+    stdlib::bytes::bytesPushString(edit output, "\",\"msg\":")
+    stdlib::json::pushQuotedString(edit output, msg)
+    for i in 0..listLength(fields)
+      let f = listGet(fields, i)
+      bytesPush(output, 44)
+      stdlib::json::pushQuotedString(edit output, fieldKeyName(f.key))
+      bytesPush(output, 58)
+      stdlib::json::pushQuotedString(edit output, f.value)
+    end
+    bytesPush(output, 125)
+    return stdlib::bytes::bytesIntoString(take output)
+  end
+end

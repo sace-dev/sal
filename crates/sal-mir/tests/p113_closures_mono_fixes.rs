@@ -9,22 +9,20 @@ mod p113_closures_mono_helpers;
 
 use p113_closures_mono_helpers::{call_args_of, find_fn, lower, names, no_choices};
 use sal_core::ast::{ChoiceDecl, Expr, Item, Module, ParamMode, Pattern, Stmt, TypeExpr};
-use sal_core::{check_module, parse_module};
+use sal_core::check_module;
 use sal_mir::MirModule;
 
 /// `Fn(Int) returns Int`, whatever its effects or single use.
 const INT_FN: &str = "__sal_fn_F0_PrInt_TInt_R";
 
+// @sace-calls parse_sal
 fn parsed(src: &str) -> Module {
-    parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"))
+    common::parse_sal(src)
 }
 
+// @sace-calls check_sal
 fn checked(src: &str) -> Module {
-    let module = parsed(src);
-    if let Err(e) = check_module(&module) {
-        panic!("check: {:#?}\n{src}", e.diagnostics);
-    }
-    module
+    common::check_sal(src)
 }
 
 fn choice<'a>(out: &'a Module, name: &str) -> &'a ChoiceDecl {
@@ -357,3 +355,5 @@ fn a_capture_mutated_in_a_nested_block_still_makes_the_closure_first_class() {
     get_is_first_class(&format!("{head}  if c\n    x = 5\n    let x = 2\n    return x\n  end\n  return get()\nend\n"));
     get_is_first_class(&format!("{head}  if c\n    let x = 2\n    return x\n  end\n  x = 5\n  return get()\nend\n"));
 }
+
+mod common;

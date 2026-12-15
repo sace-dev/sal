@@ -1,0 +1,279 @@
+namespace stdlib.json
+  choice JsonKind
+    Null
+    Bool
+    Int
+    Number
+    Str
+    Array
+    Object
+  end
+
+  record JsonNode
+    kind: JsonKind
+    boolVal: Bool
+    intVal: Int64
+    textStart: Int
+    textLen: Int
+    first: Int
+    last: Int
+    count: Int
+    dense: Bool
+    parent: Int
+  end
+
+  record JsonEntry
+    keyStart: Int
+    keyLen: Int
+    val: Int
+    next: Int
+  end
+
+  record JsonDoc
+    nodes: List<JsonNode>
+    entries: List<JsonEntry>
+    text: Bytes
+    rootId: Int
+  end
+
+  function nodeCount(doc: JsonDoc) returns Int
+    effects none
+    ensures result >= 0
+  do
+    return listLength(doc.nodes)
+  end
+
+  function isNode(doc: JsonDoc, id: Int) returns Bool effects none
+  do
+    return id >= 0 and id < listLength(doc.nodes)
+  end
+
+  function root(doc: JsonDoc) returns Int effects none
+  do
+    return doc.rootId
+  end
+
+  private function nodeOf(doc: JsonDoc, id: Int, want: JsonKind) returns Option<JsonNode>
+    effects none
+  do
+    if not isNode(doc, id)
+      return None
+    end
+    let n = listGet(doc.nodes, id)
+    if n.kind != want
+      return None
+    end
+    return Some(n)
+  end
+
+  private record TextRange
+    start: Int
+    length: Int
+  end
+
+  private record EntryQuery
+    nodeId: Int
+    index: Int
+    expectedKind: JsonKind
+  end
+
+  private function textSlice(doc: JsonDoc, range: TextRange) returns String effects [alloc]
+  do
+    let part = bytesSlice(doc.text, range.start, range.start + range.length)
+    let result = bytesToString(part)
+    let freed = bytesDrop(part)
+    return result
+  end
+
+  private function textEquals(doc: JsonDoc, range: TextRange, expected: String) returns Bool
+    effects none
+  do
+    if range.length != stringLength(expected)
+      return false
+    end
+    for k in 0..range.length
+      if bytesGet(doc.text, range.start + k) as Int != stringByteAt(expected, k)
+        return false
+      end
+    end
+    return true
+  end
+
+  function kind(doc: JsonDoc, id: Int) returns Option<JsonKind> effects none
+  do
+    if not isNode(doc, id)
+      return None
+    end
+    return Some(listGet(doc.nodes, id).kind)
+  end
+
+  function asBool(doc: JsonDoc, id: Int) returns Option<Bool> effects none
+  do
+    return match nodeOf(doc, id, JsonKind::Bool)
+      case Some(n)
+        Some(n.boolVal)
+      case None
+        None
+    end
+  end
+
+  function asInt(doc: JsonDoc, id: Int) returns Option<Int64> effects none
+  do
+    return match nodeOf(doc, id, JsonKind::Int)
+      case Some(n)
+        Some(n.intVal)
+      case None
+        None
+    end
+  end
+
+  function asNumberText(doc: JsonDoc, id: Int) returns Option<String> effects [alloc]
+  do
+    match nodeOf(doc, id, JsonKind::Int)
+      case Some(n)
+        return Some(formatInt(n.intVal))
+      case None
+        return match nodeOf(doc, id, JsonKind::Number)
+          case Some(m)
+            Some(textSlice(doc, TextRange(start: m.textStart, length: m.textLen)))
+          case None
+            None
+        end
+    end
+  end
+
+  function asString(doc: JsonDoc, id: Int) returns Option<String> effects [alloc]
+  do
+    return match nodeOf(doc, id, JsonKind::Str)
+      case Some(n)
+        Some(textSlice(doc, TextRange(start: n.textStart, length: n.textLen)))
+      case None
+        None
+    end
+  end
+
+  function arrayLen(doc: JsonDoc, arrId: Int) returns Option<Int> effects none
+  do
+    return match nodeOf(doc, arrId, JsonKind::Array)
+      case Some(n)
+        Some(n.count)
+      case None
+        None
+    end
+  end
+
+  function objectLen(doc: JsonDoc, objId: Int) returns Option<Int> effects none
+  do
+    return match nodeOf(doc, objId, JsonKind::Object)
+      case Some(n)
+        Some(n.count)
+      case None
+        None
+    end
+  end
+
+  private function nthEntry(doc: JsonDoc, n: JsonNode, index: Int) returns JsonEntry
+    effects none
+    requires index >= 0 and index < n.count
+  do
+    if n.dense
+      return listGet(doc.entries, n.first + index)
+    end
+    var e = n.first
+    for k in 0..index
+      e = listGet(doc.entries, e).next
+    end
+    return listGet(doc.entries, e)
+  end
+
+  private function entryAt(doc: JsonDoc, query: EntryQuery) returns Option<JsonEntry> effects none
+  do
+    return match nodeOf(doc, query.nodeId, query.expectedKind)
+      case Some(n)
+        if query.index < 0 or query.index >= n.count
+          None
+        else
+          Some(nthEntry(doc, n, query.index))
+        end
+      case None
+        None
+    end
+  end
+
+  function arrayGet(doc: JsonDoc, arrId: Int, index: Int) returns Option<Int> effects none
+  do
+    return match entryAt(doc, EntryQuery(nodeId: arrId, index: index, expectedKind: JsonKind::Array))
+      case Some(e)
+        Some(e.val)
+      case None
+        None
+    end
+  end
+
+  function objectKeyAt(doc: JsonDoc, objId: Int, index: Int) returns Option<String>
+    effects [alloc]
+  do
+    return match entryAt(doc, EntryQuery(nodeId: objId, index: index, expectedKind: JsonKind::Object))
+      case Some(e)
+        Some(textSlice(doc, TextRange(start: e.keyStart, length: e.keyLen)))
+      case None
+        None
+    end
+  end
+
+  function objectValueAt(doc: JsonDoc, objId: Int, index: Int) returns Option<Int>
+    effects none
+  do
+    return match entryAt(doc, EntryQuery(nodeId: objId, index: index, expectedKind: JsonKind::Object))
+      case Some(e)
+        Some(e.val)
+      case None
+        None
+    end
+  end
+
+  private function findEntry(doc: JsonDoc, n: JsonNode, key: String) returns Int effects none
+  do
+    var e = n.first
+    for k in 0..n.count
+      let entry = listGet(doc.entries, e)
+      if textEquals(doc, TextRange(start: entry.keyStart, length: entry.keyLen), key)
+        return e
+      end
+      e = entry.next
+    end
+    return -1
+  end
+
+  function objectGet(doc: JsonDoc, objId: Int, key: String) returns Option<Int> effects none
+  do
+    return match nodeOf(doc, objId, JsonKind::Object)
+      case Some(n)
+        let e = findEntry(doc, n, key)
+        if e < 0
+          None
+        else
+          Some(listGet(doc.entries, e).val)
+        end
+      case None
+        None
+    end
+  end
+
+  function objectKeys(doc: JsonDoc, objId: Int) returns List<String> effects [alloc]
+  do
+    var keys: List<String> = listNew()
+    match nodeOf(doc, objId, JsonKind::Object)
+      case Some(n)
+        var e = n.first
+        for k in 0..n.count
+          let entry = listGet(doc.entries, e)
+          listPush(keys, textSlice(doc, TextRange(start: entry.keyStart, length: entry.keyLen)))
+          e = entry.next
+        end
+      case None
+        return keys
+    end
+    return keys
+  end
+end

@@ -12,7 +12,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// `sal build --target wasm --entry kernel` output, in bytes (exclusive upper bound).
@@ -30,25 +29,6 @@ const COMPILE_BUDGET: Duration = Duration::from_secs(10);
 
 /// Below this the pipeline did no real work (see `release_compile_10k_symbols`).
 const COMPILE_FLOOR: Duration = Duration::from_millis(50);
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Scratch directory removed on drop.
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(tag: &str) -> TempDir {
-    let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("sal_ci_budgets_{tag}_{}_{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create scratch dir");
-    TempDir(dir)
-}
 
 /// The size fixture: a checked 16-bit LCG `mix` fills a fixed `Array<Int, 16>` window, then
 /// an 8-tap FIR (`Array<Int, 8>` taps) filters it. Its one export is `kernel(seed)`. It uses
@@ -144,7 +124,7 @@ fn assert_text_budget(label: &str, obj: &Path) -> u64 {
 /// trimmed to keep headroom for codegen drift.
 #[test]
 fn wasm_kernel_under_2kb() {
-    let tmp = temp_dir("wasm");
+    let tmp = common::TempDir::new("wasm");
     let out = tmp.0.join("kernel.wasm");
     let kernel = kernel_path();
     let stdout = sal(&tmp.0, &["build", "--target", "wasm", "--entry", "kernel", path_str(&kernel), "-o", path_str(&out)]);
@@ -184,7 +164,7 @@ fn cross_text(clang: &Path, registered: &str, ir: &Path, triple: &str, backend: 
 /// `riscv32-unknown-elf` print a SKIP line there; they are measured wherever clang has them.
 #[test]
 fn mcu_text_under_1_5kb() {
-    let tmp = temp_dir("mcu");
+    let tmp = common::TempDir::new("mcu");
     let kernel = kernel_path();
     if cfg!(target_os = "linux") {
         let obj = tmp.0.join("kernel.o");
@@ -266,3 +246,5 @@ fn release_compile_10k_symbols() {
     assert!(median > COMPILE_FLOOR, "median {median:?} below the {COMPILE_FLOOR:?} floor: the pipeline did no work");
     assert!(median < COMPILE_BUDGET, "median {median:?} over the {profile} budget {COMPILE_BUDGET:?}");
 }
+
+mod common;

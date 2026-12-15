@@ -1,0 +1,94 @@
+namespace stdlib.utf8
+  record Utf8Error
+    offset: Int
+    kind: Utf8ErrorKind
+  end
+
+  record DecodedChar
+    codepoint: UInt32
+    width: Int
+  end
+
+  private function utf8Fail(offset: Int, kind: Utf8ErrorKind) returns Result<DecodedChar, Utf8Error>
+    effects none
+  do
+    return Err(Utf8Error(offset: offset, kind: kind))
+  end
+
+  function decodeAt(data: Bytes, offset: Int) returns Result<DecodedChar, Utf8Error>
+    effects none
+  do
+    let n = bytesLength(data)
+    if offset < 0 or offset >= n
+      return utf8Fail(offset, Truncated)
+    end
+    let b0 = bytesGet(data, offset)
+    let w = leadWidth(b0)
+    if w == 1
+      return Ok(DecodedChar(codepoint: b0 as UInt32, width: 1))
+    end
+    if w == 0
+      return utf8Fail(offset, leadErrorKind(b0))
+    end
+    if offset + 1 >= n
+      return utf8Fail(offset, Truncated)
+    end
+    let b1 = bytesGet(data, offset + 1)
+    if not secondByteOk(b0, b1)
+      return utf8Fail(offset, secondByteError(b0, b1))
+    end
+    if w == 2
+      return Ok(DecodedChar(codepoint: decode2(b0, b1), width: 2))
+    end
+    if offset + 2 >= n
+      return utf8Fail(offset, Truncated)
+    end
+    let b2 = bytesGet(data, offset + 2)
+    if not isContinuation(b2)
+      return utf8Fail(offset, InvalidContinuation)
+    end
+    if w == 3
+      return Ok(DecodedChar(codepoint: decode3(b0, b1, b2), width: 3))
+    end
+    if offset + 3 >= n
+      return utf8Fail(offset, Truncated)
+    end
+    let b3 = bytesGet(data, offset + 3)
+    if not isContinuation(b3)
+      return utf8Fail(offset, InvalidContinuation)
+    end
+    return Ok(DecodedChar(codepoint: decode4(b0, b1, b2, b3), width: 4))
+  end
+
+  function validate(data: Bytes) returns Result<Int, Utf8Error> effects none
+  do
+    let n = bytesLength(data)
+    var i = 0
+    var count = 0
+    while i < n
+      if bytesGet(data, i) < 128
+        i = i + 1
+      else
+        let ch = try decodeAt(data, i)
+        i = i + ch.width
+      end
+      count = count + 1
+    end
+    return Ok(count)
+  end
+
+  function isValid(data: Bytes) returns Bool effects none
+  do
+    return isOk(validate(data))
+  end
+
+  function isAscii(data: Bytes) returns Bool effects none
+  do
+    for i in 0..bytesLength(data)
+      if bytesGet(data, i) >= 128
+        return false
+      end
+    end
+    return true
+  end
+end

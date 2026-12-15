@@ -13,7 +13,7 @@
 
 use super::LlvmError;
 use super::func::FnEmitter;
-use crate::jit::stack_guard::SAL_NATIVE_STACK_BUDGET;
+use crate::plan::linkage::{SAL_NATIVE_STACK_BUDGET, reserved_export_error};
 use sal_mir::mir::{MirModule, TRAP_OVERFLOW};
 
 /// Thread-local floor word (`0` until the first guarded call on the thread).
@@ -24,7 +24,7 @@ const LL_STACK_FLOOR: &str = "@.sal.stack_floor";
 /// that are not exported).
 pub(super) fn ll_reject_reserved_exports(mir: &MirModule, is_internal: &dyn Fn(&str) -> bool) -> Result<(), LlvmError> {
     for f in mir.functions.iter().filter(|f| !is_internal(&f.name)) {
-        if let Some(message) = crate::aot::reserved_export_error(&f.name) {
+        if let Some(message) = reserved_export_error(&f.name) {
             return Err(LlvmError::Emit { function: f.name.clone(), message });
         }
     }

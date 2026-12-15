@@ -8,136 +8,32 @@
 
 mod common;
 
-use common::{TempDir, check_sal, lock_and_reset};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
+use common::native::{NativeOutcome, ParityCase, ParityExp, assert_all_backends_parity};
+use common::{TempDir, check_sal};
+use sal_native::aot::build_runtime_staticlib;
 use sal_native::llvm::find_clang;
-use sal_native::{
-    JitError, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object,
-    compile_module_native, compile_module_object, emit_module_llvm_ir,
-};
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, emit_module_llvm_ir};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Outcome {
-    Value(i64),
-    Trap,
-}
-
-type Case = (&'static str, &'static [i64], Outcome);
-
-fn c_lit(v: i64) -> String {
-    if v == i64::MIN {
-        "(-9223372036854775807LL - 1)".to_string()
-    } else {
-        format!("{v}LL")
-    }
-}
-
-fn c_harness(cases: &[Case]) -> String {
-    let mut decls = BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| c_lit(*a)).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let params = if params.is_empty() { "void".to_string() } else { params };
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n\
-         \x20 signal(SIGILL, on_trap); signal(SIGABRT, on_trap); signal(SIGFPE, on_trap);\n\
-         #ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n\
-         \x20 int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn run_native(exe: &Path, idx: usize) -> Outcome {
-    let out = Command::new(exe).arg(idx.to_string()).output().expect("run native binary");
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Outcome::Value(
-            text.trim().parse().unwrap_or_else(|_| panic!("bad stdout `{text}`")),
-        );
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => Outcome::Trap,
-        other => panic!(
-            "{} case {idx} unexpected exit {other:?}: {}",
-            exe.display(),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    }
-}
-
-/// Parse `src` without the checker: `sal check` rejects the reserved `sal_rt_*` extern names
-/// [`DIRECT_EXTERN_OOB_SAL`] declares on purpose (the backends must still trap on them).
-fn raw_runtime_sal(src: &str) -> sal_core::ast::Module {
-    sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"))
-}
+type Case = (&'static str, &'static [i64], NativeOutcome);
 
 // @sace-calls raw_runtime_sal
+// @sace-calls assert_all_backends_parity
 fn assert_all_backends(label: &str, src: &str, cases: &[Case], rt: Option<(&Path, &[String])>) {
-    let module = if src.contains("extern function sal_rt_") { raw_runtime_sal(src) } else { check_sal(src) };
-    let jit = compile_module_native(&module).expect("Cranelift JIT");
-    for (name, args, expected) in cases {
-        let jit_out = {
-            let _guard = lock_and_reset();
-            match jit.call_i64(name, args) {
-                Ok(v) => Outcome::Value(v),
-                Err(JitError::RuntimeTrap { .. }) => Outcome::Trap,
-                Err(e) => panic!("{label}/{name}({args:?}) JIT error: {e}"),
-            }
-        };
-        assert_eq!(&jit_out, expected, "{label}/{name}({args:?}): Cranelift JIT mismatch");
-    }
-
-    if find_clang().is_none() {
-        eprintln!("skipping `{label}` native AOT/LLVM checks: no clang found");
-        return;
-    }
-    let dir = TempDir::new(label);
-    let c_main = c_harness(cases);
-    let libs: Vec<&Path> = rt.iter().map(|(p, _)| *p).collect();
-    let flags: Vec<String> = rt.map(|(_, f)| f.to_vec()).unwrap_or_default();
-    let objects = [
-        ("cranelift_aot", compile_module_object(&module).expect("Cranelift AOT").object_bytes),
-        (
-            "llvm_o3",
-            compile_module_llvm_object(&module, &LlvmBuildOptions { opt: LlvmOptLevel::O3, entries: None, ..LlvmBuildOptions::default() })
-                .expect("LLVM -O3")
-                .object_bytes,
-        ),
-        (
-            "llvm_oz",
-            compile_module_llvm_object(&module, &LlvmBuildOptions { opt: LlvmOptLevel::Oz, entries: None, ..LlvmBuildOptions::default() })
-                .expect("LLVM -Oz")
-                .object_bytes,
-        ),
-    ];
-    for (tag, bytes) in objects {
-        let obj = dir.path().join(format!("{tag}.o"));
-        let exe = dir.path().join(tag);
-        fs::write(&obj, bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &libs, &flags, &c_main, &exe)
-            .unwrap_or_else(|e| panic!("link {label}/{tag}: {e}"));
-        for (idx, (name, args, expected)) in cases.iter().enumerate() {
-            let got = run_native(&exe, idx);
-            assert_eq!(&got, expected, "{label}/{tag}/{name}({args:?}) mismatch");
-        }
-    }
+    let module = if src.contains("extern function sal_rt_") { common::native::raw_runtime_sal(src) } else { check_sal(src) };
+    let mapped: Vec<ParityCase> = cases
+        .iter()
+        .map(|(name, args, exp)| {
+            let e = match exp {
+                NativeOutcome::Value(v) => ParityExp::V(*v),
+                NativeOutcome::Trap => ParityExp::Trap,
+            };
+            (*name, *args, e)
+        })
+        .collect();
+    assert_all_backends_parity(label, &module, &mapped, rt.is_some());
 }
 
 const TAKE_ALIAS_SAL: &str = "\
@@ -168,9 +64,9 @@ fn p0_1_take_aggregate_params_do_not_clobber_caller_storage() {
         "take aggregate param must copy into callee alloca:\n{ir}"
     );
     let cases: &[Case] = &[
-        ("reproTakeAlias", &[], Outcome::Value(101_009)),
-        ("reproTakeForwardEdit", &[], Outcome::Value(1_212_062)),
-        ("reproTakeChoice", &[], Outcome::Value(4_242_777)),
+        ("reproTakeAlias", &[], NativeOutcome::Value(101_009)),
+        ("reproTakeForwardEdit", &[], NativeOutcome::Value(1_212_062)),
+        ("reproTakeChoice", &[], NativeOutcome::Value(4_242_777)),
     ];
     assert_all_backends("p0_1_take_agg", TAKE_ALIAS_SAL, cases, None);
 }
@@ -291,7 +187,7 @@ function testStrSlice(endIdx: Int) returns Int\ndo\n  let sub = sal_rt_str_slice
 
 #[test]
 fn p1_2_direct_extern_oob_getters_trap_in_llvm_and_cranelift() {
-    let ir = emit_module_llvm_ir(&raw_runtime_sal(DIRECT_EXTERN_OOB_SAL), None)
+    let ir = emit_module_llvm_ir(&common::native::raw_runtime_sal(DIRECT_EXTERN_OOB_SAL), None)
         .expect("emit DIRECT_EXTERN_OOB_SAL");
     assert!(
         ir.matches("sal_rt_take_arith_error").count() >= 6,
@@ -301,18 +197,18 @@ fn p1_2_direct_extern_oob_getters_trap_in_llvm_and_cranelift() {
     let archive = rt_dir.path().join("libsal_rt.a");
     let flags = build_runtime_staticlib(&archive).expect("build libsal_rt.a");
     let cases: &[Case] = &[
-        ("testBytesGet", &[0], Outcome::Value(41)),
-        ("testBytesGet", &[4], Outcome::Trap),
-        ("testListGet", &[0], Outcome::Value(77)),
-        ("testListGet", &[4], Outcome::Trap),
-        ("testMapGet", &[5], Outcome::Value(88)),
-        ("testMapGet", &[9], Outcome::Trap),
-        ("testPoolGet", &[0], Outcome::Value(99)),
-        ("testPoolGet", &[1], Outcome::Trap),
-        ("testStrByteAt", &[1], Outcome::Value(98)),
-        ("testStrByteAt", &[9], Outcome::Trap),
-        ("testStrSlice", &[2], Outcome::Value(2)),
-        ("testStrSlice", &[9], Outcome::Trap),
+        ("testBytesGet", &[0], NativeOutcome::Value(41)),
+        ("testBytesGet", &[4], NativeOutcome::Trap),
+        ("testListGet", &[0], NativeOutcome::Value(77)),
+        ("testListGet", &[4], NativeOutcome::Trap),
+        ("testMapGet", &[5], NativeOutcome::Value(88)),
+        ("testMapGet", &[9], NativeOutcome::Trap),
+        ("testPoolGet", &[0], NativeOutcome::Value(99)),
+        ("testPoolGet", &[1], NativeOutcome::Trap),
+        ("testStrByteAt", &[1], NativeOutcome::Value(98)),
+        ("testStrByteAt", &[9], NativeOutcome::Trap),
+        ("testStrSlice", &[2], NativeOutcome::Value(2)),
+        ("testStrSlice", &[9], NativeOutcome::Trap),
     ];
     assert_all_backends("p1_2_extern_oob", DIRECT_EXTERN_OOB_SAL, cases, Some((&archive, &flags)));
 }
@@ -333,9 +229,9 @@ fn p2_1_user_function_named_sal_trap_does_not_collide_with_internal_stub() {
     );
     assert!(ir.contains("call void @.sal.trap(i32 1)"), "missing @.sal.trap call:\n{ir}");
     let cases: &[Case] = &[
-        ("sal_trap", &[20], Outcome::Value(42)),
-        ("callUserTrap", &[20], Outcome::Value(42)),
-        ("overflowTrap", &[i64::MAX], Outcome::Trap),
+        ("sal_trap", &[20], NativeOutcome::Value(42)),
+        ("callUserTrap", &[20], NativeOutcome::Value(42)),
+        ("overflowTrap", &[i64::MAX], NativeOutcome::Trap),
     ];
     assert_all_backends("p2_1_sal_trap", USER_SAL_TRAP_SAL, cases, None);
 }

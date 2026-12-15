@@ -17,33 +17,13 @@ use sal_burnin::lean_oracle::p113::{
 };
 use sal_burnin::lean_oracle::{LeanBatchOracle, LeanOracleResult};
 use sal_burnin::rng::Rng;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
+mod common;
 
 type Case = (String, LeanOracleResult);
 
-/// The Lean oracle. On Linux it is Lake-built on first use and must exist; elsewhere a missing
-/// executable skips the suite.
 fn oracle() -> Option<LeanBatchOracle> {
-    static READY: OnceLock<bool> = OnceLock::new();
-    let linux = cfg!(target_os = "linux");
-    let ready = *READY.get_or_init(|| {
-        let found = || LeanBatchOracle::discover().is_ok();
-        let proofs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs");
-        let mut lake = Command::new("lake");
-        lake.args(["build", "sal-lean-oracle"]).current_dir(&proofs);
-        let mut build = || lake.stdout(Stdio::null()).status();
-        found() || (linux && build().is_ok_and(|status| status.success()) && found())
-    });
-    if !ready {
-        assert!(!linux, "`lake build sal-lean-oracle` failed in proofs/");
-        eprintln!("SKIP: sal-lean-oracle missing (run `lake build sal-lean-oracle` in proofs/)");
-        return None;
-    }
-    let oracle = LeanBatchOracle::discover().expect("sal-lean-oracle");
-    Some(oracle.with_timeout(Duration::from_mins(2)))
+    common::lean_oracle(Duration::from_mins(2))
 }
 
 /// Assert the Lean oracle reproduces every reference verdict, then report the query count.

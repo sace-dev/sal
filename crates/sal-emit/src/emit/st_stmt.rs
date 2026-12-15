@@ -6,19 +6,26 @@
 
 use super::st_checked::TARGET;
 use super::st_expr::StFn;
-use super::st_frame::{children, st_field};
+use super::super::mir_common::{MirNode, walk_expr};
+use super::st_frame::st_field;
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
 use std::fmt::Write as _;
 
-/// `true` if `e` reads or passes the local `name` anywhere.
-// @sace-calls children
-pub fn mentions(e: &MirExpr, name: &str) -> bool {
-    match &e.kind {
-        MirExprKind::Local(n) => n == name,
-        MirExprKind::Call { args, .. } if args.iter().any(|a| matches!(a, MirArg::Place(p) if p.local == name)) => true,
-        _ => children(e).into_iter().any(|c| mentions(c, name)),
-    }
+/// `true` if `e` mentions local `name` (used to avoid aliasing in `edit` calls / assigns).
+// @sace-calls walk_expr
+fn mentions(e: &MirExpr, name: &str) -> bool {
+    let mut hit = false;
+    walk_expr(e, &mut |node| {
+        if let MirNode::Expr(MirExpr { kind, .. }) = node {
+            hit |= match kind {
+                MirExprKind::Local(l) => l == name,
+                MirExprKind::Call { args, .. } => args.iter().any(|a| matches!(a, MirArg::Place(p) if p.local == name)),
+                _ => false,
+            };
+        }
+    });
+    hit
 }
 
 const fn is_aggregate_lit(e: &MirExpr) -> bool {

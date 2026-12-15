@@ -4,12 +4,6 @@
 mod diff_lean;
 
 pub use diff_lean::run_lean_numeric_parity_sample;
-
-use crate::diff::{
-    DiffConfig, PendingWasm, check_live_allocations_zero, classify_jit_outcome,
-    classify_wasm_outcome, flush_wasm_i64_batch, map_jit_result, parse_and_check_or_record,
-    parse_checked_module, verify_leak_clean,
-};
 use crate::diff_emit::{EmitCheckKind, validate_wgsl_parity};
 use crate::diff_exec::{AotRtCache, node_available};
 use crate::diff_modes::{AotCheck, EmitCase, run_aot_i64_check, run_emit_case_check};
@@ -20,7 +14,6 @@ use crate::gen_ast::{AstProgram, generate_ast_program, render_ast_program};
 use crate::gen_ast_eval::eval_ast_program;
 use crate::gen_wgsl_ast::{generate_wgsl_ast_case, generate_wgsl_illegal_ast};
 use crate::rng::Rng;
-use crate::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_sal_int_entry};
 use crate::shrink::BugRegistry;
 use crate::telemetry::Telemetry;
 use sal_codegen::runtime::sal_rt_dec_mark;
@@ -30,10 +23,13 @@ use sal_codegen::{
 };
 use sal_core::Module;
 use std::sync::atomic::Ordering;
+use crate::diff::{DiffConfig, PendingWasm, check_live_allocations_zero, classify_jit_outcome, classify_wasm_outcome, flush_wasm_i64_batch, map_jit_result, parse_and_check_or_record, verify_leak_clean};
+use crate::sal_interp::{EvalOutcome, EvalValue, SalFault, eval_checked_module};
 
 struct PendingEmit {
     seed: u64,
     has_scalar_edit: bool,
+    module: Module,
     src: String,
     exp: i64,
 }
@@ -175,17 +171,15 @@ fn verify_aot_ast(
     );
 }
 
-// @sace-calls parse_checked_module
 // @sace-calls run_emit_case_check
 fn run_pending_emit(item: &PendingEmit, telemetry: &Telemetry, bugs: &BugRegistry) {
-    let Some(m) = parse_checked_module(&item.src) else { return };
     let (kind, tag) = if item.has_scalar_edit {
         (EmitCheckKind::ScalarEditTargets, "ast_se_emit")
     } else {
         (EmitCheckKind::HostTargets, "ast_host_emit")
     };
     run_emit_case_check(
-        &m,
+        &item.module,
         &EmitCase {
             expected: item.exp, seed: item.seed, src: &item.src,
             run_compilers: true, tag, sig_prefix: "ast_", kind,
@@ -218,7 +212,7 @@ pub fn run_ast_batch(
         ) else {
             continue;
         };
-        let oracle = eval_sal_int_entry(&src);
+        let oracle = eval_checked_module(&m, "entry", 100_000);
         let agrees = match &oracle {
             Ok(EvalOutcome::Value(EvalValue::Int(value))) => expected == Some(*value),
             Ok(EvalOutcome::Fault(SalFault::Overflow | SalFault::DivByZero | SalFault::CastOverflow)) => expected.is_none(),
@@ -256,7 +250,7 @@ pub fn run_ast_batch(
                 verify_aot_ast(&m, prog, &src, exp, rt_cache, (telemetry, bugs));
             }
             if cfg.run_emit {
-                pending_emits.push(PendingEmit { seed: prog.seed, has_scalar_edit: prog.has_scalar_edit, src, exp });
+                pending_emits.push(PendingEmit { seed: prog.seed, has_scalar_edit: prog.has_scalar_edit, module: m, src, exp });
             }
         }
         telemetry.diff_programs.fetch_add(1, Ordering::Relaxed);
@@ -298,7 +292,7 @@ fn has_balanced_delims(code: &str) -> bool {
 pub fn verify_wgsl_ast_module(module: &Module, expected_fns: &[String]) -> Result<u64, (String, String)> {
     let code = emit_module(module, EmitTarget::Wgsl)
         .map_err(|e| ("emit_wgsl_ast_failed".to_string(), format!("{e}")))?;
-    if code.is_empty() || code.contains("/* match */") || code.contains("unsupported") {
+    if crate::diff_emit::is_placeholder_output(&code) {
         return Err(("emit_wgsl_ast_placeholder".to_string(), "WGSL emitted empty/placeholder output".to_string()));
     }
     if !has_balanced_delims(&code) {

@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+use swift_ops::int_name;
+use swift_rt::swift_ident;
+
 #[path = "swift_expr.rs"]
 mod swift_expr;
 
@@ -21,83 +24,25 @@ mod swift_stmt;
 mod swift_view;
 
 use super::common::unsupported;
+use super::mir_common::{HEAP_WHY, is_hash_fn};
+use sal_core::targets::TargetId;
 use super::mir_common::{
     MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, mir_ident_mangle, mir_uses_decimal, mir_uses_views, topo_type_order,
 };
 use super::{EmitError, p112, p112_views};
-use sal_mir::mir::{MirChoice, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirParam, MirRecord, MirType, extern_symbol};
+use sal_mir::mir::{MirChoice, MirExtern, MirFunction, MirModule, MirParam, MirRecord, MirType, extern_symbol};
 use sal_core::ast::{Module, ParamMode};
 use std::fmt::Write as _;
-use swift_ops::int_name;
-use swift_rt::swift_ident;
 
 const TARGET: &str = "swift";
 
-/// What Swift 6 lowers natively: `Bytes` values are `[UInt8]` (no runtime builtin can build or
-/// mutate one, so only declarations and pass-through use them); runtime containers, handles and
-/// every runtime builtin but the UTF-8 text and `Decimal` ones fail closed ([`swift_runtime_gate`],
-/// [`heap_gate`], then [`gate_mir`]).
-const SWIFT_FEATURES: MirTargetFeatures = MirTargetFeatures {
-    allow_128bit: false, allow_64bit: true, allow_decimal: true, allow_string: true, allow_bytes: true,
-    allow_choice_payload: true, allow_match: true, allow_recursion: true, allow_impure: true,
-    allow_hash: true, allow_slice_scalar: true, allow_slice_agg: true, allow_own: false,
-    allow_containers: false, allow_externs: true,
-};
-
-/// Structural-hash externs, printed as native helpers by [`p112::attach_hash_helpers`].
-const HASH_EXTERNS: [&str; 3] = ["sal_rt_hash_init", "sal_rt_hash_mix", "sal_rt_dec_hash"];
-
 /// Why a view over an rvalue array fails closed (`SAL-MIR` verification rejects it too).
 const TEMP_VIEW: &str = "`asSlice` over a temporary array (bind it with `let` and borrow the variable)";
-
-const HEAP_WHY: &str = "Own boxes, typed containers and StrSlice views need the SAL heap runtime, which source emitters do not link yet";
 
 /// Fail-closed error for a construct backed by the SAL heap runtime.
 // @sace-calls unsupported
 fn heap_error(what: &str) -> EmitError {
     unsupported(TARGET, format!("{what}: {HEAP_WHY}"))
-}
-
-/// `true` if `ty` holds an `Own` box, a container, a runtime handle or a `StrSlice` view.
-fn needs_heap(ty: &MirType) -> bool {
-    match ty {
-        MirType::Array(elem, _) | MirType::Slice(elem) => needs_heap(elem),
-        other => matches!(other, MirType::Own(_) | MirType::Container(..) | MirType::Handle | MirType::StrSlice),
-    }
-}
-
-/// Rejects heap-runtime types in every unit, field, extern and function signature (body types
-/// fail closed while printing).
-// @sace-calls needs_heap
-// @sace-calls heap_error
-fn heap_gate(mir: &MirModule) -> Result<(), EmitError> {
-    let fields = mir.records.values().flat_map(|r| &r.fields).chain(mir.choices.values().flat_map(|c| &c.variants).flat_map(|v| &v.fields));
-    let sigs = mir.functions.iter().flat_map(|f| f.params.iter().map(|p| &p.ty).chain([&f.ret]));
-    let externs = mir.externs.iter().flat_map(|e| e.params.iter().map(|p| &p.ty).chain([&e.ret]));
-    let mut all = mir.units.values().chain(fields.map(|f| &f.ty)).chain(sigs).chain(externs);
-    all.find(|ty| needs_heap(ty)).map_or(Ok(()), |ty| Err(heap_error(&format!("`{ty:?}`"))))
-}
-
-/// Names the first runtime builtin Swift does not print natively by its SAL name (`listNew`),
-/// before [`gate_mir`] could only report the container type it returns.
-// @sace-calls visit_block
-// @sace-calls swift_runtime_error
-fn swift_runtime_gate(mir: &MirModule) -> Result<(), EmitError> {
-    for f in &mir.functions {
-        let mut found: Option<&str> = None;
-        swift_stmt::visit_block(&f.body, &mut |node| {
-            if let swift_stmt::Visit::Expr(MirExpr { kind: MirExprKind::Runtime { symbol, .. }, .. }) = node
-                && found.is_none()
-                && !swift_expr::SWIFT_RUNTIME.contains(&symbol.as_str())
-            {
-                found = Some(symbol.as_str());
-            }
-        });
-        if let Some(symbol) = found {
-            return Err(swift_expr::swift_runtime_error(symbol));
-        }
-    }
-    Ok(())
 }
 
 /// Swift spelling of a (possibly qualified) record / choice / variant / function name.
@@ -123,7 +68,7 @@ fn swift_ty(ty: &MirType) -> Result<String, EmitError> {
         MirType::Record(n) | MirType::Choice(n) => type_ident(n),
         MirType::Array(_, 0) => return Err(unsupported(TARGET, "zero-length Array")),
         MirType::Array(elem, _) => format!("[{}]", swift_ty(elem)?),
-        MirType::Slice(elem) => format!("ArraySlice<{}>", swift_ty(elem)?),
+        MirType::Slice(elem) => p112_views::view_type(TARGET, &swift_ty(elem)?),
         MirType::Bytes => "[UInt8]".to_string(),
         other => return Err(heap_error(&format!("`{other:?}`"))),
     })
@@ -220,10 +165,9 @@ fn name_temp_view(e: EmitError) -> EmitError {
 ///
 /// # Errors
 /// [`EmitError::Unsupported`] when the module uses a construct Swift cannot soundly lower.
+// @sace-calls check_module_escaping_temp_views
 // @sace-calls lower_for_emit
 // @sace-calls name_temp_view
-// @sace-calls heap_gate
-// @sace-calls swift_runtime_gate
 // @sace-calls gate_mir
 // @sace-calls mir_uses_decimal
 // @sace-calls push_prelude
@@ -233,17 +177,10 @@ fn name_temp_view(e: EmitError) -> EmitError {
 // @sace-calls mir_uses_views
 // @sace-calls attach_hash_helpers
 // @sace-calls mir_hash_use
-// @sace-calls check_escaping_temp_views
 pub fn emit_swift_from_module(module: &Module) -> Result<String, EmitError> {
-    for item in &module.items {
-        if let sal_core::ast::Item::Fn(f) = item {
-            p112_views::check_escaping_temp_views(TARGET, &f.body)?;
-        }
-    }
+    p112_views::check_module_escaping_temp_views(module, TARGET)?;
     let mir = lower_for_emit(module, TARGET).map_err(name_temp_view)?;
-    heap_gate(&mir)?;
-    swift_runtime_gate(&mir)?;
-    gate_mir(&mir, TARGET, &SWIFT_FEATURES)?;
+    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Swift))?;
     let mut out = String::new();
     let has_types = !(mir.records.is_empty() && mir.choices.is_empty());
     swift_rt::push_prelude(&mut out, !mir.functions.is_empty(), has_types, mir_uses_decimal(&mir));
@@ -269,14 +206,14 @@ fn emit_declarations(out: &mut String, mir: &MirModule) -> Result<(), EmitError>
     for (name, ty) in &mir.units {
         let _ = writeln!(out, "public typealias {} = {}\n", type_ident(name), swift_ty(ty)?);
     }
-    for (name, is_choice) in topo_type_order(mir) {
+    for (name, is_choice) in topo_type_order(mir, TARGET)? {
         match (is_choice, mir.choices.get(name), mir.records.get(name)) {
             (true, Some(c), _) => emit_choice(out, c)?,
             (false, _, Some(r)) => emit_record(out, r)?,
             _ => {}
         }
     }
-    let mut externs: Vec<&MirExtern> = mir.externs.iter().filter(|e| !HASH_EXTERNS.contains(&e.name.as_str())).collect();
+    let mut externs: Vec<&MirExtern> = mir.externs.iter().filter(|e| !is_hash_fn(&e.name)).collect();
     externs.sort_by(|a, b| a.name.cmp(&b.name));
     externs.into_iter().try_for_each(|e| emit_extern(out, e))
 }

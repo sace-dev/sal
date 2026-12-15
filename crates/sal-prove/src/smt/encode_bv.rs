@@ -17,10 +17,10 @@ use sal_mir::fir::{FirCmp, FirPrim};
 pub struct BvDialect;
 
 /// Bit-vector literal of `v` in `bits` bits (two's complement).
+// @sace-calls tv_bits
 #[must_use]
 pub fn bv_lit(v: i128, bits: u32) -> String {
-    let m = v.cast_unsigned() & (u128::MAX >> (128 - bits));
-    format!("(_ bv{m} {bits})")
+    format!("(_ bv{} {bits})", super::term_eval::tv_bits(v, bits))
 }
 
 /// `popCount` of the `bits`-wide term `a`: its zero-extended bits summed as a balanced tree
@@ -93,16 +93,10 @@ fn bv_euclid(div: bool, a: &str, b: &str, n: u32) -> String {
 }
 
 /// Comparison `op` on bit-vectors (`signed` picks `bvs*`).
+// @sace-calls smt_cmp
 fn bv_cmp(op: FirCmp, signed: bool, a: &str, b: &str) -> String {
-    let s = if signed { "s" } else { "u" };
-    match op {
-        FirCmp::Eq => format!("(= {a} {b})"),
-        FirCmp::Ne => format!("(not (= {a} {b}))"),
-        FirCmp::Lt => format!("(bv{s}lt {a} {b})"),
-        FirCmp::Le => format!("(bv{s}le {a} {b})"),
-        FirCmp::Gt => format!("(bv{s}gt {a} {b})"),
-        FirCmp::Ge => format!("(bv{s}ge {a} {b})"),
-    }
+    let ops = if signed { ("bvslt", "bvsle", "bvsgt", "bvsge") } else { ("bvult", "bvule", "bvugt", "bvuge") };
+    super::smt_cmp(op, ops, a, b)
 }
 
 // @sace-calls bv_resize

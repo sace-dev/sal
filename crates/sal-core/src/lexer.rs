@@ -1,3 +1,4 @@
+mod interp;
 mod scan;
 pub mod source_io;
 
@@ -5,6 +6,13 @@ pub use source_io::{MAX_SOURCE_BYTES, NOT_REGULAR_SOURCE, count_lines, read_regu
 
 use crate::ast::Span;
 use thiserror::Error;
+
+/// One piece of an explicit `$"..."` interpolated string literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpPart {
+    Literal(String),
+    Expr(String, Span),
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
@@ -51,6 +59,7 @@ pub enum TokenKind {
     Int(u128),
     Float(f64, String),
     Str(String),
+    InterpStr(Vec<InterpPart>),
 
     // Punctuation & operators
     FatArrow, // =>
@@ -73,8 +82,8 @@ pub enum TokenKind {
     Comma,    // ,
     /// `;` — only inside `[...]` (the repeated array literal `[value; count]`).
     Semi,
-    Colon,    // :
-    Dot,      // .
+    Colon, // :
+    Dot,   // .
     DotDot,     // ..
     ColonColon, // ::
     Amp,        // &
@@ -87,27 +96,85 @@ pub enum TokenKind {
     Eof,
 }
 
-impl TokenKind {
-    /// The SAL spelling of a keyword or symbol token; `None` for literals, names and layout.
-    #[must_use]
-    pub const fn spelling(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::Unit => "unit", Self::Record => "record", Self::Must => "must", Self::Choice => "choice",
-            Self::Interface => "interface", Self::Function => "function", Self::Returns => "returns",
-            Self::Extern => "extern", Self::Effects => "effects", Self::NoneKw => "none", Self::Requires => "requires",
-            Self::Ensures => "ensures", Self::Do => "do", Self::End => "end", Self::Let => "let", Self::Mut => "mut",
-            Self::If => "if", Self::Else => "else", Self::Match => "match", Self::Case => "case", Self::While => "while",
-            Self::Return => "return", Self::Read => "read", Self::Edit => "edit", Self::Take => "take",
-            Self::True => "true", Self::False => "false", Self::And => "and", Self::Or => "or", Self::Not => "not",
-            Self::As => "as", Self::Old => "old", Self::Try => "try", Self::For => "for", Self::Break => "break",
-            Self::Continue => "continue", Self::FatArrow => "=>", Self::EqEq => "==", Self::NotEq => "!=",
-            Self::LtEq => "<=", Self::GtEq => ">=", Self::Eq => "=", Self::Lt => "<", Self::Gt => ">", Self::Plus => "+",
-            Self::Minus => "-", Self::Star => "*", Self::Slash => "/", Self::Percent => "%", Self::LParen => "(",
-            Self::RParen => ")", Self::LBracket => "[", Self::RBracket => "]", Self::Comma => ",", Self::Semi => ";",
-            Self::Colon => ":", Self::Dot => ".", Self::DotDot => "..", Self::ColonColon => "::", Self::Amp => "&",
-            Self::Pipe => "|", Self::Caret => "^", Self::Tilde => "~", Self::Shl => "<<", Self::Shr => ">>",
-            Self::Ident(_) | Self::Int(_) | Self::Float(..) | Self::Str(_) | Self::Newline | Self::Eof => return None,
-        })
+/// Generates [`TokenKind::spelling`] and the lexer lookup functions from one declarative
+/// keyword/punctuation table so lexing and diagnostic spellings can never drift.
+macro_rules! token_tables {
+    (
+        keywords { $($kw_var:ident => $kw_str:literal),* $(,)? }
+        two_char { $($two_var:ident => ($two_str:literal, $two_bytes:literal)),* $(,)? }
+        single_char { $($one_var:ident => ($one_str:literal, $one_ch:literal)),* $(,)? }
+        context_single { $($ctx_var:ident => $ctx_str:literal),* $(,)? }
+    ) => {
+        impl TokenKind {
+            /// The SAL spelling of a keyword or symbol token; `None` for literals, names and layout.
+            #[must_use]
+            pub const fn spelling(&self) -> Option<&'static str> {
+                Some(match self {
+                    $(Self::$kw_var => $kw_str,)*
+                    $(Self::$two_var => $two_str,)*
+                    $(Self::$one_var => $one_str,)*
+                    $(Self::$ctx_var => $ctx_str,)*
+                    Self::Ident(_)
+                    | Self::Int(_)
+                    | Self::Float(..)
+                    | Self::Str(_)
+                    | Self::InterpStr(_)
+                    | Self::Newline
+                    | Self::Eof => {
+                        return None;
+                    }
+                })
+            }
+
+            pub(super) fn keyword_from_str(word: &str) -> Option<Self> {
+                match word {
+                    $($kw_str => Some(Self::$kw_var),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn two_char_symbol(pair: &[u8]) -> Option<Self> {
+                match pair {
+                    $($two_bytes => Some(Self::$two_var),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn plain_single_char(ch: char) -> Option<Self> {
+                match ch {
+                    $($one_ch => Some(Self::$one_var),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+token_tables! {
+    keywords {
+        Unit => "unit", Record => "record", Must => "must", Choice => "choice",
+        Interface => "interface", Function => "function", Returns => "returns", Extern => "extern",
+        Effects => "effects", NoneKw => "none", Requires => "requires", Ensures => "ensures",
+        Do => "do", End => "end", Let => "let", Mut => "mut", If => "if", Else => "else",
+        Match => "match", Case => "case", While => "while", Return => "return", Read => "read",
+        Edit => "edit", Take => "take", True => "true", False => "false", And => "and",
+        Or => "or", Not => "not", As => "as", Old => "old", Try => "try", For => "for",
+        Break => "break", Continue => "continue",
+    }
+    two_char {
+        FatArrow => ("=>", b"=>"), EqEq => ("==", b"=="), NotEq => ("!=", b"!="),
+        LtEq => ("<=", b"<="), GtEq => (">=", b">="), DotDot => ("..", b".."),
+        ColonColon => ("::", b"::"), Shl => ("<<", b"<<"), Shr => (">>", b">>"),
+    }
+    single_char {
+        Eq => ("=", '='), Lt => ("<", '<'), Gt => (">", '>'), Plus => ("+", '+'),
+        Minus => ("-", '-'), Star => ("*", '*'), Slash => ("/", '/'), Percent => ("%", '%'),
+        LParen => ("(", '('), RParen => (")", ')'), LBracket => ("[", '['), RBracket => ("]", ']'),
+        Comma => (",", ','), Colon => (":", ':'), Dot => (".", '.'), Caret => ("^", '^'),
+        Tilde => ("~", '~'),
+    }
+    context_single {
+        Semi => ";", Amp => "&", Pipe => "|",
     }
 }
 
@@ -119,7 +186,7 @@ impl std::fmt::Display for TokenKind {
             Self::Ident(name) => write!(f, "identifier `{name}`"),
             Self::Int(n) => write!(f, "integer `{n}`"),
             Self::Float(_, raw) => write!(f, "number `{raw}`"),
-            Self::Str(_) => f.write_str("a string literal"),
+            Self::Str(_) | Self::InterpStr(_) => f.write_str("a string literal"),
             Self::Newline => f.write_str("end of line"),
             Self::Eof => f.write_str("end of file"),
             other if other.spelling().is_some_and(|s| s.chars().all(|c| c.is_ascii_alphabetic())) => {

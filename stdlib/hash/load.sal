@@ -1,0 +1,62 @@
+namespace stdlib.hash
+  private function hashLoad64(data: Bytes, off: Int) returns UInt64
+    effects none
+    requires off >= 0 and off <= bytesLength(data) - 8
+  do
+    let lo = hashLoad32(data, off) as UInt64
+    let hi = hashLoad32(data, off + 4) as UInt64
+    return lo | hi << 32
+  end
+
+  private function hashLoad32(data: Bytes, off: Int) returns UInt32
+    effects none
+    requires off >= 0 and off <= bytesLength(data) - 4
+  do
+    return bytesGet(data, off) as UInt32 | bytesGet(data, off + 1) as UInt32 << 8 | bytesGet(data, off + 2) as UInt32 << 16 | bytesGet(data, off + 3) as UInt32 << 24
+  end
+
+  private function hashLoadTail(data: Bytes, off: Int, count: Int) returns UInt64
+    effects none
+    requires off >= 0 and count >= 0 and count < 8 and off <= bytesLength(data) - count
+  do
+    var w: UInt64 = 0
+    for k in 0..count
+      w = w | bytesGet(data, off + k) as UInt64 << (8 * k) as UInt64
+    end
+    return w
+  end
+
+  private function hashTextByte(text: String, i: Int) returns UInt8
+    effects none
+    requires i >= 0 and i < stringLength(text)
+  do
+    return stringByteAt(text, i) as UInt8
+  end
+
+  private function hashLoad64Text(text: String, off: Int) returns UInt64
+    effects none
+    requires off >= 0 and off <= stringLength(text) - 8
+  do
+    let lo = hashLoad32Text(text, off) as UInt64
+    let hi = hashLoad32Text(text, off + 4) as UInt64
+    return lo | hi << 32
+  end
+
+  private function hashLoad32Text(text: String, off: Int) returns UInt32
+    effects none
+    requires off >= 0 and off <= stringLength(text) - 4
+  do
+    return hashTextByte(text, off) as UInt32 | hashTextByte(text, off + 1) as UInt32 << 8 | hashTextByte(text, off + 2) as UInt32 << 16 | hashTextByte(text, off + 3) as UInt32 << 24
+  end
+
+  private function hashLoadTailText(text: String, off: Int, count: Int) returns UInt64
+    effects none
+    requires off >= 0 and count >= 0 and count < 8 and off <= stringLength(text) - count
+  do
+    var w: UInt64 = 0
+    for k in 0..count
+      w = w | hashTextByte(text, off + k) as UInt64 << (8 * k) as UInt64
+    end
+    return w
+  end
+end

@@ -1,3 +1,4 @@
+use super::super::common::float_int_bounds_lit;
 use sal_core::numeric::IntWidth;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -201,6 +202,7 @@ fn emit_c_int_cast_helper(out: &mut String, src: IntWidth, dst: IntWidth, fault_
     );
 }
 
+// @sace-calls float_int_bounds_lit
 fn emit_c_float_to_int_helper(out: &mut String, is_f32: bool, dst: IntWidth, fault_flag: bool) {
     let ftag = if is_f32 { "f32" } else { "f64" };
     let ft = if is_f32 { "float" } else { "double" };
@@ -211,26 +213,11 @@ fn emit_c_float_to_int_helper(out: &mut String, is_f32: bool, dst: IntWidth, fau
     } else {
         "abort();"
     };
-    let cond = match (is_f32, dst) {
-        (false, IntWidth::Int8) => "x > -129.0 && x < 128.0",
-        (false, IntWidth::Int16) => "x > -32769.0 && x < 32768.0",
-        (false, IntWidth::Int32) => "x > -2147483649.0 && x < 2147483648.0",
-        (_, IntWidth::Int128) => "x >= -0x1p127 && x < 0x1p127",
-        (_, IntWidth::UInt128) => "x > -1.0 && x < 0x1p128",
-        (false, IntWidth::Int64) => "x >= -0x1p63 && x < 0x1p63",
-        (false, IntWidth::UInt8) => "x > -1.0 && x < 256.0",
-        (false, IntWidth::UInt16) => "x > -1.0 && x < 65536.0",
-        (false, IntWidth::UInt32) => "x > -1.0 && x < 4294967296.0",
-        (false, IntWidth::UInt64) => "x > -1.0 && x < 0x1p64",
-        (true, IntWidth::Int8) => "x > -129.0f && x < 128.0f",
-        (true, IntWidth::Int16) => "x > -32769.0f && x < 32768.0f",
-        (true, IntWidth::Int32) => "x >= -0x1p31f && x < 0x1p31f",
-        (true, IntWidth::Int64) => "x >= -0x1p63f && x < 0x1p63f",
-        (true, IntWidth::UInt8) => "x > -1.0f && x < 256.0f",
-        (true, IntWidth::UInt16) => "x > -1.0f && x < 65536.0f",
-        (true, IntWidth::UInt32) => "x > -1.0f && x < 0x1p32f",
-        (true, IntWidth::UInt64) => "x > -1.0f && x < 0x1p64f",
-    };
+    let (lo_inc, lo, hi, hi_f64) = float_int_bounds_lit(is_f32, dst);
+    let lo_op = if lo_inc { ">=" } else { ">" };
+    let suf = if is_f32 { "f" } else { "" };
+    let hi_cmp = if hi_f64 { format!("(double)x < {hi}") } else { format!("x < {hi}{suf}") };
+    let cond = format!("x {lo_op} {lo}{suf} && {hi_cmp}");
     let _ = writeln!(
         out,
         "static inline {dt} sal_{ftag}_to_{ds}({ft} x) {{ if (!({cond})) {trap} return ({dt})x; }}"

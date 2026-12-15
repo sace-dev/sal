@@ -3,17 +3,14 @@
 //! the legacy `Int` handles; the heap records their type arguments, which type the element
 //! and key arguments of later calls.
 
+use sal_core::ast::CallArg;
+use sal_core::builtins::{ContainerOpSpec, ContainerRole};
+use sal_core::checker::{builtin_fn_sig, poly_builtin_sig};
+use sal_core::{TypeExpr, lookup_builtin};
 use super::super::{Flow, Frame, Interpreter};
 use super::call::static_type;
 use crate::sal_interp::value::OwnBox;
 use crate::sal_interp::{Eval, SalFault, Value, runtime};
-use sal_core::TypeExpr;
-use sal_core::ast::CallArg;
-use sal_core::checker::{builtin_fn_sig, poly_builtin_sig};
-
-/// Builtin-name prefix and type name of each deterministic container family.
-const FAMILIES: [(&str, &str); 5] =
-    [("list", "List"), ("map", "Map"), ("set", "Set"), ("queue", "Queue"), ("pool", "Pool")];
 
 impl Interpreter<'_> {
     /// A polymorphic helper; `unwrapOr` over a declared `Result` takes the checker's
@@ -116,20 +113,25 @@ impl Interpreter<'_> {
         type_args: &[TypeExpr],
         hint: Option<&TypeExpr>,
     ) -> Option<Flow> {
-        let family = FAMILIES.iter().find(|(prefix, _)| name.starts_with(prefix))?;
+        let spec = lookup_builtin(name)?;
+        let container = spec.container?;
         builtin_fn_sig(name)?;
         let created = if type_args.is_empty() {
             match hint {
-                Some(TypeExpr::Generic { name: hinted, args }) if hinted == family.1 => Some(args.clone()),
+                Some(TypeExpr::Generic { name: hinted, args }) if hinted == container.family.name() => Some(args.clone()),
                 _ => None,
             }
         } else {
             Some(type_args.to_vec())
         };
-        Some(self.container_eval(frame, name, family.0, args, created))
+        Some(self.container_eval(frame, name, container, spec.handle.is_fresh(), args, created))
     }
 
     // @sace-calls container_types
+    // @sace-calls set_container_types
+    // @sace-calls argument
+    // @sace-calls builtin
+        // @sace-calls container_types
     // @sace-calls set_container_types
     // @sace-calls argument
     // @sace-calls builtin
@@ -137,22 +139,24 @@ impl Interpreter<'_> {
         &mut self,
         frame: &mut Frame,
         name: &str,
-        prefix: &str,
+        container: ContainerOpSpec,
+        is_fresh: bool,
         args: &[CallArg],
         created: Option<Vec<TypeExpr>>,
     ) -> Flow {
         let sig = builtin_fn_sig(name).ok_or_else(|| runtime(format!("unknown builtin {name}")))?;
         let mut types: Option<Vec<TypeExpr>> = None;
         let mut values = Vec::with_capacity(args.len());
-        for (arg, param) in args.iter().zip(&sig.params) {
-            let typed = match (param.name.as_str(), &types) {
-                ("value", Some(types)) => types.last(),
-                ("key", Some(types)) => types.first(),
+        for ((i, arg), param) in args.iter().enumerate().zip(&sig.params) {
+            let role = container.params.get(i).copied();
+            let typed = match (role, &types) {
+                (Some(ContainerRole::E), Some(types)) => types.last(),
+                (Some(ContainerRole::K), Some(types)) => types.first(),
                 _ => None,
             };
             let ty = typed.cloned().unwrap_or_else(|| param.ty.clone());
             let value = self.argument(frame, arg, param, &ty)?;
-            if param.name == prefix
+            if role == Some(ContainerRole::C)
                 && let Value::Int(handle) = value
             {
                 types = self.heap.container_types(handle).map(<[TypeExpr]>::to_vec);
@@ -160,7 +164,7 @@ impl Interpreter<'_> {
             values.push(value);
         }
         let result = self.builtin(name, &values)?;
-        if (name.ends_with("New") || name == "poolNewBounded")
+        if is_fresh
             && let (Some(created), Value::Int(handle)) = (created, &result)
             && *handle > 0
         {

@@ -165,6 +165,7 @@ pub extern "C" fn sal_rt_dec_from_scaled(mantissa: i64, scale: i64) -> i64 {
     dec_handle_or_error(parsed, TrapCode::Cast)
 }
 
+// @sace-calls ffi_byte_slice
 // @sace-calls dec_handle_or_error
 /// Make an exact base-10 `Decimal128` handle by parsing a UTF-8 decimal string.
 ///
@@ -175,14 +176,10 @@ pub extern "C" fn sal_rt_dec_from_scaled(mantissa: i64, scale: i64) -> i64 {
 /// If `len > 0`, `ptr` must point to at least `len` readable bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sal_rt_dec_from_str(ptr: *const u8, len: i64) -> i64 {
-    let parsed = usize::try_from(len)
-        .ok()
-        .filter(|&n| n > 0 && !ptr.is_null() && n <= isize::MAX as usize)
-        .and_then(|n| {
-            // SAFETY: Caller guarantees `ptr` is valid for `n` readable bytes; non-null and <= isize::MAX checked.
-            let bytes = unsafe { std::slice::from_raw_parts(ptr, n) };
-            std::str::from_utf8(bytes).ok()
-        })
+    // SAFETY: Caller's contract matches `bytes::ffi_byte_slice`.
+    let parsed = unsafe { super::bytes::ffi_byte_slice(ptr, len) }
+        .filter(|bytes| !bytes.is_empty())
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .and_then(|text| Decimal128::parse_str(text).ok());
     dec_handle_or_error(parsed, TrapCode::Overflow)
 }
@@ -368,78 +365,4 @@ pub extern "C" fn sal_rt_dec_release_from(mark: i64, keep: i64) -> i64 {
         let _ = THREAD_DEC_HANDLES.try_with(|handles| handles.try_borrow_mut().map(|mut handles| handles.extend(survived)));
     }
     freed
-}
-
-/// Allocate a new empty `Bytes` buffer handle (distinct from UTF-8 `String` handles).
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_new() -> i64 {
-    with_state(|st| {
-        let Some(id) = alloc_handle(st) else {
-            return 0;
-        };
-        st.bytes.insert(id, Vec::new());
-        id
-    })
-}
-
-// @sace-calls release_bytes
-/// Free a `Bytes` handle (`1` if removed, `0` if invalid or already dropped); a buffer marked by
-/// `sal_rt_secret_scrub_bytes` is zeroed first.
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_drop(handle: i64) -> i64 {
-    with_state(|st| i64::from(super::secret::release_bytes(&mut st.bytes, &mut st.secret, handle).is_some()))
-}
-
-/// Return the byte length of a `Bytes` handle (`0` if invalid).
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_len(handle: i64) -> i64 {
-    with_state(|st| {
-        st.bytes
-            .get(&handle)
-            .map_or(0, |buf| i64::try_from(buf.len()).unwrap_or(i64::MAX))
-    })
-}
-
-/// Append a byte (`0..=255`) to a `Bytes` handle and return the new length (`-1` if invalid).
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_push(handle: i64, byte: i64) -> i64 {
-    let Ok(b) = u8::try_from(byte) else {
-        return -1;
-    };
-    with_state(|st| {
-        let Some(buf) = st.bytes.get_mut(&handle) else {
-            return -1;
-        };
-        buf.push(b);
-        i64::try_from(buf.len()).unwrap_or(i64::MAX)
-    })
-}
-
-/// Return the byte (`0..=255`) at `idx` in a `Bytes` handle, trapping (sticky error + `-1`) if
-/// `idx` is out of bounds ([`TrapCode::Bounds`]) or `handle` is invalid ([`TrapCode::Overflow`]).
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_get(handle: i64, idx: i64) -> i64 {
-    with_state(|st| {
-        let Some(buf) = st.bytes.get(&handle) else {
-            set_arith_error_flag();
-            return -1;
-        };
-        let byte = usize::try_from(idx).ok().and_then(|i| buf.get(i));
-        byte.map_or_else(|| trap_with(TrapCode::Bounds) - 1, |&b| i64::from(b))
-    })
-}
-
-/// Overwrite byte at `idx` in a `Bytes` handle (`1` on success, `0` if invalid/out of bounds).
-#[unsafe(no_mangle)]
-pub extern "C" fn sal_rt_bytes_set(handle: i64, idx: i64, byte: i64) -> i64 {
-    let (Ok(i), Ok(b)) = (usize::try_from(idx), u8::try_from(byte)) else {
-        return 0;
-    };
-    with_state(|st| {
-        let Some(slot) = st.bytes.get_mut(&handle).and_then(|buf| buf.get_mut(i)) else {
-            return 0;
-        };
-        *slot = b;
-        1
-    })
 }

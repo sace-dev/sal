@@ -14,8 +14,9 @@ use super::c_ffi::{is_shimmed, shim_name};
 use super::c_fn::FnCx;
 use super::c_ops::{TARGET, c_decimal_lit, c_decl, c_float_lit, c_ident, c_int_lit_typed, c_local, c_str_lit, c_type, c_zero, strip_outer_parens};
 use super::c_runtime::{c_width_suffix, c_width_type};
+use super::super::mir_common::check_mir_aliasing;
 use super::super::{EmitError, unsupported};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirParam, MirPlace, MirType, ViewOp, extern_symbol};
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType, ViewOp, extern_symbol};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
 use std::fmt::Write as _;
 
@@ -24,43 +25,6 @@ type Out = Result<(String, bool), EmitError>;
 /// `true` for operands whose value no later effect can change (literals).
 fn is_lit(e: &MirExpr) -> bool {
     matches!(e.kind, MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::DecLit(_) | MirExprKind::Zero)
-}
-
-/// `x.a.b` of a local path expression as `["x", "a", "b"]`.
-fn expr_path(e: &MirExpr) -> Option<Vec<&str>> {
-    match &e.kind {
-        MirExprKind::Local(n) => Some(vec![n.as_str()]),
-        MirExprKind::Field { base, field } => expr_path(base).map(|mut p| {
-            p.push(field);
-            p
-        }),
-        _ => None,
-    }
-}
-
-/// MVS aliasing (checked by `sal-core`, re-checked here so unchecked modules fail closed): two
-/// place arguments conflict iff one path is a prefix of the other and either is `edit` / `take`
-/// (`take` moves the whole root).
-// @sace-calls expr_path
-fn check_aliasing(args: &[MirArg], params: &[MirParam]) -> Result<(), EmitError> {
-    let mut seen: Vec<(Vec<&str>, ParamMode)> = Vec::with_capacity(args.len());
-    for (arg, param) in args.iter().zip(params) {
-        let (mut path, mode) = match arg {
-            MirArg::Place(p) => (std::iter::once(p.local.as_str()).chain(p.fields.iter().map(String::as_str)).collect(), ParamMode::Edit),
-            MirArg::Value(e) => match expr_path(e) {
-                Some(path) => (path, param.mode),
-                None => continue,
-            },
-        };
-        if mode == ParamMode::Take {
-            path.truncate(1);
-        }
-        if seen.iter().any(|(prev, m)| prev.iter().zip(&path).all(|(a, b)| a == b) && (*m != ParamMode::Read || mode != ParamMode::Read)) {
-            return Err(unsupported(TARGET, format!("aliased `edit` argument `{}`", path.join("."))));
-        }
-        seen.push((path, mode));
-    }
-    Ok(())
 }
 
 impl FnCx<'_> {
@@ -233,17 +197,10 @@ impl FnCx<'_> {
                 (format!("{}({v}, {c})", shift_helper(self.uses, if *left { "rotl" } else { "rotr" }, w, cw)), true)
             }
             MirExprKind::Wrapping { op, lhs, rhs } => {
-                use sal_core::numeric::IntWidth;
                 use sal_mir::mir::WrapOp;
                 let (l, r, eff) = self.seq2(lhs, rhs, pre)?;
                 let Some(w) = lhs.ty.int_width() else { return Err(unsupported(TARGET, "wrapping operands")) };
-                let uw = match w {
-                    IntWidth::Int8 | IntWidth::UInt8 => IntWidth::UInt8,
-                    IntWidth::Int16 | IntWidth::UInt16 => IntWidth::UInt16,
-                    IntWidth::Int32 | IntWidth::UInt32 => IntWidth::UInt32,
-                    IntWidth::Int64 | IntWidth::UInt64 => IntWidth::UInt64,
-                    IntWidth::Int128 | IntWidth::UInt128 => IntWidth::UInt128,
-                };
+                let uw = super::super::common::unsigned_width(w);
                 let (t, ut) = (c_width_type(w), c_width_type(uw));
                 let carrier = if w.bit_width() == 128 { ut } else { "uint64_t" };
                 let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
@@ -360,7 +317,7 @@ impl FnCx<'_> {
     // @sace-calls edit_arg
     // @sace-calls c_type
     // @sace-calls c_decl
-    // @sace-calls check_aliasing
+    // @sace-calls check_mir_aliasing
     // @sace-calls is_shimmed
     // @sace-calls shim_name
     fn call(&mut self, callee: &str, args: &[MirArg], pre: &mut Vec<String>) -> Out {
@@ -372,7 +329,8 @@ impl FnCx<'_> {
             (None, Some(x)) => (c_ident(extern_symbol(callee)), x.params.as_slice()),
             (None, None) => return Err(unsupported(TARGET, format!("call to `{callee}`"))),
         };
-        check_aliasing(args, params)?;
+        let modes: Vec<ParamMode> = params.iter().map(|p| p.mode).collect();
+        check_mir_aliasing(args, &modes, TARGET)?;
         let (vals, hoisted, _) = self.seq(&values, pre)?;
         let mut rendered = Vec::with_capacity(args.len());
         let mut next = vals.into_iter().zip(hoisted).zip(values);

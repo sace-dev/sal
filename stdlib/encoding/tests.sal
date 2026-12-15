@@ -1,0 +1,238 @@
+namespace stdlib.encoding
+  private record ByteSequenceSpec
+    count: Int
+    start: Int
+    step: Int
+  end
+
+  private record ByteQuad
+    first: UInt8
+    second: UInt8
+    third: UInt8
+    fourth: UInt8
+  end
+
+  private function encTestSeq(spec: ByteSequenceSpec) returns Bytes
+    effects [alloc]
+    requires spec.count >= 0 and spec.start >= 0 and spec.step >= 0 and spec.step < 256
+  do
+    var output = bytesNew()
+    for i in 0..spec.count
+      bytesPush(output, ((spec.start + i * spec.step) % 256) as UInt8)
+    end
+    return output
+  end
+
+  private function encTestBytes4(quad: ByteQuad) returns Bytes effects [alloc]
+  do
+    var output = bytesNew()
+    bytesPush(output, quad.first)
+    bytesPush(output, quad.second)
+    bytesPush(output, quad.third)
+    bytesPush(output, quad.fourth)
+    return output
+  end
+
+  private function encTestErr(offset: Int, kind: DecodeErrorKind) returns Result<Bytes, DecodeError>
+    effects none
+  do
+    return Err(DecodeError(offset: offset, kind: kind))
+  end
+
+  test "hex encodes lowercase and uppercase" effects [alloc]
+  do
+    let data = encTestBytes4(ByteQuad(first: 0, second: 1, third: 171, fourth: 255))
+    assertEq(hexEncodeLower(data), "0001abff")
+    assertEq(hexEncodeUpper(data), "0001ABFF")
+    assertEq(hexEncodeLower(bytesNew()), "")
+    assertEq(hexEncodeUpper(bytesFromString("SAL")), "53414C")
+  end
+
+  test "hex decodes mixed case" effects [alloc]
+  do
+    assertEq(hexDecode("00aBcDeF"), Ok(encTestBytes4(ByteQuad(first: 0, second: 171, third: 205, fourth: 239))))
+    assertEq(hexDecode("0001ABFF"), Ok(encTestBytes4(ByteQuad(first: 0, second: 1, third: 171, fourth: 255))))
+    assertEq(hexDecode(""), Ok(bytesNew()))
+    assertEq(hexDecode("53414c"), Ok(bytesFromString("SAL")))
+  end
+
+  test "hex rejects odd length" effects [alloc]
+  do
+    assertEq(hexDecode("a"), encTestErr(1, InvalidLength))
+    assertEq(hexDecode("abc"), encTestErr(3, InvalidLength))
+    assertEq(hexDecode("zz0"), encTestErr(3, InvalidLength))
+  end
+
+  test "hex rejects invalid characters at their offset" effects [alloc]
+  do
+    assertEq(hexDecode("0g"), encTestErr(1, InvalidChar))
+    assertEq(hexDecode("zz00"), encTestErr(0, InvalidChar))
+    assertEq(hexDecode("00 1"), encTestErr(2, InvalidChar))
+    assertEq(hexDecode("0x12"), encTestErr(1, InvalidChar))
+    assertEq(hexDecode("abcG"), encTestErr(3, InvalidChar))
+    assertEq(hexDecode("éé"), encTestErr(0, InvalidChar))
+  end
+
+  test "hex round trips every byte value" effects [alloc]
+  do
+    for n in 0..96
+      let data = encTestSeq(ByteSequenceSpec(count: n, start: 7 * n, step: 37))
+      assertEq(hexDecode(hexEncodeLower(data)), Ok(data))
+      assertEq(hexDecode(hexEncodeUpper(data)), Ok(data))
+    end
+    let all = encTestSeq(ByteSequenceSpec(count: 256, start: 0, step: 1))
+    assertEq(hexDecode(hexEncodeLower(all)), Ok(all))
+  end
+
+  test "base64 RFC 4648 section 10 vectors encode" effects [alloc]
+  do
+    assertEq(base64Encode(bytesFromString("")), "")
+    assertEq(base64Encode(bytesFromString("f")), "Zg==")
+    assertEq(base64Encode(bytesFromString("fo")), "Zm8=")
+    assertEq(base64Encode(bytesFromString("foo")), "Zm9v")
+    assertEq(base64Encode(bytesFromString("foob")), "Zm9vYg==")
+    assertEq(base64Encode(bytesFromString("fooba")), "Zm9vYmE=")
+    assertEq(base64Encode(bytesFromString("foobar")), "Zm9vYmFy")
+  end
+
+  test "base64 RFC 4648 section 10 vectors decode" effects [alloc]
+  do
+    assertEq(base64Decode(""), Ok(bytesFromString("")))
+    assertEq(base64Decode("Zg=="), Ok(bytesFromString("f")))
+    assertEq(base64Decode("Zm8="), Ok(bytesFromString("fo")))
+    assertEq(base64Decode("Zm9v"), Ok(bytesFromString("foo")))
+    assertEq(base64Decode("Zm9vYg=="), Ok(bytesFromString("foob")))
+    assertEq(base64Decode("Zm9vYmE="), Ok(bytesFromString("fooba")))
+    assertEq(base64Decode("Zm9vYmFy"), Ok(bytesFromString("foobar")))
+  end
+
+  test "base64url alphabet and padding variants" effects [alloc]
+  do
+    let data = encTestBytes4(ByteQuad(first: 251, second: 255, third: 191, fourth: 254))
+    assertEq(base64Encode(data), "+/+//g==")
+    assertEq(base64UrlEncode(data), "-_-__g==")
+    assertEq(base64UrlEncodeNoPad(data), "-_-__g")
+    assertEq(base64Decode("+/+//g=="), Ok(data))
+    assertEq(base64UrlDecode("-_-__g=="), Ok(data))
+    assertEq(base64UrlDecodeNoPad("-_-__g"), Ok(data))
+    assertEq(base64UrlEncodeNoPad(bytesFromString("f")), "Zg")
+    assertEq(base64UrlEncodeNoPad(bytesFromString("fo")), "Zm8")
+    assertEq(base64UrlEncodeNoPad(bytesFromString("foo")), "Zm9v")
+    assertEq(base64UrlDecodeNoPad(""), Ok(bytesNew()))
+    assertEq(base64UrlDecodeNoPad("Zm8"), Ok(bytesFromString("fo")))
+  end
+
+  test "base64 rejects non-canonical trailing bits" effects [alloc]
+  do
+    assertEq(base64Decode("AA=="), Ok(encTestSeq(ByteSequenceSpec(count: 1, start: 0, step: 0))))
+    assertEq(base64Decode("AB=="), encTestErr(1, NonCanonicalBits))
+    assertEq(base64Decode("Zh=="), encTestErr(1, NonCanonicalBits))
+    assertEq(base64Decode("AAA="), Ok(encTestSeq(ByteSequenceSpec(count: 2, start: 0, step: 0))))
+    assertEq(base64Decode("AAB="), encTestErr(2, NonCanonicalBits))
+    assertEq(base64Decode("Zm9vYmF="), encTestErr(6, NonCanonicalBits))
+    assertEq(base64UrlDecode("AB=="), encTestErr(1, NonCanonicalBits))
+    assertEq(base64UrlDecodeNoPad("AB"), encTestErr(1, NonCanonicalBits))
+    assertEq(base64UrlDecodeNoPad("AAB"), encTestErr(2, NonCanonicalBits))
+    assertEq(base64UrlDecodeNoPad("AA"), Ok(encTestSeq(ByteSequenceSpec(count: 1, start: 0, step: 0))))
+  end
+
+  test "base64 rejects bad padding and length" effects [alloc]
+  do
+    assertEq(base64Decode("A==="), encTestErr(1, InvalidPadding))
+    assertEq(base64Decode("===="), encTestErr(0, InvalidPadding))
+    assertEq(base64Decode("AA=A"), encTestErr(2, InvalidPadding))
+    assertEq(base64Decode("Zg==Zg=="), encTestErr(2, InvalidPadding))
+    assertEq(base64Decode("Zg="), encTestErr(3, InvalidLength))
+    assertEq(base64Decode("Zg"), encTestErr(2, InvalidLength))
+    assertEq(base64Decode("Zm9v="), encTestErr(5, InvalidLength))
+    assertEq(base64UrlDecode("Zm8"), encTestErr(3, InvalidLength))
+    assertEq(base64UrlDecodeNoPad("Zm9vY"), encTestErr(5, InvalidLength))
+    assertEq(base64UrlDecodeNoPad("Z"), encTestErr(1, InvalidLength))
+    assertEq(base64UrlDecodeNoPad("Zg=="), encTestErr(2, InvalidChar))
+    assertEq(base64UrlDecodeNoPad("Zm8="), encTestErr(3, InvalidChar))
+  end
+
+  test "base64 rejects characters outside the alphabet" effects [alloc]
+  do
+    assertEq(base64Decode("Zm9v!A=="), encTestErr(4, InvalidChar))
+    assertEq(base64Decode("Zm-v"), encTestErr(2, InvalidChar))
+    assertEq(base64Decode("Zm_v"), encTestErr(2, InvalidChar))
+    assertEq(base64UrlDecode("Zm+v"), encTestErr(2, InvalidChar))
+    assertEq(base64UrlDecode("Zm/v"), encTestErr(2, InvalidChar))
+    assertEq(base64UrlDecodeNoPad("Zm/v"), encTestErr(2, InvalidChar))
+    assertEq(base64Decode("Zm9 "), encTestErr(3, InvalidChar))
+    assertEq(base64Decode("Zm\n9"), encTestErr(2, InvalidChar))
+    assertEq(base64Decode("Zmé"), encTestErr(2, InvalidChar))
+    assertEq(base64Decode("é=="), encTestErr(0, InvalidChar))
+    assertEq(base64Decode("Zm9vé"), encTestErr(6, InvalidLength))
+  end
+
+  test "base64 variants round trip" effects [alloc]
+  do
+    for n in 0..80
+      let data = encTestSeq(ByteSequenceSpec(count: n, start: 3 * n + 1, step: 61))
+      assertEq(base64Decode(base64Encode(data)), Ok(data))
+      assertEq(base64UrlDecode(base64UrlEncode(data)), Ok(data))
+      assertEq(base64UrlDecodeNoPad(base64UrlEncodeNoPad(data)), Ok(data))
+    end
+  end
+
+  test "decode tables accept exactly the alphabets" effects none
+  do
+    var hexCount = 0
+    var stdCount = 0
+    var urlCount = 0
+    for i in 0..256
+      let b = i as UInt8
+      if isSome(hexDigitVal(b))
+        hexCount = hexCount + 1
+      end
+      if isSome(b64Val(b, false))
+        stdCount = stdCount + 1
+      end
+      if isSome(b64Val(b, true))
+        urlCount = urlCount + 1
+      end
+    end
+    assertEq(hexCount, 22)
+    assertEq(stdCount, 64)
+    assertEq(urlCount, 64)
+  end
+
+  law hexCasesAgreeOnDigits(n: UInt8)
+    requires n < 10
+    ensures hexNibbleLower(n) == hexNibbleUpper(n)
+    proof tested
+  end
+
+  law hexDigitValCaseInsensitive(b: UInt8)
+    requires b >= 65 and b <= 90
+    ensures hexDigitVal(b) == hexDigitVal(b + 32)
+    proof tested
+  end
+
+  law b64AlphabetsShareFirst62(v: UInt8)
+    requires v < 62
+    ensures b64Char(v, true) == b64Char(v, false)
+    proof tested
+  end
+
+  law b64ValRejectsPadding(urlSafe: Bool)
+    ensures isNone(b64Val(61, urlSafe))
+    proof tested
+  end
+
+  law b64StdValInverse(b: UInt8)
+    requires isSome(b64Val(b, false))
+    let v = unwrapOr(b64Val(b, false), 0)
+    ensures b64Char(v, false) == b
+    proof tested
+  end
+
+  law b64UrlValInverse(b: UInt8)
+    requires isSome(b64Val(b, true))
+    let v = unwrapOr(b64Val(b, true), 0)
+    ensures b64Char(v, true) == b
+    proof tested
+  end
+end

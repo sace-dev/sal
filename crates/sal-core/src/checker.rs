@@ -1,3 +1,5 @@
+use thiserror::Error;
+
 mod builtins;
 mod calls;
 mod closure_rules;
@@ -19,6 +21,7 @@ mod wellformed;
 mod exprs;
 mod ffi;
 mod match_stmt;
+pub(crate) mod methods;
 mod stmts;
 mod table;
 mod alias;
@@ -28,17 +31,19 @@ mod bitwise;
 mod branch_expr;
 mod loops;
 mod resolve;
+mod uses;
 pub mod targets;
 
 pub use builtins::builtin_fn_sig;
+pub use closures::syntactic_captures;
 pub use generic_calls::{POLY_BUILTINS, poly_builtin_sig};
 pub use resolve::{NameIndex, resolve_module};
+pub use uses::{collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_module};
 pub use table::SymbolTable;
 
 use crate::ast::{EffectSet, FnDecl, FnSig, Item, LawDecl, Module, ParamMode, Span, TypeExpr, qualify};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use thiserror::Error;
 
 pub(super) const MAX_CHECK_DEPTH: usize = 128;
 
@@ -72,11 +77,13 @@ pub fn check_module_native(module: &Module) -> Result<(), CheckError> {
     check_module_with(module, true)
 }
 
+// @sace-calls expand_uses_in_module
 fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckError> {
-    let mut table = SymbolTable::from_items(module.items.iter())?;
+    let expanded = uses::expand_uses_in_module(module)?;
+    let mut table = SymbolTable::from_items(expanded.items.iter())?;
     table.native_words = native_words;
     let mut diags = Vec::new();
-    for item in &module.items {
+    for item in &expanded.items {
         if let Err(e) = check_symbol_against(item, &table) {
             diags.extend(e.diagnostics);
         }
@@ -138,6 +145,7 @@ pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), Chec
         Item::Test(t) => check_fn(false, &t.as_fn(), table, &mut diags),
         // @sace-calls check_law
         Item::Law(l) => check_law(l, table, &mut diags),
+        Item::Use(_) => {},
     }
 
     if diags.is_empty() {
@@ -389,7 +397,7 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     }
     // P2-14 / P2-17h: `sal test` generates every law input, and no generator produces a closure.
     // @sace-calls holds_fn
-    for p in law.params.iter().filter(|p| closure_rules::holds_fn(table, &p.ty)) {
+    for p in law.params.iter().filter(|p| table.holds_fn(&p.ty)) {
         diags.push(diag(
             &name,
             p.span,

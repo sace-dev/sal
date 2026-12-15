@@ -1,0 +1,115 @@
+namespace stdlib.text
+  private function decimalMaxDigits() returns Int effects none
+  do
+    return 34
+  end
+
+  private function decimalMaxScale() returns Int effects none
+  do
+    return 28
+  end
+
+  private function isDigitAt(s: String, i: Int) returns Bool
+    effects none
+    requires i >= 0
+  do
+    if i >= stringLength(s)
+      return false
+    end
+    return isAsciiDigit(stringByteAt(s, i) as UInt8)
+  end
+
+  private function decimalSyntaxError(s: String, i: Int) returns ParseError
+    effects none
+    requires i >= 0 and i <= stringLength(s)
+  do
+    if i == stringLength(s) or stringByteAt(s, i) == 46
+      return parseError(i, InvalidFormat)
+    end
+    return parseError(i, InvalidChar)
+  end
+
+  private function digitRunEnd(s: String, i: Int) returns Int
+    effects none
+    requires i >= 0 and i <= stringLength(s)
+    ensures result >= i and result <= stringLength(s)
+  do
+    var j = i
+    while isDigitAt(s, j)
+      invariant j >= i and j <= stringLength(s)
+      decreases stringLength(s) - j
+      j = j + 1
+    end
+    return j
+  end
+
+  private record DecimalSpan
+    start: Int
+    point: Int
+    stop: Int
+  end
+
+  private function decimalDigits(source: String, span: DecimalSpan) returns Result<Decimal, ParseError>
+    effects none
+    requires span.start >= 0 and span.start <= span.point and span.point <= span.stop and span.stop <= stringLength(source)
+  do
+    let ten = decimalFromInt(10)
+    var acc = decimalFromInt(0)
+    var significant = 0
+    var p = span.start
+    while p < span.stop
+      if p != span.point
+        let d = stringByteAt(source, p) - 48
+        if significant > 0 or d != 0
+          significant = significant + 1
+        end
+        if significant > decimalMaxDigits() or p > span.point + decimalMaxScale()
+          return Err(parseError(p, Overflow))
+        end
+        acc = decimalAdd(decimalMul(acc, ten), decimalFromInt(d))
+      end
+      p = p + 1
+    end
+    if span.stop > span.point + 1
+      return Ok(decimalMul(acc, decimalFromScaled(1, span.stop - span.point - 1)))
+    end
+    return Ok(acc)
+  end
+
+  function parseDecimal(s: String) returns Result<Decimal, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    let negative = stringByteAt(s, 0) == 45
+    let start = signLength(s, true)
+    let point = digitRunEnd(s, start)
+    if point == start
+      return Err(decimalSyntaxError(s, point))
+    end
+    var stop = point
+    if point < n and stringByteAt(s, point) == 46
+      stop = digitRunEnd(s, point + 1)
+      if stop == point + 1
+        return Err(decimalSyntaxError(s, stop))
+      end
+    end
+    if stop < n
+      return Err(decimalSyntaxError(s, stop))
+    end
+    while stop > point + 1 and stringByteAt(s, stop - 1) == 48
+      stop = stop - 1
+    end
+    if stop == point + 1
+      stop = point
+    end
+    let magnitude = try decimalDigits(s, DecimalSpan(start: start, point: point, stop: stop))
+    if negative
+      return Ok(decimalSub(decimalFromInt(0), magnitude))
+    end
+    return Ok(magnitude)
+  end
+end

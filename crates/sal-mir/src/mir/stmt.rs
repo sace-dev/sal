@@ -6,7 +6,7 @@
 
 use super::lower::{FnLower, not};
 use super::scope::var_uses;
-use super::opt::block_terminates;
+use super::refs::{MatchEnds, block_terminates};
 use super::{MirArm, MirBinding, MirChoice, MirError, MirExpr, MirExprKind, MirModule, MirPattern, MirPlace, MirStmt, MirType, ScalarRepr};
 use sal_core::ast::{Expr, MatchArm, Pattern, Span, Stmt};
 use std::collections::BTreeMap;
@@ -18,15 +18,10 @@ pub(super) fn drop_lone_mark(mark: Option<usize>, out: &mut Vec<MirStmt>) {
     }
 }
 
-// @sace-calls block_terminates
 /// `true` if control never falls off the end of freshly lowered `stmts`. Checked matches are
 /// always exhaustive, so a match whose arms all end is itself an end (unlike hand-built MIR).
 pub(super) fn lowered_ends(stmts: &[MirStmt]) -> bool {
-    match stmts.last() {
-        Some(MirStmt::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|a| lowered_ends(&a.body)),
-        Some(MirStmt::If { then_body, else_body, .. }) => lowered_ends(then_body) && lowered_ends(else_body),
-        _ => block_terminates(stmts),
-    }
+    block_terminates(MatchEnds::Checked, stmts)
 }
 
 /// Choice layout of a scrutinee type (`None` for scalars).

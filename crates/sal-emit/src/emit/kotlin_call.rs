@@ -7,6 +7,7 @@
 use super::kotlin_expr::{expr, format_kt_int, kt_to_method, owned, place};
 use super::kotlin_stmt::FnCx;
 use super::{TARGET, kt_ident, kt_name};
+use crate::emit::common::float_int_bounds_lit;
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirType};
 use sal_core::numeric::IntWidth;
@@ -41,15 +42,7 @@ fn float_to_int(inner: &str, dw: IntWidth) -> String {
     if dw == IntWidth::UInt64 {
         return format!("salFloatToU64(({inner}).toDouble())");
     }
-    let (lo, lo_inc, hi) = match dw {
-        IntWidth::Int8 => ("-129.0", false, "128.0"),
-        IntWidth::Int16 => ("-32769.0", false, "32768.0"),
-        IntWidth::Int32 => ("-2147483649.0", false, "2147483648.0"),
-        IntWidth::Int64 => ("-9223372036854775808.0", true, "9223372036854775808.0"),
-        IntWidth::UInt8 => ("-1.0", false, "256.0"),
-        IntWidth::UInt16 => ("-1.0", false, "65536.0"),
-        IntWidth::UInt32 | IntWidth::UInt64 | IntWidth::Int128 | IntWidth::UInt128 => ("-1.0", false, "4294967296.0"),
-    };
+    let (lo_inc, lo, hi, _) = float_int_bounds_lit(false, dw);
     format!("salFloatToSigned(({inner}).toDouble(), {lo}, {lo_inc}, {hi}).{}()", kt_to_method(dw))
 }
 

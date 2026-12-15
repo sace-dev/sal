@@ -66,10 +66,13 @@ impl Exits<'_> {
 
     // @sace-calls scrub_plan
     // @sace-calls qual
-    /// A binding that needs a `Drop` before it dies: it has secret storage (a compiler `$`
-    /// temporary holding `Own` boxes is moved or released by ownership instead).
+    /// A binding that needs a `Drop` before it dies: it has secret storage (only a compiler `$`
+    /// temporary holding `Own` boxes is left to ownership, which moves or releases it). No
+    /// compiler binding is exempt: a release `match` payload binding (`$rb.N`) is a stack copy
+    /// of its field, inline secret bytes included (Neon Sign-Off P0-2).
     fn tracked(&self, name: &str, ty: &MirType) -> bool {
-        !(name.starts_with('$') && self.mir.needs_drop(ty)) && scrub_plan(self.mir, ty, self.qual(name)).is_some()
+        let left_to_owner = name.starts_with('$') && self.mir.needs_drop(ty);
+        !left_to_owner && scrub_plan(self.mir, ty, self.qual(name)).is_some()
     }
 
     // @sace-calls verr

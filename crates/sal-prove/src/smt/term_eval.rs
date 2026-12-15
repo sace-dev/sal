@@ -16,7 +16,9 @@ pub enum TVal {
     Arr { default: Box<TVal>, entries: BTreeMap<i128, TVal> },
 }
 
-const fn tv_mask(w: u32) -> u128 {
+/// Bitmask with the low `w` bits set (`u128::MAX` for `w >= 128`).
+#[must_use]
+pub const fn tv_mask(w: u32) -> u128 {
     if w >= 128 { u128::MAX } else { (1u128 << w) - 1 }
 }
 

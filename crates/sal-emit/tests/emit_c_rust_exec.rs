@@ -1,6 +1,6 @@
 mod common;
 
-use common::{TempDir, check_sal};
+use common::{TempDir, check_sal, emit_checked, find_rustc};
 use sal_emit::emit::{CEmitOptions, emit_c_with_options};
 use sal_emit::{EmitError, EmitTarget, emit_module};
 use sal_core::parse_module;
@@ -8,8 +8,7 @@ use std::fs;
 use std::process::Command;
 
 fn run_c_cases(tag: &str, sal_src: &str, c_main: &str, ok_cases: &[&str], trap_cases: &[&str]) {
-    let module = check_sal(sal_src);
-    let emitted = emit_module(&module, EmitTarget::C).unwrap_or_else(|e| panic!("emit C {tag}: {e}"));
+    let emitted = emit_checked(sal_src, EmitTarget::C);
     let dir = TempDir::new(&format!("emit_c_{tag}"));
     let src_path = dir.path().join("prog.c");
     let bin_path = dir.path().join("prog");
@@ -36,13 +35,12 @@ __attribute__((constructor)) static void __sal_trap_ctor(void) {\n\
 }
 
 fn run_rs_cases(tag: &str, sal_src: &str, rs_main: &str, ok_cases: &[&str], trap_cases: &[&str]) {
-    let module = check_sal(sal_src);
-    let emitted = emit_module(&module, EmitTarget::Rust).unwrap_or_else(|e| panic!("emit Rust {tag}: {e}"));
+    let emitted = emit_checked(sal_src, EmitTarget::Rust);
     let dir = TempDir::new(&format!("emit_rs_{tag}"));
     let src_path = dir.path().join("prog.rs");
     let bin_path = dir.path().join("prog");
     fs::write(&src_path, format!("{emitted}\n{rs_main}\n")).expect("write Rust source");
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let rustc = find_rustc();
     let rc = Command::new(rustc)
         .args(["-O", "-D", "warnings"])
         .arg(&src_path).arg("-o").arg(&bin_path)

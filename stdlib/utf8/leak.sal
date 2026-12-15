@@ -1,0 +1,70 @@
+namespace stdlib.utf8
+  extern function sal_rt_live_allocations() returns Int effects [ffi]
+
+  private function utf8LeakEncode(seed: Int) returns Int effects [alloc]
+  do
+    var dst = bytesNew()
+    var errors = 0
+    for i in 0..64
+      let cp = ((i * 69493 + seed * 7919) % 1179648) as UInt32
+      if isErr(encodeCodepoint(cp, edit dst))
+        errors = errors + 1
+      end
+    end
+    let text = unwrapOr(fromBytes(dst), "")
+    return errors * 1000 + unwrapOr(validate(dst), -1) + codepointCount(text) + bytesLength(toBytes(text))
+  end
+
+  private function utf8LeakInvalid(seed: Int) returns Int effects [alloc]
+  do
+    var dst = toBytes("ok")
+    bytesPush(dst, (237 + seed % 2) as UInt8)
+    bytesPush(dst, 160)
+    bytesPush(dst, 128)
+    var total = 0
+    match fromBytes(dst)
+      case Ok(_)
+        total = total - 100
+      case Err(e)
+        total = total + e.offset
+    end
+    if not isValid(dst) and not isAscii(dst)
+      total = total + 10
+    end
+    match decodeAt(dst, 2)
+      case Ok(ch)
+        total = total + ch.width * 100
+      case Err(_)
+        total = total + 1000
+    end
+    return total
+  end
+
+  function utf8LeakScenario(k: Int) returns Int effects [alloc]
+  do
+    var result = 0
+    if k == 0
+      result = utf8LeakEncode(k + 1)
+    else
+      result = utf8LeakInvalid(k)
+    end
+    return result
+  end
+
+  function utf8LeakDelta(k: Int, n: Int) returns Int effects [alloc, ffi]
+  do
+    let before = sal_rt_live_allocations()
+    for i in 0..n
+      utf8LeakScenario(k)
+    end
+    return sal_rt_live_allocations() - before
+  end
+
+  test "utf8 leak scenarios compute their checksums" effects [alloc, ffi]
+  do
+    assertEq(utf8LeakScenario(0), 3362)
+    assertEq(utf8LeakScenario(1), 300 - 100)
+    assertEq(utf8LeakScenario(2), 2 + 10 + 1000)
+    assert(utf8LeakDelta(1, 1) >= 0)
+  end
+end

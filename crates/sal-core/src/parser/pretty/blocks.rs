@@ -139,9 +139,9 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
     let render_expr = |e: &Expr| render_expr(e).replace('\n', &format!("\n{pad}"));
     match stmt {
         Stmt::Let { mutable, name, ty, value, .. } => {
-            let m = if *mutable { "mut " } else { "" };
+            let keyword = if *mutable { "var" } else { "let" };
             let t = ty.as_ref().map(|t| format!(": {}", render_type(t, false))).unwrap_or_default();
-            let _ = writeln!(out, "{pad}let {m}{name}{t} = {}", render_expr(value));
+            let _ = writeln!(out, "{pad}{keyword} {name}{t} = {}", render_expr(value));
         }
         Stmt::Assign { target, value, .. } => {
             let _ = writeln!(out, "{pad}{} = {}", render_expr(target), render_expr(value));

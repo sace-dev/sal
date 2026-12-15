@@ -2,39 +2,22 @@
 //! keys bind the prover build and the Lean prelude (P2-3), and symlinked or group/world-readable
 //! cache and key files are refused (P2-4).
 
+mod common;
+
 use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts};
-use sal_mir::fir::{SiteId, lower_module_to_fir};
-use sal_prove::cache::hmac::{hmac_load_key_at, hmac_load_or_create_key_at, hmac_sha256};
+use sal_mir::fir::SiteId;
+use sal_prove::cache::hmac::{domain_mac_hex, hmac_load_key_at, hmac_load_or_create_key_at};
 use sal_prove::cache::{CacheLookup, FsProofCache, ProofCache, ProofKey, lean_prelude_id, owner_keys, owner_keys_in, prover_build_id};
 use sal_prove::facts_sig::{sign_facts, verify_signed_facts};
 use sal_prove::{ObligationVerdict, TrustLevel};
-use std::fmt::Write as _;
-use std::path::PathBuf;
 
 const KEY: [u8; 32] = [7; 32];
-
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sal_hygiene_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
 
 fn sample_facts() -> ProvedFacts {
     let mut f = ProvedFacts::default();
     let sites = [(SiteId(0), FactTrust::Certified), (SiteId(2), FactTrust::SmtChecked)].into_iter().collect();
     f.functions.insert("bank::withdraw".into(), FnFacts { fir_hash: [0xab; 32], elide_sites: sites });
     f
-}
-
-/// `body` signed with the facts MAC domain (to forge a well-MACed file from another build).
-fn mac_with(body: &str, key: &[u8; 32]) -> String {
-    let mut msg = b"SAL-FACTS-MAC\0".to_vec();
-    msg.extend_from_slice(body.as_bytes());
-    hmac_sha256(key, &msg).iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 #[test]
@@ -53,7 +36,7 @@ fn signed_facts_verify_and_every_forgery_is_rejected() {
         ("renamed fn", text.replace("bank::withdraw", "bank::deposit")),
         ("format version", text.replace("sal-proved-facts/1", "sal-proved-facts/2")),
         ("truncated mac", text.replacen("mac ", "mac 0", 1)),
-        ("other prover build", format!("{old_build}mac {}\n", mac_with(&old_build, &KEY))),
+        ("other prover build", format!("{old_build}mac {}\n", domain_mac_hex(b"SAL-FACTS-MAC\0", &KEY, &old_build))),
     ];
     for i in 0..text.len() {
         let mut bytes = text.clone().into_bytes();
@@ -70,9 +53,7 @@ fn signed_facts_verify_and_every_forgery_is_rejected() {
 
 #[test]
 fn cache_keys_bind_the_prover_build_and_lean_prelude() {
-    let module = sal_core::parse_module("function inc(x: Int32) returns Int32\n  return x + 1\nend\n").expect("parse");
-    assert!(sal_core::check_module(&module).is_ok());
-    let fir = lower_module_to_fir(&module, None).expect("fir");
+    let fir = common::fir_of("function inc(x: Int32) returns Int32\n  return x + 1\nend\n");
     let build = prover_build_id();
     assert!(build.contains(env!("CARGO_PKG_VERSION")) && build.contains("sal-tier0/") && build.contains("sal-replay/") && build.contains("sal-smt-encoder/"), "{build}");
     assert_eq!(owner_keys(&fir, "inc", "tier0"), owner_keys_in(&fir, "inc", "tier0", &build));
@@ -88,7 +69,7 @@ fn cache_keys_bind_the_prover_build_and_lean_prelude() {
 #[test]
 fn key_files_must_be_private_regular_files() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = scratch("key");
+    let dir = common::scratch_dir("hygiene_key");
     let key = dir.join("cache.key");
     let k = hmac_load_or_create_key_at(&key).expect("created");
     assert_eq!(std::fs::metadata(&key).expect("meta").permissions().mode() & 0o777, 0o600, "created owner-only");
@@ -108,7 +89,7 @@ fn key_files_must_be_private_regular_files() {
 #[cfg(unix)]
 #[test]
 fn symlinked_cache_paths_are_refused() {
-    let dir = scratch("cache");
+    let dir = common::scratch_dir("hygiene_cache");
     let key = ProofKey([3; 32]);
     let verdicts = vec![("inc#s0".to_string(), ObligationVerdict::Proved(TrustLevel::Tier0))];
     let real = FsProofCache::new(&dir.join("real"), Some(KEY));
@@ -121,6 +102,7 @@ fn symlinked_cache_paths_are_refused() {
     let entry = real.entry_path(&key);
     let moved = dir.join("elsewhere");
     std::fs::rename(&entry, &moved).expect("move entry");
+    std::fs::symlink_metadata(&moved).expect("moved");
     std::os::unix::fs::symlink(&moved, &entry).expect("symlink entry");
     assert!(matches!(real.load(&key), CacheLookup::Rejected(e) if e.contains("symlink")), "a symlinked entry file is not read");
     assert!(real.store(&key, &verdicts).is_err(), "nor replaced through the link");

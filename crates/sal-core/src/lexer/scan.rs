@@ -10,11 +10,11 @@ pub(super) fn is_line_break(c: char) -> bool {
 }
 
 pub struct LexCursor<'a> {
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
-    line: u32,
-    col: u32,
+    pub(super) src: &'a str,
+    pub(super) bytes: &'a [u8],
+    pub(super) pos: usize,
+    pub(super) line: u32,
+    pub(super) col: u32,
 }
 
 // @sace-calls is_line_break
@@ -201,6 +201,7 @@ fn lex_number(cur: &mut LexCursor<'_>, start_span: Span) -> Result<Token, LexErr
     }
 }
 
+// @sace-calls keyword_from_str
 fn lex_word(cur: &mut LexCursor<'_>, start_span: Span) -> Token {
     let start = cur.pos;
     let len = cur.bytes.len();
@@ -211,49 +212,8 @@ fn lex_word(cur: &mut LexCursor<'_>, start_span: Span) -> Token {
         cur.col += 1;
     }
     let word = &cur.src[start..cur.pos];
-    let kind = match word {
-        "unit" => TokenKind::Unit,
-        "record" => TokenKind::Record,
-        "must" => TokenKind::Must,
-        "choice" => TokenKind::Choice,
-        "interface" => TokenKind::Interface,
-        "function" => TokenKind::Function,
-        "returns" => TokenKind::Returns,
-        "extern" => TokenKind::Extern,
-        "effects" => TokenKind::Effects,
-        "none" => TokenKind::NoneKw,
-        "requires" => TokenKind::Requires,
-        "ensures" => TokenKind::Ensures,
-        "do" => TokenKind::Do,
-        "end" => TokenKind::End,
-        "let" => TokenKind::Let,
-        "mut" => TokenKind::Mut,
-        "if" => TokenKind::If,
-        "else" => TokenKind::Else,
-        "match" => TokenKind::Match,
-        "case" => TokenKind::Case,
-        "while" => TokenKind::While,
-        "return" => TokenKind::Return,
-        "read" => TokenKind::Read,
-        "edit" => TokenKind::Edit,
-        "take" => TokenKind::Take,
-        "true" => TokenKind::True,
-        "false" => TokenKind::False,
-        "and" => TokenKind::And,
-        "or" => TokenKind::Or,
-        "not" => TokenKind::Not,
-        "as" => TokenKind::As,
-        "old" => TokenKind::Old,
-        "try" => TokenKind::Try,
-        "for" => TokenKind::For,
-        "break" => TokenKind::Break,
-        "continue" => TokenKind::Continue,
-        _ => TokenKind::Ident(word.to_string()),
-    };
-    Token {
-        kind,
-        span: start_span,
-    }
+    let kind = TokenKind::keyword_from_str(word).unwrap_or_else(|| TokenKind::Ident(word.to_string()));
+    Token { kind, span: start_span }
 }
 
 /// True if `prev` ends an operand, so a following `&` is binary `BitAnd` rather than a C-style reference.
@@ -265,6 +225,7 @@ fn ends_operand(prev: Option<&TokenKind>) -> bool {
                 | TokenKind::Int(_)
                 | TokenKind::Float(..)
                 | TokenKind::Str(_)
+                | TokenKind::InterpStr(_)
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::RParen
@@ -274,12 +235,14 @@ fn ends_operand(prev: Option<&TokenKind>) -> bool {
     )
 }
 
+// @sace-calls ends_operand
+// @sace-calls two_char_symbol
+// @sace-calls plain_single_char
 fn lex_symbol_or_error(
     cur: &mut LexCursor<'_>,
     start_span: Span,
     prev: Option<&TokenKind>,
 ) -> Result<Token, LexError> {
-    // @sace-calls ends_operand
     if let Some(three) = cur.bytes.get(cur.pos..cur.pos + 3) {
         let forbidden = match three {
             b"===" => Some("unexpected `===` (SAL uses `==` for equality, never `===`)"),
@@ -298,19 +261,7 @@ fn lex_symbol_or_error(
                 message: "unexpected `->` (SAL uses `returns Type` for function return types and `case Pattern` in `match` — zero `->` arrows)".to_string(),
             });
         }
-        let two_kind = match two {
-            b"=>" => Some(TokenKind::FatArrow),
-            b"==" => Some(TokenKind::EqEq),
-            b"!=" => Some(TokenKind::NotEq),
-            b"<=" => Some(TokenKind::LtEq),
-            b">=" => Some(TokenKind::GtEq),
-            b".." => Some(TokenKind::DotDot),
-            b"::" => Some(TokenKind::ColonColon),
-            b"<<" => Some(TokenKind::Shl),
-            b">>" => Some(TokenKind::Shr),
-            _ => None,
-        };
-        if let Some(kind) = two_kind {
+        if let Some(kind) = TokenKind::two_char_symbol(two) {
             cur.pos += 2;
             cur.col += 2;
             return Ok(Token { kind, span: start_span });
@@ -318,28 +269,11 @@ fn lex_symbol_or_error(
     }
     let ch = cur.src.get(cur.pos..).and_then(|s| s.chars().next()).unwrap_or('\0');
     let next_byte = cur.bytes.get(cur.pos + 1).copied();
-    let single = match ch {
-        '=' => Some(TokenKind::Eq),
-        '<' => Some(TokenKind::Lt),
-        '>' => Some(TokenKind::Gt),
-        '+' => Some(TokenKind::Plus),
-        '-' => Some(TokenKind::Minus),
-        '*' => Some(TokenKind::Star),
-        '/' => Some(TokenKind::Slash),
-        '%' => Some(TokenKind::Percent),
-        '(' => Some(TokenKind::LParen),
-        ')' => Some(TokenKind::RParen),
-        '[' => Some(TokenKind::LBracket),
-        ']' => Some(TokenKind::RBracket),
-        ',' => Some(TokenKind::Comma),
-        ':' => Some(TokenKind::Colon),
-        '.' => Some(TokenKind::Dot),
+    let single = TokenKind::plain_single_char(ch).or(match ch {
         '&' if next_byte != Some(b'&') && ends_operand(prev) => Some(TokenKind::Amp),
         '|' if next_byte != Some(b'|') => Some(TokenKind::Pipe),
-        '^' => Some(TokenKind::Caret),
-        '~' => Some(TokenKind::Tilde),
         _ => None,
-    };
+    });
     if let Some(kind) = single {
         cur.pos += 1;
         cur.col += 1;
@@ -405,7 +339,10 @@ pub fn scan_tokens(src: &str, comments: &mut Vec<Comment>) -> Result<Vec<Token>,
             continue;
         }
         let start_span = Span::new(cur.line, cur.col);
-        let tok = if ch == '"' {
+        let tok = if ch == '$' && cur.bytes.get(cur.pos + 1) == Some(&b'"') {
+            // @sace-calls lex_interp_string
+            super::interp::lex_interp_string(&mut cur, start_span)?
+        } else if ch == '"' {
             lex_string(&mut cur, start_span)?
         } else if ch.is_ascii_digit() {
             lex_number(&mut cur, start_span)?

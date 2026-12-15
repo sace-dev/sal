@@ -7,7 +7,7 @@
 use super::FnChecker;
 use super::exprs::{collect_expr_root_vars, expr_contains_try};
 use super::match_stmt::check_match_stmt;
-use crate::ast::{Expr, Span, Stmt, TypeExpr};
+use crate::ast::{AstChild, Expr, Span, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
 /// Internal bottom type of diverging branches; it unifies with every type.
@@ -201,62 +201,22 @@ fn unify_branch_types(
 
 /// Visits the direct sub-expressions and statements of a compound (`if`, `match`,
 /// array literal) expression.
-// @sace-calls walk_stmts
 pub(super) fn walk_branch_expr(expr: &Expr, on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn FnMut(&Expr)) {
-    match expr {
-        Expr::If { cond, then_body, else_body, .. } => {
-            on_expr(cond);
-            walk_stmts(then_body, on_stmt, on_expr);
-            walk_stmts(else_body, on_stmt, on_expr);
+    fn walk_block(stmts: &[Stmt], on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn FnMut(&Expr)) {
+        for stmt in stmts {
+            on_stmt(stmt);
+            stmt.visit_children(|child| match child {
+                AstChild::Expr(e) => on_expr(e),
+                AstChild::Block(b) => walk_block(b, on_stmt, on_expr),
+            });
         }
-        Expr::Match { scrutinee, arms, .. } => {
-            on_expr(scrutinee);
-            for arm in arms {
-                walk_stmts(&arm.body, on_stmt, on_expr);
-            }
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().for_each(on_expr),
-        _ => on_expr(expr),
     }
-}
-
-fn walk_stmts(stmts: &[Stmt], on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn FnMut(&Expr)) {
-    for stmt in stmts {
-        on_stmt(stmt);
-        match stmt {
-            Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => on_expr(value),
-            Stmt::Assign { target, value, .. } => {
-                on_expr(target);
-                on_expr(value);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(value) = value {
-                    on_expr(value);
-                }
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                on_expr(cond);
-                walk_stmts(then_body, on_stmt, on_expr);
-                walk_stmts(else_body, on_stmt, on_expr);
-            }
-            Stmt::While { cond, body, .. } => {
-                on_expr(cond);
-                walk_stmts(body, on_stmt, on_expr);
-            }
-            Stmt::ForRange { start, end, body, .. } => {
-                on_expr(start);
-                on_expr(end);
-                walk_stmts(body, on_stmt, on_expr);
-            }
-            Stmt::Match { scrutinee, arms, .. } => {
-                on_expr(scrutinee);
-                for arm in arms {
-                    walk_stmts(&arm.body, on_stmt, on_expr);
-                }
-            }
-            Stmt::Defer { body, .. } => walk_stmts(body, on_stmt, on_expr),
-            Stmt::Break(_) | Stmt::Continue(_) => {}
-        }
+    match expr {
+        Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => expr.visit_children(|child| match child {
+            AstChild::Expr(e) => on_expr(e),
+            AstChild::Block(b) => walk_block(b, on_stmt, on_expr),
+        }),
+        _ => on_expr(expr),
     }
 }
 

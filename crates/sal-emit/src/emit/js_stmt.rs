@@ -9,7 +9,7 @@
 use super::super::EmitError;
 use super::super::common::unsupported;
 use super::js_expr::{array_len, expr, owned, place};
-use super::js_gate::is_composite;
+use super::is_composite;
 use super::js_runtime::{TARGET, int_lit, js_ident, js_local, js_tag};
 use sal_mir::mir::{MirArm, MirExpr, MirModule, MirPattern, MirStmt, MirType};
 use std::collections::BTreeSet;

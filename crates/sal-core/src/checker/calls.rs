@@ -164,7 +164,7 @@ impl<'a> FnChecker<'a> {
                 Some((root, Some(false))) => self.push(
                     arg.span,
                     format!("cannot pass immutable binding `{root}` as `edit`"),
-                    Some(format!("declare `{root}` as `let mut` or `edit`")),
+                    Some(format!("declare `{root}` as `var` or `edit`")),
                 ),
                 // Variants (`Red`, `None`), `Unit` and other non-locals are not places.
                 Some((root, None)) => self.push(
@@ -374,33 +374,17 @@ impl<'a> FnChecker<'a> {
 
     // @sace-calls record_instance
     // @sace-calls call_fn_value
-    /// `receiver.method(args)`: an interface method, or a call through the `Fn`-typed field
-    /// `method` of a (possibly generic) record, checked exactly like `(receiver.method)(args)`.
+        /// `receiver.method(args)`: interface method, `Fn`-typed record field, built-in type method,
+    /// or type-namespace UFCS function (implemented in `checker/methods.rs`).
+    // @sace-calls check_method_call_impl
     pub fn check_method_call(
         &mut self,
         receiver: &Expr,
         method: &str,
         args: &[CallArg],
         span: Span,
+        expected: Option<&TypeExpr>,
     ) -> Option<TypeExpr> {
-        let recv_ty = self.check_expr(receiver)?;
-        if let TypeExpr::Named(iface_name) = &recv_ty
-            && let Some(iface) = self.table.interfaces.get(iface_name)
-        {
-            if let Some(sig) = iface.methods.iter().find(|m| m.name == method).cloned() {
-                return self.check_call_against_sig(&sig, args, span, None);
-            }
-            self.push(span, format!("interface `{iface_name}` has no method `{method}`"), None);
-            return None;
-        }
-        let field_fn = self.table.record_instance(&recv_ty).and_then(|(_, fields)| {
-            fields.into_iter().find(|f| f.name == method && matches!(f.ty, TypeExpr::Fn { .. })).map(|f| f.ty)
-        });
-        if let Some(ty) = field_fn {
-            let field = Expr::FieldAccess { base: Box::new(receiver.clone()), field: method.to_string(), span };
-            return self.call_fn_value(&field, &ty, args, span);
-        }
-        self.push(span, format!("cannot call method `{method}` on type `{recv_ty}`"), None);
-        None
+        self.check_method_call_impl(receiver, method, args, span, expected)
     }
 }

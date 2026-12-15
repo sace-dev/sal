@@ -1,0 +1,133 @@
+namespace stdlib.http
+  private function headerList(headers: List<Header>) returns Result<Int64, HttpError>
+    effects [alloc, io]
+  do
+    let list = sal_std_http_headers_new()
+    if list == 0
+      return Err(HttpError::Io)
+    end
+    for i in 0..listLength(headers)
+      let field = listGet(headers, i)
+      let code = sal_std_http_headers_push(list, field.name, field.value)
+      if code != 0
+        sal_std_http_headers_free(list)
+        return Err(httpError(code))
+      end
+    end
+    return Ok(list)
+  end
+
+  private function messageHeaders(msg: Int64) returns Result<List<Header>, HttpError>
+    effects [alloc, io]
+  do
+    let count = try httpInt(sal_std_http_msg_header_count(msg))
+    var output: List<Header> = listNew()
+    for i in 0..count
+      let name = try httpText(sal_std_http_msg_header_name(msg, i))
+      let value = try httpText(sal_std_http_msg_header_value(msg, i))
+      listPush(output, Header(name: name, value: value))
+    end
+    return Ok(output)
+  end
+
+  private function messageTls(msg: Int64) returns Result<TlsInfo, HttpError> effects [alloc, io]
+  do
+    let flags = try httpInt(sal_std_http_msg_tls_flags(msg))
+    let group = try httpText(sal_std_http_msg_tls_group(msg))
+    let cipher = try httpText(sal_std_http_msg_tls_cipher(msg))
+    return Ok(TlsInfo(isTls: flags % 2 == 1, isPostQuantum: flags / 2 % 2 == 1, negotiatedGroup: group, cipherSuite: cipher))
+  end
+
+  private function readResponse(msg: Int64) returns Result<HttpResponse, HttpError>
+    effects [alloc, io]
+  do
+    defer sal_std_http_msg_close(msg)
+    let status = try httpInt(sal_std_http_msg_status(msg))
+    let headers = try messageHeaders(msg)
+    let body = try httpBytes(sal_std_http_msg_body(msg))
+    let tls = try messageTls(msg)
+    return Ok(HttpResponse(status: status as Int32, headers: headers, body: body, tls: tls))
+  end
+
+  function readRequest(msg: Int64) returns Result<HttpRequest, HttpError>
+    effects [alloc, io]
+  do
+    defer sal_std_http_msg_close(msg)
+    let method = try httpText(sal_std_http_msg_method(msg))
+    let path = try httpText(sal_std_http_msg_path(msg))
+    let headers = try messageHeaders(msg)
+    let body = try httpBytes(sal_std_http_msg_body(msg))
+    let tls = try messageTls(msg)
+    return Ok(HttpRequest(method: method, path: path, headers: headers, body: body, tls: tls))
+  end
+
+  function request(
+    cfg: HttpClientConfig,
+    method: String,
+    url: String,
+    headers: List<Header>,
+    body: Bytes
+  ) returns Result<HttpResponse, HttpError>
+    effects [alloc, io, net]
+  do
+    let list = try headerList(headers)
+    defer sal_std_http_headers_free(list)
+    match sal_std_http_request(method, url, list, body, policyCode(cfg.policy), cfg.timeoutMs, cfg.maxBodyBytes, cfg.customCaPem)
+      case Ok(msg)
+        return readResponse(msg)
+      case Err(code)
+        return Err(httpError(code))
+    end
+  end
+
+  function get(cfg: HttpClientConfig, url: String) returns Result<HttpResponse, HttpError>
+    effects [alloc, io, net]
+  do
+    let noHeaders: List<Header> = listNew()
+    return request(cfg, "GET", url, noHeaders, bytesNew())
+  end
+
+  function post(
+    cfg: HttpClientConfig,
+    url: String,
+    contentType: String,
+    body: Bytes
+  ) returns Result<HttpResponse, HttpError>
+    effects [alloc, io, net]
+  do
+    var headers: List<Header> = listNew()
+    listPush(headers, Header(name: "Content-Type", value: contentType))
+    return request(cfg, "POST", url, headers, body)
+  end
+
+  function requestStart(
+    cfg: HttpClientConfig,
+    method: String,
+    url: String,
+    headers: List<Header>,
+    body: Bytes
+  ) returns Result<PendingRequest, HttpError>
+    effects [alloc, io, net]
+  do
+    let list = try headerList(headers)
+    defer sal_std_http_headers_free(list)
+    match sal_std_http_request_start(method, url, list, body, policyCode(cfg.policy), cfg.timeoutMs, cfg.maxBodyBytes, cfg.customCaPem)
+      case Ok(h)
+        return Ok(PendingRequest(handle: h))
+      case Err(code)
+        return Err(httpError(code))
+    end
+  end
+
+  function requestFinish(take pending: PendingRequest) returns Result<HttpResponse, HttpError>
+    effects [alloc, io, net]
+  do
+    let PendingRequest(handle: h) = take pending
+    match sal_std_http_request_finish(h)
+      case Ok(msg)
+        return readResponse(msg)
+      case Err(code)
+        return Err(httpError(code))
+    end
+  end
+end

@@ -38,20 +38,13 @@ module sal_compiler_invariants {
     )),
   }
 
-  val InvCycleSafeNoDeadlock = and {
-    not(hasCycle(sched.symbols)),
-    sched.pendingWork != Set() implies readySymbols(sched) != Set(),
-  }
+  val InvCycleSafeNoDeadlock =
+    invCycleSafeNoDeadlock(hasCycle(sched.symbols), sched.pendingWork, readySymbols(sched))
 
-  val InvBodyEditO1Work = match lastAction {
-    | BodyEdit(s) => and {
-      sched.invalidatedCount == 1,
-      sched.pendingWork == before.pendingWork.union(Set(s)),
-      sched.published == before.published,
-      sched.cache == before.cache,
-    }
-    | _ => true
-  }
+  val InvBodyEditO1Work = invBodyEditO1Work(
+    lastAction, sched.invalidatedCount, sched.pendingWork, before.pendingWork,
+    sched.published == before.published, sched.cache == before.cache,
+  )
 
   val InvAll = and {
     InvNoStalePublishedArtifact,

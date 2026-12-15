@@ -1,5 +1,11 @@
 //! Zero-GC, deterministic handle-based C-ABI runtime for Cranelift JIT and AOT SAL binaries.
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
+use std::sync::atomic::{AtomicI64, Ordering};
+use words::WordsState;
+
+mod bytes;
 mod collections;
 mod cow;
 mod decimal;
@@ -16,6 +22,11 @@ mod words_ffi;
 mod words_keyed;
 mod words_pool;
 
+pub use bytes::{
+    sal_rt_bytes_append, sal_rt_bytes_data, sal_rt_bytes_drop, sal_rt_bytes_from_slice,
+    sal_rt_bytes_from_str, sal_rt_bytes_get, sal_rt_bytes_len, sal_rt_bytes_new, sal_rt_bytes_push,
+    sal_rt_bytes_set, sal_rt_bytes_slice, sal_rt_bytes_to_str, sal_rt_str_from_utf8_owned,
+};
 pub use collections::{
     sal_rt_list_clone, sal_rt_list_drop, sal_rt_list_get, sal_rt_list_len, sal_rt_list_new,
     sal_rt_list_push, sal_rt_list_rc, sal_rt_list_set, sal_rt_live_allocations, sal_rt_map_clone,
@@ -24,8 +35,7 @@ pub use collections::{
     sal_rt_handle_release, sal_rt_live_strings,
 };
 pub use decimal::{
-    live_decimal_bytes_allocations, sal_rt_bytes_drop, sal_rt_bytes_get, sal_rt_bytes_len,
-    sal_rt_bytes_new, sal_rt_bytes_push, sal_rt_bytes_set, sal_rt_dec_add, sal_rt_dec_cmp,
+    live_decimal_bytes_allocations, sal_rt_dec_add, sal_rt_dec_cmp,
     sal_rt_dec_drop, sal_rt_dec_eq, sal_rt_dec_from_f64, sal_rt_dec_hash, sal_rt_dec_from_int,
     sal_rt_dec_from_scaled, sal_rt_dec_from_str, sal_rt_dec_from_u64, sal_rt_dec_keep,
     sal_rt_dec_lt, sal_rt_dec_mantissa, sal_rt_dec_mark, sal_rt_dec_mul, sal_rt_dec_neg,
@@ -73,10 +83,6 @@ use pool::GenPool;
 use sal_core::numeric::Decimal128;
 use sal_mir::trap::TrapCode;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::Write;
-use std::sync::atomic::{AtomicI64, Ordering};
-use words::WordsState;
 
 pub(crate) struct RuntimeState {
     pub(crate) next_handle: i64,
@@ -254,6 +260,7 @@ fn intern_literal(st: &mut RuntimeState, bytes: &[u8]) -> i64 {
     id
 }
 
+// @sace-calls ffi_byte_slice
 // @sace-calls intern_literal
 /// Intern a UTF-8/byte string literal from a raw pointer and byte length (see [`intern_literal`]).
 ///
@@ -263,17 +270,10 @@ fn intern_literal(st: &mut RuntimeState, bytes: &[u8]) -> i64 {
 /// If `len > 0`, `ptr` must point to at least `len` readable bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sal_rt_str_from_utf8(ptr: *const u8, len: i64) -> i64 {
-    let Ok(n) = usize::try_from(len) else {
+    // SAFETY: Caller's contract matches `bytes::ffi_byte_slice`.
+    let Some(bytes) = (unsafe { bytes::ffi_byte_slice(ptr, len) }) else {
         return 0;
     };
-    if n == 0 {
-        return with_state(|st| intern_literal(st, &[]));
-    }
-    if ptr.is_null() || n > isize::MAX as usize {
-        return 0;
-    }
-    // SAFETY: Caller guarantees `ptr` is valid for `n` readable bytes; non-null and <= isize::MAX checked.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, n) };
     with_state(|st| intern_literal(st, bytes))
 }
 
@@ -287,19 +287,14 @@ pub extern "C" fn sal_rt_str_len(handle: i64) -> i64 {
     })
 }
 
+// @sace-calls buf_data_addr
 /// Address of the first byte of a string handle (`0` if `handle` is invalid). The bytes are
 /// immutable and stay put while the handle is live, so a foreign `extern` (SAL 1.1.4 D3) may
 /// read a `StrSlice` view through this pointer for the duration of its call. An empty string
 /// gets a real static byte, not the dangling non-null pointer of an empty buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_str_data(handle: i64) -> i64 {
-    static EMPTY: [u8; 1] = [0];
-    with_state(|st| {
-        st.strings.get(&handle).map_or(0, |bytes| {
-            let data = if bytes.is_empty() { EMPTY.as_ptr() } else { bytes.as_ptr() };
-            i64::try_from(data.addr()).unwrap_or(0)
-        })
-    })
+    with_state(|st| st.strings.get(&handle).map_or(0, |buf| bytes::buf_data_addr(buf)))
 }
 
 // @sace-calls trap_with
@@ -428,7 +423,7 @@ pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
         sal_rt_dec_neg, sal_rt_dec_eq, sal_rt_dec_lt, sal_rt_dec_cmp, sal_rt_dec_hash, sal_rt_dec_mantissa,
         sal_rt_dec_scale, sal_rt_dec_to_int, sal_rt_dec_to_u64, sal_rt_dec_to_f64, sal_rt_dec_drop,
         sal_rt_dec_mark, sal_rt_dec_keep, sal_rt_dec_release_from, sal_rt_bytes_new, sal_rt_bytes_drop,
-        sal_rt_bytes_len, sal_rt_bytes_push, sal_rt_bytes_get, sal_rt_bytes_set, sal_rt_list_push_unique,
+        sal_rt_bytes_len, sal_rt_bytes_push, sal_rt_bytes_get, sal_rt_bytes_set, sal_rt_bytes_from_str, sal_rt_bytes_to_str, sal_rt_bytes_slice, sal_rt_bytes_append, sal_rt_list_push_unique,
         sal_rt_list_set_unique, sal_rt_map_set_unique, sal_rt_map_remove_unique, sal_rt_set_insert_unique,
         sal_rt_set_remove_unique, sal_rt_queue_push_unique, sal_rt_queue_pop_unique, sal_rt_list_drop_direct,
         sal_rt_map_drop_direct, sal_rt_set_drop_direct, sal_rt_queue_drop_direct, sal_rt_words_clone,
@@ -440,6 +435,6 @@ pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
         sal_rt_queue_pop_words, sal_rt_queue_peek_words, sal_rt_pool_new_words, sal_rt_pool_alloc_words,
         sal_rt_pool_get_words, sal_rt_pool_set_words, sal_rt_pool_free_words, sal_rt_pool_is_live_words,
         sal_rt_pool_capacity_words, sal_rt_pool_new_bounded_words, sal_rt_secret_scrub_str, sal_rt_secret_scrub_bytes, sal_rt_own_scrub,
-        sal_rt_str_data,
+        sal_rt_str_data, sal_rt_bytes_data, sal_rt_bytes_from_slice, sal_rt_str_from_utf8_owned,
     ]
 }

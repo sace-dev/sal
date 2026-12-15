@@ -1,0 +1,43 @@
+use stdlib::crypto
+use stdlib::json as json
+
+function sealAndRotate(
+  edit ring: KeyRing,
+  note: String,
+  tenant: String
+) returns Result<String, CryptoError>
+  effects [alloc]
+do
+  var document = json::docNew()
+  let root = document.addObject()
+  let noteValue = document.addString(note)
+  document.objectSet(root, "note", noteValue)
+  document.setRoot(root)
+  let canonicalJson = document.stringifyCanonical()
+  json::docDrop(take document)
+  let nonce = try nonceNew()
+  let envelope = try ring.keyringSeal(take nonce, canonicalJson.toBytes(), tenant.toBytes())
+  let _ = try ring.keyringRotate()
+  let plaintext = try ring.keyringOpen(envelope, tenant.toBytes())
+  return Ok(plaintext.toString())
+end
+
+function verifyPqcVault(note: String, tenant: String) returns Result<String, CryptoError>
+  effects [alloc]
+do
+  let keyPair = try kemKeygen(KemAlg::MlKem768)
+  let encapsulated = try kemEncapsulate(KemAlg::MlKem768, keyPair.publicKey)
+  let sharedSecret: Secret<Bytes> = try kemDecapsulate(KemAlg::MlKem768, keyPair.secretKey, encapsulated.ciphertext)
+  if not secretEq(encapsulated.sharedSecret, sharedSecret)
+    return Err(CryptoError::AuthFailed)
+  end
+  var ring = try keyringNew(CryptoPolicy::PostQuantumStrict, AeadAlg::ChaCha20Poly1305)
+  let vaultResult = sealAndRotate(edit ring, note, tenant)
+  let _ = keyringClose(take ring)
+  return vaultResult
+end
+
+test "post-quantum vault seals canonical JSON across key rotation" effects [alloc]
+do
+  assertEq(verifyPqcVault("approve-wire-42", "treasury"), Ok("{\"note\":\"approve-wire-42\"}"))
+end

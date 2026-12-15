@@ -1,23 +1,14 @@
-//! Phase 1.1.2 support shared by the seven source emitters.
+//! Structural-hash runtime helper attachment and AST function walker shared by the source
+//! emitters.
 //!
-//! * [`gate`] fails closed on constructs that need the SAL heap runtime (`Own<T>` boxes, typed
-//!   `List` / `Map` / `Set` / `Queue` / `Pool` containers, `StrSlice` views), and on borrowed
-//!   `Slice<T>` views and structural `hash` for the WGSL / Structured Text subsets.
-//! * [`attach_hash_helpers`] emits native helpers for the `sal_rt_hash_init` /
-//!   `sal_rt_hash_mix` externs monomorphization adds for structural `hash`, bit-identical to `runtime::own` (FNV-1a seed, SplitMix64 finalizer), only when
-//!   the module referenced them, plus `sal_rt_dec_hash` (bit-identical to `runtime::decimal`)
-//!   when a `Decimal` is hashed.
+//! [`attach_hash_helpers`] emits native helpers for `sal_rt_hash_init` / `sal_rt_hash_mix`
+//! (bit-identical to `runtime::own`: FNV-1a seed, SplitMix64 finalizer) and `sal_rt_dec_hash`
+//! (bit-identical to `runtime::decimal`) only when the module referenced them.
 
 #![forbid(unsafe_code)]
 
-use sal_core::ast::{ContractClause, Expr, FnDecl, Item, TypeExpr};
-use super::EmitError;
-use super::common::unsupported;
-use super::p111_walk::{Node, node_types, walk_expr, walk_stmts};
-use super::p112_views::VIEW_CALLS;
-
-/// The structural-hash runtime primitives monomorphization declares as externs.
-const HASH_FNS: [&str; 3] = ["sal_rt_hash_init", "sal_rt_hash_mix", DEC_HASH];
+use super::p111_walk::{Node, walk_expr, walk_stmts};
+use sal_core::ast::{ContractClause, FnDecl};
 
 /// The `Decimal` structural-hash primitive (declared only when a `Decimal` is hashed).
 pub(super) const DEC_HASH: &str = "sal_rt_dec_hash";
@@ -31,50 +22,6 @@ pub(super) struct HashUse {
     pub(super) dec: bool,
 }
 
-/// Type constructors backed by the SAL heap runtime.
-const HEAP_TYPES: &[&str] = &["Own", "List", "Map", "Set", "Queue", "Pool"];
-
-/// Builtins backed by the SAL heap runtime (typed container builtins are caught by their
-/// container's type or type arguments; legacy untyped ones keep each emitter's own error).
-const HEAP_CALLS: &[&str] = &["own", "unbox", "asStrSlice", "strSubSlice", "strSliceLength", "strSliceByteAt", "strSliceEquals"];
-
-const HEAP_WHY: &str = "Own boxes, typed containers and StrSlice views need the SAL heap runtime, which source emitters do not link yet";
-
-/// The first heap-runtime type inside `ty`.
-fn heap_type(ty: &TypeExpr) -> Option<&TypeExpr> {
-    match ty {
-        TypeExpr::Generic { name, .. } if HEAP_TYPES.contains(&name.as_str()) => Some(ty),
-        TypeExpr::Generic { args, .. } => args.iter().find_map(heap_type),
-        TypeExpr::Named(n) if n == "StrSlice" => Some(ty),
-        // Closures lower to Mode A specializations or defunctionalized choices before emission
-        // (no heap-allocated environment), so only the types in the `Fn` signature can count.
-        TypeExpr::Fn { params, ret, .. } => params.iter().find_map(|p| heap_type(&p.ty)).or_else(|| heap_type(ret)),
-        TypeExpr::Named(_) => None,
-        TypeExpr::Array { elem, .. } => heap_type(elem),
-    }
-}
-
-/// True when `ty` mentions a `Slice<T>` view.
-fn has_view(ty: &TypeExpr) -> bool {
-    match ty {
-        TypeExpr::Generic { name, args } => name == "Slice" || args.iter().any(has_view),
-        TypeExpr::Named(_) => false,
-        TypeExpr::Fn { params, ret, .. } => params.iter().any(|p| has_view(&p.ty)) || has_view(ret),
-        TypeExpr::Array { elem, .. } => has_view(elem),
-    }
-}
-
-/// Fail-closed check of one type for `target` (`views`: whether `Slice<T>` lowers there).
-fn check_type(ty: &TypeExpr, target: &'static str, views: bool) -> Result<(), EmitError> {
-    if let Some(found) = heap_type(ty) {
-        return Err(unsupported(target, format!("`{found}`: {HEAP_WHY}")));
-    }
-    if !views && has_view(ty) {
-        return Err(unsupported(target, format!("`{ty}`: borrowed Slice views")));
-    }
-    Ok(())
-}
-
 /// Visits every node of `f`'s body and of its `requires` / `ensures` clauses.
 // @sace-calls walk_stmts
 // @sace-calls walk_expr
@@ -84,61 +31,6 @@ pub(super) fn walk_fn(f: &FnDecl, visit: &mut dyn FnMut(Node<'_>)) {
         let (ContractClause::Requires(expr, _) | ContractClause::Ensures(expr, _)) = clause;
         walk_expr(expr, visit);
     }
-}
-
-/// Fail-closed check of the calls and written types (`let` annotations, casts, call type
-/// arguments, closure signatures) inside `f`'s body and contracts (`views`: whether `Slice<T>`
-/// lowers, so an unannotated `let s = asSlice(a)` is caught too).
-// @sace-calls check_type
-// @sace-calls walk_fn
-// @sace-calls node_types
-fn check_fn(f: &FnDecl, target: &'static str, views: bool) -> Result<(), EmitError> {
-    let mut found: Result<(), EmitError> = Ok(());
-    walk_fn(f, &mut |node| {
-        if found.is_err() {
-            return;
-        }
-        found = match node {
-            Node::Expr(Expr::Call { callee, .. }) if HEAP_CALLS.contains(&callee.as_str()) => {
-                Err(unsupported(target, format!("`{callee}`: {HEAP_WHY}")))
-            }
-            Node::Expr(Expr::Call { callee, .. }) if !views && VIEW_CALLS.contains(&callee.as_str()) => {
-                Err(unsupported(target, format!("`{callee}`: borrowed Slice views")))
-            }
-            _ => node_types(node).into_iter().try_for_each(|ty| check_type(ty, target, views)),
-        };
-    });
-    found
-}
-
-/// Rejects heap-runtime constructs on every target, and `Slice<T>` views and structural
-/// `hash` on WGSL / Structured Text (no 64-bit wrapping words or array references there).
-/// `unit` aliases are checked at their declaration, so no alias hides a rejected type.
-// @sace-calls check_fn
-// @sace-calls check_type
-pub(super) fn gate(items: &[&Item], target: &'static str) -> Result<(), EmitError> {
-    let full = !matches!(target, "wgsl" | "st");
-    for item in items {
-        match item {
-            Item::Record(r) => r.fields.iter().try_for_each(|f| check_type(&f.ty, target, full))?,
-            Item::Choice(c) => c.variants.iter().flat_map(|v| &v.fields).try_for_each(|f| check_type(&f.ty, target, full))?,
-            Item::ExternFn(sig) if HASH_FNS.contains(&sig.name.as_str()) && !full => {
-                return Err(unsupported(target, "structural `hash` (64-bit wrapping SplitMix64 mixing)"));
-            }
-            Item::ExternFn(sig) => {
-                sig.params.iter().try_for_each(|p| check_type(&p.ty, target, full))?;
-                check_type(&sig.ret, target, full)?;
-            }
-            Item::Fn(f) => {
-                f.sig.params.iter().try_for_each(|p| check_type(&p.ty, target, full))?;
-                check_type(&f.sig.ret, target, full)?;
-                check_fn(f, target, full)?;
-            }
-            Item::Unit(u) => check_type(&u.base, target, full)?,
-            Item::Interface(_) | Item::Test(_) | Item::Law(_) => {}
-        }
-    }
-    Ok(())
 }
 
 const C_HASH: &str = "#include <stdint.h>\n\
@@ -181,7 +73,7 @@ function sal_rt_hash_mix(acc, word) {\n\
 /// `sal_rt_dec_hash` folds a `Decimal` exactly like `runtime::decimal` and the interpreter:
 /// trailing zeros are stripped from the 128-bit mantissa (`1.50`, `1.5` and `1.500` agree; zero
 /// hashes as `(0, 0)`), then `[mantissa_lo, mantissa_hi, scale]` are mixed. C11 places it after
-/// the `SalDecimal` typedef (see `c::emit_with_options`).
+/// the `SalDecimal` typedef.
 pub(super) const C_DEC_HASH: &str = "static inline uint64_t sal_rt_dec_hash(uint64_t acc, SalDecimal value) {\n\
     sal_i128 m = value.mantissa;\n\
     int64_t scale = (int64_t)value.scale;\n\

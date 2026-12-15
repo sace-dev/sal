@@ -1,6 +1,7 @@
 module sal_compiler_types {
-  type SymId = S0 | S1 | S2
-  type WorkerId = W0 | W1
+  import sal_compiler_common.* from "../sal_compiler_common"
+  export sal_compiler_common.*
+
   type Refs = { s0: bool, s1: bool, s2: bool }
   type SymbolDef = { bodyVer: int, contractVer: int, refs: Refs }
   type ContentKey = {
@@ -13,15 +14,6 @@ module sal_compiler_types {
   type Artifact = { symId: SymId, key: ContentKey, rev: int, codeHash: int }
   type CompileJob = { symId: SymId, key: ContentKey, startedRev: int }
   type WorkerState = Idle | Compiling(CompileJob)
-  type ActionKind =
-    | Init
-    | BodyEdit(SymId)
-    | ContractEdit(SymId)
-    | ContractRejected(SymId)
-    | WorkerClaim((WorkerId, SymId))
-    | WorkerCacheHit((WorkerId, SymId))
-    | WorkerPublish((WorkerId, SymId))
-    | WorkerDiscard((WorkerId, SymId))
   type Scheduler = {
     rev: int,
     symbols: SymId -> SymbolDef,
@@ -35,9 +27,6 @@ module sal_compiler_types {
     cycleRejected: bool,
     invalidatedCount: int,
   }
-
-  pure val ALL_SYMS: Set[SymId] = Set(S0, S1, S2)
-  pure val WORKERS: Set[WorkerId] = Set(W0, W1)
 
   // One slot per distinct compiled key, with no eviction. A new job reserves a slot.
   pure val CACHE_CAPACITY = 6
@@ -68,12 +57,6 @@ module sal_compiler_types {
     invalidatedCount: 0,
   }
 
-  pure def symTag(s: SymId): int = match s {
-    | S0 => 1
-    | S1 => 2
-    | S2 => 3
-  }
-
   pure def calleeHash(key: ContentKey): int =
     (if (key.hasS0) 100 + key.versionS0 * 7 else 0) +
     (if (key.hasS1) 200 + key.versionS1 * 14 else 0) +
@@ -95,8 +78,7 @@ module sal_compiler_types {
     symId: key.symId,
     key: key,
     rev: 0,
-    codeHash: symTag(key.symId) * 10000 + key.bodyVer * 1000
-      + key.contractVer * 100 + calleeHash(key),
+    codeHash: artifactCodeHash(key.symId, key.bodyVer, key.contractVer, calleeHash(key)),
   }
 
   pure def inFlightSyms(state: Scheduler): Set[SymId] =

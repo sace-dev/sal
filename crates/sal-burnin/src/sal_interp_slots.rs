@@ -10,18 +10,14 @@
 
 use super::Heap;
 use crate::sal_interp::{Eval, SalFault, Value};
+use sal_core::builtins::ContainerFamily;
+use sal_core::builtins::slot_rules::MAX_SLOT_DEPTH;
 use sal_core::{Item, Module, TypeExpr};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The handle family of one owned child word.
-#[derive(Clone, Copy)]
-pub(super) enum Family {
-    List,
-    Map,
-    Set,
-    Queue,
-}
+pub(super) type Family = ContainerFamily;
 
 /// Field types of one record (by name) or choice (per variant, positional).
 enum Decl {
@@ -60,7 +56,7 @@ impl Shapes {
         match ty {
             TypeExpr::Array { .. } => true,
             TypeExpr::Generic { name, args } if name == "Secret" => args.first().is_some_and(|t| self.aggregate(t)),
-            TypeExpr::Generic { name, .. } if matches!(name.as_str(), "Option" | "Result" | "List" | "Map" | "Set" | "Queue") => true,
+            TypeExpr::Generic { name, .. } if matches!(name.as_str(), "Option" | "Result") || Family::from_name(name).is_some_and(Family::is_cow) => true,
             TypeExpr::Named(name) | TypeExpr::Generic { name, .. } => self.decls.contains_key(name),
             TypeExpr::Fn { .. } => false,
         }
@@ -69,17 +65,10 @@ impl Shapes {
     // @sace-calls visit_decl
     /// Visit every owned child word of `value` (of type `ty`) in a fixed order.
     fn visit(&self, ty: &TypeExpr, value: &mut Value, depth: usize, f: Visit<'_>) -> Eval<()> {
-        let family = |name: &str| match name {
-            "List" => Some(Family::List),
-            "Map" => Some(Family::Map),
-            "Set" => Some(Family::Set),
-            "Queue" => Some(Family::Queue),
-            _ => None,
-        };
         match (ty, value) {
-            _ if depth > 64 => Ok(()),
-            (TypeExpr::Generic { name, .. }, Value::Int(handle)) if *handle != 0 && family(name).is_some() => {
-                family(name).map_or(Ok(()), |family| f(family, handle))
+            _ if depth > MAX_SLOT_DEPTH => Ok(()),
+            (TypeExpr::Generic { name, .. }, Value::Int(handle)) if *handle != 0 => {
+                Family::from_name(name).filter(|fam| fam.is_cow()).map_or(Ok(()), |family| f(family, handle))
             }
             (TypeExpr::Generic { name, args }, Value::Secret(inner)) if name == "Secret" => match args.first() {
                 Some(t) => self.visit(t, inner, depth + 1, f),
@@ -103,7 +92,6 @@ impl Shapes {
         }
     }
 
-    // @sace-calls visit
     /// [`Shapes::visit`] of the fields of a record or choice value declared as `name<args>`.
     fn visit_decl(&self, name: &str, args: &[TypeExpr], value: &mut Value, depth: usize, f: Visit<'_>) -> Eval<()> {
         let Some((params, decl)) = self.decls.get(name) else { return Ok(()) };
@@ -121,7 +109,6 @@ impl Shapes {
 }
 
 impl Heap {
-    // @sace-calls aggregate
     /// Slot (element, map value or pool value) type of typed container `handle` when it may own
     /// child handles (an aggregate or a bare container).
     fn slot_type(&self, handle: i64) -> Option<TypeExpr> {
@@ -183,6 +170,7 @@ impl Heap {
                 Family::Map => self.maps.remove(&handle).map(|rc| Rc::try_unwrap(rc).unwrap_or_default().into_iter().map(|(_, v)| v).collect()),
                 Family::Set => self.sets.remove(&handle).map(|_| Vec::new()),
                 Family::Queue => self.queues.remove(&handle).map(|rc| Rc::try_unwrap(rc).unwrap_or_default().into()),
+                Family::Pool | Family::Id => None,
             };
             live.get_or_insert(slots.is_some());
             let (Some(ty), Some(slots)) = (ty, slots) else { continue };
@@ -229,7 +217,7 @@ impl Heap {
                     self.queues.insert(handle, Rc::new(data));
                 }
             }
-            Family::Set => {}
+            Family::Set | Family::Pool | Family::Id => {}
         }
         Ok(())
     }

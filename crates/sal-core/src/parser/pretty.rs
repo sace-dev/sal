@@ -188,22 +188,56 @@ pub(super) fn format_params(params: &[crate::ast::Param]) -> String {
     }).collect::<Vec<_>>().join(", ")
 }
 
-// @sace-calls type_list
+// @sace-calls render_signature_with_contracts
 pub fn render_signature(sig: &FnSig) -> String {
+    render_signature_with_contracts(sig, false)
+}
+
+// @sace-calls type_list
+fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
+    const SIG_EFFECTS_WRAP_COL: usize = 90;
+    const SIG_PARAMS_WRAP_COL: usize = 100;
+
+    let head = format!("function {}{}", sig.name, type_list(&sig.type_params));
+    let param_items: Vec<String> = sig
+        .params
+        .iter()
+        .map(|p| match p.mode {
+            ParamMode::Read => format!("{}: {}", p.name, render_type(&p.ty, false)),
+            mode => format!("{mode} {}: {}", p.name, render_type(&p.ty, false)),
+        })
+        .collect();
+    let inline_params = param_items.join(", ");
     // A same-line `effects` after a returned `Fn` type would bind to that type, so a pure
     // signature returning one omits its clause (absent means pure, as in the parser).
-    let clause = if sig.effects.is_pure() && matches!(sig.ret, TypeExpr::Fn { .. }) {
-        String::new()
+    let effects_clause = if sig.effects.is_pure() && matches!(sig.ret, TypeExpr::Fn { .. }) {
+        None
     } else {
-        format!(" effects {}", sig.effects)
+        Some(format!("effects {}", sig.effects))
     };
-    format!(
-        "function {}{}({}) returns {}{clause}",
-        sig.name,
-        type_list(&sig.type_params),
-        format_params(&sig.params),
-        render_type(&sig.ret, !clause.is_empty()),
-    )
+
+    let ret_inline = render_type(&sig.ret, effects_clause.is_some());
+    let single_line = match &effects_clause {
+        Some(clause) => format!("{head}({inline_params}) returns {ret_inline} {clause}"),
+        None => format!("{head}({inline_params}) returns {ret_inline}"),
+    };
+    if !has_contracts && single_line.chars().count() <= SIG_EFFECTS_WRAP_COL {
+        return single_line;
+    }
+
+    // Move `effects` onto its own indented line when contracts follow or the header exceeds 90
+    // columns; across a newline `parse_fn_type` stops before `effects`, so `effects_follows` is false.
+    let ret_standalone = render_type(&sig.ret, false);
+    let header_no_effects = format!("{head}({inline_params}) returns {ret_standalone}");
+    let mut out = if !param_items.is_empty() && header_no_effects.chars().count() > SIG_PARAMS_WRAP_COL {
+        format!("{head}(\n  {}\n) returns {ret_standalone}", param_items.join(",\n  "))
+    } else {
+        header_no_effects
+    };
+    if let Some(clause) = effects_clause {
+        let _ = write!(out, "\n  {clause}");
+    }
+    out
 }
 
 /// Renders an item with its `private` prefix and `namespace a.b ... end` wrapper, so a
@@ -211,7 +245,7 @@ pub fn render_signature(sig: &FnSig) -> String {
 // @sace-calls render_item_body
 pub fn render_item(item: &Item) -> String {
     let mut body = render_item_body(item);
-    if item.visibility() == Visibility::Private {
+    if !matches!(item, Item::Use(_)) && item.visibility() == Visibility::Private {
         body.insert_str(0, "private ");
     }
     match item.namespace_path() {
@@ -223,6 +257,7 @@ pub fn render_item(item: &Item) -> String {
 // @sace-calls type_list
 // @sace-calls format_sal_string
 // @sace-calls format_block
+// @sace-calls render_signature_with_contracts
 fn render_item_body(item: &Item) -> String {
     let mut out = String::new();
     match item {
@@ -256,12 +291,12 @@ fn render_item_body(item: &Item) -> String {
         Item::Interface(iface) => {
             let _ = writeln!(out, "interface {}", iface.name);
             for m in &iface.methods {
-                let _ = writeln!(out, "  {}", render_signature(m));
+                let _ = writeln!(out, "  {}", render_signature(m).replace('\n', "\n  "));
             }
             out.push_str("end\n");
         }
         Item::Fn(f) => {
-            let _ = writeln!(out, "{}", render_signature(&f.sig));
+            let _ = writeln!(out, "{}", render_signature_with_contracts(&f.sig, !f.contracts.is_empty()));
             for c in &f.contracts {
                 match c {
                     // A multi-line `if` / `match` continues at the clause's indentation.
@@ -280,6 +315,14 @@ fn render_item_body(item: &Item) -> String {
         Item::ExternFn(sig) => _ = writeln!(out, "extern {}", render_signature(sig)),
         // @sace-calls render_law
         Item::Law(law) => out.push_str(&super::laws::render_law(law)),
+        Item::Use(u) => match &u.alias {
+            Some(alias) => {
+                let _ = writeln!(out, "use {} as {alias}", u.path.join("::"));
+            }
+            None => {
+                let _ = writeln!(out, "use {}", u.path.join("::"));
+            }
+        },
         Item::Test(t) => {
             let _ = writeln!(out, "test {} effects {}", format_sal_string(&t.name), t.effects);
             out.push_str("do\n");
@@ -290,13 +333,43 @@ fn render_item_body(item: &Item) -> String {
     out
 }
 
+// @sace-calls render_item_body
 pub fn render_module(module: &Module) -> String {
     let mut out = String::new();
-    for (i, item) in module.items.iter().enumerate() {
-        if i > 0 {
+    let mut open_ns: Option<&[String]> = None;
+    let mut prev_top_use = false;
+    for item in &module.items {
+        let ns = item.namespace_path();
+        let same_ns = !ns.is_empty() && open_ns == Some(ns);
+        let is_top_use = matches!(item, Item::Use(_)) && ns.is_empty();
+        if !same_ns && open_ns.take().is_some() {
+            out.push_str("end\n");
+        }
+        if !(out.is_empty() || (prev_top_use && is_top_use)) {
             out.push('\n');
         }
-        out.push_str(&render_item(item));
+        prev_top_use = is_top_use;
+        if !same_ns && !ns.is_empty() {
+            let _ = writeln!(out, "namespace {}", ns.join("."));
+            open_ns = Some(ns);
+        }
+        let mut body = render_item_body(item);
+        if !matches!(item, Item::Use(_)) && item.visibility() == Visibility::Private {
+            body.insert_str(0, "private ");
+        }
+        if ns.is_empty() {
+            out.push_str(&body);
+        } else {
+            for line in body.split_inclusive('\n') {
+                if line != "\n" {
+                    out.push_str("  ");
+                }
+                out.push_str(line);
+            }
+        }
+    }
+    if open_ns.is_some() {
+        out.push_str("end\n");
     }
     out
 }

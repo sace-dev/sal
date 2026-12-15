@@ -1,0 +1,222 @@
+namespace stdlib.text
+  choice ParseErrorKind
+    Empty
+    InvalidChar
+    Overflow
+    InvalidFormat
+  end
+
+  record ParseError
+    offset: Int
+    kind: ParseErrorKind
+  end
+
+  private function parseError(offset: Int, kind: ParseErrorKind) returns ParseError
+    effects none
+    requires offset >= 0
+  do
+    return ParseError(offset: offset, kind: kind)
+  end
+
+  private function signLength(s: String, allowMinus: Bool) returns Int
+    effects none
+    requires stringLength(s) > 0
+    ensures result == 0 or result == 1
+  do
+    let first = stringByteAt(s, 0)
+    if first == 43 or allowMinus and first == 45
+      return 1
+    end
+    return 0
+  end
+
+  function parseInt64(s: String) returns Result<Int64, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    let negative = stringByteAt(s, 0) == 45
+    var i = signLength(s, true)
+    if i == n
+      return Err(parseError(i, InvalidFormat))
+    end
+    let limit: Int64 = if negative
+      -9223372036854775808
+    else
+      -9223372036854775807
+    end
+    let lowest = limit / 10
+    var acc: Int64 = 0
+    while i < n
+      invariant acc <= 0 and acc >= limit
+      let c = stringByteAt(s, i)
+      if c < 48 or c > 57
+        return Err(parseError(i, InvalidChar))
+      end
+      let d = c - 48
+      if acc < lowest
+        return Err(parseError(i, Overflow))
+      end
+      let scaled = acc * 10
+      if scaled < limit + d
+        return Err(parseError(i, Overflow))
+      end
+      acc = scaled - d
+      i = i + 1
+    end
+    if negative
+      return Ok(acc)
+    end
+    return Ok(-acc)
+  end
+
+  function parseUInt64(s: String) returns Result<UInt64, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    var i = signLength(s, false)
+    if i == n
+      return Err(parseError(i, InvalidFormat))
+    end
+    let highest: UInt64 = 18446744073709551615
+    var acc: UInt64 = 0
+    while i < n
+      let c = stringByteAt(s, i)
+      if c < 48 or c > 57
+        return Err(parseError(i, InvalidChar))
+      end
+      let d = (c - 48) as UInt64
+      if acc > (highest - d) / 10
+        return Err(parseError(i, Overflow))
+      end
+      acc = acc * 10 + d
+      i = i + 1
+    end
+    return Ok(acc)
+  end
+
+  function parseInt128(s: String) returns Result<Int128, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    let negative = stringByteAt(s, 0) == 45
+    var i = signLength(s, true)
+    if i == n
+      return Err(parseError(i, InvalidFormat))
+    end
+    let limit: Int128 = if negative
+      -170141183460469231731687303715884105728 as Int128
+    else
+      -(170141183460469231731687303715884105727 as Int128)
+    end
+    let lowest = limit / 10
+    var acc: Int128 = 0
+    while i < n
+      invariant acc <= 0 and acc >= limit
+      let c = stringByteAt(s, i)
+      if c < 48 or c > 57
+        return Err(parseError(i, InvalidChar))
+      end
+      let d = (c - 48) as Int128
+      if acc < lowest
+        return Err(parseError(i, Overflow))
+      end
+      let scaled = acc * 10
+      if scaled < limit + d
+        return Err(parseError(i, Overflow))
+      end
+      acc = scaled - d
+      i = i + 1
+    end
+    if negative
+      return Ok(acc)
+    end
+    return Ok(-acc)
+  end
+
+  function parseUInt128(s: String) returns Result<UInt128, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    var i = signLength(s, false)
+    if i == n
+      return Err(parseError(i, InvalidFormat))
+    end
+    var acc: UInt128 = 0
+    while i < n
+      let c = stringByteAt(s, i)
+      if c < 48 or c > 57
+        return Err(parseError(i, InvalidChar))
+      end
+      let d = (c - 48) as UInt128
+      if acc > (~0 as UInt128 - d) / 10
+        return Err(parseError(i, Overflow))
+      end
+      acc = acc * 10 + d
+      i = i + 1
+    end
+    return Ok(acc)
+  end
+
+  function parseHexUInt64(s: String) returns Result<UInt64, ParseError>
+    effects none
+    ensures stringLength(s) == 0 implies result == Err(ParseError(offset: 0, kind: Empty))
+  do
+    let n = stringLength(s)
+    if n == 0
+      return Err(parseError(0, Empty))
+    end
+    var i = 0
+    if n >= 2 and stringByteAt(s, 0) == 48 and (stringByteAt(s, 1) == 120 or stringByteAt(s, 1) == 88)
+      i = 2
+    end
+    if i == n
+      return Err(parseError(i, InvalidFormat))
+    end
+    var acc: UInt64 = 0
+    while i < n
+      let c = stringByteAt(s, i)
+      let digit = hexValue(c as UInt8)
+      if isNone(digit)
+        return Err(parseError(i, InvalidChar))
+      end
+      if acc > 1152921504606846975
+        return Err(parseError(i, Overflow))
+      end
+      acc = acc << 4 | unwrapOr(digit, 0) as UInt64
+      i = i + 1
+    end
+    return Ok(acc)
+  end
+
+  function parseBool(s: String) returns Result<Bool, ParseError>
+    effects none
+    ensures isOk(result) == (stringEquals(s, "true") or stringEquals(s, "false"))
+  do
+    if stringLength(s) == 0
+      return Err(parseError(0, Empty))
+    end
+    if stringEquals(s, "true")
+      return Ok(true)
+    end
+    if stringEquals(s, "false")
+      return Ok(false)
+    end
+    return Err(parseError(0, InvalidFormat))
+  end
+end

@@ -2,7 +2,9 @@
 //! slice indices, small bounded accumulators, `requires`-bounded arithmetic) and leaves every
 //! genuine overflow unknown: it never false-proves.
 
-use sal_mir::fir::{FirModule, SiteKind, lower_module_to_fir};
+mod common;
+
+use sal_mir::fir::SiteKind;
 use sal_prop::{CaseExecutor, ExecOutcome, PropShape};
 use sal_prove::{ObligationVerdict, PrefilterLaw, ProveInput, ProveOptions, TrustLevel, prove_module, tier0_module};
 use std::time::Instant;
@@ -23,58 +25,42 @@ function guardedAdd(a: Int32, b: Int32) returns Int32\n  requires a < 1000 and a
 law addComm(a: Int32, b: Int32)\n  requires a < 100 and a > -100 and b < 100 and b > -100\n  ensures a + b == b + a\nend\n\
 law unbounded(a: Int32)\n  ensures a + 1 > a\nend\n";
 
-fn fir() -> FirModule {
-    let module = sal_core::parse_module(SRC).unwrap_or_else(|e| panic!("parse: {e}"));
-    if let Err(e) = sal_core::check_module(&module) {
-        panic!("check: {:?}", e.diagnostics);
-    }
-    lower_module_to_fir(&module, None).expect("fir")
-}
-
-/// The single site of `kind` in `owner`, and whether Tier 0 proves it.
-fn proved(fir: &FirModule, owner: &str, kind: SiteKind) -> Vec<bool> {
-    let tier0 = tier0_module(fir);
-    let sites = fir.function(owner).map(|f| &f.sites).or_else(|| fir.law(owner).map(|l| &l.sites)).expect("owner");
-    let set = tier0.get(owner).expect("tier0 owner");
-    sites.iter().filter(|s| s.kind == kind).map(|s| set.contains(&s.id)).collect()
-}
-
 #[test]
 fn tier0_discharges_guarded_shift_counts() {
-    let fir = fir();
-    assert_eq!(proved(&fir, "holdsBuiltin", SiteKind::ShiftCount), vec![true]);
-    assert_eq!(proved(&fir, "holdsCustom", SiteKind::ShiftCount), vec![true], "`slot < 64` survives the widening cast");
-    assert_eq!(proved(&fir, "shiftAny", SiteKind::ShiftCount), vec![false], "an unguarded count stays unknown");
+    let fir = common::fir_of(SRC);
+    assert_eq!(common::tier0_proved(&fir, "holdsBuiltin", SiteKind::ShiftCount), vec![true]);
+    assert_eq!(common::tier0_proved(&fir, "holdsCustom", SiteKind::ShiftCount), vec![true], "`slot < 64` survives the widening cast");
+    assert_eq!(common::tier0_proved(&fir, "shiftAny", SiteKind::ShiftCount), vec![false], "an unguarded count stays unknown");
 }
 
 #[test]
 fn tier0_discharges_loop_bounded_slice_index_but_not_off_by_one() {
-    let fir = fir();
-    assert_eq!(proved(&fir, "strictest", SiteKind::SliceBounds), vec![true]);
-    assert_eq!(proved(&fir, "offByOne", SiteKind::SliceBounds), vec![false], "`sliceGet(s, i + 1)` is a real bug");
+    let fir = common::fir_of(SRC);
+    assert_eq!(common::tier0_proved(&fir, "strictest", SiteKind::SliceBounds), vec![true]);
+    assert_eq!(common::tier0_proved(&fir, "offByOne", SiteKind::SliceBounds), vec![false], "`sliceGet(s, i + 1)` is a real bug");
 }
 
 #[test]
 fn tier0_discharges_widening_casts_bounded_loops_and_requires() {
-    let fir = fir();
+    let fir = common::fir_of(SRC);
     assert!(fir.function("widen").expect("widen").sites.is_empty(), "widening casts have no site at all");
-    assert_eq!(proved(&fir, "narrowed", SiteKind::CastOverflow), vec![false]);
-    assert_eq!(proved(&fir, "tenSteps", SiteKind::AddOverflow), vec![true], "10 trips of `+ 3` stay in range");
-    assert_eq!(proved(&fir, "guardedAdd", SiteKind::AddOverflow), vec![true], "`requires` bound the operands");
-    assert_eq!(proved(&fir, "addComm", SiteKind::AddOverflow), vec![true, true]);
+    assert_eq!(common::tier0_proved(&fir, "narrowed", SiteKind::CastOverflow), vec![false]);
+    assert_eq!(common::tier0_proved(&fir, "tenSteps", SiteKind::AddOverflow), vec![true], "10 trips of `+ 3` stay in range");
+    assert_eq!(common::tier0_proved(&fir, "guardedAdd", SiteKind::AddOverflow), vec![true], "`requires` bound the operands");
+    assert_eq!(common::tier0_proved(&fir, "addComm", SiteKind::AddOverflow), vec![true, true]);
 }
 
 #[test]
 fn tier0_never_proves_a_genuine_overflow() {
-    let fir = fir();
-    assert_eq!(proved(&fir, "bump", SiteKind::AddOverflow), vec![false], "`x + 1` on an unbounded Int");
-    assert_eq!(proved(&fir, "unbounded", SiteKind::AddOverflow), vec![false]);
-    assert_eq!(proved(&fir, "unbounded", SiteKind::Ensures), vec![false]);
+    let fir = common::fir_of(SRC);
+    assert_eq!(common::tier0_proved(&fir, "bump", SiteKind::AddOverflow), vec![false], "`x + 1` on an unbounded Int");
+    assert_eq!(common::tier0_proved(&fir, "unbounded", SiteKind::AddOverflow), vec![false]);
+    assert_eq!(common::tier0_proved(&fir, "unbounded", SiteKind::Ensures), vec![false]);
 }
 
 #[test]
 fn tier0_whole_module_runs_in_microseconds() {
-    let fir = fir();
+    let fir = common::fir_of(SRC);
     let start = Instant::now();
     for _ in 0..100 {
         let _ = tier0_module(&fir);
@@ -97,13 +83,13 @@ impl CaseExecutor for OverflowAtMax {
 
 #[test]
 fn prefilter_refutes_broken_law_with_shrunk_counterexample() {
-    let fir = fir();
+    let fir = common::fir_of(SRC);
     let int32 = PropShape::Int(sal_core::IntWidth::Int32);
     let laws = vec![PrefilterLaw { name: "unbounded".into(), params: vec![("a".into(), int32)] }];
     let input = ProveInput { fir: &fir, skipped: &[], laws: &laws };
     let report = prove_module(input, Some(&mut OverflowAtMax), &ProveOptions::default());
-    let site = fir.law("unbounded").expect("law").sites.iter().find(|s| s.kind == SiteKind::AddOverflow).expect("add site").id;
-    match report.verdict(&format!("unbounded#s{}", site.0)) {
+    let id = common::site_id(&fir, "unbounded", SiteKind::AddOverflow);
+    match report.verdict(&id) {
         Some(ObligationVerdict::Refuted { counterexample, replay_verified: true }) => assert_eq!(counterexample, "a = 2147483647"),
         other => panic!("expected a refutation, got {other:?}\n{}", report.render_human()),
     }

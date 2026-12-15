@@ -3,6 +3,7 @@
 //! `edit` / record pointers, array literals, and bounds-checked `ArrayGet` / `ArraySet` (one
 //! unsigned compare traps negative and too-large indices of type `Int`, `Int32` or `UInt32`).
 
+use sal_mir::mir::{MirExpr, MirPlace, MirType};
 use super::checked::trap_if_top;
 use super::encode::ValType;
 use super::layout::{is_mem, type_name};
@@ -10,20 +11,15 @@ use super::lower::{MemLoc, WasmEmitter};
 use super::lower_ctrl::PlaceRef;
 use super::numeric::{WasmScalar, wasm_val_type};
 use super::WasmError;
-use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType};
 
 /// Array literals with more identical literal / local slots than this (`[v; N]` lowers to one)
 /// fill through one loop instead of `N` inline stores (`[0; 8000]` stays a few dozen bytes).
 const WASM_UNROLL_MAX: usize = 8;
 
+// @sace-calls uniform_fill_slot
 /// The one literal or local every slot of `elems` repeats, if the literal is long enough to loop.
 fn wasm_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
-    let (first, rest) = elems.split_first()?;
-    let atom = matches!(
-        first.kind,
-        MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Zero | MirExprKind::Local(_)
-    );
-    (atom && WASM_UNROLL_MAX < elems.len() && rest.iter().all(|e| e == first)).then_some(first)
+    crate::plan::uniform_fill_slot(elems, WASM_UNROLL_MAX + 1)
 }
 
 impl WasmEmitter<'_> {

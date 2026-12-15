@@ -295,6 +295,8 @@ pub(super) fn partial_loop_proof(o: &LeanObligation, prior: &[String]) -> String
     proof
 }
 
+/// Modular `SalRt.exitWP` proof using callee theorems and linear bind/ok/ite peeling (`«$ebind»`,
+/// `«$eok»`, `«$eite»`) so chained straight-line calls avoid nested `congrArg`/`Eq.mpr` blowups.
 // @sace-calls rule_proof
 pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     let active: Vec<&Rule> = o.calls.iter().filter(|c| {
@@ -306,7 +308,10 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     }
     let mut defs: Vec<_> = o.unfold.iter().filter(|n| !active.iter().any(|c| c.function == **n))
         .map(|n| format!("{n}.eq_def")).collect();
-    let mut proof = String::new();
+    let ebind = "have «$ebind» {α β : Type} (x : Except SalRt.SalFault α) (f : α → Except SalRt.SalFault β) (k : β → Prop) (h : SalRt.exitWP x (fun a => SalRt.exitWP (f a) k)) : SalRt.exitWP (SalRt.bind x f) k := (by rw [SalRt.exitWP_bind]; exact h)";
+    let eok = "have «$eok» {α : Type} (a : α) (k : α → Prop) (h : k a) : SalRt.exitWP (.ok a) k := (by rw [SalRt.exitWP_ok]; exact h)";
+    let eite = "have «$eite» {α : Type} {c : Prop} [d : Decidable c] (a b : Except SalRt.SalFault α) (k : α → Prop) (h1 : c → SalRt.exitWP a k) (h2 : ¬c → SalRt.exitWP b k) : SalRt.exitWP (if c then a else b) k := (by cases d with | isTrue h => simpa [h] using h1 h | isFalse h => simpa [h] using h2 h)";
+    let mut proof = format!("{ebind}; {eok}; {eite}; ");
     let mut apply = String::new();
     for c in &active {
         defs.extend(c.clauses.iter().zip(&c.clause_thms).filter(|(_, t)| c.total || prior.contains(t)).map(|(n, _)| format!("{n}.eq_def")));
@@ -317,14 +322,18 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
     let law = !o.name.ends_with(".«$total»") && o.stmt.ends_with(" = .ok true") && !o.stmt.starts_with("SalRt.");
     let is_exit = o.stmt.starts_with("SalRt.exitWP ");
     let start = if law {
-        "rw [← SalRt.true_wp] <;> (try simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc])"
+        "rw [← SalRt.true_wp]"
     } else if is_exit {
-        "(first | ((try simp) <;> apply SalRt.exitRule) | (try simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc]))"
+        "(first | ((try simp) <;> apply SalRt.exitRule) | skip)"
     } else if o.name.ends_with(".«$total»") {
         "simp <;> apply «$SalProof».«$vc».rule <;> (try simp only [«$SalProof».«$vc».wp_exit])"
     } else if o.stmt.starts_with("SalRt.holds ") { HOLDS } else { SAFE };
     let loop_rule = if is_exit { " | (with_reducible apply SalRt.exitRule)" } else { "" };
-    let simp_step = if is_exit || law || !o.stmt.starts_with("SalRt.holds ") { "simp [-Bool.forall_bool, SalRt.exitWP_ite]" } else { "simp [-Bool.forall_bool]" };
+    let simp_step = if is_exit || law || !o.stmt.starts_with("SalRt.holds ") {
+        "simp [-Bool.forall_bool, -SalRt.exitWP_bind, -SalRt.exitWP_ok, -SalRt.bind_ok, SalRt.exitWP_ite]"
+    } else {
+        "simp [-Bool.forall_bool, -SalRt.exitWP_bind, -SalRt.exitWP_ok, -SalRt.bind_ok]"
+    };
     let _ = write!(proof, "simp only [{}] at * <;> {start} <;> ", defs.join(", "));
     // Unpack checked conjunctions in hypotheses without exponential case splitting.
     if !o.quantified && !o.hyps.is_empty() {
@@ -335,12 +344,12 @@ pub(super) fn modular(o: &LeanObligation, prior: &[String]) -> Option<String> {
             hreqs.join(" "),
         );
     }
-    // Keep quantified Bool arguments intact until the continuation rule
-    // matches. Normalize wide arithmetic only after splitting the checks.
-    proof.push_str("(try simp [-Bool.forall_bool, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] at *) <;> intros <;> (repeat' (first");
+    // Keep quantified Bool arguments intact and peel `exitWP` binds linearly via
+    // `«$ebind»`/`«$eok»`/`«$eite»` instead of nested `congrArg`/`Eq.mpr` simp proofs.
+    proof.push_str("(try simp [-Bool.forall_bool, -SalRt.exitWP_bind, -SalRt.exitWP_ok, -SalRt.bind_ok, SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64] at *) <;> intros <;> (repeat' (first");
     proof.push_str(loop_rule);
     proof.push_str(&apply);
-    let _ = write!(proof, " | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | {simp_step} | split)) <;> ");
+    let _ = write!(proof, " | (with_reducible apply «$ebind») | (with_reducible apply «$eok») | (with_reducible apply «$eite») | (with_reducible intro) | (with_reducible assumption) | (with_reducible apply And.intro) | (exact True.intro) | {simp_step} | split)) <;> (try clear «$ebind» «$eok» «$eite») <;> ");
     for c in &active {
         let _ = write!(proof, "(try clear {}) <;> ", c.name);
     }

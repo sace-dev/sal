@@ -22,10 +22,9 @@ impl Iv {
         Self { lo: v.into(), hi: v.into() }
     }
 
-    #[must_use]
+        #[must_use]
     pub fn of_width(w: IntWidth) -> Self {
-        let limit = WideInt::ONE << (w.bit_width() - u32::from(w.is_signed()));
-        Self { lo: w.min_val().into(), hi: limit - 1 }
+        Self { lo: w.min_val().into(), hi: w.wide_max() }
     }
 
     #[must_use]

@@ -1,0 +1,116 @@
+namespace stdlib.text
+  test "text transform: trimming removes ASCII whitespace only" effects [alloc]
+  do
+    assertEq(trim("  \t a b \r\n"), "a b")
+    assertEq(trim(""), "")
+    assertEq(trim(" \t\r\n "), "")
+    assertEq(trim("x"), "x")
+    assertEq(trim(" é ü "), "é ü")
+    assertEq(trimStart("  x  "), "x  ")
+    assertEq(trimStart("   "), "")
+    assertEq(trimStart("é "), "é ")
+    assertEq(trimEnd("  x  "), "  x")
+    assertEq(trimEnd("\n\n"), "")
+    assertEq(trimEnd(" é"), " é")
+  end
+
+  test "text transform: ASCII case mapping preserves UTF-8" effects [alloc]
+  do
+    assertEq(toAsciiLower("HeLLo, World 42!"), "hello, world 42!")
+    assertEq(toAsciiUpper("HeLLo, World 42!"), "HELLO, WORLD 42!")
+    assertEq(toAsciiLower("ÉCOLE Ölçü"), "École Ölçü")
+    assertEq(toAsciiUpper("straße école"), "STRAßE éCOLE")
+    assertEq(toAsciiLower(""), "")
+    assertEq(toAsciiUpper("@[`{"), "@[`{")
+  end
+
+  test "text transform: split keeps empty fields" effects [alloc]
+  do
+    let basic = split("a,b,c", ",")
+    assertEq(listLength(basic), 3)
+    assertEq(listGet(basic, 0), "a")
+    assertEq(listGet(basic, 2), "c")
+    let edges = split(",a,,", ",")
+    assertEq(listLength(edges), 4)
+    assertEq(join(edges, "|"), "|a||")
+    let empty = split("", ",")
+    assertEq(listLength(empty), 1)
+    assertEq(listGet(empty, 0), "")
+    let unsplit = split("abc", "")
+    assertEq(listLength(unsplit), 1)
+    assertEq(listGet(unsplit, 0), "abc")
+    assertEq(join(split("a::b::", "::"), "|"), "a|b|")
+    assertEq(join(split(":::", "::"), "|"), "|:")
+    assertEq(join(split("é→ü→", "→"), "|"), "é|ü|")
+    assertEq(listLength(split("abc", ",")), 1)
+  end
+
+  test "text transform: splitLines handles LF and CRLF" effects [alloc]
+  do
+    assertEq(listLength(splitLines("")), 0)
+    assertEq(join(splitLines("a\nb"), "|"), "a|b")
+    assertEq(join(splitLines("a\r\nb\n"), "|"), "a|b")
+    assertEq(listLength(splitLines("a\r\nb\n")), 2)
+    let blank = splitLines("\n")
+    assertEq(listLength(blank), 1)
+    assertEq(listGet(blank, 0), "")
+    assertEq(listLength(splitLines("\r\n")), 1)
+    assertEq(join(splitLines("a\n\nb"), "|"), "a||b")
+    assertEq(join(splitLines("a\r"), "|"), "a\r")
+    assertEq(join(splitLines("x\ry\n"), "|"), "x\ry")
+    assertEq(join(splitLines("é\r\nü"), "|"), "é|ü")
+  end
+
+  test "text transform: join" effects [alloc]
+  do
+    var parts: List<String> = listNew()
+    assertEq(join(parts, ", "), "")
+    listPush(parts, "a")
+    assertEq(join(parts, ", "), "a")
+    listPush(parts, "")
+    listPush(parts, "é")
+    assertEq(join(parts, ", "), "a, , é")
+    assertEq(join(parts, ""), "aé")
+    assertEq(join(parts, "→"), "a→→é")
+  end
+
+  test "text transform: replace is left to right and non-overlapping" effects [alloc]
+  do
+    assertEq(replace("a-b-c", "-", "+"), "a+b+c")
+    assertEq(replace("aaa", "aa", "b"), "ba")
+    assertEq(replace("abc", "", "x"), "abc")
+    assertEq(replace("", "", "x"), "")
+    assertEq(replace("", "a", "x"), "")
+    assertEq(replace("héllo", "é", "e"), "hello")
+    assertEq(replace("hello", "l", "ł"), "hełło")
+    assertEq(replace("abc", "x", "y"), "abc")
+    assertEq(replace("abab", "ab", ""), "")
+    assertEq(replace("abc", "abc", "xyz"), "xyz")
+  end
+
+  test "text transform: repeat" effects [alloc]
+  do
+    assertEq(repeat("ab", 3), "ababab")
+    assertEq(repeat("x", 0), "")
+    assertEq(repeat("", 5), "")
+    assertEq(repeat("é", 2), "éé")
+    assertEq(stringLength(repeat("abc", 1000)), 3000)
+  end
+
+  test "text transform: padding counts bytes and only uses ASCII" effects [alloc]
+  do
+    assertEq(padLeft("7", 3, 48), "007")
+    assertEq(padLeft("1234", 3, 48), "1234")
+    assertEq(padLeft("x", -5, 32), "x")
+    assertEq(padLeft("é", 4, 32), "  é")
+    assertEq(padLeft("", 2, 9), "\t\t")
+    assertEq(padRight("ab", 4, 46), "ab..")
+    assertEq(padRight("abcd", 2, 46), "abcd")
+    assertEq(padRight("é", 3, 33), "é!")
+    let zeroPadded = padRight("a", 3, 0)
+    assertEq(stringLength(zeroPadded), 3)
+    assertEq(stringByteAt(zeroPadded, 2), 0)
+    let control = padLeft("z", 2, 127)
+    assertEq(stringByteAt(control, 0), 127)
+  end
+end

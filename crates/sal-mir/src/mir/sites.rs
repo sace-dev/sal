@@ -11,7 +11,8 @@
 //! numbering used by `crate::fir` (own `requires` clauses, body with a `Requires` site per callee
 //! `requires` clause at each call, then own `ensures` clauses) is built with [`SiteNumbering`].
 
-use super::{MirArg, MirExpr, MirExprKind, MirFunction, MirStmt, MirType, ViewOp};
+use super::refs::{expr_children, stmt_parts};
+use super::{MirExpr, MirExprKind, MirFunction, MirStmt, MirType};
 use crate::trap::TrapCode;
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -175,43 +176,24 @@ impl SiteWalker<'_, '_> {
     // @sace-calls site
     // @sace-calls from_u8
     // @sace-calls site_kind
-    fn site_walk_stmts(&mut self, stmts: &[MirStmt]) {
+        fn site_walk_stmts(&mut self, stmts: &[MirStmt]) {
         for stmt in stmts {
+            let (exprs, bodies) = stmt_parts(stmt);
+            for e in exprs {
+                self.site_walk_expr(e);
+            }
             match stmt {
-                MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => {
-                    self.site_walk_expr(e);
-                }
-                MirStmt::If { cond, then_body, else_body } => {
-                    self.site_walk_expr(cond);
-                    self.site_walk_stmts(then_body);
-                    self.site_walk_stmts(else_body);
-                }
-                MirStmt::While { cond, body } => {
-                    self.site_walk_expr(cond);
-                    self.site_walk_stmts(body);
-                }
-                MirStmt::ForRange { start, end, body, .. } => {
-                    self.site_walk_expr(start);
-                    self.site_walk_expr(end);
-                    self.site_walk_stmts(body);
-                }
-                MirStmt::ArraySet { place, index, value } => {
-                    self.site_walk_expr(index);
-                    self.site_walk_expr(value);
+                MirStmt::ArraySet { place, .. } => {
                     let kind = if matches!(place.ty, MirType::Slice(_)) { SiteKind::SliceBounds } else { SiteKind::ArrayBounds };
                     self.site(site_addr(stmt), kind, true);
                 }
-                MirStmt::Match { scrutinee, arms } => {
-                    self.site_walk_expr(scrutinee);
-                    for arm in arms {
-                        self.site_walk_stmts(&arm.body);
-                    }
-                }
-                MirStmt::TrapIf { cond, code } => {
-                    self.site_walk_expr(cond);
+                MirStmt::TrapIf { code, .. } => {
                     self.site(site_addr(stmt), TrapCode::from_u8(*code).map_or(SiteKind::Runtime, TrapCode::site_kind), true);
                 }
-                MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue | MirStmt::Drop(_) => {}
+                _ => {}
+            }
+            for body in bodies {
+                self.site_walk_stmts(body);
             }
         }
     }
@@ -220,8 +202,8 @@ impl SiteWalker<'_, '_> {
     // @sace-calls site_expr_children
     // @sace-calls site_expr_kinds
     // @sace-calls site
-    fn site_walk_expr(&mut self, e: &MirExpr) {
-        for child in site_expr_children(e) {
+        fn site_walk_expr(&mut self, e: &MirExpr) {
+        for child in expr_children(e) {
             self.site_walk_expr(child);
         }
         for kind in site_expr_kinds(e) {
@@ -236,33 +218,6 @@ impl SiteWalker<'_, '_> {
     }
 }
 
-/// Sub-expressions of `e` in evaluation order (an `edit` place argument is not evaluated).
-pub(crate) fn site_expr_children(e: &MirExpr) -> Vec<&MirExpr> {
-    match &e.kind {
-        MirExprKind::Field { base: a, .. }
-        | MirExprKind::Unary { operand: a, .. }
-        | MirExprKind::Cast(a)
-        | MirExprKind::BitCount(_, a)
-        | MirExprKind::OwnNew(a)
-        | MirExprKind::Unbox { boxed: a, .. }
-        | MirExprKind::DeepClone(a) => vec![a],
-        MirExprKind::Binary { lhs, rhs, .. } => vec![lhs, rhs],
-        MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. } | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![a, b],
-        MirExprKind::Call { args, .. } => {
-            args.iter().filter_map(|a| if let MirArg::Value(v) = a { Some(v) } else { None }).collect()
-        }
-        MirExprKind::Runtime { args, .. } | MirExprKind::View { args, .. } | MirExprKind::ArrayLit(args) => args.iter().collect(),
-        MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
-        MirExprKind::Int(_)
-        | MirExprKind::Float(_)
-        | MirExprKind::Bool(_)
-        | MirExprKind::Str(_)
-        | MirExprKind::DecLit(_)
-        | MirExprKind::Zero
-        | MirExprKind::Local(_) => Vec::new(),
-    }
-}
-
 /// `true` if a cast from `from` to `to` can fault (narrowing integer or float-to-integer).
 #[must_use]
 pub fn cast_can_fault(from: &MirType, to: &MirType) -> bool {
@@ -273,6 +228,7 @@ pub fn cast_can_fault(from: &MirType, to: &MirType) -> bool {
     }
 }
 
+// @sace-calls can_fault
 /// The sites node `e` itself contributes (after its children), in check order.
 pub(crate) fn site_expr_kinds(e: &MirExpr) -> Vec<SiteKind> {
     let signed = |t: &MirType| matches!(t, MirType::Int(w) if w.is_signed());
@@ -297,9 +253,7 @@ pub(crate) fn site_expr_kinds(e: &MirExpr) -> Vec<SiteKind> {
         MirExprKind::Cast(inner) if cast_can_fault(&inner.ty, &e.ty) => vec![SiteKind::CastOverflow],
         MirExprKind::ArrayGet { .. } => vec![SiteKind::ArrayBounds],
         MirExprKind::Rotate { .. } => vec![SiteKind::RotateCount],
-        MirExprKind::View { op: ViewOp::SubSlice | ViewOp::SliceGet | ViewOp::StrSubSlice | ViewOp::StrByteAt, .. } => {
-            vec![SiteKind::SliceBounds]
-        }
+        MirExprKind::View { op, .. } if op.can_fault() => vec![SiteKind::SliceBounds],
         MirExprKind::Runtime { check_error: true, .. } => vec![SiteKind::Runtime],
         _ => Vec::new(),
     }

@@ -1,0 +1,212 @@
+namespace stdlib.fs
+  private function scratch(name: String) returns String effects [alloc, io]
+  do
+    let base = match tempDir()
+      case Ok(dir)
+        dir
+      case Err(_)
+        "/tmp"
+    end
+    let dir = stringConcat(stringConcat(base, "/sal_stdlib_fs_test_"), name)
+    let _ = removeDirAll(dir)
+    assert(isOk(mkdirAll(dir)))
+    return dir
+  end
+
+  private function under(dir: String, rel: String) returns String effects [alloc]
+  do
+    return stringConcat(stringConcat(dir, "/"), rel)
+  end
+
+  private function walkError(root: String, maxDepth: Int) returns Option<FsError>
+    effects [alloc, io]
+  do
+    return match walkDir(root, maxDepth)
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  test "fsError maps every stable status" effects none
+  do
+    assertEq(fsError(4), FsError::NotFound)
+    assertEq(fsError(5), FsError::Permission)
+    assertEq(fsError(1), FsError::InvalidArg)
+    assertEq(fsError(2), FsError::InvalidArg)
+    assertEq(fsError(6), FsError::WouldBlock)
+    assertEq(fsError(11), FsError::Limit)
+    assertEq(fsError(3), FsError::Io)
+    assertEq(fsError(99), FsError::Io)
+  end
+
+  test "atomic writes round-trip bytes and text" effects [alloc, io]
+  do
+    let dir = scratch("atomic")
+    defer let _ = removeDirAll(dir)
+    let path = under(dir, "state.bin")
+    var data = bytesNew()
+    bytesPush(data, 0)
+    bytesPush(data, 255)
+    bytesPush(data, 7)
+    assert(isOk(writeFileAtomic(path, data)))
+    assert(exists(path) and isFile(path) and not isDir(path))
+    assertEq(fileSize(path), Ok(3))
+    match readFile(path)
+      case Ok(back)
+        assertEq(bytesLength(back), 3)
+        assertEq(bytesGet(back, 0), 0)
+        assertEq(bytesGet(back, 1), 255)
+        assertEq(bytesGet(back, 2), 7)
+      case Err(_)
+        assert(false)
+    end
+    assert(isOk(writeTextAtomic(path, "héllo, fs")))
+    assertEq(fileSize(path), Ok(10))
+    assertEq(readText(path), Ok("héllo, fs"))
+    assert(isOk(writeTextAtomic(path, "")))
+    assertEq(readText(path), Ok(""))
+    let walked = walkDir(dir, 1)
+    assert(isOk(walked))
+    match walked
+      case Ok(names)
+        assertEq(listLength(names), 1)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "failed writes and reads report stable errors" effects [alloc, io]
+  do
+    let dir = scratch("errors")
+    defer let _ = removeDirAll(dir)
+    let missing = under(dir, "no/such/dir/f.txt")
+    assertEq(writeTextAtomic(missing, "x"), Err(FsError::NotFound))
+    assert(not exists(missing))
+    assertEq(readText(missing), Err(FsError::NotFound))
+    assertEq(fileSize(missing), Err(FsError::NotFound))
+    assert(isErr(readFile(dir)))
+    assertEq(readText(dir), Err(FsError::InvalidArg))
+    assertEq(fileSize(dir), Err(FsError::InvalidArg))
+    assertEq(writeTextAtomic(dir, "x"), Err(FsError::InvalidArg))
+    assert(isDir(dir))
+    let bad = under(dir, "bad.txt")
+    var raw = bytesNew()
+    bytesPush(raw, 255)
+    assert(isOk(writeFileAtomic(bad, raw)))
+    assertEq(readText(bad), Err(FsError::InvalidArg))
+    assertEq(readText(""), Err(FsError::InvalidArg))
+    assertEq(mkdirAll(under(bad, "sub")), Err(FsError::NotFound))
+    match walkDir(dir, 4)
+      case Ok(names)
+        assertEq(listLength(names), 1)
+        assertEq(listGet(names, 0), "bad.txt")
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "mkdirAll and removals" effects [alloc, io]
+  do
+    let dir = scratch("tree")
+    defer let _ = removeDirAll(dir)
+    let deep = under(dir, "a/b/c")
+    assert(isOk(mkdirAll(deep)))
+    assert(isOk(mkdirAll(deep)))
+    assert(isDir(deep) and not isFile(deep))
+    let file = under(deep, "f.txt")
+    assert(isOk(writeTextAtomic(file, "12345")))
+    assert(isOk(removeFile(file)))
+    assert(not exists(file))
+    assertEq(removeFile(file), Err(FsError::NotFound))
+    assert(isOk(removeDirAll(under(dir, "a"))))
+    assert(not exists(under(dir, "a")))
+    assertEq(removeDirAll(under(dir, "a")), Err(FsError::NotFound))
+    assertEq(removeDirAll("/"), Err(FsError::InvalidArg))
+    assert(not exists(""))
+  end
+
+  test "walkDir is sorted, depth-bounded and leak-free" effects [alloc, io]
+  do
+    let dir = scratch("walk")
+    defer let _ = removeDirAll(dir)
+    assert(isOk(mkdirAll(under(dir, "b/z"))))
+    assert(isOk(mkdirAll(under(dir, "a"))))
+    assert(isOk(writeTextAtomic(under(dir, "b/z/2.txt"), "2")))
+    assert(isOk(writeTextAtomic(under(dir, "b/1.txt"), "1")))
+    assert(isOk(writeTextAtomic(under(dir, "a.txt"), "t")))
+    assert(isOk(writeTextAtomic(under(dir, "a/x"), "x")))
+    let before = sal_std_fs_open_walk_count()
+    match walkDir(dir, 16)
+      case Ok(names)
+        assertEq(listLength(names), 7)
+        assertEq(listGet(names, 0), "a")
+        assertEq(listGet(names, 1), "a.txt")
+        assertEq(listGet(names, 2), "a/x")
+        assertEq(listGet(names, 3), "b")
+        assertEq(listGet(names, 4), "b/1.txt")
+        assertEq(listGet(names, 5), "b/z")
+        assertEq(listGet(names, 6), "b/z/2.txt")
+      case Err(_)
+        assert(false)
+    end
+    match walkDir(dir, 1)
+      case Ok(top)
+        assertEq(listLength(top), 3)
+        assertEq(listGet(top, 2), "b")
+      case Err(_)
+        assert(false)
+    end
+    assertEq(walkError(under(dir, "missing"), 4), Some(FsError::NotFound))
+    assertEq(walkError(under(dir, "a.txt"), 4), Some(FsError::InvalidArg))
+    assertEq(walkError(dir, -1), Some(FsError::InvalidArg))
+    assertEq(sal_std_fs_open_walk_count(), before)
+  end
+
+  test "an exclusive lock makes tryLockFile wait-free fail until unlock" effects [alloc, io]
+  do
+    let dir = scratch("lock")
+    defer let _ = removeDirAll(dir)
+    let path = under(dir, "service.lock")
+    let base = sal_std_fs_open_lock_count()
+    match lockFile(path, LockMode::Exclusive)
+      case Ok(lock)
+        assert(isFile(path))
+        assertEq(sal_std_fs_open_lock_count(), base + 1)
+        match tryLockFile(path, LockMode::Shared)
+          case Ok(other)
+            assert(false)
+            let _ = unlock(take other)
+          case Err(e)
+            assertEq(e, FsError::WouldBlock)
+        end
+        assert(isOk(unlock(take lock)))
+      case Err(_)
+        assert(false)
+    end
+    assertEq(sal_std_fs_open_lock_count(), base)
+    match tryLockFile(path, LockMode::Shared)
+      case Ok(first)
+        match tryLockFile(path, LockMode::Shared)
+          case Ok(second)
+            assertEq(sal_std_fs_open_lock_count(), base + 2)
+            assert(isOk(unlock(take second)))
+          case Err(_)
+            assert(false)
+        end
+        assert(isOk(unlock(take first)))
+      case Err(_)
+        assert(false)
+    end
+    assertEq(sal_std_fs_open_lock_count(), base)
+    match lockFile(under(dir, "no/dir/l"), LockMode::Exclusive)
+      case Ok(stray)
+        assert(false)
+        let _ = unlock(take stray)
+      case Err(e)
+        assertEq(e, FsError::NotFound)
+    end
+    assertEq(sal_std_fs_open_lock_count(), base)
+  end
+end

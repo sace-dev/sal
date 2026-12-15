@@ -1,0 +1,263 @@
+namespace stdlib.json
+  private function byteAt(text: String, i: Int) returns UInt8 effects none
+  do
+    return stringByteAt(text, i) as UInt8
+  end
+
+  private function digitsEnd(text: String, start: Int) returns Int effects none
+  do
+    let len = stringLength(text)
+    var i = start
+    while i < len
+      if not isDigitByte(byteAt(text, i))
+        return i
+      end
+      i = i + 1
+    end
+    return i
+  end
+
+  private function byteIs(text: String, i: Int, b: UInt8) returns Bool effects none
+  do
+    if i >= stringLength(text)
+      return false
+    end
+    return byteAt(text, i) == b
+  end
+
+  private function scanNumber(text: String, start: Int) returns Result<Int, Int> effects none
+  do
+    let len = stringLength(text)
+    var i = start
+    if byteIs(text, i, 45)
+      i = i + 1
+    end
+    if i >= len
+      return Err(i)
+    end
+    let lead = byteAt(text, i)
+    if lead == 48
+      i = i + 1
+      if i < len
+        if isDigitByte(byteAt(text, i))
+          return Err(i)
+        end
+      end
+    else if lead >= 49 and lead <= 57
+      i = digitsEnd(text, i)
+    else
+      return Err(i)
+    end
+    if byteIs(text, i, 46)
+      let fracEnd = digitsEnd(text, i + 1)
+      if fracEnd == i + 1
+        return Err(i + 1)
+      end
+      i = fracEnd
+    end
+    if byteIs(text, i, 101) or byteIs(text, i, 69)
+      i = i + 1
+      if byteIs(text, i, 43) or byteIs(text, i, 45)
+        i = i + 1
+      end
+      let expEnd = digitsEnd(text, i)
+      if expEnd == i
+        return Err(i)
+      end
+      i = expEnd
+    end
+    return Ok(i)
+  end
+
+  private function parseInt64(text: String, start: Int, stop: Int) returns Option<Int64>
+    effects none
+  do
+    let limit: Int64 = -922337203685477580
+    let negative = byteIs(text, start, 45)
+    var i = if negative
+      start + 1
+    else
+      start
+    end
+    var acc: Int64 = 0
+    while i < stop
+      let d = (byteAt(text, i) - 48) as Int64
+      if acc < limit or acc == limit and d > 8
+        return None
+      end
+      acc = acc * 10 - d
+      i = i + 1
+    end
+    if negative
+      return Some(acc)
+    end
+    if acc == limit * 10 - 8
+      return None
+    end
+    return Some(0 - acc)
+  end
+
+  private record NumberSlice
+    source: String
+    start: Int
+    stop: Int
+    parentId: Int
+  end
+
+  private function numberNode(edit doc: JsonDoc, slice: NumberSlice) returns JsonNode
+    effects [alloc]
+    requires slice.start >= 0 and slice.start < slice.stop
+  do
+    var integral = true
+    for i in slice.start..slice.stop
+      let b = byteAt(slice.source, i)
+      if b == 46 or b == 101 or b == 69
+        integral = false
+      end
+    end
+    if integral
+      let exact = parseInt64(slice.source, slice.start, slice.stop)
+      if isSome(exact)
+        var n = newNode(JsonKind::Int, slice.parentId)
+        n.intVal = unwrapOr(exact, 0)
+        return n
+      end
+    end
+    var n = newNode(JsonKind::Number, slice.parentId)
+    n.textStart = appendText(edit doc, StringSlice(source: slice.source, start: slice.start, stop: slice.stop))
+    n.textLen = slice.stop - slice.start
+    return n
+  end
+
+  private function readHex4(text: String, at: Int) returns Result<UInt32, JsonError> effects none
+  do
+    let len = stringLength(text)
+    var acc: UInt32 = 0
+    for k in 0..4
+      if at + k >= len
+        return Err(errorAt(text, len, JsonErrorKind::UnexpectedEof))
+      end
+      let b = byteAt(text, at + k)
+      if not isHexByte(b)
+        return Err(errorAt(text, at + k, JsonErrorKind::InvalidUnicode))
+      end
+      acc = acc * 16 + hexVal(b) as UInt32
+    end
+    return Ok(acc)
+  end
+
+  private function simpleEscape(e: UInt8) returns Int effects none
+  do
+    return match e
+      case 34
+        34
+      case 92
+        92
+      case 47
+        47
+      case 98
+        8
+      case 102
+        12
+      case 110
+        10
+      case 114
+        13
+      case 116
+        9
+      else
+        -1
+    end
+  end
+
+  private function decodeEscape(text: String, j: Int, edit buffer: Bytes) returns Result<Int, JsonError>
+    effects [alloc]
+  do
+    let len = stringLength(text)
+    if j + 1 >= len
+      return Err(errorAt(text, len, JsonErrorKind::UnexpectedEof))
+    end
+    let e = byteAt(text, j + 1)
+    let simple = simpleEscape(e)
+    if simple >= 0
+      bytesPush(buffer, simple as UInt8)
+      return Ok(j + 2)
+    end
+    if e != 117
+      return Err(errorAt(text, j, JsonErrorKind::InvalidEscape))
+    end
+    let hi = try readHex4(text, j + 2)
+    if isLowSurrogate(hi)
+      return Err(errorAt(text, j, JsonErrorKind::InvalidUnicode))
+    end
+    if not isHighSurrogate(hi)
+      let _ = stdlib::utf8::encodeCodepoint(hi, edit buffer)
+      return Ok(j + 6)
+    end
+    for k in 6..8
+      if j + k >= len
+        return Err(errorAt(text, len, JsonErrorKind::UnexpectedEof))
+      end
+      let want: UInt8 = if k == 6
+        92
+      else
+        117
+      end
+      if byteAt(text, j + k) != want
+        return Err(errorAt(text, j, JsonErrorKind::InvalidUnicode))
+      end
+    end
+    let lo = try readHex4(text, j + 8)
+    if not isLowSurrogate(lo)
+      return Err(errorAt(text, j, JsonErrorKind::InvalidUnicode))
+    end
+    let _ = stdlib::utf8::encodeCodepoint(combineSurrogates(hi, lo), edit buffer)
+    return Ok(j + 12)
+  end
+
+  private record TextSpan
+    start: Int
+    len: Int
+    stop: Int
+  end
+
+  private function scanString(edit doc: JsonDoc, text: String, quote: Int) returns Result<TextSpan, JsonError>
+    effects [alloc]
+    requires quote >= 0
+  do
+    let len = stringLength(text)
+    let start = bytesLength(doc.text)
+    var j = quote + 1
+    while j < len
+      let b = byteAt(text, j)
+      if b == 34
+        return Ok(TextSpan(start: start, len: bytesLength(doc.text) - start, stop: j + 1))
+      end
+      if b < 32
+        return Err(errorAt(text, j, JsonErrorKind::UnescapedControl))
+      end
+      if b == 92
+        j = try decodeEscape(text, j, edit doc.text)
+      else
+        bytesPush(doc.text, b)
+        j = j + 1
+      end
+    end
+    return Err(errorAt(text, len, JsonErrorKind::UnexpectedEof))
+  end
+
+  private function matchLiteral(text: String, at: Int, word: String) returns Result<Int, JsonError>
+    effects none
+  do
+    let len = stringLength(text)
+    for k in 0..stringLength(word)
+      if at + k >= len
+        return Err(errorAt(text, len, JsonErrorKind::UnexpectedEof))
+      end
+      if stringByteAt(text, at + k) != stringByteAt(word, k)
+        return Err(errorAt(text, at + k, JsonErrorKind::UnexpectedChar))
+      end
+    end
+    return Ok(at + stringLength(word))
+  end
+end

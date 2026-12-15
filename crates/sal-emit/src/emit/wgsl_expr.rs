@@ -6,7 +6,8 @@
 //! that call above the operator).
 
 use super::wgsl_call::{wgsl_array_get, wgsl_emit_call, wgsl_emit_record, wgsl_pop_count, wgsl_rotate};
-use super::wgsl_check::{WgslNode, wgsl_described, wgsl_walk_body, wgsl_type_of};
+use super::wgsl_check::{wgsl_described, wgsl_type_of};
+use crate::emit::mir_common::{MirNode, walk_block};
 use super::wgsl_edit::{WgslWrappers, wgsl_ident};
 use super::wgsl_rt::{WgslHelper, WgslScalar, wgsl_bin_helper, wgsl_cast_helper, wgsl_helper_faults, wgsl_helper_name, wgsl_scalar};
 use super::{TARGET, wgsl_local_name};
@@ -52,18 +53,18 @@ pub(super) struct WgslFn<'m, 's> {
 }
 
 /// Fresh per-function state for `func`.
-// @sace-calls wgsl_walk_body
+// @sace-calls walk_block
 pub(super) fn wgsl_start_function<'m, 's>(mir: &'m MirModule, func: &'m MirFunction, module: &'s mut WgslModule) -> WgslFn<'m, 's> {
     let mut locals: BTreeMap<&str, &MirType> = func.params.iter().map(|p| (p.name.as_str(), &p.ty)).collect();
     let mut vars = BTreeSet::new();
-    wgsl_walk_body(&func.body, &mut |node| match node {
-        WgslNode::Stmt(MirStmt::Let { name, ty, .. } | MirStmt::ForRange { var: name, ty, .. }) => {
+    walk_block(&func.body, &mut |node| match node {
+        MirNode::Stmt(MirStmt::Let { name, ty, .. } | MirStmt::ForRange { var: name, ty, .. }) => {
             locals.insert(name.as_str(), ty);
         }
-        WgslNode::Stmt(MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. }) => {
+        MirNode::Stmt(MirStmt::Assign { place, .. } | MirStmt::ArraySet { place, .. }) => {
             vars.insert(place.local.as_str());
         }
-        WgslNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
+        MirNode::Expr(MirExpr { kind: MirExprKind::Call { args, .. }, .. }) => {
             vars.extend(args.iter().filter_map(|a| if let MirArg::Place(p) = a { Some(p.local.as_str()) } else { None }));
         }
         _ => {}

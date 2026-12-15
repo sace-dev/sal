@@ -431,3 +431,20 @@ fn decimal_hash_normalizes_wide_mantissas_like_the_interpreter() {
     assert_eq!(invalid, [0, 0, 0].iter().fold(7, |acc, w| sal_rt_hash_mix(acc, *w)));
     assert_eq!(sal_rt_take_arith_error(), 1, "an invalid handle sets the sticky error flag");
 }
+
+/// SAL 1.1.5 `sal_std_*` bridge: in-place `Bytes` reads, fresh copies, UTF-8 validation.
+#[test]
+fn stdlib_bridge_reads_in_place_and_mints_fresh_validated_handles() {
+    use sal_native::runtime::{sal_rt_bytes_data as data, sal_rt_bytes_from_slice as from, sal_rt_bytes_len as len, sal_rt_str_from_utf8_owned as owned};
+    let _guard = common::lock_and_reset();
+    let src = sal_native::runtime::sal_rt_bytes_from_str(alloc_str("h\u{e9}llo"));
+    let ptr = data(src) as *const u8;
+    assert!(!ptr.is_null() && data(src) == data(src) && len(src) == 6 && data(0) == 0);
+    // SAFETY: `ptr` addresses the 6 live bytes of `src`; a null pointer is only read for `len == 0`.
+    let (copy, text, empty, neg) = unsafe { (from(ptr, 6), owned(ptr, 6), from(std::ptr::null(), 0), from(ptr, -1)) };
+    assert!(copy != src && len(copy) == 6 && sal_rt_str_len(text) == 6 && len(empty) == 0 && neg == 0);
+    assert_eq!(sal_rt_take_arith_error(), 5, "a negative length traps Bounds");
+    // SAFETY: `ptr` still addresses 6 live bytes; a lone `0xC3` lead byte is not valid UTF-8.
+    assert_eq!((unsafe { owned(ptr.wrapping_add(1), 1) }, sal_rt_take_arith_error()), (0, 3), "invalid UTF-8 traps Cast");
+    assert_eq!((sal_rt_bytes_drop(copy) + sal_rt_bytes_drop(empty) + sal_rt_bytes_drop(src), sal_rt_live_allocations()), (3, 0));
+}

@@ -90,21 +90,6 @@ fn decimal_result(result: Result<Decimal128, sal_core::ArithError>) -> Eval {
         .map_err(|_| SalFault::Overflow)
 }
 
-fn integer_op(op: BinOp, a: i128, b: i128) -> Eval<i128> {
-    if b == 0 && matches!(op, BinOp::Div | BinOp::Rem) {
-        return Err(SalFault::DivByZero);
-    }
-    match op {
-        BinOp::Add => a.checked_add(b),
-        BinOp::Sub => a.checked_sub(b),
-        BinOp::Mul => a.checked_mul(b),
-        BinOp::Div => a.checked_div(b),
-        BinOp::Rem => a.checked_rem(b),
-        _ => return Err(runtime("expected integer arithmetic")),
-    }
-    .ok_or(SalFault::Overflow)
-}
-
 pub(super) fn negate(value: Value) -> Eval {
     match value {
         Value::Float32(n) => Ok(Value::Float32(-n)),
@@ -172,14 +157,20 @@ pub(super) fn numeric(op: BinOp, left: &Value, right: &Value) -> Eval {
         }
         let ty = type_of(left).ok_or_else(|| runtime("expected integer type"))?;
         let name = type_name(&ty);
-        if op == BinOp::Rem
-            && b == -1
-            && sal_core::IntWidth::from_type_name(name)
-                .is_some_and(|w| w.is_signed() && a == w.min_val())
-        {
-            return Err(SalFault::Overflow);
-        }
-        return make_int(integer_op(op, a, b)?, name).ok_or(SalFault::Overflow);
+        let width = IntWidth::from_type_name(name).ok_or_else(|| runtime("expected integer type"))?;
+        let res = match op {
+            BinOp::Add => width.checked_add(a, b),
+            BinOp::Sub => width.checked_sub(a, b),
+            BinOp::Mul => width.checked_mul(a, b),
+            BinOp::Div => width.checked_div(a, b),
+            BinOp::Rem => width.checked_rem(a, b),
+            _ => return Err(runtime("expected integer arithmetic")),
+        };
+        let n = res.map_err(|e| match e {
+            sal_core::ArithError::DivByZero => SalFault::DivByZero,
+            _ => SalFault::Overflow,
+        })?;
+        return make_int(n, name).ok_or(SalFault::Overflow);
     }
     match (left, right) {
         (Value::Float32(a), Value::Float32(b)) => float_op!(op, a, b, Float32),

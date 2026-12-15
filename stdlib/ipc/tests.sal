@@ -1,0 +1,157 @@
+namespace stdlib.ipc
+  private function ipcTestArgs(a: String, b: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a)
+    listPush(xs, b)
+    return xs
+  end
+
+  private function ipcTestDir() returns String effects [alloc, io]
+  do
+    let args = ipcTestArgs("-d", "/tmp/sal_ipc_XXXXXX")
+    match stdlib::proc::runCapture("mktemp", args, bytesNew(), 5000)
+      case Ok(out)
+        assertEq(out.exitCode, 0)
+        let n = bytesLength(out.stdout)
+        assert(n > 1)
+        return bytesToString(bytesSlice(out.stdout, 0, n - 1))
+      case Err(e)
+        assert(false)
+        return ""
+    end
+  end
+
+  private function ipcTestRmdir(dir: String) returns Unit effects [alloc, io]
+  do
+    let args: List<String> = listNew()
+    listPush(args, dir)
+    match stdlib::proc::runCapture("rmdir", args, bytesNew(), 5000)
+      case Ok(out)
+        assertEq(out.exitCode, 0)
+      case Err(e)
+        assert(false)
+    end
+  end
+
+  private function ipcTestBind(path: String) returns UnixListener effects [io, net]
+  do
+    match unixBind(path)
+      case Ok(listener)
+        return listener
+      case Err(e)
+        assert(false)
+        return UnixListener(handle: 0)
+    end
+  end
+
+  private function ipcTestConnect(path: String) returns UnixStream effects [io, net]
+  do
+    match unixConnect(path)
+      case Ok(stream)
+        return stream
+      case Err(e)
+        assert(false)
+        return UnixStream(handle: 0)
+    end
+  end
+
+  private function ipcTestAccept(edit listener: UnixListener) returns UnixStream effects [io, net]
+  do
+    match unixAccept(edit listener, 2000)
+      case Ok(stream)
+        return stream
+      case Err(e)
+        assert(false)
+        return UnixStream(handle: 0)
+    end
+  end
+
+  test "unix stream round trip with half close and end of stream" effects [alloc, io, net]
+  do
+    let before = ipcOpenCount()
+    let dir = ipcTestDir()
+    let path = stringConcat(dir, "/echo.sock")
+    var listener = ipcTestBind(path)
+    var client = ipcTestConnect(path)
+    var server = ipcTestAccept(edit listener)
+    assertEq(ipcOpenCount(), before + 3)
+    assertEq(unixWriteAll(edit client, bytesFromString("ping")), Ok())
+    assertEq(unixShutdownWrite(edit client), Ok())
+    assertEq(unixRead(edit server, 1024), Ok(bytesFromString("ping")))
+    assertEq(unixRead(edit server, 1024), Ok(bytesNew()))
+    assertEq(unixWriteAll(edit server, bytesFromString("pong")), Ok())
+    assertEq(unixStreamClose(take server), Ok())
+    assertEq(unixRead(edit client, 1024), Ok(bytesFromString("pong")))
+    assertEq(unixRead(edit client, 1024), Ok(bytesNew()))
+    assertEq(unixStreamClose(take client), Ok())
+    assertEq(unixListenerClose(take listener), Ok())
+    assertEq(ipcOpenCount(), before)
+    ipcTestRmdir(dir)
+  end
+
+  test "accept and read time out instead of hanging" effects [alloc, io, net]
+  do
+    let before = ipcOpenCount()
+    let dir = ipcTestDir()
+    let path = stringConcat(dir, "/timeout.sock")
+    var listener = ipcTestBind(path)
+    match unixAccept(edit listener, 30)
+      case Ok(stream)
+        assert(false)
+        let _ = unixStreamClose(take stream)
+      case Err(e)
+        assertEq(e, IpcError::Timeout)
+    end
+    var client = ipcTestConnect(path)
+    var server = ipcTestAccept(edit listener)
+    assertEq(unixSetTimeout(edit client, 30, 30), Ok())
+    assertEq(unixRead(edit client, 16), Err(IpcError::Timeout))
+    assertEq(unixRead(edit client, 0), Err(IpcError::InvalidArg))
+    assertEq(unixStreamClose(take server), Ok())
+    assertEq(unixRead(edit client, 16), Ok(bytesNew()))
+    assertEq(unixStreamClose(take client), Ok())
+    assertEq(unixListenerClose(take listener), Ok())
+    assertEq(ipcOpenCount(), before)
+    ipcTestRmdir(dir)
+  end
+
+  test "bind and connect report missing paths and busy addresses" effects [alloc, io, net]
+  do
+    let before = ipcOpenCount()
+    let dir = ipcTestDir()
+    let path = stringConcat(dir, "/busy.sock")
+    match unixConnect(path)
+      case Ok(stream)
+        assert(false)
+        let _ = unixStreamClose(take stream)
+      case Err(e)
+        assertEq(e, IpcError::NotFound)
+    end
+    match unixBind(stringConcat(dir, "/missing/dir.sock"))
+      case Ok(other)
+        assert(false)
+        let _ = unixListenerClose(take other)
+      case Err(e)
+        assertEq(e, IpcError::NotFound)
+    end
+    match unixBind("")
+      case Ok(other)
+        assert(false)
+        let _ = unixListenerClose(take other)
+      case Err(e)
+        assertEq(e, IpcError::InvalidArg)
+    end
+    var listener = ipcTestBind(path)
+    match unixBind(path)
+      case Ok(other)
+        assert(false)
+        let _ = unixListenerClose(take other)
+      case Err(e)
+        assertEq(e, IpcError::Io)
+    end
+    assertEq(unixListenerClose(take listener), Ok())
+    assertEq(ipcOpenCount(), before)
+    ipcTestRmdir(dir)
+  end
+end

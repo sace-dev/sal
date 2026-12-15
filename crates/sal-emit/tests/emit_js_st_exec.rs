@@ -1,26 +1,10 @@
 mod common;
 
-use common::{TempDir, check_sal, node_available};
+use common::check_sal;
 use sal_emit::{EmitError, EmitTarget, emit_module};
-use std::fs;
-use std::process::Command;
 
 fn run_node_esm(js_module: &str, harness: &str) {
-    assert!(
-        node_available(),
-        "node runtime is required to execute JS emitter conformance tests"
-    );
-    let dir = TempDir::new("js_exec");
-    let path = dir.path().join("prog.mjs");
-    let combined = format!("{js_module}\n// --- test harness ---\n{harness}\n");
-    fs::write(&path, &combined).expect("write temp mjs");
-    let out = Command::new("node").arg(&path).output().expect("spawn node");
-    assert!(
-        out.status.success(),
-        "node execution failed!\nstdout:\n{}\nstderr:\n{}\n--- emitted JS ---\n{js_module}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    common::run_node_esm("js_st", js_module, harness, false);
 }
 
 #[test]

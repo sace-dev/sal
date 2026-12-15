@@ -11,6 +11,7 @@
 
 use super::SymbolTable;
 use crate::ast::TypeExpr;
+use crate::builtins::types::{self, CONTAINER, FLOAT};
 use std::collections::BTreeSet;
 
 /// A structural trait an operator or built-in needs.
@@ -35,7 +36,7 @@ impl StructuralTrait {
 const MAX_TRAIT_TYPES: usize = 1024;
 
 fn is_float(ty: &TypeExpr) -> bool {
-    matches!(ty, TypeExpr::Named(n) if matches!(n.as_str(), "Float" | "Float32" | "Float64"))
+    matches!(ty, TypeExpr::Named(n) if types::has_flag(n, FLOAT))
 }
 
 impl SymbolTable {
@@ -58,10 +59,11 @@ impl SymbolTable {
             }
             TypeExpr::Generic { name, .. } => match name.as_str() {
                 "Secret" => Some(format!("secret-containing values have no structural {}", tr.label())),
-                "List" | "Map" | "Set" | "Queue" | "Pool" | "Slice" => {
+                "Id" if tr != StructuralTrait::Eq => Some(format!("`{cur}` has no structural {}", tr.label())),
+                "Id" => None,
+                n if types::has_flag(n, CONTAINER) || n == "Slice" => {
                     Some(format!("`{cur}` has no structural {}", tr.label()))
                 }
-                "Id" if tr != StructuralTrait::Eq => Some(format!("`{cur}` has no structural {}", tr.label())),
                 _ => None,
             },
             // Function values compare by identity at best; a closure environment has no
@@ -74,6 +76,7 @@ impl SymbolTable {
     /// Why values of `ty` have no structural `tr`, or `None` when they do.
     // @sace-calls component_violation
     // @sace-calls contained_types
+    // @sace-calls peel_units
     #[must_use]
     // @sace-calls label
     pub fn structural_trait_violation(&self, ty: &TypeExpr, tr: StructuralTrait) -> Option<String> {
@@ -84,16 +87,7 @@ impl SymbolTable {
             return Some(format!("linear `must` values have no structural {}", tr.label()));
         }
         // A bare float (or a unit over one) keeps IEEE scalar `==` / `<`.
-        // Cyclic units (`unit A: A`) are rejected at their declaration; stop on a revisit.
-        let mut top = ty.clone();
-        let mut visited: BTreeSet<String> = BTreeSet::new();
-        while let TypeExpr::Named(n) = &top
-            && visited.insert(n.clone())
-            && let Some(u) = self.units.get(n)
-        {
-            top = u.base.clone();
-        }
-        if is_float(&top) && tr != StructuralTrait::Hash {
+        if is_float(self.peel_units(ty)) && tr != StructuralTrait::Hash {
             return None;
         }
         let mut seen: BTreeSet<TypeExpr> = BTreeSet::new();

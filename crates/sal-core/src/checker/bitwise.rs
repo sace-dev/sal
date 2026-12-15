@@ -2,8 +2,9 @@
 
 use super::FnChecker;
 use super::binary::check_binary_operands;
+use super::builtins::check_read_intrinsic_args;
 use super::const_eval::{ConstInt, fold_const_int};
-use crate::ast::{BinOp, CallArg, Expr, ParamMode, Span, TypeExpr};
+use crate::ast::{BinOp, CallArg, Expr, Span, TypeExpr};
 use crate::numeric::IntWidth;
 
 /// Fixed-width integer width of `ty` (`Int` = `Int64`); units and non-integers yield `None`.
@@ -12,19 +13,6 @@ pub(super) fn integer_width(ty: &TypeExpr) -> Option<IntWidth> {
         TypeExpr::Named(name) => IntWidth::from_type_name(name),
         _ => None,
     }
-}
-
-/// Integer width of the base of `unit` type `ty` (following `unit` chains); `None` otherwise.
-fn unit_int_base(checker: &FnChecker<'_>, ty: &TypeExpr) -> Option<IntWidth> {
-    let mut cur = ty;
-    for _ in 0..16 {
-        let TypeExpr::Named(name) = cur else { return None };
-        cur = &checker.table.units.get(name)?.base;
-        if let Some(width) = integer_width(cur) {
-            return Some(width);
-        }
-    }
-    None
 }
 
 /// Constant value of a count expression (`5`, `30 + 5`, `0 - 1`, `8 as UInt32`).
@@ -129,18 +117,12 @@ pub(super) fn check_rotate_builtin_call(
     expected: Option<&TypeExpr>,
 ) -> Option<Option<TypeExpr>> {
     // @sace-calls integer_width, check_const_count, count_type_ok
-    // @sace-calls unit_int_base
+    // @sace-calls check_read_intrinsic_args
     if !matches!(callee, "rotateLeft" | "rotateRight" | "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
         return None;
     }
-    if args.len() != 2 {
-        checker.push(span, format!("`{callee}` expects 2 argument(s), got {}", args.len()), None);
+    if !check_read_intrinsic_args(checker, callee, args, 2, span) {
         return Some(None);
-    }
-    for arg in args {
-        if arg.mode != ParamMode::Read {
-            checker.push(arg.span, format!("`{callee}` arguments are passed by `read`"), None);
-        }
     }
     let hint = expected.filter(|t| integer_width(t).is_some());
     if matches!(callee, "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
@@ -148,7 +130,7 @@ pub(super) fn check_rotate_builtin_call(
         let extremum = matches!(callee, "min" | "max");
         return Some(check_binary_operands(checker, &args[0].expr, &args[1].expr, hint).and_then(|(l, r)| {
             let same = checker.table.types_equal(&l, &r);
-            let int = integer_width(&l).is_some() || (extremum && unit_int_base(checker, &l).is_some());
+            let int = integer_width(if extremum { checker.table.peel_units(&l) } else { &l }).is_some();
             if int && same {
                 return Some(l);
             }
@@ -197,13 +179,11 @@ pub(super) fn check_popcount_builtin_call(
     if !matches!(callee, "popCount" | "leadingZeros" | "trailingZeros") {
         return None;
     }
-    let [arg] = args else {
-        checker.push(span, format!("`{callee}` expects 1 argument(s), got {}", args.len()), None);
+    // @sace-calls check_read_intrinsic_args
+    if !check_read_intrinsic_args(checker, callee, args, 1, span) {
         return Some(None);
-    };
-    if arg.mode != ParamMode::Read {
-        checker.push(arg.span, format!("`{callee}` arguments are passed by `read`"), None);
     }
+    let arg = &args[0];
     let Some(value_ty) = checker.check_expr(&arg.expr) else { return Some(None) };
     if integer_width(&value_ty).is_none() {
         checker.push(arg.span, format!("`{callee}` requires an integer value, got `{value_ty}`"), None);

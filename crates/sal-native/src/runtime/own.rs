@@ -3,16 +3,13 @@
 //! payloads, see `secret`) is zeroed whenever it is freed.
 
 use super::ordered::trap_zero;
+use crate::plan::{GOLDEN_GAMMA, SPLITMIX_STEPS};
 use super::secret::zero_words;
 use super::{RuntimeState, alloc_handle, with_state};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on payload words per box (8 MiB), rejecting absurd allocation requests.
 const MAX_OWN_WORDS: usize = 1 << 20;
-
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Fixed-size owned box: `words` payload plus the sorted slot indices holding child `Own` handles.
 #[derive(Clone)]
@@ -301,13 +298,14 @@ pub extern "C" fn sal_rt_own_drop(handle: i64) -> i64 {
 /// Return the deterministic structural hash seed (64-bit FNV-1a offset basis).
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_hash_init() -> i64 {
-    FNV_OFFSET_BASIS.cast_signed()
+    crate::plan::FNV_OFFSET_BASIS.cast_signed()
 }
 
 /// SplitMix64 finalizer: a bijective avalanche permutation of 64-bit words.
 const fn splitmix_finalize(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    let [(s0, m0), (s1, m1)] = SPLITMIX_STEPS;
+    z = (z ^ (z >> s0)).wrapping_mul(m0);
+    z = (z ^ (z >> s1)).wrapping_mul(m1);
     z ^ (z >> 31)
 }
 
@@ -315,7 +313,7 @@ const fn splitmix_finalize(mut z: u64) -> u64 {
 /// full avalanche, wrapping arithmetic only).
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_hash_mix(acc: i64, word: i64) -> i64 {
-    let folded = acc.cast_unsigned().wrapping_mul(FNV_PRIME)
+    let folded = acc.cast_unsigned().wrapping_mul(crate::plan::FNV_PRIME)
         ^ word.cast_unsigned().wrapping_add(GOLDEN_GAMMA);
     splitmix_finalize(folded).cast_signed()
 }

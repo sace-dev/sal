@@ -5,17 +5,17 @@
 
 mod common;
 
-use common::{TempDir, check_sal};
+use common::{TempDir, emit_checked, find_rustc, find_wgsl_runner, locate_matiec};
 use sal_emit::{EmitTarget, emit_module};
 use sal_core::parse_module;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 /// The emitted text, or the panic message naming the target and case.
-fn emit(src: &str, target: EmitTarget, label: &str) -> String {
-    emit_module(&check_sal(src), target).unwrap_or_else(|e| panic!("emit {target:?} `{label}`: {e}"))
+fn emit(src: &str, target: EmitTarget, _label: &str) -> String {
+    emit_checked(src, target)
 }
 
 /// The `Unsupported` message for `src` (parsed only: emitters see unchecked modules too).
@@ -25,12 +25,6 @@ fn rejected(src: &str, target: EmitTarget) -> String {
         Ok(code) => panic!("{target:?} accepted:\n{src}\n---\n{code}"),
         Err(e) => e.to_string(),
     }
-}
-
-/// `~/.local/bin/<name>` or `<name>` on `PATH`, if it answers `probe`.
-fn tool(name: &str, probe: &str) -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    [home.join(".local/bin").join(name), PathBuf::from(name)].into_iter().find(|c| Command::new(c).arg(probe).output().is_ok_and(|o| o.status.success()))
 }
 
 /// Runs `cmd`, killing it after `secs` seconds (`None`: it hung).
@@ -73,7 +67,7 @@ fn p1_1_gate_mir_rejects_unit_bases_outside_the_target() {
 /// Naga (`sal-wgsl-runner`): `Some(Ok(result))`, `Some(Err(()))` on a fault, `None` without the
 /// runner. A hung shader fails the test.
 fn wgsl_run(src: &str, label: &str, call: &str) -> Option<Result<i64, ()>> {
-    let runner = tool("sal-wgsl-runner", "--version")?;
+    let runner = find_wgsl_runner()?;
     let dir = TempDir::new(&format!("mir_sys_wgsl_{label}"));
     let path = dir.path().join("shader.wgsl");
     fs::write(&path, format!("{}\nfn sys_case() -> i32 {{\n    return {call};\n}}\n", emit(src, EmitTarget::Wgsl, label))).expect("write WGSL");
@@ -205,7 +199,7 @@ fn p0_9_rust_lifetimes_reborrows_and_edit_snapshots_compile_and_run() {
     assert!(rs.contains("sum2(&*p, &*p)") && rs.contains("let __sal_h0 = (p).clone(); foo(&__sal_h0, bump(&mut p))"), "{rs}");
     let dir = TempDir::new("mir_sys_rust");
     let main = "fn main() {\n    let k: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);\n    println!(\"{}\", entry(k));\n}\n";
-    let rustc = PathBuf::from(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
+    let rustc = find_rustc();
     let got = build_run(dir.path(), "prog.rs", &format!("{rs}\n{main}"), (&rustc, &["--edition", "2024", "-D", "warnings"]), &["1", "2"]);
     assert_eq!(got, ["4102060", "1203070"]);
     let err = rejected("function mk(a: Array<Int64, 2>) returns Slice<Int64>\n  return asSlice(a)\nend\n", EmitTarget::Rust);
@@ -213,14 +207,6 @@ fn p0_9_rust_lifetimes_reborrows_and_edit_snapshots_compile_and_run() {
 }
 
 // ---------------------------------------------------------------- PLC Structured Text (P0-11, P1-7, P2-4)
-
-/// MatIEC's `iec2c` and its library, if installed.
-fn matiec() -> Option<(PathBuf, PathBuf)> {
-    let iec2c = tool("iec2c", "-v").or_else(|| tool("iec2c", "-h"))?;
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let libs = [PathBuf::from("/usr/share/matiec/lib"), PathBuf::from("/usr/local/share/matiec/lib"), home.join(".local/share/matiec/lib")];
-    Some((iec2c, libs.into_iter().find(|d| d.join("C/iec_std_lib.h").is_file())?))
-}
 
 /// [`st_exec`] of `src` emitted as ST.
 fn st_run(src: &str, label: &str, ks: &[i32]) -> Option<Vec<Result<i64, i64>>> {
@@ -230,26 +216,16 @@ fn st_run(src: &str, label: &str, ks: &[i32]) -> Option<Vec<Result<i64, i64>>> {
 /// Lowers `st` with `iec2c`, links a C driver calling `ENTRY(1, &eno, k, &fault, &code)`, and
 /// runs it per `k`: `Ok(result)` or `Err(fault_code)`. `None` without MatIEC.
 fn st_exec(st: &str, label: &str, ks: &[i32]) -> Option<Vec<Result<i64, i64>>> {
-    let (iec2c, lib) = matiec()?;
     let dir = TempDir::new(&format!("mir_sys_st_{label}"));
-    let out_dir = dir.path().join("out");
-    fs::create_dir_all(&out_dir).and_then(|()| fs::write(dir.path().join("prog.st"), st)).expect("write ST");
-    let lowered = Command::new(&iec2c).args(["-f", "-l", "-p", "-I"]).arg(&lib).arg("-T").arg(&out_dir).arg(dir.path().join("prog.st")).output().expect("spawn iec2c");
-    assert!(lowered.status.success(), "iec2c `{label}`:\n{st}\n{}{}", text(&lowered.stdout), text(&lowered.stderr));
-    let pous = fs::read_to_string(out_dir.join("POUS.c")).expect("POUS.c");
-    let c_fn = pous.lines().find_map(|l| {
-        let (_, rest) = l.trim_start().trim_start_matches("static ").split_once(' ')?;
-        let name = rest.split_once('(')?.0.trim();
-        name.trim_start_matches('_').eq_ignore_ascii_case("entry").then(|| name.to_string())
-    }).unwrap_or_else(|| panic!("no ENTRY in POUS.c for `{label}`:\n{pous}"));
-    let accessor = if lib.join("C/accessor.h").is_file() { "#include \"accessor.h\"\n" } else { "" };
-    let main = format!("#include \"iec_std_lib.h\"\n{accessor}#include \"POUS.h\"\n#include \"POUS.c\"\n#include <stdio.h>\n#include <stdlib.h>\n\
-        TIME __CURRENT_TIME;\nBOOL __DEBUG;\nint main(int argc, char **argv) {{\n  (void)argc;\n  BOOL eno = 0, fault = 0; DINT code = 0;\n\
-        long long v = (long long){c_fn}(1, &eno, (DINT)atoi(argv[1]), &fault, &code);\n  if (fault) {{ printf(\"F%d\\n\", (int)code); return 0; }}\n  printf(\"%lld\\n\", v);\n  return 0;\n}}\n");
-    let (inc, out_inc) = (format!("-I{}", lib.join("C").display()), format!("-I{}", out_dir.display()));
-    let runs: Vec<String> = ks.iter().map(i32::to_string).collect();
-    let lines = build_run(&out_dir, "main.c", &main, (Path::new("cc"), &["-O1", "-w", &inc, &out_inc]), &runs.iter().map(String::as_str).collect::<Vec<_>>());
-    Some(lines.iter().map(|l| l.strip_prefix('F').map_or_else(|| Ok(l.parse().unwrap_or(i64::MIN)), |c| Err(c.parse().unwrap_or(-1)))).collect())
+    let exe = locate_matiec()?.compile_entry_i32_into(dir.path(), label, st, true)?;
+    let mut out = Vec::with_capacity(ks.len());
+    for &k in ks {
+        let run = Command::new(&exe).arg(k.to_string()).output().expect("run ST");
+        assert!(run.status.success(), "ST `{label}` k={k}: {}{}", text(&run.stdout), text(&run.stderr));
+        let l = text(&run.stdout).trim().to_string();
+        out.push(l.strip_prefix('F').map_or_else(|| Ok(l.parse().unwrap_or(i64::MIN)), |c| Err(c.parse().unwrap_or(-1))));
+    }
+    Some(out)
 }
 
 /// Float -> integer casts pin `TRUNC` to a 64-bit `LINT` / `ULINT` target (an untyped `TRUNC` is a

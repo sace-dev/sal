@@ -1,11 +1,20 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+pub mod matiec;
+pub mod toolchains;
+
+pub use matiec::{MatiecTool, find_matiec_c_fn, locate_matiec, matiec_preamble};
+pub use toolchains::{
+    HostToolchains, available_c_compilers, find_host_tool, find_kotlinc, find_rustc,
+    find_swiftc, find_wgsl_runner, naga_validate_if_available, output_text, probe_tool, run_cases,
+    run_checked, run_kotlinc_files, run_node_esm,
+};
 
 use sal_core::ast::Module;
 use sal_core::{check_module, parse_module};
 use sal_emit::{EmitError, EmitTarget, emit_module};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -41,13 +50,15 @@ pub fn check_sal(src: &str) -> Module {
     module
 }
 
+// @sace-calls check_sal
+pub fn emit_checked(src: &str, target: EmitTarget) -> String {
+    emit_module(&check_sal(src), target)
+        .unwrap_or_else(|e| panic!("emit {target:?} failed: {e}\n{src}"))
+}
+
+// @sace-calls find_host_tool
 pub fn node_available() -> bool {
-    Command::new("node")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    find_host_tool(None, "node", &["--version"]).is_some()
 }
 
 pub fn assert_emit_unsupported(

@@ -339,7 +339,7 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             structural::implied_builtins(f, table).into_iter().for_each(|b| node.use_builtin(b));
         }
         // Laws are specifications: no target ever compiles them.
-        Item::Law(_) => {}
+        Item::Law(_) | Item::Use(_) => {}
         Item::Test(t) => {
             // `sal test` runs test items on the Native JIT; no other target exports them.
             let reason = TargetIncompatibilityReason::PendingLowering("test items".to_string());

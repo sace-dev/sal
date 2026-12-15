@@ -1,25 +1,8 @@
 //! Disjoint field-path MVS aliasing between call arguments.
 
-use sal_core::{Expr, Span, check_module, parse_module};
+mod common;
 
-fn check_ok(src: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    if let Err(e) = check_module(&module) {
-        panic!("check failed: {:?}\n{src}", e.diagnostics);
-    }
-}
-
-fn check_err(src: &str, needle: &str) {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
-    let Err(err) = check_module(&module) else {
-        panic!("expected check error containing `{needle}`\n{src}");
-    };
-    assert!(
-        err.diagnostics.iter().any(|d| d.message.contains(needle)),
-        "expected `{needle}` in {:?}",
-        err.diagnostics
-    );
-}
+use sal_core::{Expr, Span};
 
 const BANK: &str = "record Account\n  balance: Int\nend\nrecord Bank\n  low: Account\n  high: Account\nend\n\
 function move(edit from: Account, edit to: Account, amount: Int) returns Unit\n  from.balance = from.balance - amount\n  to.balance = to.balance + amount\n  return Unit\nend\n\
@@ -48,26 +31,26 @@ fn place_path_lists_variable_and_field_segments() {
 
 #[test]
 fn disjoint_field_paths_may_be_edited_together() {
-    check_ok(&with_call("move(edit bank.low, edit bank.high, 5)"));
-    check_ok(&with_call("let n = peek(edit bank.low, bank.high)"));
+    common::check_ok(&with_call("move(edit bank.low, edit bank.high, 5)"));
+    common::check_ok(&with_call("let n = peek(edit bank.low, bank.high)"));
 }
 
 #[test]
 fn overlapping_field_paths_are_rejected() {
-    check_err(&with_call("let n = peekBank(edit bank.low, bank)"), "MVS aliasing violation: `bank` cannot be passed as `read` while exclusively borrowed via `edit`");
-    check_err(&with_call("grow(edit bank, edit bank.low)"), "MVS aliasing violation: `bank.low` cannot be passed as `edit` while also accessed in the same call to `grow`");
-    check_err(&with_call("move(edit bank.low, edit bank.low, 5)"), "MVS aliasing violation: `bank.low` cannot be passed as `edit`");
+    common::check_err(&with_call("let n = peekBank(edit bank.low, bank)"), "MVS aliasing violation: `bank` cannot be passed as `read` while exclusively borrowed via `edit`");
+    common::check_err(&with_call("grow(edit bank, edit bank.low)"), "MVS aliasing violation: `bank.low` cannot be passed as `edit` while also accessed in the same call to `grow`");
+    common::check_err(&with_call("move(edit bank.low, edit bank.low, 5)"), "MVS aliasing violation: `bank.low` cannot be passed as `edit`");
 }
 
 #[test]
 fn take_moves_whole_variables_only() {
-    check_err(
+    common::check_err(
         &format!("{BANK}function f(take bank: Bank) returns Int\n  return close(take bank, bank.high)\nend\n"),
         "MVS aliasing violation: `bank.high` cannot be passed as `read` while moved via `take` in the same call",
     );
-    check_err(
+    common::check_err(
         &format!("{BANK}function f(take bank: Bank) returns Int\n  return closeAccount(take bank.low, bank.high)\nend\n"),
         "cannot `take` field path `bank.low`: `take` moves a whole variable",
     );
-    check_ok(&format!("{BANK}function f(take bank: Bank, other: Account) returns Int\n  return close(take bank, other)\nend\n"));
+    common::check_ok(&format!("{BANK}function f(take bank: Bank, other: Account) returns Int\n  return close(take bank, other)\nend\n"));
 }

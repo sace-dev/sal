@@ -1,12 +1,10 @@
-//! Bounded, ABA-safe generational `Pool<Node>` + packed 64-bit `Id<Node>` runtime
-//! matching `SAL.ChoiceAndArena` (`SAL.Choice.PoolModel`).
+//! Bounded, ABA-safe generational `GenArena<T>` + packed 64-bit `Id` runtime backing both
+//! single-word `Pool<I64>` (`GenPool`) and multi-word `SAL-7` `Pool<T>` (`WordsPool`).
 //!
-//! An `Id` packs the slot index (low [`ID_INDEX_BITS`] bits) with the generation of the value
-//! stored there. Generations are unique across every pool of the process ([`fresh_generation`]),
-//! so an `Id` only ever names the one allocation that minted it: a stale `Id`, or one minted by
-//! another pool (P1-28), never reads, writes or frees a live slot.
+//! An `Id` packs the slot index (low [`ID_INDEX_BITS`] bits) with a process-unique generation
+//! ([`fresh_generation`]), so a stale or foreign `Id` never reads, writes, or frees a live slot.
 
-use super::ordered::{live_or_stale, stale_handle, trap_zero};
+use super::ordered::{count_i64, live_or_stale, stale_handle, trap_zero};
 use super::{alloc_handle, with_state};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -29,7 +27,7 @@ thread_local! {
 }
 
 /// A process-unique generation for one pool allocation (`None` once `2^39` are used up).
-pub(crate) fn fresh_generation() -> Option<i64> {
+fn fresh_generation() -> Option<i64> {
     GENERATIONS
         .try_with(|cell| {
             let (mut next, mut end) = cell.get();
@@ -46,12 +44,12 @@ pub(crate) fn fresh_generation() -> Option<i64> {
 }
 
 /// The packed `Id` of slot `index` holding generation `generation`.
-pub(crate) fn pack_id(index: usize, generation: i64) -> i64 {
+fn pack_id(index: usize, generation: i64) -> i64 {
     i64::try_from(index).map_or(-1, |i| (generation << ID_INDEX_BITS) | i)
 }
 
 /// `(slot index, generation)` of a packed `Id` (`None` if negative).
-pub(crate) fn unpack_id(id: i64) -> Option<(usize, i64)> {
+fn unpack_id(id: i64) -> Option<(usize, i64)> {
     if id < 0 {
         return None;
     }
@@ -59,74 +57,105 @@ pub(crate) fn unpack_id(id: i64) -> Option<(usize, i64)> {
 }
 
 /// `true` while a pool may append slot number `len` (the index must fit an `Id`).
-pub(crate) const fn index_fits(len: usize) -> bool {
+const fn index_fits(len: usize) -> bool {
     len < 1 << ID_INDEX_BITS
 }
 
-pub(crate) struct PoolSlot {
+struct ArenaSlot<T> {
     generation: i64,
-    value: Option<i64>,
+    value: Option<T>,
 }
 
 /// Bounded generational arena with deterministic LIFO slot recycling and atomic OOM.
-pub(crate) struct GenPool {
+pub(crate) struct GenArena<T> {
     capacity: usize,
     live_count: usize,
-    slots: Vec<PoolSlot>,
+    slots: Vec<ArenaSlot<T>>,
     free_list: Vec<usize>,
 }
 
-// @sace-calls fresh_generation
-// @sace-calls pack_id
-// @sace-calls index_fits
-fn pool_alloc(pool: &mut GenPool, value: i64) -> i64 {
-    let room = pool.live_count < pool.capacity && (!pool.free_list.is_empty() || (pool.slots.len() < pool.capacity && index_fits(pool.slots.len())));
-    let Some(generation) = room.then(fresh_generation).flatten() else {
-        return -1;
-    };
-    let index = match pool.free_list.pop() {
-        Some(index) => index,
-        None => {
-            pool.slots.push(PoolSlot { generation, value: None });
-            pool.slots.len() - 1
-        }
-    };
-    let Some(slot) = pool.slots.get_mut(index) else {
-        return -1;
-    };
-    *slot = PoolSlot { generation, value: Some(value) };
-    pool.live_count += 1;
-    pack_id(index, generation)
-}
+/// Single-word `Pool<I64>` arena.
+pub(crate) type GenPool = GenArena<i64>;
 
-// @sace-calls unpack_id
-fn live_slot(pool: &GenPool, id: i64) -> Option<usize> {
-    let (idx, generation) = unpack_id(id)?;
-    pool.slots.get(idx).filter(|s| s.generation == generation && s.value.is_some()).map(|_| idx)
-}
-
-fn pool_get(pool: &GenPool, id: i64) -> Option<i64> {
-    pool.slots.get(live_slot(pool, id)?)?.value
-}
-
-fn pool_set(pool: &mut GenPool, id: i64, value: i64) -> bool {
-    let Some(slot) = live_slot(pool, id).and_then(|idx| pool.slots.get_mut(idx)) else {
-        return false;
-    };
-    slot.value = Some(value);
-    true
-}
-
-fn pool_free(pool: &mut GenPool, id: i64) -> bool {
-    let Some(idx) = live_slot(pool, id) else {
-        return false;
-    };
-    if let Some(slot) = pool.slots.get_mut(idx) {
-        slot.value = None;
+impl<T> GenArena<T> {
+    pub(crate) const fn new(capacity: usize) -> Self {
+        Self { capacity, live_count: 0, slots: Vec::new(), free_list: Vec::new() }
     }
-    pool.live_count = pool.live_count.saturating_sub(1);
-    pool.free_list.push(idx);
-    true
+
+    pub(crate) const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub(crate) const fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    // @sace-calls index_fits
+    /// `true` if an `alloc` would obtain a slot (checked before retaining any child).
+    pub(crate) fn has_room(&self) -> bool {
+        self.live_count < self.capacity
+            && (!self.free_list.is_empty()
+                || (self.slots.len() < self.capacity && index_fits(self.slots.len())))
+    }
+
+    // @sace-calls has_room
+    // @sace-calls fresh_generation
+    // @sace-calls pack_id
+    /// Store `value` in a recycled or fresh slot under a fresh generation, returning its `Id`
+    /// (or returning `value` back on OOM).
+    pub(crate) fn alloc(&mut self, value: T) -> Result<i64, T> {
+        let Some(generation) = self.has_room().then(fresh_generation).flatten() else {
+            return Err(value);
+        };
+        let index = match self.free_list.pop() {
+            Some(index) => index,
+            None => {
+                self.slots.push(ArenaSlot { generation, value: None });
+                self.slots.len() - 1
+            }
+        };
+        let Some(slot) = self.slots.get_mut(index) else {
+            return Err(value);
+        };
+        *slot = ArenaSlot { generation, value: Some(value) };
+        self.live_count += 1;
+        Ok(pack_id(index, generation))
+    }
+
+    // @sace-calls unpack_id
+    fn slot_of(&self, id: i64) -> Option<usize> {
+        let (idx, generation) = unpack_id(id)?;
+        self.slots
+            .get(idx)
+            .filter(|s| s.generation == generation && s.value.is_some())
+            .map(|_| idx)
+    }
+
+    // @sace-calls slot_of
+    pub(crate) fn live_slot(&self, id: i64) -> Option<&T> {
+        self.slots.get(self.slot_of(id)?)?.value.as_ref()
+    }
+
+    // @sace-calls slot_of
+    pub(crate) fn live_slot_mut(&mut self, id: i64) -> Option<&mut T> {
+        let idx = self.slot_of(id)?;
+        self.slots.get_mut(idx)?.value.as_mut()
+    }
+
+    // @sace-calls slot_of
+    /// Free live `id`, recycling its slot (its `Id` is dead for good) and returning its value.
+    pub(crate) fn free(&mut self, id: i64) -> Option<T> {
+        let idx = self.slot_of(id)?;
+        let value = self.slots.get_mut(idx)?.value.take()?;
+        self.live_count = self.live_count.saturating_sub(1);
+        self.free_list.push(idx);
+        Some(value)
+    }
+
+    /// Consume the arena and yield every live value (used by `WordsPool::into_children`).
+    pub(crate) fn into_live_values(self) -> impl Iterator<Item = T> {
+        self.slots.into_iter().filter_map(|slot| slot.value)
+    }
 }
 
 fn insert_pool(capacity: usize) -> i64 {
@@ -134,15 +163,7 @@ fn insert_pool(capacity: usize) -> i64 {
         let Some(id) = alloc_handle(st) else {
             return 0;
         };
-        st.pools.insert(
-            id,
-            GenPool {
-                capacity,
-                live_count: 0,
-                slots: Vec::new(),
-                free_list: Vec::new(),
-            },
-        );
+        st.pools.insert(id, GenPool::new(capacity));
         id
     })
 }
@@ -158,7 +179,8 @@ pub extern "C" fn sal_rt_pool_new() -> i64 {
 /// capacity traps (sticky error + `0`, `TrapCode::Bounds`) instead of yielding a dead pool.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_pool_new_bounded(capacity: i64) -> i64 {
-    usize::try_from(capacity).map_or_else(|_| super::decimal::trap_with(sal_mir::trap::TrapCode::Bounds), insert_pool)
+    usize::try_from(capacity)
+        .map_or_else(|_| super::decimal::trap_with(sal_mir::trap::TrapCode::Bounds), insert_pool)
 }
 
 /// Destroy a `Pool<I64>` handle and reclaim its arena (`1`; dropping a dropped or stale non-null
@@ -175,7 +197,7 @@ pub extern "C" fn sal_rt_pool_alloc(handle: i64, val: i64) -> i64 {
     with_state(|st| {
         st.pools
             .get_mut(&handle)
-            .map_or_else(|| stale_handle(handle, -1), |pool| pool_alloc(pool, val))
+            .map_or_else(|| stale_handle(handle, -1), |pool| pool.alloc(val).unwrap_or(-1))
     })
 }
 
@@ -183,7 +205,12 @@ pub extern "C" fn sal_rt_pool_alloc(handle: i64, val: i64) -> i64 {
 /// out-of-bounds, or invalid handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_pool_get(handle: i64, id: i64) -> i64 {
-    with_state(|st| st.pools.get(&handle).and_then(|pool| pool_get(pool, id)).unwrap_or_else(trap_zero))
+    with_state(|st| {
+        st.pools
+            .get(&handle)
+            .and_then(|pool| pool.live_slot(id).copied())
+            .unwrap_or_else(trap_zero)
+    })
 }
 
 /// Overwrite the value at live generational `id`, returning `1` on success or `0` if the `Id`
@@ -191,9 +218,16 @@ pub extern "C" fn sal_rt_pool_get(handle: i64, id: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_pool_set(handle: i64, id: i64, val: i64) -> i64 {
     with_state(|st| {
-        st.pools
-            .get_mut(&handle)
-            .map_or_else(|| stale_handle(handle, 0), |pool| i64::from(pool_set(pool, id, val)))
+        st.pools.get_mut(&handle).map_or_else(
+            || stale_handle(handle, 0),
+            |pool| {
+                let Some(slot) = pool.live_slot_mut(id) else {
+                    return 0;
+                };
+                *slot = val;
+                1
+            },
+        )
     })
 }
 
@@ -204,7 +238,7 @@ pub extern "C" fn sal_rt_pool_free(handle: i64, id: i64) -> i64 {
     with_state(|st| {
         st.pools
             .get_mut(&handle)
-            .map_or_else(|| stale_handle(handle, 0), |pool| i64::from(pool_free(pool, id)))
+            .map_or_else(|| stale_handle(handle, 0), |pool| i64::from(pool.free(id).is_some()))
     })
 }
 
@@ -214,7 +248,7 @@ pub extern "C" fn sal_rt_pool_is_live(handle: i64, id: i64) -> i64 {
     with_state(|st| {
         st.pools
             .get(&handle)
-            .map_or_else(|| stale_handle(handle, 0), |pool| i64::from(pool_get(pool, id).is_some()))
+            .map_or_else(|| stale_handle(handle, 0), |pool| i64::from(pool.live_slot(id).is_some()))
     })
 }
 
@@ -224,7 +258,7 @@ pub extern "C" fn sal_rt_pool_len(handle: i64) -> i64 {
     with_state(|st| {
         st.pools
             .get(&handle)
-            .map_or_else(|| stale_handle(handle, 0), |pool| i64::try_from(pool.live_count).unwrap_or(i64::MAX))
+            .map_or_else(|| stale_handle(handle, 0), |pool| count_i64(pool.live_count()))
     })
 }
 
@@ -234,7 +268,7 @@ pub extern "C" fn sal_rt_pool_capacity(handle: i64) -> i64 {
     with_state(|st| {
         st.pools
             .get(&handle)
-            .map_or_else(|| stale_handle(handle, 0), |pool| i64::try_from(pool.capacity).unwrap_or(i64::MAX))
+            .map_or_else(|| stale_handle(handle, 0), |pool| count_i64(pool.capacity()))
     })
 }
 

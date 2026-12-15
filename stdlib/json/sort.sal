@@ -1,0 +1,160 @@
+namespace stdlib.json
+  private function entryKeyCompare(doc: JsonDoc, a: Int, b: Int) returns Int
+    effects none
+    ensures result >= -1 and result <= 1
+  do
+    let x = listGet(doc.entries, a)
+    let y = listGet(doc.entries, b)
+    for k in 0..min(x.keyLen, y.keyLen)
+      let p = bytesGet(doc.text, x.keyStart + k)
+      let q = bytesGet(doc.text, y.keyStart + k)
+      if p != q
+        return if p < q
+          -1
+        else
+          1
+        end
+      end
+    end
+    if x.keyLen == y.keyLen
+      return 0
+    end
+    return if x.keyLen < y.keyLen
+      -1
+    else
+      1
+    end
+  end
+
+  private function setSlot(edit xs: List<Int>, i: Int, v: Int) returns Unit
+    effects [alloc]
+    requires i >= 0
+  do
+    if i < listLength(xs)
+      listSet(xs, i, v)
+    else
+      listPush(xs, v)
+    end
+  end
+
+  private record SortBuffers
+    indices: List<Int>
+    scratch: List<Int>
+  end
+
+  private record SortWindow
+    start: Int
+    length: Int
+  end
+
+  private record MergeSlice
+    start: Int
+    low: Int
+    middle: Int
+    high: Int
+  end
+
+  private function mergeRuns(doc: JsonDoc, edit buffers: SortBuffers, slice: MergeSlice) returns Unit
+    effects [alloc]
+  do
+    var i = slice.low
+    var j = slice.middle
+    var k = slice.low
+    while k < slice.high
+      var fromLeft = i < slice.middle
+      if i < slice.middle and j < slice.high
+        fromLeft = entryKeyCompare(doc, listGet(buffers.indices, slice.start + i), listGet(buffers.indices, slice.start + j)) <= 0
+      end
+      if fromLeft
+        listSet(buffers.scratch, slice.start + k, listGet(buffers.indices, slice.start + i))
+        i = i + 1
+      else
+        listSet(buffers.scratch, slice.start + k, listGet(buffers.indices, slice.start + j))
+        j = j + 1
+      end
+      k = k + 1
+    end
+  end
+
+  private function sortEntriesByKey(doc: JsonDoc, edit buffers: SortBuffers, window: SortWindow) returns Unit
+    effects [alloc]
+    requires window.start >= 0 and window.length >= 0
+  do
+    while listLength(buffers.scratch) < window.start + window.length
+      listPush(buffers.scratch, 0)
+    end
+    var width = 1
+    while width < window.length
+      var low = 0
+      while low < window.length
+        let middle = min(low + width, window.length)
+        let high = min(low + 2 * width, window.length)
+        mergeRuns(doc, edit buffers, MergeSlice(start: window.start, low: low, middle: middle, high: high))
+        low = high
+      end
+      for k in window.start..window.start + window.length
+        listSet(buffers.indices, k, listGet(buffers.scratch, k))
+      end
+      width = width * 2
+    end
+  end
+
+  private function relinkLive(edit doc: JsonDoc, objId: Int) returns Unit effects [alloc]
+  do
+    var n = listGet(doc.nodes, objId)
+    var prev = -1
+    var kept = 0
+    for k in 0..n.count
+      let e = n.first + k
+      if listGet(doc.entries, e).val >= 0
+        if prev >= 0
+          var p = listGet(doc.entries, prev)
+          p.next = e
+          listSet(doc.entries, prev, p)
+        else
+          n.first = e
+        end
+        prev = e
+        kept = kept + 1
+      end
+    end
+    var tail = listGet(doc.entries, prev)
+    tail.next = -1
+    listSet(doc.entries, prev, tail)
+    n.last = prev
+    n.count = kept
+    n.dense = false
+    listSet(doc.nodes, objId, n)
+  end
+
+  private function dedupObject(edit doc: JsonDoc, objectId: Int, edit buffers: SortBuffers) returns Unit
+    effects [alloc]
+  do
+    let n = listGet(doc.nodes, objectId)
+    for k in 0..n.count
+      setSlot(edit buffers.indices, k, n.first + k)
+    end
+    sortEntriesByKey(doc, edit buffers, SortWindow(start: 0, length: n.count))
+    var dups = 0
+    var r = 0
+    for k in 1..n.count
+      let er = listGet(buffers.indices, r)
+      let ek = listGet(buffers.indices, k)
+      if entryKeyCompare(doc, er, ek) == 0
+        var head = listGet(doc.entries, er)
+        var cur = listGet(doc.entries, ek)
+        setParent(edit doc, head.val, -1)
+        head.val = cur.val
+        listSet(doc.entries, er, head)
+        cur.val = -1
+        listSet(doc.entries, ek, cur)
+        dups = dups + 1
+      else
+        r = k
+      end
+    end
+    if dups > 0
+      relinkLive(edit doc, objectId)
+    end
+  end
+end

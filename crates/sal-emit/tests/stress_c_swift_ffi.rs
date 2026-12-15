@@ -17,11 +17,11 @@ mod common;
 #[path = "stress_c_swift_ffi/v2_app4.rs"]
 mod v2_app4;
 
-use common::{TempDir, check_sal};
+use common::{TempDir, check_sal, find_host_tool, find_swiftc};
 use sal_emit::{CEmitOptions, EmitTarget, emit_c_with_options, emit_module};
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 
 const ROWS_SAL: &str = "record Pt\n  x: Int32\n  y: Float64\n  tag: UInt8\nend\n\
 choice Mode\n  Fast\n  Slow\nend\n\
@@ -130,12 +130,8 @@ int main(void) {
 }
 "#;
 
-fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-}
-
 fn cc_available() -> bool {
-    Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
+    find_host_tool(None, "cc", &["--version"]).is_some()
 }
 
 /// `-fsanitize=address,undefined` when `cc` can link a sanitized program in `dir`.
@@ -165,9 +161,9 @@ fn build_and_run(label: &str, src: &str, host: &str, flag: bool) -> String {
     let san = sanitizers(dir.path());
     let built = Command::new("cc").current_dir(dir.path()).args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-g"]).args(&san)
         .args(["sal.c", "host.c", "-o", "prog"]).output().expect("run cc");
-    assert!(built.status.success(), "{label}: cc failed:\n{}\n--- sal.c ---\n{c}\n--- ffi.h ---\n{hdr}", text(&built));
+    assert!(built.status.success(), "{label}: cc failed:\n{}\n--- sal.c ---\n{c}\n--- ffi.h ---\n{hdr}", common::output_text(&built));
     let run = Command::new(dir.path().join("prog")).output().expect("run prog");
-    assert!(run.status.success(), "{label}: program failed {:?}:\n{}\n--- sal.c ---\n{c}", run.status, text(&run));
+    assert!(run.status.success(), "{label}: program failed {:?}:\n{}\n--- sal.c ---\n{c}", run.status, common::output_text(&run));
     String::from_utf8_lossy(&run.stdout).trim().to_string()
 }
 
@@ -251,10 +247,10 @@ fn p0_20d_fault_flag_traps_inside_while_loops_return_at_once() {
     let san = sanitizers(dir.path());
     let built = Command::new("cc").current_dir(dir.path()).args(["-std=c11", "-Wall", "-Wextra", "-Werror"]).args(&san)
         .args(["sal.c", "main.c", "-o", "prog"]).output().expect("run cc");
-    assert!(built.status.success(), "cc failed:\n{}\n{c}", text(&built));
+    assert!(built.status.success(), "cc failed:\n{}\n{c}", common::output_text(&built));
     // A hang here is the bug: `timeout` turns it into a failure instead of a stuck suite.
     let run = Command::new("timeout").arg("20").arg(dir.path().join("prog")).output().expect("run prog");
-    assert!(run.status.success(), "fault-flag program hung or crashed {:?}:\n{}\n{c}", run.status, text(&run));
+    assert!(run.status.success(), "fault-flag program hung or crashed {:?}:\n{}\n{c}", run.status, common::output_text(&run));
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
         "100/0/0 0/1/2 10/0/0 0/1/5 12/0/0 0/1/5 10/0/0 0/1/2 0/1/1 7/0/0 0/1/5 10/0/0 0/1/2",
@@ -283,9 +279,9 @@ fn p1_30a_result_unit_compiles_as_c11_body_and_header() {
     fs::write(dir.path().join("main.c"), "#include \"sal.h\"\n#include <stdio.h>\nint main(void) {\n\
         printf(\"%lld %lld\\n\", (long long)useOutcome(3), (long long)useOutcome(-4));\n  return 0;\n}\n").expect("write main.c");
     let built = Command::new("cc").current_dir(dir.path()).args(["-std=c11", "-Wall", "-Wextra", "-Werror", "sal.c", "main.c", "-o", "prog"]).output().expect("run cc");
-    assert!(built.status.success(), "cc failed:\n{}\n{c}\n{hdr}", text(&built));
+    assert!(built.status.success(), "cc failed:\n{}\n{c}\n{hdr}", common::output_text(&built));
     let run = Command::new(dir.path().join("prog")).output().expect("run prog");
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1 -4", "{}", text(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1 -4", "{}", common::output_text(&run));
 }
 
 const SLICE_SAL: &str = "function fill(edit s: Slice<Int>, v: Int)\n  for i in 0..sliceLength(s)\n    sliceSet(edit s, i, v + i)\n  end\nend\n\n\
@@ -307,12 +303,12 @@ fn p1_30b_slice_set_on_edit_slices_runs_in_c11_and_swift() {
         let san = sanitizers(dir.path());
         let built = Command::new("cc").current_dir(dir.path()).args(["-std=c11", "-Wall", "-Wextra", "-Werror"]).args(&san)
             .args(["sal.c", "main.c", "-o", "prog"]).output().expect("run cc");
-        assert!(built.status.success(), "cc failed:\n{}\n{c}", text(&built));
+        assert!(built.status.success(), "cc failed:\n{}\n{c}", common::output_text(&built));
         let run = Command::new(dir.path().join("prog")).output().expect("run prog");
-        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1006210", "{}\n{c}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1006210", "{}\n{c}", common::output_text(&run));
         // An out-of-range `sliceSet` traps like `sliceGet`.
         let oob = Command::new(dir.path().join("prog")).arg("oob").output().expect("run prog oob");
-        assert!(!oob.status.success(), "index 9 of a 4-element view must trap:\n{}", text(&oob));
+        assert!(!oob.status.success(), "index 9 of a 4-element view must trap:\n{}", common::output_text(&oob));
     }
     swift_check(&swift);
 }
@@ -320,14 +316,12 @@ fn p1_30b_slice_set_on_edit_slices_runs_in_c11_and_swift() {
 /// Compiles emitted Swift with a `main.swift` printing `useFill(3)` and runs it (when a Swift
 /// toolchain is installed): writes through `asEditSlice` / `subSliceEdit` views reach the array.
 fn swift_check(swift: &str) {
-    if !Command::new("swiftc").arg("--version").output().is_ok_and(|o| o.status.success()) {
-        return;
-    }
+    let Some(swiftc) = find_swiftc() else { return; };
     let dir = TempDir::new("p130b_swift");
     fs::write(dir.path().join("sal.swift"), swift).expect("write sal.swift");
     fs::write(dir.path().join("main.swift"), "print(useFill(3))\n").expect("write main.swift");
-    let out = Command::new("swiftc").current_dir(dir.path()).args(["sal.swift", "main.swift", "-o", "prog"]).output().expect("run swiftc");
-    assert!(out.status.success(), "swiftc rejected emitted Swift:\n{}\n{swift}", text(&out));
+    let out = Command::new(&swiftc).current_dir(dir.path()).args(["sal.swift", "main.swift", "-o", "prog"]).output().expect("run swiftc");
+    assert!(out.status.success(), "swiftc rejected emitted Swift:\n{}\n{swift}", common::output_text(&out));
     let run = Command::new(dir.path().join("prog")).output().expect("run swift prog");
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1006210", "{}\n{swift}", text(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1006210", "{}\n{swift}", common::output_text(&run));
 }

@@ -1,7 +1,7 @@
 //! Direct (non-transitive) facts for one symbol, plus its outgoing dependency edges.
 
 use super::{CapabilityTier, SymbolTargetReport, TargetCompat, TargetId, TargetIncompatibilityReason as Why};
-use crate::ast::{ChoiceDecl, Expr, FnSig, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
+use crate::ast::{AstChild, ChoiceDecl, Expr, FnSig, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
 use crate::checker::SymbolTable;
 use crate::checker::closures::syntactic_captures;
 use crate::checker::generics::builtin_generic_arity;
@@ -42,6 +42,11 @@ impl Node {
     // @sace-calls builtin_generic_arity
     // @sace-calls use_fn_parts
     // @sace-calls reject_unless
+        // @sace-calls use_named_type
+    // @sace-calls use_value_generic
+    // @sace-calls builtin_generic_arity
+    // @sace-calls use_fn_parts
+    // @sace-calls reject_unless
     pub(super) fn use_type(&mut self, ty: &TypeExpr) {
         match ty {
             TypeExpr::Named(name) => self.use_named_type(name),
@@ -65,7 +70,7 @@ impl Node {
             }
             TypeExpr::Generic { name, args } => {
                 // Typed containers and `Own` boxes need the heap runtime only Native links.
-                if matches!(name.as_str(), "List" | "Map" | "Set" | "Queue" | "Pool" | "Own") {
+                if crate::builtins::types::has_flag(name, crate::builtins::types::HEAP) {
                     self.raise(CapabilityTier::Alloc);
                     self.reject_unless(|p| p.heap, &Why::UsesHeapType(name.clone()));
                 } else {
@@ -80,19 +85,21 @@ impl Node {
 
     // @sace-calls raise
     // @sace-calls reject_unless
+        // @sace-calls raise
+    // @sace-calls reject_unless
     pub(super) fn use_effect(&mut self, effect: &str) {
-        let hosted = matches!(effect, "alloc" | "io" | "net" | "log");
-        if hosted {
+        let spec = crate::builtins::effects::effect_spec(effect);
+        if spec.is_some_and(|e| e.needs_alloc_tier) {
             self.raise(CapabilityTier::Alloc);
         }
         let reason = Why::UsesEffect(effect.to_string());
-        if hosted || effect == "ffi" {
+        if spec.is_some_and(|e| e.is_hosted) {
             self.reject_unless(|p| p.hosted_effects, &reason);
         } else {
             self.reject_unless(|p| p.effects, &reason);
         }
         self.facts.may_alloc |= effect == "alloc";
-        self.facts.may_suspend |= matches!(effect, "io" | "net");
+        self.facts.may_suspend |= spec.is_some_and(|e| e.may_suspend);
         self.facts.uses_ffi |= effect == "ffi";
     }// @sace-calls use_type
     // @sace-calls use_effect
@@ -134,6 +141,12 @@ impl Node {
     // @sace-calls use_match
     // @sace-calls bind_local, bind_type
     // @sace-calls in_scope
+        // @sace-calls use_type
+    // @sace-calls use_expr
+    // @sace-calls bind_local
+    // @sace-calls bind_type
+    // @sace-calls use_match
+    // @sace-calls in_scope
     pub(super) fn use_stmts(&mut self, stmts: &[Stmt], table: &SymbolTable) {
         // A block's closure-valued locals and local types end with it.
         let outer = (self.fn_locals.clone(), self.local_types.clone());
@@ -148,28 +161,16 @@ impl Node {
                     self.bind_local(name, ty.as_ref(), value, table);
                     self.bind_type(name, ty.as_ref(), value, table);
                 }
-                Stmt::Assign { target, value, .. } => {
-                    self.use_expr(target, table);
-                    self.use_expr(value, table);
-                }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.use_expr(cond, table);
-                    self.use_stmts(then_body, table);
-                    self.use_stmts(else_body, table);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.use_expr(cond, table);
-                    self.use_stmts(body, table);
-                }
                 Stmt::ForRange { var, start, end, body, .. } => {
                     self.use_expr(start, table);
                     self.use_expr(end, table);
                     self.in_scope(std::slice::from_ref(var), |node| node.use_stmts(body, table));
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
-                Stmt::Defer { body, .. } => self.use_stmts(body, table),
-                Stmt::Return { value: Some(expr), .. } | Stmt::Expr { expr, .. } => self.use_expr(expr, table),
-                Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+                _ => stmt.visit_children(|child| match child {
+                    AstChild::Expr(e) => self.use_expr(e, table),
+                    AstChild::Block(b) => self.use_stmts(b, table),
+                }),
             }
         }
         (self.fn_locals, self.local_types) = outer;
@@ -187,43 +188,46 @@ impl Node {
     // @sace-calls use_edit_captures
     // @sace-calls reject_unless
     // @sace-calls use_secret_call
+        // @sace-calls use_named_type
+    // @sace-calls use_variant
+    // @sace-calls use_type
+    // @sace-calls use_call
+    // @sace-calls use_secret_call
+    // @sace-calls resolve_method_callee
+    // @sace-calls use_edit_captures
+    // @sace-calls use_call_args
+    // @sace-calls use_stmts
+    // @sace-calls use_value
+    // @sace-calls use_match
+    // @sace-calls use_closure
+    // @sace-calls is_static_fn
+    // @sace-calls use_operand
+    // @sace-calls reject
+    // @sace-calls reject_unless
     pub(super) fn use_expr(&mut self, expr: &Expr, table: &SymbolTable) {
         match expr {
             Expr::IntLit(n, _) if !(i128::from(i32::MIN)..=i128::from(u32::MAX)).contains(n) => {
-                self.use_named_type("Int");
+                return self.use_named_type("Int");
             }
             Expr::FloatLit(v, _, _) if !v.is_finite() || v.abs() > f64::from(f32::MAX) => {
-                self.use_named_type("Float");
+                return self.use_named_type("Float");
             }
-            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) => {}
-            Expr::StrLit(..) => self.use_named_type("String"),
-            Expr::Var(name, _) => self.use_variant(name, table),
-            Expr::UnitWrap { expr, unit, .. } => {
+            Expr::StrLit(..) => return self.use_named_type("String"),
+            Expr::Var(name, _) => return self.use_variant(name, table),
+            Expr::UnitWrap { unit, .. } => {
                 self.types.insert(unit.clone());
-                self.use_expr(expr, table);
             }
-            Expr::Cast { expr, ty, .. } => {
-                self.use_type(ty);
-                self.use_expr(expr, table);
-            }
+            Expr::Cast { ty, .. } => self.use_type(ty),
             Expr::Unary { expr: inner, .. } if matches!(inner.as_ref(), Expr::IntLit(..)) => {
-                match expr.integer_literal() {
+                return match expr.integer_literal() {
                     Some(n) if (i128::from(i32::MIN)..=i128::from(i32::MAX)).contains(&n) => {}
                     Some(_) => self.use_named_type("Int"),
                     None => self.use_expr(inner, table),
-                }
+                };
             }
-            Expr::Unary { expr, .. }
-            | Expr::Old { expr, .. }
-            | Expr::FieldAccess { base: expr, .. } => self.use_expr(expr, table),
-            Expr::Try { expr, .. } => {
+            Expr::Try { .. } => {
                 // A `match` over a payload choice once monomorphized.
                 self.reject_unless(|p| p.payload_choice, &Why::UsesGenericType("Result".to_string()));
-                self.use_expr(expr, table);
-            }
-            Expr::Binary { lhs, rhs, .. } => {
-                self.use_expr(lhs, table);
-                self.use_expr(rhs, table);
             }
             Expr::Call { callee, args, type_args, .. } => {
                 type_args.iter().for_each(|ty| self.use_type(ty));
@@ -235,35 +239,38 @@ impl Node {
                     self.use_secret_call(args.first().map(|arg| &arg.expr), table);
                 }
                 args.iter().for_each(|arg| self.use_edit_captures(&arg.expr, table));
-                self.use_call_args(callee, args, table);
+                return self.use_call_args(callee, args, table);
             }
             Expr::MethodCall { receiver, method, args, .. } => {
-                // `h.cb(x)` through a record's `Fn` field lowers like `(h.cb)(x)`: a run-time value.
+                let recv_ty = self.evident_type(receiver, table);
                 let field_fn = |ty: &TypeExpr| table.record_instance(ty).is_some_and(|(_, fields)| fields.iter().any(|f| f.name == *method && matches!(f.ty, TypeExpr::Fn { .. })));
-                if let Expr::Var(name, _) = receiver.as_ref() && self.local_types.get(name).is_some_and(field_fn) {
+                if recv_ty.as_ref().is_some_and(field_fn) {
                     self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
-                } else {
+                } else if let Some(ty) = recv_ty.as_ref()
+                    && let TypeExpr::Named(name) = ty
+                    && table.interfaces.contains_key(name)
+                {
                     self.reject(&TargetId::ALL, &Why::UsesInterface);
+                } else if let Some(callee) = recv_ty.as_ref().and_then(|ty| crate::checker::methods::resolve_method_callee(table, ty, method)) {
+                    self.use_call(&callee, table);
+                    self.use_edit_captures(receiver, table);
+                    args.iter().for_each(|arg| self.use_edit_captures(&arg.expr, table));
+                } else if !table.interfaces.is_empty() && recv_ty.is_none() {
+                    // Conservatively preserve interface rejection only when interfaces exist and receiver type is opaque.
+                    if matches!(receiver.as_ref(), Expr::Var(..)) {
+                        self.reject(&TargetId::ALL, &Why::UsesInterface);
+                    }
                 }
-                self.use_expr(receiver, table);
-                for arg in args {
-                    self.use_expr(&arg.expr, table);
-                }
-            }
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.use_expr(cond, table);
-                self.use_stmts(then_body, table);
-                self.use_stmts(else_body, table);
             }
             Expr::ArrayLit { elements, .. } => {
-                elements.iter().for_each(|e| self.use_value(e, table));
+                return elements.iter().for_each(|e| self.use_value(e, table));
             }
-            Expr::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
+            Expr::Match { scrutinee, arms, .. } => return self.use_match(scrutinee, arms, table),
             // Anywhere but a direct call operand a closure is a first-class value.
             Expr::Closure { params, ret_type, effects, body, .. } => {
                 self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
                 self.use_edit_captures(expr, table);
-                self.use_closure(params, ret_type, effects, body, table);
+                return self.use_closure(params, ret_type, effects, body, table);
             }
             // Only a closure literal or a closure-valued local called in place is specialized
             // (`sal-mir` lowers `(f)(x)` as `f(x)`); any other callee is a run-time function value.
@@ -273,9 +280,14 @@ impl Node {
                 }
                 self.use_edit_captures(callee, table);
                 self.use_operand(callee, table);
-                args.iter().for_each(|arg| self.use_value(&arg.expr, table));
+                return args.iter().for_each(|arg| self.use_value(&arg.expr, table));
             }
+            _ => {}
         }
+        expr.visit_children(|child| match child {
+            AstChild::Expr(e) => self.use_expr(e, table),
+            AstChild::Block(b) => self.use_stmts(b, table),
+        });
     }
 
     /// The evident type of `value`: a record or choice constructor, a declared function's

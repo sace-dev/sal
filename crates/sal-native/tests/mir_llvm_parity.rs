@@ -2,34 +2,23 @@
 //! Cranelift JIT and Cranelift AOT backends: every case runs on all four and must agree exactly
 //! (same value, or a trap), and selected cases are also pinned to an absolute expected result.
 
+use std::path::Path;
+use sal_core::ast::ParamMode;
 use sal_core::numeric::IntWidth;
 use sal_mir::MirError;
-use sal_native::{
-    JitError, LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object,
-    compile_module_native, compile_module_object, emit_module_llvm_ir,
-};
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, emit_module_llvm_ir};
 
 mod common;
 
-use common::{TempDir, check_sal, lock_and_reset};
-use sal_native::aot::{build_runtime_staticlib, link_c_harness_with_libs};
+use common::native::{ParityCase, ParityExp, assert_all_backends_parity};
+use common::{TempDir, check_sal};
+use sal_native::aot::build_runtime_staticlib;
 use sal_native::llvm::{emit_mir_llvm_ir, find_clang};
 use sal_mir::mir::{
     MirArg, MirChoice, MirDecFrame, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule,
     MirParam, MirPlace, MirRecord, MirStmt, MirType, TRAP_CONTRACT, lower_module_to_mir,
     optimize_mir, verify_mir,
 };
-use sal_core::ast::ParamMode;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Outcome {
-    Value(i64),
-    Trap,
-}
 
 #[derive(Debug, Clone, Copy)]
 enum Exp {
@@ -40,97 +29,20 @@ enum Exp {
 
 type Case = (&'static str, &'static [i64], Exp);
 
-fn c_lit(v: i64) -> String {
-    if v == i64::MIN { "(-9223372036854775807LL - 1)".to_string() } else { format!("{v}LL") }
-}
-
-fn harness(cases: &[Case]) -> String {
-    let mut decls = std::collections::BTreeMap::new();
-    let mut body = String::new();
-    for (idx, (name, args, _)) in cases.iter().enumerate() {
-        decls.insert(*name, vec!["int64_t"; args.len()].join(", "));
-        let call: Vec<String> = args.iter().map(|a| c_lit(*a)).collect();
-        let _ = writeln!(body, "    case {idx}: r = {name}({}); break;", call.join(", "));
-    }
-    let mut out = String::from(
-        "#include <signal.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
-         static void on_trap(int sig) { _Exit(128 + sig); }\n",
-    );
-    for (name, params) in decls {
-        let params = if params.is_empty() { "void".to_string() } else { params };
-        let _ = writeln!(out, "extern int64_t {name}({params});");
-    }
-    let _ = write!(
-        out,
-        "int main(int argc, char **argv) {{\n  signal(SIGILL, on_trap); signal(SIGABRT, on_trap);\n\
-         \x20 signal(SIGFPE, on_trap);\n#ifdef SIGTRAP\n  signal(SIGTRAP, on_trap);\n#endif\n\
-         \x20 int64_t r = 0;\n  switch (argc > 1 ? atoi(argv[1]) : -1) {{\n{body}    default: return 99;\n  }}\n\
-         \x20 printf(\"%lld\\n\", (long long)r);\n  return 0;\n}}\n"
-    );
-    out
-}
-
-fn llvm_object(module: &sal_core::ast::Module, opt: LlvmOptLevel) -> Vec<u8> {
-    let options = LlvmBuildOptions { opt, entries: None, ..LlvmBuildOptions::default() };
-    compile_module_llvm_object(module, &options).unwrap_or_else(|e| panic!("LLVM {opt:?} build failed: {e}")).object_bytes
-}
-
-fn native_outcome(exe: &Path, idx: usize) -> Outcome {
-    let out = Command::new(exe).arg(idx.to_string()).output().expect("run native case");
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Outcome::Value(text.trim().parse().unwrap_or_else(|_| panic!("bad output `{text}`")));
-    }
-    match out.status.code() {
-        Some(c) if c >= 128 => Outcome::Trap,
-        other => panic!("{} case {idx} crashed ({other:?}): {}", exe.display(), String::from_utf8_lossy(&out.stderr)),
-    }
-}
-
 /// Build Cranelift AOT, LLVM `-O3`, and LLVM `-Oz` executables and compare every case with the JIT.
 fn assert_parity(label: &str, src: &str, cases: &[Case], rt: Option<(&Path, &[String])>) {
-    if find_clang().is_none() {
-        eprintln!("skipping `{label}` LLVM parity: no clang found");
-        return;
-    }
-    let module = check_sal(src);
-    let dir = TempDir::new(label);
-    let c_main = harness(cases);
-    let libs: Vec<&Path> = rt.iter().map(|(p, _)| *p).collect();
-    let flags: Vec<String> = rt.map(|(_, f)| f.to_vec()).unwrap_or_default();
-    let objects = [
-        ("cranelift_aot", compile_module_object(&module).expect("Cranelift AOT").object_bytes),
-        ("llvm_o3", llvm_object(&module, LlvmOptLevel::O3)),
-        ("llvm_oz", llvm_object(&module, LlvmOptLevel::Oz)),
-    ];
-    let mut exes = Vec::new();
-    for (tag, bytes) in objects {
-        let obj = dir.path().join(format!("{tag}.o"));
-        let exe = dir.path().join(tag);
-        fs::write(&obj, bytes).expect("write object");
-        link_c_harness_with_libs(&obj, &libs, &flags, &c_main, &exe)
-            .unwrap_or_else(|e| panic!("link {label}/{tag}: {e}"));
-        exes.push((tag, exe));
-    }
-    let jit = compile_module_native(&module).expect("Cranelift JIT");
-    for (idx, (name, args, exp)) in cases.iter().enumerate() {
-        let jit_out = {
-            let _guard = lock_and_reset();
-            match jit.call_i64(name, args) {
-                Ok(v) => Outcome::Value(v),
-                Err(JitError::RuntimeTrap { .. }) => Outcome::Trap,
-                Err(e) => panic!("{label}: JIT {name}{args:?}: {e}"),
-            }
-        };
-        match exp {
-            Exp::V(v) => assert_eq!(jit_out, Outcome::Value(*v), "{label}: JIT {name}{args:?}"),
-            Exp::Trap => assert_eq!(jit_out, Outcome::Trap, "{label}: JIT {name}{args:?}"),
-            Exp::Any => {}
-        }
-        for (tag, exe) in &exes {
-            assert_eq!(native_outcome(exe, idx), jit_out, "{label}: {tag} {name}{args:?} diverged from JIT");
-        }
-    }
+    let mapped: Vec<ParityCase> = cases
+        .iter()
+        .map(|&(name, args, exp)| {
+            let e = match exp {
+                Exp::V(v) => ParityExp::V(v),
+                Exp::Trap => ParityExp::Trap,
+                Exp::Any => ParityExp::Any,
+            };
+            (name, args, e)
+        })
+        .collect();
+    assert_all_backends_parity(label, &check_sal(src), &mapped, rt.is_some());
 }
 
 const INT_SAL: &str = "\

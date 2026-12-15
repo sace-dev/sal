@@ -32,53 +32,52 @@ enum OwnVisit {
 impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls visit_own_slot
     // @sace-calls for_each_index
+        // @sace-calls walk_own_slots
+    // @sace-calls visit_own_slot
+    // @sace-calls for_each_index
+    // @sace-calls clif_load_tag
     /// Apply `op` to every inline `Own` slot of the `ty` value at `addr`, whose first word is
     /// word `word` (an `i64`) of its box.
     fn walk_own(&mut self, ty: &MirType, addr: Value, word: Value, op: OwnVisit) -> Result<(), JitError> {
-        let mir = self.mir();
-        match ty {
-            MirType::Own(_) => self.visit_own_slot(addr, word, op)?,
-            MirType::Record(n) => {
-                for f in mir.records.get(n).into_iter().flat_map(|r| &r.fields).filter(|f| mir.needs_drop(&f.ty)) {
-                    let at = self.at(addr, f.offset);
-                    let w = self.b.ins().iadd_imm_s(word, i64::from(f.offset / 8));
-                    self.walk_own(&f.ty, at, w, op)?;
-                }
-            }
-            MirType::Choice(n) => {
-                let owning = mir.choices.get(n).into_iter().flat_map(|c| &c.variants);
-                let owning: Vec<_> = owning.filter(|v| v.fields.iter().any(|f| mir.needs_drop(&f.ty))).collect();
-                if owning.is_empty() {
-                    return Ok(());
-                }
-                let tag = self.clif_load_tag(ty, addr);
-                for v in owning {
-                    let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, v.tag);
-                    let (yes, next) = (self.b.create_block(), self.b.create_block());
-                    self.b.ins().brif(hit, yes, &[], next, &[]);
-                    self.b.switch_to_block(yes);
-                    for f in v.fields.iter().filter(|f| mir.needs_drop(&f.ty)) {
-                        let at = self.at(addr, f.offset);
-                        let w = self.b.ins().iadd_imm_s(word, i64::from(f.offset / 8));
-                        self.walk_own(&f.ty, at, w, op)?;
+        use crate::plan::WalkStep;
+        fn emit<M: ClifModule>(l: &mut FnLowerer<'_, '_, '_, M>, addr: Value, word: Value, op: OwnVisit, steps: &[WalkStep]) -> Result<(), JitError> {
+            for step in steps {
+                match step {
+                    WalkStep::Slot { offset } => {
+                        let at = l.at(addr, *offset);
+                        let w = if *offset == 0 { word } else { l.b.ins().iadd_imm_s(word, i64::from(*offset / 8)) };
+                        l.visit_own_slot(at, w, op)?;
                     }
-                    self.b.ins().jump(next, &[]);
-                    self.b.switch_to_block(next);
+                    WalkStep::Choice { offset, tag_ty, arms } => {
+                        let tag_at = l.at(addr, *offset);
+                        let tag = l.clif_load_tag(tag_ty, tag_at);
+                        for (vtag, body) in arms {
+                            let hit = l.b.ins().icmp_imm_s(IntCC::Equal, tag, *vtag);
+                            let (yes, next) = (l.b.create_block(), l.b.create_block());
+                            l.b.ins().brif(hit, yes, &[], next, &[]);
+                            l.b.switch_to_block(yes);
+                            emit(l, addr, word, op, body)?;
+                            l.b.ins().jump(next, &[]);
+                            l.b.switch_to_block(next);
+                        }
+                    }
+                    WalkStep::Array { offset, len, stride, elem } => {
+                        let base = l.at(addr, *offset);
+                        let base_w = if *offset == 0 { word } else { l.b.ins().iadd_imm_s(word, i64::from(*offset / 8)) };
+                        let n = l.b.ins().iconst(types::I64, i64::try_from(*len).unwrap_or(i64::MAX));
+                        l.for_each_index(n, |l, i| {
+                            let at = l.index_addr(base, i, *stride);
+                            let off = l.b.ins().imul_imm_s(i, i64::from(*stride / 8));
+                            let w = l.b.ins().iadd(off, base_w);
+                            emit(l, at, w, op, elem)
+                        })?;
+                    }
                 }
             }
-            MirType::Array(elem, len) if mir.needs_drop(elem) => {
-                let stride = mir.size_of(elem);
-                let n = self.b.ins().iconst(types::I64, i64::try_from(*len).unwrap_or(i64::MAX));
-                self.for_each_index(n, |l, i| {
-                    let at = l.index_addr(addr, i, stride);
-                    let off = l.b.ins().imul_imm_s(i, i64::from(stride / 8));
-                    let w = l.b.ins().iadd(off, word);
-                    l.walk_own(elem, at, w, op)
-                })?;
-            }
-            _ => {}
+            Ok(())
         }
-        Ok(())
+        let steps = crate::plan::walk_own_slots(self.mir(), ty);
+        emit(self, addr, word, op, &steps)
     }
 
     fn visit_own_slot(&mut self, addr: Value, word: Value, op: OwnVisit) -> Result<(), JitError> {

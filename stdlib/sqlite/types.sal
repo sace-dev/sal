@@ -1,0 +1,184 @@
+namespace stdlib.sqlite
+  choice SqlError
+    Sql
+    Busy
+    Constraint
+    NotFound
+    TypeMismatch
+    TxActive
+    InvalidArg
+    Io
+  end
+
+  choice SqlValue
+    Null
+    Int(value: Int64)
+    Float(value: Float64)
+    Text(value: String)
+    Blob(value: List<UInt8>)
+  end
+
+  record SqlRow
+    values: List<SqlValue>
+  end
+
+  record SqlTable
+    columns: List<String>
+    rows: List<SqlRow>
+  end
+
+  must record Connection
+    handle: Int64
+  end
+
+  must record Transaction
+    handle: Int64
+  end
+
+  function sqlErrorOf(code: Int32, kind: Int64) returns SqlError effects none
+  do
+    if code == stdlib::errSql()
+      if kind == 2
+        return SqlError::Busy
+      end
+      if kind == 3
+        return SqlError::Constraint
+      end
+      if kind == 4
+        return SqlError::TypeMismatch
+      end
+      if kind == 5
+        return SqlError::TxActive
+      end
+      return SqlError::Sql
+    end
+    if code == stdlib::errInvalidHandle() or code == stdlib::errInvalidArg()
+      return SqlError::InvalidArg
+    end
+    if code == stdlib::errIo()
+      return SqlError::Io
+    end
+    if code == stdlib::errNotFound()
+      return SqlError::NotFound
+    end
+    return SqlError::Sql
+  end
+
+  function sqlError(code: Int32) returns SqlError effects [io]
+  do
+    return sqlErrorOf(code, sal_std_sqlite_last_error_kind())
+  end
+
+  private function sqlUnit(code: Int32) returns Result<Unit, SqlError> effects [io]
+  do
+    if code != 0
+      return Err(sqlError(code))
+    end
+    return Ok()
+  end
+
+  private function sqlInt(r: Result<Int64, Int32>) returns Result<Int64, SqlError> effects [io]
+  do
+    match r
+      case Ok(v)
+        return Ok(v)
+      case Err(code)
+        return Err(sqlError(code))
+    end
+  end
+
+  function rowCount(t: SqlTable) returns Int
+    effects none
+    ensures result >= 0
+  do
+    return listLength(t.rows)
+  end
+
+  function colCount(t: SqlTable) returns Int
+    effects none
+    ensures result >= 0
+  do
+    return listLength(t.columns)
+  end
+
+  function cellAt(t: SqlTable, row: Int, col: Int) returns Result<SqlValue, SqlError>
+    effects none
+  do
+    if row < 0 or row >= listLength(t.rows)
+      return Err(SqlError::NotFound)
+    end
+    let r = listGet(t.rows, row)
+    if col < 0 or col >= listLength(r.values)
+      return Err(SqlError::NotFound)
+    end
+    return Ok(listGet(r.values, col))
+  end
+
+  function isNull(v: SqlValue) returns Bool effects none
+  do
+    match v
+      case SqlValue::Null
+        return true
+      else
+        return false
+    end
+  end
+
+  function asInt(v: SqlValue) returns Result<Int64, SqlError> effects none
+  do
+    match v
+      case SqlValue::Int(x)
+        return Ok(x)
+      else
+        return Err(SqlError::TypeMismatch)
+    end
+  end
+
+  function asFloat(v: SqlValue) returns Result<Float64, SqlError> effects none
+  do
+    match v
+      case SqlValue::Float(x)
+        return Ok(x)
+      else
+        return Err(SqlError::TypeMismatch)
+    end
+  end
+
+  function asText(v: SqlValue) returns Result<String, SqlError> effects none
+  do
+    match v
+      case SqlValue::Text(x)
+        return Ok(x)
+      else
+        return Err(SqlError::TypeMismatch)
+    end
+  end
+
+  function blobValue(b: Bytes) returns SqlValue effects [alloc]
+  do
+    var xs: List<UInt8> = listNew()
+    for i in 0..bytesLength(b)
+      listPush(xs, bytesGet(b, i))
+    end
+    return SqlValue::Blob(value: xs)
+  end
+
+  function blobBytes(xs: List<UInt8>) returns Bytes effects [alloc]
+  do
+    var output = bytesNew()
+    for i in 0..listLength(xs)
+      bytesPush(output, listGet(xs, i))
+    end
+    return output
+  end
+
+  function asBlob(v: SqlValue) returns Result<Bytes, SqlError> effects [alloc]
+  do
+    match v
+      case SqlValue::Blob(xs)
+        return Ok(blobBytes(xs))
+      else
+        return Err(SqlError::TypeMismatch)
+    end
+  end
+end

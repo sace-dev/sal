@@ -70,12 +70,14 @@ impl ChildKind {
 /// `sal_rt_pool_new_bounded_words`, every other op `{symbol}_words`; `None` otherwise.
 #[must_use]
 pub fn words_symbol(symbol: &str) -> Option<String> {
-    let (family, verb) = symbol.strip_prefix("sal_rt_")?.split_once('_')?;
+    let (prefix, verb) = symbol.strip_prefix("sal_rt_")?.split_once('_')?;
+    let family = ContainerFamily::ALL
+        .into_iter()
+        .find(|f| f.rt_prefix() == prefix && types::has_flag(f.name(), types::MUTABLE))?;
     match (family, verb) {
-        ("list" | "map" | "set" | "queue" | "pool", "clone" | "drop" | "rc" | "len") => Some(format!("sal_rt_words_{verb}")),
-        ("pool", "new") => Some("sal_rt_pool_new_words".to_string()),
-        ("list" | "map" | "set" | "queue" | "pool", _) => Some(format!("{symbol}_words")),
-        _ => None,
+        (_, "clone" | "drop" | "rc" | "len") => Some(format!("sal_rt_words_{verb}")),
+        (ContainerFamily::Pool, "new") => Some("sal_rt_pool_new_words".to_string()),
+        _ => Some(format!("{symbol}_words")),
     }
 }
 

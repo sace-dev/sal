@@ -1,4 +1,4 @@
-//! Binary operators: arithmetic, comparison, short-circuit logic and bitwise dispatch.
+//! Binary operators: arithmetic, string concatenation, comparison, short-circuit logic and bitwise dispatch.
 
 use super::bitwise::check_bitwise_binary;
 use super::const_eval::check_const_int_for_type;
@@ -44,6 +44,62 @@ pub(super) fn check_binary_operands(
     }
 }
 
+fn check_arith_binary(
+    checker: &mut FnChecker<'_>,
+    full_expr: &Expr,
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    span: Span,
+    expected: Option<&TypeExpr>,
+) -> Option<TypeExpr> {
+    let num_hint = expected.filter(|t| checker.table.is_numeric_type(t));
+    let (lt, rt) = check_binary_operands(checker, lhs, rhs, num_hint)?;
+    if op == BinOp::Add && lt == TypeExpr::named("String") && rt == TypeExpr::named("String") {
+        if checker.in_contract {
+            checker.push(span, "specification expressions must be pure (no effects or edit)".to_string(), None);
+        }
+        if !checker.sig.effects.effects.contains("alloc") {
+            checker.push(
+                span,
+                format!(
+                    "effect violation: `{}` (effects {}) cannot concatenate `String` with `+` (requires `[alloc]`)",
+                    checker.sig.name, checker.sig.effects
+                ),
+                Some(format!("add `alloc` to `{}` effects", checker.sig.name)),
+            );
+        }
+        return Some(TypeExpr::named("String"));
+    }
+    if !checker.table.types_equal(&lt, &rt) {
+        let hint = if op == BinOp::Add && (lt == TypeExpr::named("String") || rt == TypeExpr::named("String")) {
+            "string concatenation (`+` and `$\"...\"`) requires `String` operands".to_string()
+        } else {
+            "convert widths or units explicitly with `as` if intended".to_string()
+        };
+        checker.push(span, format!("cannot apply `{op}` to mismatched types `{lt}` and `{rt}`"), Some(hint));
+        return None;
+    }
+    if !checker.table.is_numeric_type(&lt) {
+        checker.push(span, format!("arithmetic operator `{op}` requires numeric type, got `{lt}`"), None);
+        return None;
+    }
+    if matches!(op, BinOp::Div | BinOp::Rem)
+        && matches!(checker.table.peel_units(&lt), TypeExpr::Named(n) if n == "Decimal")
+    {
+        checker.push(span, format!("operator `{op}` is not supported on exact `Decimal` without explicit rounding"), None);
+        return None;
+    }
+    if matches!(op, BinOp::Rem) && checker.table.contains_float(&lt) {
+        checker.push(span, format!("operator `%` is not supported on floating-point `{lt}`: no target implements a float remainder"), None);
+        return None;
+    }
+    if !check_const_int_for_type(checker, full_expr, &lt, span) {
+        return None;
+    }
+    Some(lt)
+}
+
 pub(super) fn check_binary_expr(
     checker: &mut FnChecker<'_>,
     full_expr: &Expr,
@@ -54,40 +110,9 @@ pub(super) fn check_binary_expr(
     expected: Option<&TypeExpr>,
 ) -> Option<TypeExpr> {
     match op {
+        // @sace-calls check_arith_binary
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-            let num_hint = expected.filter(|t| checker.table.is_numeric_type(t));
-            let (lt, rt) = check_binary_operands(checker, lhs, rhs, num_hint)?;
-            if !checker.table.types_equal(&lt, &rt) {
-                checker.push(
-                    span,
-                    format!("cannot apply `{op}` to mismatched types `{lt}` and `{rt}`"),
-                    Some("convert widths or units explicitly with `as` if intended".to_string()),
-                );
-                return None;
-            }
-            if !checker.table.is_numeric_type(&lt) {
-                checker.push(span, format!("arithmetic operator `{op}` requires numeric type, got `{lt}`"), None);
-                return None;
-            }
-            if matches!(op, BinOp::Div | BinOp::Rem)
-                && matches!(
-                    &lt,
-                    TypeExpr::Named(n)
-                        if n == "Decimal"
-                            || checker.table.units.get(n).is_some_and(|u| u.base == TypeExpr::named("Decimal"))
-                )
-            {
-                checker.push(span, format!("operator `{op}` is not supported on exact `Decimal` without explicit rounding"), None);
-                return None;
-            }
-            if matches!(op, BinOp::Rem) && checker.table.contains_float(&lt) {
-                checker.push(span, format!("operator `%` is not supported on floating-point `{lt}`: no target implements a float remainder"), None);
-                return None;
-            }
-            if !check_const_int_for_type(checker, full_expr, &lt, span) {
-                return None;
-            }
-            Some(lt)
+            check_arith_binary(checker, full_expr, op, lhs, rhs, span, expected)
         }
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let (lt, rt) = check_binary_operands(checker, lhs, rhs, None)?;

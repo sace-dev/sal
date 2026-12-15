@@ -7,7 +7,7 @@
 //! frame-scoped `Decimal128` handle marks or releases at all.
 
 use std::collections::BTreeMap;
-use sal_core::ast::{BinOp, Expr, Item, Module, Stmt, TypeExpr, UnaryOp};
+use sal_core::ast::{AstChild, BinOp, Expr, Item, Module, Stmt, TypeExpr, UnaryOp};
 
 /// Resolve `ty` through nominal `unit` aliases and `Secret<T>` wrappers (at most 16 hops) to
 /// the type that determines its layout.
@@ -67,44 +67,21 @@ pub(super) fn is_pure_int_expr(expr: &Expr) -> bool {
 }
 
 fn expr_mentions_decimal(expr: &Expr) -> bool {
-    match expr {
-        Expr::IntLit(_, _)
-        | Expr::FloatLit(_, _, _)
-        | Expr::BoolLit(_, _)
-        | Expr::StrLit(_, _)
-        | Expr::Var(_, _)
-        | Expr::Closure { .. } => false,
-        Expr::UnitWrap { expr, .. }
-        | Expr::Unary { expr, .. }
-        | Expr::FieldAccess { base: expr, .. }
-        | Expr::Old { expr, .. }
-        | Expr::Try { expr, .. } => expr_mentions_decimal(expr),
-        Expr::Cast { expr, ty, .. } => {
-            type_expr_mentions_decimal(ty) || expr_mentions_decimal(expr)
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_mentions_decimal(lhs) || expr_mentions_decimal(rhs)
-        }
-        Expr::Call { callee, args, .. } => {
-            callee.starts_with("decimal")
-                || callee.starts_with("sal_rt_dec_")
-                || args.iter().any(|a| expr_mentions_decimal(&a.expr))
-        }
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            expr_mentions_decimal(receiver)
-                || args.iter().any(|a| expr_mentions_decimal(&a.expr))
-        }
-        // @sace-calls stmts_mention_decimal
-        Expr::If { cond, then_body, else_body, .. } => {
-            expr_mentions_decimal(cond)
-                || stmts_mention_decimal(then_body)
-                || stmts_mention_decimal(else_body)
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            expr_mentions_decimal(scrutinee) || arms.iter().any(|arm| stmts_mention_decimal(&arm.body))
-        }
-        Expr::ArrayLit { elements, .. } => elements.iter().any(expr_mentions_decimal),
+    let direct = match expr {
+        Expr::Cast { ty, .. } => type_expr_mentions_decimal(ty),
+        Expr::Call { callee, .. } => callee.starts_with("decimal") || callee.starts_with("sal_rt_dec_"),
+        _ => false,
+    };
+    if direct {
+        return true;
     }
+    let mut found = false;
+    expr.visit_children(|child| match child {
+        AstChild::Expr(e) if !found => found = expr_mentions_decimal(e),
+        AstChild::Block(stmts) if !found => found = stmts_mention_decimal(stmts),
+        _ => {}
+    });
+    found
 }
 
 /// True iff `expr` is a direct float literal or negated float literal.
@@ -118,60 +95,45 @@ pub(super) fn is_float_lit_expr(expr: &Expr) -> bool {
 }
 
 fn stmts_mention_decimal(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Let { ty, value, .. } => {
-            ty.as_ref().is_some_and(type_expr_mentions_decimal) || expr_mentions_decimal(value)
+    stmts.iter().any(|stmt| {
+        if let Stmt::Let { ty: Some(ty), .. } = stmt
+            && type_expr_mentions_decimal(ty)
+        {
+            return true;
         }
-        Stmt::Assign { target, value, .. } => {
-            expr_mentions_decimal(target) || expr_mentions_decimal(value)
-        }
-        Stmt::If { cond, then_body, else_body, .. } => {
-            expr_mentions_decimal(cond)
-                || stmts_mention_decimal(then_body)
-                || stmts_mention_decimal(else_body)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_mentions_decimal(cond) || stmts_mention_decimal(body)
-        }
-        Stmt::ForRange { start, end, body, .. } => {
-            expr_mentions_decimal(start) || expr_mentions_decimal(end) || stmts_mention_decimal(body)
-        }
-        Stmt::Defer { body, .. } => stmts_mention_decimal(body),
-        Stmt::Break(_) | Stmt::Continue(_) => false,
-        Stmt::Match { scrutinee, arms, .. } => {
-            expr_mentions_decimal(scrutinee)
-                || arms.iter().any(|arm| stmts_mention_decimal(&arm.body))
-        }
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_mentions_decimal),
-        Stmt::Expr { expr, .. } => expr_mentions_decimal(expr),
+        let mut found = false;
+        stmt.visit_children(|child| match child {
+            AstChild::Expr(e) if !found => found = expr_mentions_decimal(e),
+            AstChild::Block(body) if !found => found = stmts_mention_decimal(body),
+            _ => {}
+        });
+        found
     })
 }
 
 /// `true` if any item of `sal_mod` mentions `Decimal128` values.
 #[must_use]
 pub fn module_uses_decimal(sal_mod: &Module) -> bool {
-    sal_mod.items.iter().any(|item| match item {
-        Item::Unit(u) => type_expr_mentions_decimal(&u.base),
-        Item::Record(r) => r.fields.iter().any(|f| type_expr_mentions_decimal(&f.ty)),
-        Item::Choice(c) => c
-            .variants
-            .iter()
-            .any(|v| v.fields.iter().any(|f| type_expr_mentions_decimal(&f.ty))),
-        Item::Fn(f) => {
-            f.sig.params.iter().any(|p| type_expr_mentions_decimal(&p.ty))
-                || type_expr_mentions_decimal(&f.sig.ret)
-                || stmts_mention_decimal(&f.body)
-                || f.contracts.iter().any(|c| match c {
-                    sal_core::ast::ContractClause::Requires(e, _)
-                    | sal_core::ast::ContractClause::Ensures(e, _) => expr_mentions_decimal(e),
-                })
+    sal_mod.items.iter().any(|item| {
+        if matches!(item, Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_)) {
+            return false;
         }
-        Item::ExternFn(sig) => {
-            sig.name.starts_with("sal_rt_dec_")
-                || sig.params.iter().any(|p| type_expr_mentions_decimal(&p.ty))
-                || type_expr_mentions_decimal(&sig.ret)
+        let mut sig_dec = false;
+        item.visit_signature_types(|ty| sig_dec |= type_expr_mentions_decimal(ty));
+        if sig_dec {
+            return true;
         }
-        Item::Interface(_) | Item::Test(_) | Item::Law(_) => false,
+        match item {
+            Item::Fn(f) => {
+                stmts_mention_decimal(&f.body)
+                    || f.contracts.iter().any(|c| match c {
+                        sal_core::ast::ContractClause::Requires(e, _)
+                        | sal_core::ast::ContractClause::Ensures(e, _) => expr_mentions_decimal(e),
+                    })
+            }
+            Item::ExternFn(sig) => sig.name.starts_with("sal_rt_dec_"),
+            _ => false,
+        }
     })
 }
 

@@ -391,8 +391,8 @@ impl Parser {
             TokenKind::Ident(word) if word == "enum" => {
                 self.err("SAL uses `choice Name ... end` instead of `enum`")
             }
-            TokenKind::Ident(word) if word == "import" || word == "use" => {
-                self.err("SAL has no `import`/`use` statements — reference symbols directly by name")
+            TokenKind::Ident(word) if word == "import" => {
+                self.err("SAL has no `import` statements — use `use ns::path` or `use ns::path as short` for namespace shorthand")
             }
             TokenKind::Ident(word) if word == "fn" => self.err(
                 "SAL uses `function name(...) returns Type do ... end` — use `function` instead of `fn`",

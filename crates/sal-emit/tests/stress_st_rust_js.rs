@@ -8,11 +8,11 @@
 
 mod common;
 
-use common::{TempDir, check_sal, node_available};
-use sal_emit::{EmitTarget, emit_module};
+use common::{TempDir, emit_checked, find_matiec_c_fn, locate_matiec, matiec_preamble, node_available, probe_tool};
+use sal_emit::EmitTarget;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const SRC_NAMES: &str = "choice ValveCommand\n  Hold\n  Vent\nend\n\nchoice Light\n  Red\n  Green\nend\n\n\
@@ -108,52 +108,30 @@ function pow2Sweep() returns Int\n  var acc = 0\n  var p = 1.0\n  for i in 0..30
     acc = fold(acc, (p + p / 4503599627370496.0) as Decimal)\n    acc = fold(acc, (p - p / 9007199254740992.0) as Decimal)\n    p = p * 2.0\n  end\n  return acc\nend\n";
 
 fn emit(src: &str, target: EmitTarget) -> String {
-    emit_module(&check_sal(src), target).unwrap_or_else(|e| panic!("emit {target:?}: {e}\n{src}"))
+    emit_checked(src, target)
 }
 
 fn tool_ok(bin: &Path, arg: &str) -> bool {
-    Command::new(bin).arg(arg).output().is_ok_and(|o| o.status.success())
-}
-
-/// MatIEC `iec2c` and its library directory (with `C/iec_std_lib.h`), plus `cc`.
-fn matiec() -> Option<(PathBuf, PathBuf)> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let mut bins: Vec<PathBuf> = std::env::var("SAL_IEC2C_BIN").map(PathBuf::from).into_iter().collect();
-    bins.extend([PathBuf::from("iec2c"), home.join(".local/bin/iec2c")]);
-    let iec2c = bins.into_iter().find(|b| tool_ok(b, "-v") || tool_ok(b, "-h"))?;
-    let libs = [home.join(".local/share/matiec/lib"), PathBuf::from("/usr/share/matiec/lib"), PathBuf::from("/usr/local/share/matiec/lib")];
-    let lib = libs.into_iter().find(|d| d.join("C/iec_std_lib.h").is_file())?;
-    tool_ok(Path::new("cc"), "--version").then_some((iec2c, lib))
+    probe_tool(bin, &[arg])
 }
 
 /// `iec2c` must accept `st`; its C (via `cc`) must return `want` from each `(FUNCTION, args)`
 /// call without raising `SAL_FAULT`.
 fn st_exec(label: &str, st: &str, calls: &[(&str, &[i64], i64)]) {
-    let Some((iec2c, lib)) = matiec() else { return };
-    let dir = TempDir::new(label);
-    let (st_path, out) = (dir.path().join("prog.st"), dir.path().join("out"));
-    fs::create_dir_all(&out).and_then(|()| fs::write(&st_path, st)).expect("write ST");
-    let iec = Command::new(&iec2c).args(["-f", "-l", "-p", "-I"]).arg(&lib).arg("-T").arg(&out).arg(&st_path).output().expect("run iec2c");
-    assert!(iec.status.success(), "iec2c rejected `{label}`:\n{}{}\n{st}", String::from_utf8_lossy(&iec.stdout), String::from_utf8_lossy(&iec.stderr));
-    let pous = fs::read_to_string(out.join("POUS.c")).expect("POUS.c");
-    let mut main = String::from("#include \"iec_std_lib.h\"\n#include \"accessor.h\"\n#include \"POUS.h\"\n#include \"POUS.c\"\n#include <stdio.h>\n\
-        TIME __CURRENT_TIME;\nBOOL __DEBUG;\nint main(void) {\n  BOOL eno = 0, fault = 0; DINT code = 0; long long v = 0;\n");
-    for (name, args, want) in calls {
-        let c_fn = pous.lines().find_map(|l| {
-            let (_, rest) = l.trim_start().trim_start_matches("static ").split_once(' ')?;
-            let f = rest.split_once('(')?.0.trim();
-            f.trim_start_matches('_').eq_ignore_ascii_case(name).then(|| f.to_string())
-        });
-        let c_fn = c_fn.unwrap_or_else(|| panic!("`{label}`: no C function for `{name}`"));
-        let a: String = args.iter().map(|x| format!(", (LINT){x}")).collect();
-        let _ = writeln!(main, "  v = (long long){c_fn}(1, &eno{a}, &fault, &code);\n  if (fault || v != {want}LL) {{ printf(\"{name}: %lld fault=%d\\n\", v, (int)fault); return 1; }}");
-    }
-    main.push_str("  return 0;\n}\n");
-    fs::write(out.join("main.c"), main).expect("write main.c");
-    let exe = out.join("run");
-    let cc = Command::new("cc").args(["-O1", "-w"]).arg(format!("-I{}", lib.join("C").display())).arg(format!("-I{}", out.display()))
-        .arg(out.join("main.c")).arg("-o").arg(&exe).arg("-lm").output().expect("run cc");
-    assert!(cc.status.success(), "cc rejected MatIEC C for `{label}`:\n{}", String::from_utf8_lossy(&cc.stderr));
+    let Some(matiec) = locate_matiec() else { return };
+    let Some((_dir, exe)) = matiec.compile_st_driver(label, st, &["-O1", "-w"], |pous_c, pous_h, c_inc| {
+        let mut main = matiec_preamble(c_inc, pous_c, pous_h);
+        main.push_str("int main(void) {\n  BOOL eno = 0, fault = 0; DINT code = 0; long long v = 0;\n");
+        for (name, args, want) in calls {
+            let c_fn = find_matiec_c_fn(pous_h, name)
+                .or_else(|| find_matiec_c_fn(pous_c, name))
+                .unwrap_or_else(|| panic!("`{label}`: no C function for `{name}`"));
+            let a: String = args.iter().map(|x| format!(", (LINT){x}")).collect();
+            let _ = writeln!(main, "  v = (long long){c_fn}(1, &eno{a}, &fault, &code);\n  if (fault || v != {want}LL) {{ printf(\"{name}: %lld fault=%d\\n\", v, (int)fault); return 1; }}");
+        }
+        main.push_str("  return 0;\n}\n");
+        main
+    }) else { return };
     let run = Command::new(&exe).output().expect("run ST binary");
     assert!(run.status.success(), "`{label}` ST result mismatch: {}", String::from_utf8_lossy(&run.stdout));
 }
