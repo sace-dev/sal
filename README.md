@@ -1,13 +1,13 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/sal-apollo-banner-dark.svg" />
-    <img src="assets/logo/sal-apollo-banner-light.svg" alt="SAL — Systems Language with Built-In Proofs" width="720" />
+    <img src="assets/logo/sal-apollo-banner-light.svg" alt="SAL — Fast, Safe Systems Language with Built-In Proofs" width="720" />
   </picture>
 </div>
 
 <div align="center">
 
-### Rust's safety. C's speed. Swift's readability. Built-in proofs that make your code faster.
+### Rust's safety. C's speed. Swift's readability. Compiles in milliseconds.
 
 SAL is a compiled systems language with **no garbage collector**, **no lifetime annotations**, **automatic secret wiping**, **built-in post-quantum TLS 1.3** (no OpenSSL), and a **built-in formal prover** — compiling one codebase to native binaries, 1.2 KB WebAssembly, GPU shaders, and bare-metal firmware.
 
@@ -17,22 +17,48 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 [![AWS Run 4 burn-in](https://img.shields.io/badge/burn--in-0_bugs_%C2%B7_687M_ops-D86036?style=flat-square)](docs/explanation/FORMAL_VERIFICATION.md#aws-run-4)
 [![MIT License](https://img.shields.io/badge/license-MIT-171B20?style=flat-square)](LICENSE)
 
-[Why SAL](#why-sal) · [Show Me the Code](#show-me-the-code) · [10 Targets](#one-language-10-targets) · [Stdlib v1](#batteries-included-stdlib-v1) · [Compare](#how-sal-compares) · [Quick Start](#try-it-in-30-seconds) · [VS Code & AI Agents](#editor-support--ai-agents) · [Docs](docs/README.md)
+[Problems SAL Solves](#problems-sal-solves-immediately) · [Benchmarks](#speed--compile-benchmarks) · [Code](#show-me-the-code) · [10 Targets](#one-language-10-targets) · [Stdlib v1](#batteries-included-stdlib-v1) · [Quick Start](#try-it-in-30-seconds) · [Docs](docs/README.md)
 
 </div>
 
 ---
 
-## Why SAL
+## Problems SAL Solves Immediately
 
-Most systems languages make you pick your poison: fight a borrow checker, live with garbage-collector pauses, or hope your C memory bugs stay hidden. SAL gives you **memory safety, predictable performance, and built-in verification** without the syntax tax:
+Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time:
 
-- **No unit mix-ups:** Money, timestamps, and IDs can never be accidentally added or swapped — enforced at compile time with zero runtime overhead.
-- **No forgotten keys, locks, or transactions:** Sensitive handles like keyrings, one-time crypto nonces, and database transactions must be used or closed exactly once. Reusing a nonce or leaking a handle simply won't compile.
-- **Secrets that refuse to leak:** Mark sensitive values as secret and the compiler blocks accidental logging, formatting, or network leaks — then wipes their memory automatically when you're done.
-- **Memory safety without lifetime headaches or GC pauses:** Deterministic cleanup with no garbage collector and no borrow-checker lifetime annotations.
-- **Proofs that delete runtime checks:** Write simple rules and guarantees next to your functions. When the compiler proves a check can never fail, it strips that check out of the final binary for free speed.
-- **No hidden side effects:** Functions are pure by default. If a function allocates memory, touches disk, or opens a network socket, its signature has to declare it.
+- **Slow compiles and endless borrow-checker fights:** Waiting minutes for builds or fighting lifetime annotations just to refactor a helper slows teams down. SAL type-checks in **~2 ms**, compiles to WebAssembly in **~3 ms** or optimized native code in **~25 ms**, and delivers memory safety with **zero lifetime annotations**.
+- **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
+- **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs at **C-level speed** with **no garbage collector** and **deterministic cleanup**.
+- **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
+- **Rewriting the same logic for backend, browser, and edge:** Stop maintaining separate copies in Rust/Go, TypeScript, and C. Compile the exact same SAL codebase to native binaries, tiny WebAssembly modules, GPU shaders, C23, TypeScript, and microcontrollers.
+
+---
+
+## Speed & Compile Benchmarks
+
+Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96.0`, `Node v24`, `Python 3.12`) using [`benchmarks/bench.sal`](benchmarks/bench.sal) against identical C and Rust code producing identical checksums. Run it yourself with `bash benchmarks/run.sh`.
+
+### Compile speed & output size (median of 7 runs)
+
+| Command | Time | Output size |
+|---|---:|---:|
+| `sal check` (types + safety + secrets + effects) | **2.1 ms** | — |
+| `sal build --target wasm` | **2.8 ms** | **1.9 KB** `.wasm` |
+| `sal build` (Cranelift native AOT) | **13.1 ms** | **2.4 KB** `.o` |
+| `sal build --release` (LLVM `-O3`) | **25.6 ms** | **2.3 KB** `.o` |
+| `clang -O3 -c` (C) | 23.6 ms | 2.2 KB `.o` |
+| `rustc -O --crate-type=staticlib` (Rust) | 41.2 ms | — |
+
+### Runtime speed (best of 5 runs, identical checksums)
+
+| Benchmark | **SAL (`--release`)** | C (`clang -O3`) | Rust (`rustc -O`) | Node v24 / Python 3.12 |
+|---|---:|---:|---:|---:|
+| **64M Array Stencil** (bounds-checked) | **16.8 ms** | 16.7 ms | 16.7 ms | 193.9 ms (Node — **11.5× slower**) |
+| **100M Ledger Transfers** (units + contracts) | **56.5 ms** | 54.2 ms | 54.6 ms | ~3,493 ms (Python — **62× slower**) |
+| **100M 64-bit Hash Mix** | **140.7 ms** | 130.5 ms | 131.5 ms | — |
+
+> **When proofs beat `rustc -O`:** On proof-elided hot kernels ([`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md)), SAL's compiler deletes bounds and overflow checks that Rust still has to run — measuring **up to 2.3× faster than `rustc -O` on x86-64** (`6.61 ms` vs `15.51 ms` per 10M auth checks), **2.1× faster on Apple Silicon ARM64**, and **82 ns/check in 1.7 KB** on an ESP32-P4 microcontroller.
 
 ---
 
@@ -40,7 +66,7 @@ Most systems languages make you pick your poison: fight a borrow checker, live w
 
 > *GitHub code blocks below use `lua` fencing for readable syntax coloring until GitHub Linguist adds `.sal`. For full native SAL highlighting, smart block-end matching, and bundled **`SAL Apollo Dark`** / **`SAL Apollo Light`** themes, install the zero-daemon VS Code / Cursor extension in [`editors/vscode/`](editors/vscode/README.md).*
 
-### 1. Safe, provable business logic (19 lines)
+### 1. Safe, provable business logic (20 lines)
 
 Money can never be mixed with plain numbers, mutation is explicit, functions are pure by default, and rules written right next to your code are both tested and mathematically proved:
 
@@ -67,7 +93,7 @@ do
 end
 ```
 
-### 2. Post-quantum encryption with compiler-enforced cleanup (24 lines)
+### 2. Post-quantum encryption with compiler-enforced cleanup (26 lines)
 
 Encrypt data under a strict post-quantum policy, rotate keys, and decrypt — with a one-time nonce that can never be reused and a keyring the compiler refuses to let you leak (zero OpenSSL, zero AWS-LC):
 
@@ -113,13 +139,13 @@ flowchart LR
   SRC[".sal Source"] --> CHECK["Type, Safety, Secret & Effect Checker"]
   CHECK --> OPT["Verified Optimizer (removes proven checks)"]
   OPT --> NATIVE["Native: Fast JIT · AOT · LLVM -O3"]
-  OPT --> EDGE["Edge & Embedded: WebAssembly (< 2 KB) · ARM/RISC-V MCU (< 1.5 KB)"]
+  OPT --> EDGE["Edge & Embedded: WebAssembly · ARM/RISC-V MCU"]
   OPT --> ACCEL["Specialized: WebGPU Shaders (WGSL) · Industrial PLC"]
   OPT --> INTEROP["Interop: C23 · TypeScript"]
   OPT --> PROVE["Formal Verification: SMT + Lean 4.36 Proofs"]
 ```
 
-- **Tiny binaries enforced in CI:** `examples/bank.sal` compiles to a **1.2 KB** WebAssembly module (sub-2 KB WebAssembly and sub-1.5 KB microcontroller budgets) — ideal for zero-server browser apps, edge workers, and embedded hardware.
+- **Zero runtime bloat:** SAL doesn't ship a heavy runtime or garbage collector — `examples/bank.sal` compiles to a **1.2 KB** WebAssembly module (your own apps can scale to any size, with near-zero baseline overhead).
 - **No brittle relative file imports:** `use stdlib::crypto` resolves by logical namespace, never by `../../../crypto.sal`, so moving or reorganizing files never breaks callers.
 - **Optional symbol-level incremental tooling ([SACE](docs/reference/SYMBOL_STORE_CONTRACT.md)):** SAL works cleanly with normal `.sal` files and Git, and also integrates with SACE so editing a function body without changing its signature re-verifies only that single function.
 
@@ -178,9 +204,8 @@ cargo run -q -p sal-cli -- run examples/bank.sal transferDemo 1000 250
 # 2. Run the post-quantum ML-KEM-768 + canonical JSON vault test
 cargo run -q -p sal-cli -- test --stdlib=stdlib examples/pqc_vault.sal
 
-# 3. Type-check and verify canonical formatting
-cargo run -q -p sal-cli -- check --stdlib=stdlib examples/pqc_vault.sal
-cargo run -q -p sal-cli -- fmt --check examples/pqc_vault.sal
+# 3. Reproduce the SAL vs C vs Rust speed & compile benchmarks locally
+bash benchmarks/run.sh
 
 # 4. Compile to a release native binary (LLVM -O3) or 1.2 KB WebAssembly
 cargo run -q -p sal-cli -- build --release examples/bank.sal -o bank
@@ -206,7 +231,7 @@ cargo run -q -p sal-cli -- prove --lean --entry xxhLanesFold stdlib/hash/pure.sa
 | First program walkthrough | [`docs/tutorials/FIRST_PROGRAM.md`](docs/tutorials/FIRST_PROGRAM.md) |
 | Language cheatsheet & full spec | [`docs/reference/CHEATSHEET.md`](docs/reference/CHEATSHEET.md) · [`docs/reference/SPEC.md`](docs/reference/SPEC.md) |
 | AI agent reference | [`llms.txt`](llms.txt) · [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md) |
-| Why safety drives speed | [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md) |
+| Speed & proof-elision ledger | [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md) · [`benchmarks/run.sh`](benchmarks/run.sh) |
 | Formal verification & burn-in report | [`docs/explanation/FORMAL_VERIFICATION.md`](docs/explanation/FORMAL_VERIFICATION.md) |
 | Multi-target compilation guide | [`docs/guides/MULTI_TARGET.md`](docs/guides/MULTI_TARGET.md) |
 | Proving & testing guide | [`docs/guides/PROVING_AND_TESTING.md`](docs/guides/PROVING_AND_TESTING.md) |

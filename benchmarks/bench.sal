@@ -1,0 +1,59 @@
+unit Cents: Int
+
+record Account
+  balance: Cents
+  txCount: Int
+end
+
+function hashMix(rounds: Int, seed: Int) returns Int
+  requires rounds >= 0 and rounds <= 200000000
+do
+  var h = seed
+  for i in 0..rounds
+    let x = (h ^ i) & 2147483647
+    let y = x * 2654435761 >> 7 & 2147483647
+    h = h + y & 2147483647
+  end
+  return h
+end
+
+function arrayStencil(rounds: Int) returns Int
+  requires rounds >= 0 and rounds <= 1000000
+do
+  var buf: Array<Int, 64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+  var acc = 0
+  for r in 0..rounds
+    for i in 0..64
+      let v = arrayGet(buf, i) + r & 65535
+      arraySet(edit buf, i, v)
+      acc = acc + v & 2147483647
+    end
+  end
+  return acc
+end
+
+function ledgerStep(edit account: Account, delta: Cents) returns Cents
+  requires delta >= 0 Cents and delta <= 1000 Cents
+  requires account.balance >= 0 Cents and account.balance <= 1000000000000 Cents
+  requires account.txCount >= 0 and account.txCount <= 200000000
+do
+  let next = account.balance + delta
+  account.balance = if next > 1000000000 Cents
+    next - 1000000000 Cents
+  else
+    next
+  end
+  account.txCount = account.txCount + 1
+  return account.balance
+end
+
+function ledgerBench(rounds: Int) returns Int
+  requires rounds >= 0 and rounds <= 100000000
+do
+  var account = Account(balance: 0 Cents, txCount: 0)
+  for i in 0..rounds
+    let delta = ((i & 255) + 1) Cents
+    let _ = ledgerStep(edit account, delta)
+  end
+  return account.balance as Int + account.txCount
+end
