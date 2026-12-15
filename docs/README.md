@@ -18,8 +18,8 @@ Check, prove, test, and build SAL's symbol-addressed core today. Choose a page b
 
 ## Where should I start?
 
-- **New to SAL or using an AI coding agent.** Hand [`llms.txt`](../llms.txt) or the [Agent guide](reference/AGENT_GUIDE.md) to your agent, run the [ledger demo](../README.md#quick-start), and keep the [cheat sheet](reference/CHEATSHEET.md) nearby.
-- **Systems engineer.** Pick a [compilation target](../README.md#how-one-core-reaches-10-targets), read [safety drives speed](explanation/SAFETY_DRIVES_SPEED.md), then review [ownership and concurrency](explanation/CONCURRENCY.md).
+- **New to SAL or using an AI coding agent.** Hand [`llms.txt`](../llms.txt) or the [Agent guide](reference/AGENT_GUIDE.md) to your agent, run the [ledger demo](../README.md#try-it-in-30-seconds), and keep the [cheat sheet](reference/CHEATSHEET.md) nearby.
+- **Systems engineer.** Pick a [compilation target](../README.md#one-language-10-targets), read [safety drives speed](explanation/SAFETY_DRIVES_SPEED.md), then review [ownership and concurrency](explanation/CONCURRENCY.md).
 - **Formal methods.** Start with [proving and testing](guides/PROVING_AND_TESTING.md) and [verification evidence](explanation/FORMAL_VERIFICATION.md), then read the [academic papers](papers/PROOF_CARRYING_COMPILATION.md).
 - **Contributor.** Read the [symbol-store contract](reference/SYMBOL_STORE_CONTRACT.md) and [SAL agent rules](../AGENTS.md). Use the [documentation skill](../.agents/skills/sal-docs/SKILL.md) when editing docs.
 

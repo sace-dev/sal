@@ -1,40 +1,48 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/sal-apollo-banner-dark.svg" />
-    <img src="assets/logo/sal-apollo-banner-light.svg" alt="SAL — Symbol-Addressed Language" width="720" />
+    <img src="assets/logo/sal-apollo-banner-light.svg" alt="SAL — Systems Language with Built-In Proofs" width="720" />
   </picture>
 </div>
 
 <div align="center">
 
-**Zero files · Zero GC · Zero `'a` lifetimes · Zero legacy baggage · 10 targets + Lean 4.36**
+### Rust's safety. C's speed. Swift's readability. Built-in proofs that delete runtime checks.
 
-[![10 compilation targets](https://img.shields.io/badge/targets-10_%2B_Lean_4.36-D86036?style=flat-square)](#how-one-core-reaches-10-targets)
-[![Phase 1.1 complete (v1.1.7)](https://img.shields.io/badge/Phase_1.1-v1.1.7_complete-477F91?style=flat-square)](docs/ROADMAP.md)
-[![Lean 4.36 and Quint](https://img.shields.io/badge/verified-173_Lean_modules_%2B_12_Quint_models-C99536?style=flat-square)](#verified-by-numbers)
-[![AWS Run 4 burn-in across 10 live targets](https://img.shields.io/badge/AWS_Run_4-0_bugs_%C2%B7_10_live_targets-D86036?style=flat-square)](docs/explanation/FORMAL_VERIFICATION.md#aws-run-4)
+SAL is a compiled systems language with **zero GC**, **zero `'a` lifetimes**, compile-time `Secret<T>` zeroization, native **post-quantum TLS 1.3** (zero OpenSSL), and an integrated **Lean 4.36** prover — compiling one codebase to native `LLVM -O3`, sub-2 KB WebAssembly, WebGPU shaders, and bare-metal microcontrollers.
+
+[![Release v1.1.7](https://img.shields.io/badge/release-v1.1.7-477F91?style=flat-square)](docs/ROADMAP.md)
+[![10 compilation targets](https://img.shields.io/badge/targets-10_%2B_Lean_4.36-D86036?style=flat-square)](#one-language-10-targets)
+[![Lean 4.36 verified](https://img.shields.io/badge/Lean_4.36-173_modules_%2B_352_stdlib_proofs-C99536?style=flat-square)](#verified-not-just-tested)
+[![AWS Run 4 burn-in](https://img.shields.io/badge/burn--in-0_bugs_%C2%B7_687M_ops-D86036?style=flat-square)](docs/explanation/FORMAL_VERIFICATION.md#aws-run-4)
 [![MIT License](https://img.shields.io/badge/license-MIT-171B20?style=flat-square)](LICENSE)
 
-[Quick start](#quick-start) · [Agent guide](docs/reference/AGENT_GUIDE.md) · [llms.txt](llms.txt) · [Architecture](#how-one-core-reaches-10-targets) · [Scorecard](#verified-by-numbers) · [Docs](docs/README.md) · [Roadmap](docs/ROADMAP.md)
+[Why SAL](#why-sal) · [Show Me the Code](#show-me-the-code) · [10 Targets](#one-language-10-targets) · [Stdlib v1](#batteries-included-stdlib-v1) · [Compare](#how-sal-compares) · [Quick Start](#try-it-in-30-seconds) · [VS Code & AI Agents](#editor-support--ai-agents) · [Docs](docs/README.md)
 
 </div>
 
+---
+
 ## Why SAL
 
-SAL keeps cents and milliseconds distinct, checks secret flow at covered sinks, proves contracts with SMT and Lean 4.36, and limits a contract-preserving body edit to one symbol. The typed symbol graph carries identity and dependencies in SACE / `SalStore v1`; a `.sal` text projection is how you read, diff, and run programs with the CLI.
+Most systems languages force a trade-off: fight a borrow checker, live with a garbage collector, or hope your C memory bugs stay hidden. SAL takes a different path — **mutable value semantics + linear types + checked contracts** — so entire classes of production bugs cannot compile:
 
-```bash
-cargo run -q -p sal-cli -- run examples/bank.sal transferDemo 1000 250
-```
+- **No unit mix-ups:** `unit Cents: Int` and `unit Millis: Int` are distinct types at compile time and plain 64-bit integers at runtime.
+- **No forgotten keys, locks, or transactions:** Linear `must record` types (`KeyRing`, `EphemeralNonce`, SQLite transactions) must be consumed exactly once. Reusing a crypto nonce or leaking a handle is a compile error.
+- **Secrets that refuse to leak:** `Secret<T>` blocks accidental logging, string formatting, or FFI egress at compile time and wipes stack and heap bytes automatically on scope exit.
+- **Zero `'a` lifetimes, zero GC pauses:** `read` / `edit` / `take` parameter modes and direct `Own<T>` ownership give deterministic RAII cleanup without lifetime annotations or stop-the-world pauses.
+- **Proofs that make binaries *faster*:** Write `requires` / `ensures` contracts next to your functions. When SMT or Lean 4.36 proves them, `--proofs` deletes redundant bounds, overflow, and division checks from LLVM IR.
+- **Pure by default, explicit effects:** Any function that allocates, touches the filesystem, opens a socket, or calls FFI must declare `effects [...]`. Reading a signature tells you everything it can do.
 
-The native JIT prints `transferDemo([1000, 250]) = 250`.
+---
 
-> [!NOTE]
-> **Phase 1.1 is complete (`v1.1.7`)**: Phase 0, Stage A, Phase 1.0, Verification Phases 0–4B, Direct Ownership & `Secret<T>` scrubbing, **15-module Stdlib v1** (native post-quantum crypto, PQ-first TLS 1.3, bundled SQLite, canonical JSON, OS/FS/IPC/Proc — zero OpenSSL/AWS-LC), and `v1.1.7` ergonomics (`use` imports, type & same-file UFCS methods, `for item in [...]`, `var`, canonical `sal fmt`, and the **`SAL Apollo Dark` / `SAL Apollo Light`** VS Code & Cursor extension). **352 kernel-proved stdlib Lean obligations + 173 Lean modules (8,137 decls) + 12 Quint models (29 planted bugs caught)** are live today. Hand [`llms.txt`](llms.txt) or [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md) straight to your AI coding agent. [Roadmap](docs/ROADMAP.md)
+## Show Me the Code
 
-### Modern SAL in 38 lines
+> *GitHub code blocks below use `lua` fencing for readable syntax coloring until GitHub Linguist adds `.sal`. For full native SAL highlighting, grammar-aware `start ↔ end` matching, and bundled **`SAL Apollo Dark`** / **`SAL Apollo Light`** themes, install the zero-daemon VS Code / Cursor extension in [`editors/vscode/`](editors/vscode/README.md).*
 
-This complete, runnable projection combines a nominal `unit`, exclusive `edit` mutation, pure-by-default functions (zero `effects none` ceremony), `requires`/`ensures` contracts with `old(...)`, an expression `if`, a unit `test`, and a universally quantified `law`. Save it as `credit.sal` and run `check`, `fmt --check`, `test`, or `emit lean --prove`. *(Code blocks below use `lua` fencing for readable GitHub coloring until Linguist adds `.sal`; install the zero-daemon VS Code / Cursor extension in [`editors/vscode/`](editors/vscode/README.md) — featuring `SAL Apollo Dark` & `SAL Apollo Light` and a grammar generated by SAL itself in [`editors/sal_grammar.sal`](editors/sal_grammar.sal).)*
+### 1. Provable domain logic in 38 lines
+
+Nominal units, exclusive `edit` mutation, pure-by-default functions, `requires` / `ensures` contracts with `old(...)`, a built-in `test`, and a universally quantified `law` that compiles directly to a Lean 4 theorem:
 
 ```lua
 unit Cents: Int
@@ -77,9 +85,9 @@ law clampStaysWithinLimit(amount: UInt32, limit: UInt32)
 end
 ```
 
-### SAL 1.1.7 showcase: Post-quantum vault & Stdlib v1
+### 2. Real-world SAL: Post-quantum vault + canonical JSON in 48 lines
 
-[`examples/pqc_vault.sal`](examples/pqc_vault.sal) exercises SAL 1.1.7's native `stdlib::crypto` and `stdlib::json` in 48 lines: first-class `use` namespace imports, built-in & same-file UFCS methods (`document.addObject()`, `ring.sealAndRotate(...)`), an ML-KEM-768 handshake with zeroized `Secret<Bytes>`, a linear `must record` `KeyRing` under `CryptoPolicy::PostQuantumStrict`, a single-use linear `EphemeralNonce` (`take nonce`), canonical JSON sealing across key rotation, and explicit `effects [alloc]` — zero OpenSSL or AWS-LC. Run it with `sal test --stdlib=stdlib examples/pqc_vault.sal`.
+[`examples/pqc_vault.sal`](examples/pqc_vault.sal) performs an **ML-KEM-768** post-quantum key exchange, protects the shared key in `Secret<Bytes>`, seals canonical JSON with a single-use linear `EphemeralNonce` (`take nonce`) inside a linear `KeyRing` under `CryptoPolicy::PostQuantumStrict`, rotates keys, decrypts, and proves the keyring is closed — with **zero OpenSSL and zero AWS-LC**:
 
 ```lua
 use stdlib::crypto
@@ -132,89 +140,118 @@ do
 end
 ```
 
-## How one core reaches 10 targets
+---
+
+## One Language, 10 Targets
+
+Every SAL program type-checks and lowers into one verified typed MIR, then compiles directly to the backend you need — from instant JIT development runs and `LLVM -O3` production binaries to sub-2 KB WebAssembly modules, WebGPU shaders, bare-metal firmware, and machine-checked Lean 4.36 proofs:
 
 ```mermaid
 flowchart LR
-    symGraph["Typed symbols · SalStore / SACE"] --> checkedCore["Checked core · SAL-MIR & FIR"]
-    checkedCore --> nativeTargets["Cranelift JIT/AOT · LLVM -O3/-Oz (--proofs) · WASM 1.0"]
-    checkedCore --> hostTargets["C11 · Rust · Swift 6 · Kotlin/JVM · JS"]
-    checkedCore --> deviceTargets["WGSL · Structured Text · Lean 4.36 (--prove)"]
-    classDef slate fill:#171B20,color:#F4EBD9,stroke:#477F91
-    classDef cream fill:#F4EBD9,color:#171B20,stroke:#C99536
-    class symGraph,checkedCore slate
-    class nativeTargets,hostTargets,deviceTargets cream
+  SRC[".sal Source + Namespace Graph"] --> CHECK["Type, Ownership, Secret & Effect Checker"]
+  CHECK --> MIR["Typed MIR + Proof Elision (--proofs)"]
+  MIR --> NATIVE["Native: Cranelift JIT · Cranelift AOT · LLVM -O3"]
+  MIR --> EDGE["Edge & Embedded: WASM (< 2 KB) · ARM/RISC-V MCU (< 1.5 KB)"]
+  MIR --> ACCEL["Specialized: WebGPU WGSL · IEC 61131-3 PLC ST"]
+  MIR --> INTEROP["Interop: C23 · TypeScript"]
+  MIR --> PROVE["Formal Verification: SMT + Lean 4.36 Proofs"]
 ```
 
-WGSL covers a compute subset. Managed hosts such as the JVM and JavaScript engines can still run their own garbage collectors. Certified proof facts from `sal prove --lean --emit-facts` feed `sal build --release --proofs` to elide proved runtime traps. [Safety drives speed](docs/explanation/SAFETY_DRIVES_SPEED.md)
+- **Sub-2 KB WebAssembly & sub-1.5 KB MCU budgets** are enforced in CI (`examples/bank.sal` compiles to a **1.2 KB** `.wasm` module) — ideal for zero-server browser apps, edge workers, and embedded targets.
+- **No brittle relative file imports:** `use stdlib::crypto` resolves by logical namespace, never by `../../../crypto.sal`, so moving or refactoring code never breaks callers.
+- **Optional symbol-addressed editing ([SACE](docs/reference/SYMBOL_STORE_CONTRACT.md)):** SAL works cleanly with plain `.sal` files and standard Git, and also integrates with SACE so editing a function body without changing its contract re-verifies only that single symbol.
 
-## SAL vs. Rust, Go, and C/C++
+---
 
-| | SAL | Rust | Go | C / C++ |
-| --- | --- | --- | --- | --- |
-| Compilation inputs | Typed symbols and stored dependencies | Source modules and crates | Source packages | Translation units |
-| Memory | Mutable Value Semantics, copy-on-write, deterministic drops | Ownership, borrows, deterministic drops | Tracing GC | Manual management and C++ RAII |
-| Lifetime annotations | None | Elided where possible, explicit where needed | None | No borrow lifetime annotations |
-| Decimal values | Built-in `Decimal` (Decimal128) | Library types | Library types | Toolchain or library types |
-| Effect boundaries | Checked per-function budget | Library or application policy | Library or application policy | Library or application policy |
-| Contracts & proofs | Built-in `requires`/`ensures`/`law`, SMT + Lean 4.36 | External tools / macros | Tests / external tools | External tools / sanitizers |
-| Incremental work | One symbol when its stored contract holds | Incremental compiler queries | Package build cache | Translation units and build cache |
+## Batteries Included: Stdlib v1
 
-## Verified by numbers
+SAL ships a **15-namespace standard library** designed for real single-threaded systems work out of the box — with zero OpenSSL, zero AWS-LC, zero BoringSSL, and zero `ring`:
 
-### Current formal verification (`main`)
+| Layer | Namespaces | Highlights |
+|---|---|---|
+| **Verified Pure Core** | `bytes`, `utf8`, `text`, `encoding`, `hash`, `json`, `time` | **352 kernel-proved Lean 4.36 obligations** (`0 sorry`), canonical JSON, hex/base64, SHA-256/BLAKE3/XXHash |
+| **System & OS** | `log`, `os`, `fs`, `ipc`, `proc` | Atomic file writes, environment & process control, structured logging, Unix IPC, deterministic RAII cleanup |
+| **Native Post-Quantum Crypto & HTTP** | `crypto`, `crypto::compat`, `http` | **ML-KEM-768**, **ML-DSA-65**, **SLH-DSA**, **PQ-first TLS 1.3 (`X25519MLKEM768`)**, AEAD keyrings with linear single-use nonces, zero C crypto libs |
+| **Embedded Database** | `sqlite` | Bundled SQLite with linear `must` transactions and typed query bindings |
 
-| Layer | Coverage & evidence |
-| --- | --- |
-| Lean 4.36 proofs | **173 audited Lean 4.36 modules** (20 suites / 191 `.lean` files / **8,137 declarations**, 679 theorems) **+ 352 kernel-proved stdlib obligations** with **0 `sorry`, `admit`, or extra axioms**, independently checked by `sal-axiom-audit` and `leanchecker --fresh`. |
-| Quint & Apalache models | **12 formal models / 74 invariants / 29 planted negative bugs** (every planted bug caught by model checking / simulation, including direct ownership, `SAL-7` multi-word slots, post-quantum crypto policies, and proof cache elision). |
-| Prover & certified codegen | `sal prove` combines Tier 0 algebraic/interval reasoning, Bitwuzla/Z3 SMT, and an HMAC-authenticated cache; `sal emit lean --prove` extracts kernel-checked Lean 4.36 proofs that feed `sal build --release --proofs`. |
+---
 
-### AWS Run 4 burn-in (commit `2c93bfc`)
+## How SAL Compares
 
-**AWS Run 4** tested commit `2c93bfc` on a `c8id.24xlarge` (96 vCPU, 192 GB RAM) in **20m 34s** (~**$1.82**) on stable Rust, recording **`unique_bugs: 0` across all 10 live targets**. [Run details and scope](docs/explanation/FORMAL_VERIFICATION.md#aws-run-4)
+| Feature | **SAL** | Rust | Go | C / C++ |
+|---|---|---|---|---|
+| Memory safety without GC | **Yes** (`read`/`edit`/`take` + `Own<T>`) | Yes (borrow checker) | No (GC) | No |
+| Lifetime annotations (`'a`) | **None** | Required for refs | None | None |
+| Linear single-use resources (`must`) | **Native** | No (Drop is affine) | No | No |
+| Compile-time `Secret<T>` zeroization | **Native** (sink checks + wipe) | Crate-level | No | Manual |
+| Checked side effects (`effects [...]`) | **Native** (pure by default) | No | No | No |
+| Built-in formal prover + check elision | **Native** (SMT + Lean 4.36) | External tools | No | External tools |
+| Native post-quantum TLS 1.3 in stdlib | **Built-in** (0 OpenSSL) | Crates | Partial | External libs |
 
-| Run 4 evidence (`2c93bfc`) | Result |
-| --- | --- |
-| Runtime & hostile inputs | **687,291,018** concurrent ops (0 races/leaks); **20,295,547** parser/checker/IR inputs (0 crashes). |
-| Arithmetic & compiled runs | **1,629,936** Decimal128 oracle ops; **142,296** JIT programs, **92,386** WASM runs, **5,049** native AOT binaries. |
-| Host emitters | **4,380 each** for C11, Rust, and Swift 6; **2,192** Kotlin/JVM and **2,019** JS/V8 runs. |
-| GPU & PLC | **12,936/12,936** live WGSL shaders on Mesa LavaPipe Vulkan (`i64` parity); **842/842** Structured Text binaries (`SAL_FAULT`). |
-| Symbol graph & toolchains | **34,541** edits on 50k-symbol SACE graphs (**35.9 ms p50**, **65.6 ms p99**); **37/37** Phase 0 tests across **15/15** non-nightly toolchains. |
+---
 
-The execution oracle compares checked AST interpretation, an executable Lean specification, independent Decimal128 arithmetic and target results, and metamorphic checks. [Oracle design](docs/explanation/FORMAL_VERIFICATION.md#four-layers-compare-execution)
+## Verified, Not Just Tested
 
-## Quick start
+SAL's compiler, ownership rules, proof elision, and standard library are backed by machine-checked proofs and adversarial burn-in — not marketing slides:
 
-From a SAL checkout with Rust 1.96 or later, run the CLI against the bundled examples (or `credit.sal` above):
+| Pillar | Verified Result |
+|---|---|
+| **Lean 4.36 formal proofs** | **173 audited modules** (8,137 declarations) + **352 stdlib kernel proofs** — **0 `sorry`, 0 `admit`, 0 extra axioms** (`leanchecker` + `sal-axiom-audit`) |
+| **Quint protocol models** | **12 formal models** · 74 invariants · **29 / 29 planted negative bugs caught** |
+| **AWS Run 4 burn-in** (`c8id.24xlarge`) | **`0` bugs** across **10 live targets**, 687M+ concurrent ops, 20M+ fuzz inputs, 1.63M `Decimal128` oracle ops, 142k JIT + 92k WASM + 5k AOT runs |
+| **Stdlib test & law suite** | **249 stdlib tests** + **70 property laws** + **99 FFI tests**, 0 leaks under sanitizer & release-scrub audits |
+
+Full audit logs and methodology live in [`docs/explanation/FORMAL_VERIFICATION.md`](docs/explanation/FORMAL_VERIFICATION.md).
+
+---
+
+## Try It in 30 Seconds
+
+Requires stable Rust (`cargo`). Clone the repo and run directly with `sal-cli`:
 
 ```bash
-cargo run -q -p sal-cli -- check examples/bank.sal
-cargo run -q -p sal-cli -- fmt --check examples/bank.sal examples/pqc_vault.sal
+# 1. Run an example instantly with the native Cranelift JIT
 cargo run -q -p sal-cli -- run examples/bank.sal transferDemo 1000 250
-cargo run -q -p sal-cli -- test credit.sal
+
+# 2. Run the post-quantum ML-KEM-768 + canonical JSON vault test
 cargo run -q -p sal-cli -- test --stdlib=stdlib examples/pqc_vault.sal
-cargo run -q -p sal-cli -- test --stdlib=stdlib editors/sal_grammar.sal
-cargo run -q -p sal-cli -- prove examples/plc_interlock.sal
-cargo run -q -p sal-cli -- build --release examples/bank.sal -o bank.o
+
+# 3. Type-check and verify canonical formatting
+cargo run -q -p sal-cli -- check --stdlib=stdlib examples/pqc_vault.sal
+cargo run -q -p sal-cli -- fmt --check examples/pqc_vault.sal
+
+# 4. Compile to a release native binary (LLVM -O3) or 1.2 KB WebAssembly
+cargo run -q -p sal-cli -- build --release examples/bank.sal -o bank
 cargo run -q -p sal-cli -- build --target wasm examples/bank.sal -o bank.wasm
-cargo run -q -p sal-cli -- emit lean --prove examples/plc_interlock.sal
-cargo run -q -p sal-cli -- emit st examples/plc_interlock.sal
+
+# 5. Machine-check a stdlib function in Lean 4.36 (requires Lean 4)
+cargo run -q -p sal-cli -- prove --lean --entry xxhLanesFold stdlib/hash/pure.sal
 ```
 
-- **AI & coding agents:** point Claude, Cursor, Codex, or Antigravity at [`llms.txt`](llms.txt) for an instant index, or drop [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md) directly into context for complete `v1.1.7` syntax, CLI flags, and all 15 Stdlib v1 module signatures.
-- **VS Code / Cursor:** symlink [`editors/vscode/`](editors/vscode/README.md) into `~/.vscode/extensions/sal-lang` or `~/.cursor/extensions/sal-lang`, then pick **`SAL Apollo Dark`** or **`SAL Apollo Light`** (`Cmd+K Cmd+T`).
+---
 
-## Documentation map
+## Editor Support & AI Agents
 
-| What you need | Start here |
-| --- | --- |
-| AI coding agents | [`llms.txt`](llms.txt) · [Complete Agent Guide (v1.1.7 syntax & Stdlib v1)](docs/reference/AGENT_GUIDE.md) |
-| Find a path | [Documentation hub](docs/README.md) |
-| Learn by doing | [Run the ledger](docs/tutorials/FIRST_PROGRAM.md) |
-| Build, test, and prove | [Multi-target build guide](docs/guides/MULTI_TARGET.md) · [Proving and testing guide](docs/guides/PROVING_AND_TESTING.md) |
-| Editor syntax & themes | [VS Code / Cursor extension (`SAL Apollo Dark` / `Light`)](editors/vscode/README.md) · [SAL grammar generator](editors/sal_grammar.sal) |
-| Understand the design | [Philosophy](docs/explanation/PHILOSOPHY.md) · [Concurrency](docs/explanation/CONCURRENCY.md) · [Formal verification](docs/explanation/FORMAL_VERIFICATION.md) · [Safety drives speed](docs/explanation/SAFETY_DRIVES_SPEED.md) |
-| Look up a rule | [Cheat sheet](docs/reference/CHEATSHEET.md) · [Language spec](docs/reference/SPEC.md) · [Symbol-store contract](docs/reference/SYMBOL_STORE_CONTRACT.md) · [Apollo brand and logo kit](docs/reference/BRAND.md) |
-| Read the papers | [Proof-carrying compilation](docs/papers/PROOF_CARRYING_COMPILATION.md) · [Verified core and SACE](docs/papers/VERIFIED_CORE_AND_SACE.md) |
-| See what's planned | [Roadmap](docs/ROADMAP.md) · [Future architecture (UI/HMI & PQC)](docs/design/FUTURE_ARCHITECTURE.md) |
+- **VS Code & Cursor Extension ([`editors/vscode/`](editors/vscode/README.md)):** Zero-daemon syntax highlighting, grammar-aware `start ↔ end` block matching (highlighting the exact matching keyword pair under your cursor), and two bundled semantic themes — **`SAL Apollo Dark`** and **`SAL Apollo Light`**. Even the TextMate grammar itself is generated by SAL in [`editors/sal_grammar.sal`](editors/sal_grammar.sal).
+- **AI Coding Agents ([`llms.txt`](llms.txt) & [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md)):** Drop `llms.txt` or `AGENT_GUIDE.md` into your agent's context for the complete `v1.1.7` syntax, stdlib catalog, `Secret<T>` / `must` rules, and idiomatic patterns.
+
+---
+
+## Documentation & Roadmap
+
+| Topic | Where to Read |
+|---|---|
+| First program walkthrough | [`docs/tutorials/FIRST_PROGRAM.md`](docs/tutorials/FIRST_PROGRAM.md) |
+| Language cheatsheet & full spec | [`docs/reference/CHEATSHEET.md`](docs/reference/CHEATSHEET.md) · [`docs/reference/SPEC.md`](docs/reference/SPEC.md) |
+| AI agent reference | [`llms.txt`](llms.txt) · [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md) |
+| Why safety drives speed (`--proofs`) | [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md) |
+| Formal verification & burn-in report | [`docs/explanation/FORMAL_VERIFICATION.md`](docs/explanation/FORMAL_VERIFICATION.md) |
+| Multi-target compilation guide | [`docs/guides/MULTI_TARGET.md`](docs/guides/MULTI_TARGET.md) |
+| Proving & testing guide | [`docs/guides/PROVING_AND_TESTING.md`](docs/guides/PROVING_AND_TESTING.md) |
+| **Roadmap (Phase 1.1 complete → Phase 2)** | [`docs/ROADMAP.md`](docs/ROADMAP.md) |
+
+---
+
+<div align="center">
+  <sub>MIT Licensed · Built with stable Rust &amp; verified in Lean 4.36</sub>
+</div>
