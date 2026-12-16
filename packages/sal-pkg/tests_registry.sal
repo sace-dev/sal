@@ -1,0 +1,365 @@
+use sal::pkg as pkg
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+use stdlib::http as http
+use stdlib::text as text
+
+namespace sal.pkg.registry
+  private function regTestCaPem() returns String
+  do
+    return "-----BEGIN CERTIFICATE-----\nMIIBLjCB4aADAgECAgEBMAUGAytlcDAeMRwwGgYDVQQDDBNTQUwgVGVzdCBFZDI1\nNTE5IENBMCAXDTI2MTIxNTE1Mjg0NVoYDzIwOTkxMDEzMTUyODQ1WjAeMRwwGgYD\nVQQDDBNTQUwgVGVzdCBFZDI1NTE5IENBMCowBQYDK2VwAyEAp/2ZUeWcps1f2Jro\nHjSJjh01QtllbpMgbbFhsbnrzPGjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P\nAQH/BAQDAgEGMB0GA1UdDgQWBBTRH8hCZs4z+nVrFAhi11JJUbLfCzAFBgMrZXAD\nQQCsd0AsUHnkKMV/ioRze6DVFEzJ3rgcQFmTxQ1snn3+3v8FeoqolKSNjoIrL/2h\n2JNs80uCNtp7PYbOidBH+uMF\n-----END CERTIFICATE-----\n"
+  end
+
+  private function regTestCertPem() returns String
+  do
+    return "-----BEGIN CERTIFICATE-----\nMIIBdjCCASigAwIBAgIBAjAFBgMrZXAwHjEcMBoGA1UEAwwTU0FMIFRlc3QgRWQy\nNTUxOSBDQTAgFw0yNjEyMTUxNTI4NDVaGA8yMDk5MTAxMzE1Mjg0NVowFDESMBAG\nA1UEAwwJbG9jYWxob3N0MCowBQYDK2VwAyEAf0VeMsVRp7+UBqAvTxvEO2JbjTT3\nyB7lsigUnzkBPsmjgZIwgY8wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/AAAB\nMB0GA1UdDgQWBBQJ5mHRHF4z8YpUgsPT7Q/HgrRICDAfBgNVHSMEGDAWgBTRH8hC\nZs4z+nVrFAhi11JJUbLfCzAFBgMrZXADQQDsYgQUw7vbRAOiwTs3ac7pd9oJKkqT\nH7zHfiOmd1V7TldYcMbliaBGymPnbWZQVasD9PjJkeO8RykUvLQs9l4L\n-----END CERTIFICATE-----\n"
+  end
+
+  private function regTestKeyPem() returns String
+  do
+    return "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICDfJtST+Z5s/VXGAhbONS1cRY7WiG/u5lmR+SIxk5Hc\n-----END PRIVATE KEY-----\n"
+  end
+
+  private function digestKey(seed: String) returns String effects [alloc]
+  do
+    match crypto::sha3_256(bytesFromString(seed))
+      case Ok(d)
+        return encoding::hexEncodeLower(d)
+      case Err(_)
+        assert(false)
+        return ""
+    end
+  end
+
+  private function sampleBundle(ns: String, seed: String) returns RegistryBundle effects [alloc]
+  do
+    let ch = digestKey(stringConcat("contract:", seed))
+    let body = stringConcat("function add(a: Int, b: Int) returns Int\ndo\n  -- ", stringConcat(seed, "\n  return a + b\nend"))
+    let noRefs: List<String> = listNew()
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: stringConcat("add_", seed),
+      namespaceName: ns,
+      contractHash: ch,
+      refContractHashes: noRefs,
+      body: body,
+    )
+    let key = unwrapOr(pkg::computeContentKey(entry, pkg::HashAlgo::Blake3), "")
+    let cert = pkg::PkgCertificate(
+      protocolVersion: 1,
+      symbolId: entry.symbolId,
+      namespaceName: ns,
+      hashAlgo: pkg::HashAlgo::Blake3,
+      contentKey: key,
+      contractHash: ch,
+      sigAlgo: pkg::SigAlgo::MlDsa65,
+      signerKeyId: "signer-reg-test",
+      signatureHex: "deadbeef",
+    )
+    return RegistryBundle(
+      protocolVersion: 1,
+      namespaceName: ns,
+      contentKey: key,
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+      certJson: pkg::certToJson(cert),
+    )
+  end
+
+  private function loopbackBase(scheme: String, port: Int64) returns String effects [alloc]
+  do
+    return stringConcat(stringConcat(scheme, "://127.0.0.1:"), text::formatInt64(port))
+  end
+
+  private function bindPlain() returns http::HttpServer effects [io, net]
+  do
+    match http::serverBind("127.0.0.1:0")
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return http::HttpServer(handle: 0)
+    end
+  end
+
+  private function bindPqTls() returns http::HttpServer effects [io, net]
+  do
+    match http::serverBindTls(http::TlsServerConfig(
+      address: "127.0.0.1:0",
+      certPem: regTestCertPem(),
+      keyPem: regTestKeyPem(),
+      policy: http::TlsPolicy::PostQuantumStrict,
+    ))
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return http::HttpServer(handle: 0)
+    end
+  end
+
+  private function boundPort(edit server: http::HttpServer) returns Int64 effects [io, net]
+  do
+    match http::serverPort(edit server)
+      case Ok(p)
+        return p
+      case Err(_)
+        assert(false)
+        return 0
+    end
+  end
+
+  private function serveOne(edit server: http::HttpServer, edit store: RegistryStore) returns http::TlsInfo
+    effects [alloc, io, net]
+  do
+    match http::serverAccept(edit server, 10000)
+      case Ok(ex)
+        let tls = ex.tls
+        let reply = handleRegistryRequest(edit store, ex.method, ex.path, ex.body)
+        assertEq(http::respond(take ex, reply), Ok())
+        return tls
+      case Err(_)
+        assert(false)
+        return http::TlsInfo(isTls: false, isPostQuantum: false, negotiatedGroup: "", cipherSuite: "")
+    end
+  end
+
+  private function startFetch(c: RegistryClient, k: String) returns PendingRegistryRequest
+    effects [alloc, io, net]
+  do
+    match fetchBundleStart(c, k)
+      case Ok(p)
+        return p
+      case Err(_)
+        assert(false)
+        return PendingRegistryRequest(
+          pending: http::PendingRequest(handle: 0),
+          client: c,
+          expectedKey: k,
+        )
+    end
+  end
+
+  private function startPublish(c: RegistryClient, b: RegistryBundle) returns PendingRegistryRequest
+    effects [alloc, io, net]
+  do
+    match publishBundleStart(c, b)
+      case Ok(p)
+        return p
+      case Err(_)
+        assert(false)
+        return PendingRegistryRequest(
+          pending: http::PendingRequest(handle: 0),
+          client: c,
+          expectedKey: b.contentKey,
+        )
+    end
+  end
+
+  private function replyRaw(edit server: http::HttpServer, status: Int32, payload: String)
+    effects [alloc, io, net]
+  do
+    match http::serverAccept(edit server, 10000)
+      case Ok(ex)
+        let noH: List<http::Header> = listNew()
+        assertEq(http::respond(take ex, http::HttpReply(status: status, headers: noH, body: bytesFromString(payload))), Ok())
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  private function regErrOf(r: Result<RegistryBundle, RegistryError>) returns Option<RegistryError>
+  do
+    return match r
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  private function assertBundleOk(r: Result<RegistryBundle, RegistryError>, expected: RegistryBundle)
+    effects [alloc]
+  do
+    match r
+      case Ok(got)
+        assertEq(bundleToJson(got), bundleToJson(expected))
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "URL, hex contentKey, namespace, and transport policy reject injection" effects [alloc]
+  do
+    let k = digestKey("valid-key")
+    assert(validateContentKeyHex(k))
+    assert(not validateContentKeyHex(""))
+    assert(not validateContentKeyHex(stringSlice(k, 0, 63)))
+    assert(not validateContentKeyHex(stringConcat(k, "0")))
+    assert(not validateContentKeyHex("A000000000000000000000000000000000000000000000000000000000000000"))
+    assert(not validateContentKeyHex("../0000000000000000000000000000000000000000000000000000000000000"))
+    assert(not validateContentKeyHex("0000 00000000000000000000000000000000000000000000000000000000000"))
+    assert(not validateContentKeyHex("g000000000000000000000000000000000000000000000000000000000000000"))
+
+    assert(validateNamespaceName("sal.pkg.core"))
+    assert(validateNamespaceName("org_1.sub_mod2"))
+    assert(not validateNamespaceName("org-1.sub_mod2"))
+    assert(not validateNamespaceName(""))
+    assert(not validateNamespaceName("sal..pkg"))
+    assert(not validateNamespaceName("../etc"))
+    assert(not validateNamespaceName("sal/pkg"))
+    assert(not validateNamespaceName(".leading"))
+    assert(not validateNamespaceName("trailing."))
+    assert(not validateNamespaceName("has space"))
+
+    assertEq(bundleUrl("https://reg.sal.dev/", k), Ok(stringConcat("https://reg.sal.dev/v1/symbols/", k)))
+    assertEq(namespaceIndexUrl("https://reg.sal.dev", "sal.pkg"), Ok("https://reg.sal.dev/v1/namespaces/sal.pkg"))
+    assertEq(bundleUrl("https://reg.sal.dev", "../evil"), Err(RegistryError::BadPayload))
+    assertEq(namespaceIndexUrl("https://reg.sal.dev", "a/../b"), Err(RegistryError::BadPayload))
+    assertEq(bundleUrl("ftp://reg.sal.dev", k), Err(RegistryError::BadPayload))
+    assertEq(bundleUrl("https://reg.sal.dev?x=1", k), Err(RegistryError::BadPayload))
+    assertEq(bundleUrl("https://reg.sal.dev/a\r\nX: 1", k), Err(RegistryError::BadPayload))
+    assertEq(bundleUrl("https://reg.sal.dev//", k), Err(RegistryError::BadPayload))
+    assertEq(bundleUrl("http://127.0.0.1:x@evil.com", k), Err(RegistryError::BadPayload))
+
+    let strict = defaultClient("https://reg.sal.dev")
+    assertEq(checkTransportPolicy(strict, stringConcat("https://reg.sal.dev/v1/symbols/", k)), Ok())
+    assertEq(checkTransportPolicy(strict, stringConcat("http://127.0.0.1:8080/v1/symbols/", k)), Err(RegistryError::PolicyRejected))
+    let local = RegistryClient(
+      baseUrl: "http://127.0.0.1:8080",
+      http: http::defaultConfig(),
+      allowLocalLoopback: true,
+    )
+    assertEq(checkTransportPolicy(local, stringConcat("http://127.0.0.1:8080/v1/symbols/", k)), Ok())
+    assertEq(checkTransportPolicy(local, stringConcat("http://localhost:8080/v1/symbols/", k)), Ok())
+    assertEq(checkTransportPolicy(local, stringConcat("http://[::1]:8080/v1/symbols/", k)), Ok())
+    assertEq(checkTransportPolicy(local, stringConcat("http://127.0.0.1.evil.com/v1/symbols/", k)), Err(RegistryError::PolicyRejected))
+    assertEq(checkTransportPolicy(local, stringConcat("http://reg.sal.dev/v1/symbols/", k)), Err(RegistryError::PolicyRejected))
+  end
+
+  test "RegistryBundle JSON canonical round-trip and bad payload rejection" effects [alloc]
+  do
+    let b = sampleBundle("sal.pkg.math", "bundle_1")
+    let raw = bundleToJson(b)
+    assertBundleOk(bundleFromJson(raw), b)
+    assertEq(regErrOf(bundleFromJson("not json")), Some(RegistryError::BadPayload))
+    assertEq(regErrOf(bundleFromJson("[]")), Some(RegistryError::BadPayload))
+    assertEq(regErrOf(bundleFromJson("{\"protocolVersion\":1}")), Some(RegistryError::BadPayload))
+    assertEq(regErrOf(bundleFromJson("{\"protocolVersion\":\"1\",\"namespaceName\":\"a\",\"contentKey\":\"b\",\"contractHash\":\"c\",\"refContractHashes\":[],\"body\":\"d\",\"certJson\":\"e\"}")), Some(RegistryError::BadPayload))
+  end
+
+  test "handleRegistryRequest routes symbols and namespace index cleanly" effects [alloc]
+  do
+    let empty: List<RegistryBundle> = listNew()
+    var store = RegistryStore(bundles: empty)
+    let b1 = sampleBundle("sal.math", "m1")
+    let b2 = sampleBundle("sal.math", "m2")
+    let b3 = sampleBundle("sal.other", "o1")
+
+    assertEq(handleRegistryRequest(edit store, "GET", stringConcat("/v1/symbols/", b1.contentKey), bytesNew()).status, 404)
+    assertEq(handleRegistryRequest(edit store, "GET", "/v1/symbols/../evil", bytesNew()).status, 400)
+    assertEq(handleRegistryRequest(edit store, "DELETE", stringConcat("/v1/symbols/", b1.contentKey), bytesNew()).status, 405)
+    assertEq(handleRegistryRequest(edit store, "PUT", stringConcat("/v1/symbols/", b2.contentKey), bytesFromString(bundleToJson(b1))).status, 400)
+
+    assertEq(handleRegistryRequest(edit store, "PUT", stringConcat("/v1/symbols/", b1.contentKey), bytesFromString(bundleToJson(b1))).status, 201)
+    assertEq(handleRegistryRequest(edit store, "PUT", stringConcat("/v1/symbols/", b2.contentKey), bytesFromString(bundleToJson(b2))).status, 201)
+    assertEq(handleRegistryRequest(edit store, "PUT", stringConcat("/v1/symbols/", b3.contentKey), bytesFromString(bundleToJson(b3))).status, 201)
+
+    let got = handleRegistryRequest(edit store, "GET", stringConcat("/v1/symbols/", b1.contentKey), bytesNew())
+    assertEq(got.status, 200)
+    assertEq(got.body, bytesFromString(bundleToJson(b1)))
+
+    let idx = handleRegistryRequest(edit store, "GET", "/v1/namespaces/sal.math", bytesNew())
+    assertEq(idx.status, 200)
+    let expectedIdx = stringConcat(stringConcat(stringConcat(stringConcat("{\"contentKeys\":[\"", b1.contentKey), "\",\""), b2.contentKey), "\"],\"namespaceName\":\"sal.math\",\"protocolVersion\":1}")
+    assertEq(idx.body, bytesFromString(expectedIdx))
+    assertEq(handleRegistryRequest(edit store, "GET", "/v1/namespaces/bad..ns", bytesNew()).status, 400)
+    assertEq(handleRegistryRequest(edit store, "POST", "/v1/namespaces/sal.math", bytesNew()).status, 405)
+    assertEq(handleRegistryRequest(edit store, "GET", "/v1/unknown", bytesNew()).status, 404)
+  end
+
+  test "loopback HTTP publish, fetch, not-found, and contentKey mismatch rejection" effects [alloc, io, net]
+  do
+    let before = http::openCount()
+    var server = bindPlain()
+    let base = loopbackBase("http", boundPort(edit server))
+    let b1 = sampleBundle("sal.pkg.demo", "demo_1")
+    let b2 = sampleBundle("sal.pkg.demo", "demo_2")
+    let empty: List<RegistryBundle> = listNew()
+    var store = RegistryStore(bundles: empty)
+
+    let strictClient = defaultClient(base)
+    assertEq(regErrOf(fetchBundle(strictClient, b1.contentKey)), Some(RegistryError::PolicyRejected))
+    assertEq(publishBundle(strictClient, b1), Err(RegistryError::PolicyRejected))
+
+    let local = RegistryClient(baseUrl: base, http: http::defaultConfig(), allowLocalLoopback: true)
+
+    let pPub = startPublish(local, b1)
+    let _ = serveOne(edit server, edit store)
+    assertEq(publishBundleFinish(take pPub), Ok())
+
+    let pGet = startFetch(local, b1.contentKey)
+    let _ = serveOne(edit server, edit store)
+    assertBundleOk(fetchBundleFinish(take pGet), b1)
+
+    let pMiss = startFetch(local, b2.contentKey)
+    let _ = serveOne(edit server, edit store)
+    assertEq(regErrOf(fetchBundleFinish(take pMiss)), Some(RegistryError::NotFound))
+
+    let pTamper = startFetch(local, b1.contentKey)
+    replyRaw(edit server, 200, bundleToJson(b2))
+    assertEq(regErrOf(fetchBundleFinish(take pTamper)), Some(RegistryError::HashMismatch))
+
+    let badVer = RegistryBundle(
+      protocolVersion: 2,
+      namespaceName: b1.namespaceName,
+      contentKey: b1.contentKey,
+      contractHash: b1.contractHash,
+      refContractHashes: listNew(),
+      body: b1.body,
+      certJson: b1.certJson,
+    )
+    let pBadVer = startFetch(local, b1.contentKey)
+    replyRaw(edit server, 200, bundleToJson(badVer))
+    assertEq(regErrOf(fetchBundleFinish(take pBadVer)), Some(RegistryError::BadPayload))
+
+    let pErr = startFetch(local, b1.contentKey)
+    replyRaw(edit server, 500, "err")
+    assertEq(regErrOf(fetchBundleFinish(take pErr)), Some(RegistryError::HttpStatus(status: 500)))
+
+    assertEq(http::serverClose(take server), Ok())
+    assertEq(http::openCount(), before)
+  end
+
+  test "PQ-first PostQuantumStrict HTTPS publish and fetch negotiates X25519MLKEM768" effects [alloc, io, net]
+  do
+    let before = http::openCount()
+    var server = bindPqTls()
+    let base = loopbackBase("https", boundPort(edit server))
+    let cfg = http::HttpClientConfig(
+      policy: http::TlsPolicy::PostQuantumStrict,
+      timeoutMs: 10000,
+      maxBodyBytes: 16777216,
+      customCaPem: regTestCaPem(),
+    )
+    let client = RegistryClient(baseUrl: base, http: cfg, allowLocalLoopback: false)
+    let b = sampleBundle("sal.pkg.pq", "pq_bundle_1")
+    let empty: List<RegistryBundle> = listNew()
+    var store = RegistryStore(bundles: empty)
+
+    let pPub = startPublish(client, b)
+    let tlsPub = serveOne(edit server, edit store)
+    assert(tlsPub.isTls and tlsPub.isPostQuantum)
+    assertEq(tlsPub.negotiatedGroup, "X25519MLKEM768")
+    assertEq(publishBundleFinish(take pPub), Ok())
+
+    let pGet = startFetch(client, b.contentKey)
+    let tlsGet = serveOne(edit server, edit store)
+    assert(tlsGet.isTls and tlsGet.isPostQuantum)
+    assertEq(tlsGet.negotiatedGroup, "X25519MLKEM768")
+    assertBundleOk(fetchBundleFinish(take pGet), b)
+
+    assertEq(http::serverClose(take server), Ok())
+    assertEq(http::openCount(), before)
+  end
+end

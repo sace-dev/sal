@@ -171,6 +171,7 @@ impl FnCx<'_> {
             },
             contracts: Vec::new(),
             body: body.to_vec(),
+            target_overrides: Vec::new(),
         };
         self.m.push_work(Work::Body { decl: Box::new(decl), subst: self.subst.clone(), known });
         Ok(Bound { lifted: Lifted { id: format!("C{id}"), target, sig, captures: caps }, args })

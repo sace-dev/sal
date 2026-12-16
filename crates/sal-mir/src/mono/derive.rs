@@ -98,7 +98,7 @@ impl Mono {
                 "String" => Kind::String,
                 "Bytes" => Kind::Bytes,
                 "StrSlice" => Kind::StrSlice,
-                _ => self.table.units.get(n).map_or(Kind::Other, |u| Kind::UnitOf(canon(&u.base))),
+                _ => self.table.units.get(n).map(|u| Kind::UnitOf(canon(&u.base))).or_else(|| self.table.alias_base_width(ty).map(Kind::Int)).unwrap_or(Kind::Other),
             },
             TypeExpr::Generic { name, args } => match (name.as_str(), args.as_slice()) {
                 ("Own", [inner]) => Kind::Own(canon(inner)),

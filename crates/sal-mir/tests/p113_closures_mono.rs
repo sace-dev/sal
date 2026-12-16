@@ -83,6 +83,7 @@ fn func(name: &str, type_params: &[&str], params: Vec<Param>, ret: TypeExpr, bod
         },
         contracts: Vec::new(),
         body,
+        target_overrides: Vec::new(),
     })
 }
 

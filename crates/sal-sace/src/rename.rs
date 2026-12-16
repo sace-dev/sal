@@ -298,7 +298,7 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Interface
             | TokenKind::Extern
             | TokenKind::Function
-    )
+    ) || matches!(kind, TokenKind::Ident(w) if w == "type")
 }
 
 /// `namespace a.b` header line: remembers the namespace for unqualified references.
@@ -347,6 +347,14 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                 bump_tok(cur);
                 consume_ident(cur, cur.is_definition);
                 if *cur_kind(cur) == TokenKind::Colon {
+                    bump_tok(cur);
+                    scan_type_expr(cur, 0);
+                }
+            }
+            TokenKind::Ident(word) if word == "type" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => {
+                bump_tok(cur);
+                consume_ident(cur, cur.is_definition);
+                if *cur_kind(cur) == TokenKind::Eq {
                     bump_tok(cur);
                     scan_type_expr(cur, 0);
                 }

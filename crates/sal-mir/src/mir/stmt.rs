@@ -106,7 +106,7 @@ impl FnLower<'_, '_> {
                 let hint = ty.as_ref().map(|t| self.m.resolve(t));
                 let v = self.lower_expr(value, hint.as_ref())?;
                 let qual = ty.as_ref().map_or_else(|| self.expr_qual(&v), |t| self.m.qual(t));
-                let ty = match hint {
+                let mir_ty = match hint {
                     Some(h) if !v.ty.is_aggregate() || h == v.ty => {
                         if !h.same_layout(&v.ty) {
                             return self.err(format!("let `{name}` type mismatch: expected {h:?}, got {:?}", v.ty));
@@ -121,10 +121,12 @@ impl FnLower<'_, '_> {
                 let v = self.owned_value(v);
                 self.flush(out);
                 if !lowered_ends(out) {
-                    let name = self.bind(name, ty.clone());
-                    self.secret_bind(&name, qual);
-                    self.own_local(&name, &ty);
-                    out.push(MirStmt::Let { name, ty, value: v });
+                    let mir_name = self.bind(name, mir_ty.clone());
+                    self.secret_bind(&mir_name, qual);
+                    self.own_local(&mir_name, &mir_ty);
+                    out.push(MirStmt::Let { name: mir_name.clone(), ty: mir_ty.clone(), value: v });
+                    // @sace-calls finish_let_alias
+                    self.finish_let_alias(&mir_name, &mir_ty, ty.as_ref(), value, out)?;
                 }
             }
             Stmt::Assign { target, value, .. } => self.lower_assign(target, value, out)?,
@@ -309,6 +311,7 @@ impl FnLower<'_, '_> {
     // @sace-calls secret_box_value
     // @sace-calls secret_bind
     // @sace-calls owning
+    // @sace-calls guard_assign_value
     fn lower_assign(&mut self, target: &Expr, value: &Expr, out: &mut Vec<MirStmt>) -> Result<(), MirError> {
         let place = self.lower_place(target)?;
         if let Expr::Var(name, _) = target
@@ -318,13 +321,13 @@ impl FnLower<'_, '_> {
         }
         let res = self.typed(value, &place.ty.clone(), "assignment");
         let qual = self.target_qual(&place);
-        let value = res.map(|v| {
+        let mir_val = res.map(|v| {
             self.secret_join(&v, &qual);
             let v = self.secret_box_value(v, &qual);
             self.owned_value(v)
         });
         self.move_candidate = None;
-        let value = value?;
+        let value = self.guard_assign_value(target, &place, mir_val?, value)?;
         self.flush(out);
         if lowered_ends(out) {
             return Ok(());

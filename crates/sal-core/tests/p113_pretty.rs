@@ -106,6 +106,7 @@ fn nested_closures_indent_per_level() {
         sig: sig("makeAdder", vec![ast::param(ParamMode::Read, "a", ast::ty("Int"))], adder_ty, EffectSet::none()),
         contracts: Vec::new(),
         body: vec![ret(outer)],
+        target_overrides: Vec::new(),
     };
     let want = "function makeAdder(a: Int) returns Fn(Int) returns Int\ndo\n  return function(a: Int) returns Fn(Int) returns Int do\n    let add = function(b: Int) returns Int do\n      return a + b\n    end\n    return add\n  end\nend\n";
     assert_eq!(pretty_print_item(&Item::Fn(decl)), want);
@@ -166,7 +167,7 @@ fn call_expr_inside_binary_respects_precedence() {
 fn closure_arguments_reindent_at_statement_depth() {
     let apply = call("apply", vec![inc_closure(), ast::int(5)]);
     let body = vec![Stmt::While { cond: ast::var("go"), body: vec![let_("r", apply)], span: ast::SP }];
-    let decl = FnDecl { sig: sig("run", Vec::new(), ast::ty("Unit"), io()), contracts: Vec::new(), body };
+    let decl = FnDecl { sig: sig("run", Vec::new(), ast::ty("Unit"), io()), contracts: Vec::new(), body, target_overrides: Vec::new() };
     let want = "function run() effects [io]\ndo\n  while go\n    let r = apply(function(x: Int) returns Int do\n      return x + 1\n    end, 5)\n  end\nend\n";
     assert_eq!(pretty_print_item(&Item::Fn(decl)), want);
 }

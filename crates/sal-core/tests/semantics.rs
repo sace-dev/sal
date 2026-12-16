@@ -264,6 +264,7 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
             }),
             span: sp,
         }],
+        target_overrides: Vec::new(),
     });
     check_module(&Module { items: vec![ext, caller] }).expect("extern function callable");
 }
@@ -291,6 +292,7 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
                 },
                 Stmt::Return { value: Some(Expr::Var("v".to_string(), sp)), span: sp },
             ],
+            target_overrides: Vec::new(),
         })
     };
     let res_ty = TypeExpr::Generic { name: "Result".to_string(), args: vec![TypeExpr::named("Int"), TypeExpr::named("String")] };

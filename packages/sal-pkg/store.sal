@@ -1,0 +1,334 @@
+use sal::pkg as pkg
+use stdlib::crypto
+use stdlib::sqlite
+use stdlib::text
+
+namespace sal.pkg.store
+  choice StoreError
+    DbError
+    NotFound
+    HashMismatch
+    InvalidPath
+    IoError
+    DuplicateKey
+  end
+
+  record StoredSymbol
+    contentKey: String
+    symbolId: String
+    namespaceName: String
+    contractHash: String
+    refContractHashes: List<String>
+    body: String
+    certJson: String
+    signerKeyId: String
+  end
+
+  record TrustedSigner
+    keyId: String
+    sigAlgo: String
+    publicKeyHex: String
+    revoked: Bool
+  end
+
+  must record SalStore
+    handle: Int64
+  end
+
+  private function mapSql(e: SqlError) returns StoreError
+  do
+    return match e
+      case SqlError::NotFound
+        StoreError::NotFound
+      case SqlError::Constraint
+        StoreError::DuplicateKey
+      case SqlError::Io
+        StoreError::IoError
+      else
+        StoreError::DbError
+    end
+  end
+
+  private function qStore(
+    edit s: SalStore,
+    q: String,
+    ps: List<SqlValue>
+  ) returns Result<SqlTable, StoreError>
+    effects [alloc, io]
+  do
+    var c = Connection(handle: s.handle)
+    let r = query(edit c, q, ps)
+    let Connection(handle: _) = take c
+    return match r
+      case Ok(t)
+        Ok(t)
+      case Err(e)
+        Err(mapSql(e))
+    end
+  end
+
+  private function xStore(edit s: SalStore, q: String, ps: List<SqlValue>) returns Result<Int64, StoreError>
+    effects [alloc, io]
+  do
+    var c = Connection(handle: s.handle)
+    let r = exec(edit c, q, ps)
+    let Connection(handle: _) = take c
+    return match r
+      case Ok(n)
+        Ok(n)
+      case Err(e)
+        Err(mapSql(e))
+    end
+  end
+
+  private function cellStr(t: SqlTable, r: Int, c: Int) returns Result<String, StoreError>
+  do
+    return match cellAt(t, r, c)
+      case Ok(v)
+        match asText(v)
+          case Ok(s)
+            Ok(s)
+          case Err(e)
+            Err(mapSql(e))
+        end
+      case Err(e)
+        Err(mapSql(e))
+    end
+  end
+
+  private function oneTxt(v: String) returns List<SqlValue> effects [alloc]
+  do
+    var ps: List<SqlValue> = listNew()
+    listPush(ps, SqlValue::Text(value: v))
+    return ps
+  end
+
+  private function rowSym(t: SqlTable, r: Int) returns Result<StoredSymbol, StoreError>
+    effects [alloc]
+  do
+    let refsRaw = try cellStr(t, r, 4)
+    let refs = try decodeRefHashesJson(refsRaw)
+    return Ok(StoredSymbol(
+      contentKey: try cellStr(t, r, 0),
+      symbolId: try cellStr(t, r, 1),
+      namespaceName: try cellStr(t, r, 2),
+      contractHash: try cellStr(t, r, 3),
+      refContractHashes: refs,
+      body: try cellStr(t, r, 5),
+      certJson: try cellStr(t, r, 6),
+      signerKeyId: try cellStr(t, r, 7),
+    ))
+  end
+
+  function isSafeStorePath(s: String, slash: Bool) returns Bool
+  do
+    if stringLength(s) == 0 or contains(s, "..") or contains(s, "\\") or not slash and contains(s, "/")
+      return false
+    end
+    for i in 0..stringLength(s)
+      if stringByteAt(s, i) < 32 or stringByteAt(s, i) == 127
+        return false
+      end
+    end
+    return true
+  end
+
+  function isSafeFilename(name: String) returns Bool
+  do
+    return isSafeStorePath(name, false) and not stringEquals(name, ".")
+  end
+
+  function isValidNamespace(ns: String) returns Bool
+  do
+    return pkg::isValidNamespace(ns)
+  end
+
+  function openStore(dbPath: String) returns Result<SalStore, StoreError>
+    effects [alloc, io]
+  do
+    let mem = stringEquals(dbPath, ":memory:")
+    if not mem and not isSafeStorePath(dbPath, true)
+      return Err(StoreError::InvalidPath)
+    end
+    match if mem
+      openMemory()
+    else
+      open(dbPath)
+    end
+      case Err(e)
+        return Err(mapSql(e))
+      case Ok(conn)
+        let Connection(handle: h) = take conn
+        var c = Connection(handle: h)
+        if isErr(execSimple(edit c, "CREATE TABLE IF NOT EXISTS trusted_signers (key_id TEXT PRIMARY KEY NOT NULL, sig_algo TEXT NOT NULL, public_key_hex TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)")) or isErr(execSimple(edit c, "CREATE TABLE IF NOT EXISTS symbols (content_key TEXT PRIMARY KEY NOT NULL, symbol_id TEXT NOT NULL, namespace_name TEXT NOT NULL, contract_hash TEXT NOT NULL, ref_contract_hashes_json TEXT NOT NULL, body TEXT NOT NULL, cert_json TEXT NOT NULL, signer_key_id TEXT NOT NULL)")) or isErr(execSimple(edit c, "CREATE INDEX IF NOT EXISTS idx_symbols_namespace ON symbols (namespace_name, symbol_id)")) or isErr(execSimple(edit c, "CREATE INDEX IF NOT EXISTS idx_symbols_symbol_id ON symbols (symbol_id)")) or isErr(execSimple(edit c, "CREATE TABLE IF NOT EXISTS pins (namespace_name TEXT PRIMARY KEY NOT NULL, content_key TEXT NOT NULL)"))
+          let _ = close(take c)
+          return Err(StoreError::DbError)
+        end
+        let Connection(handle: h2) = take c
+        return Ok(SalStore(handle: h2))
+    end
+  end
+
+  function openStoreReadOnly(dbPath: String) returns Result<SalStore, StoreError>
+    effects [alloc, io]
+  do
+    if not isSafeStorePath(dbPath, true) or stringEquals(dbPath, ":memory:")
+      return Err(StoreError::InvalidPath)
+    end
+    return match openReadOnly(dbPath)
+      case Err(e)
+        Err(mapSql(e))
+      case Ok(conn)
+        let Connection(handle: h) = take conn
+        Ok(SalStore(handle: h))
+    end
+  end
+
+  function closeStore(take s: SalStore) returns Result<Unit, StoreError> effects [io]
+  do
+    let SalStore(handle: h) = take s
+    let c = Connection(handle: h)
+    return match close(take c)
+      case Ok(_)
+        Ok()
+      case Err(e)
+        Err(mapSql(e))
+    end
+  end
+
+  function trustSigner(edit s: SalStore, sig: TrustedSigner) returns Result<Unit, StoreError>
+    effects [alloc, io]
+  do
+    if isEmpty(sig.keyId) or pkg::hasControlChars(sig.keyId)
+      return Err(StoreError::InvalidPath)
+    end
+    if isErr(pkg::parseSigAlgo(sig.sigAlgo)) or not pkg::isLowerHexString(sig.publicKeyHex)
+      return Err(StoreError::InvalidPath)
+    end
+    let t = try qStore(edit s, "SELECT sig_algo, public_key_hex, CASE WHEN revoked = 0 THEN '0' ELSE '1' END FROM trusted_signers WHERE key_id = ?1", oneTxt(sig.keyId))
+    if rowCount(t) > 0
+      if stringEquals(try cellStr(t, 0, 2), "0") and not sig.revoked and stringEquals(try cellStr(t, 0, 0), sig.sigAlgo) and stringEquals(try cellStr(t, 0, 1), sig.publicKeyHex)
+        return Ok()
+      end
+      return Err(StoreError::DuplicateKey)
+    end
+    var rev: Int64 = 0
+    if sig.revoked
+      rev = 1
+    end
+    var ps: List<SqlValue> = listNew()
+    listPush(ps, SqlValue::Text(value: sig.keyId))
+    listPush(ps, SqlValue::Text(value: sig.sigAlgo))
+    listPush(ps, SqlValue::Text(value: sig.publicKeyHex))
+    listPush(ps, SqlValue::Int(value: rev))
+    let _ = try xStore(edit s, "INSERT INTO trusted_signers (key_id, sig_algo, public_key_hex, revoked) VALUES (?1, ?2, ?3, ?4)", ps)
+    return Ok()
+  end
+
+  function revokeSigner(edit s: SalStore, keyId: String) returns Result<Unit, StoreError>
+    effects [alloc, io]
+  do
+    if try xStore(edit s, "UPDATE trusted_signers SET revoked = 1 WHERE key_id = ?1", oneTxt(keyId)) == 0
+      return Err(StoreError::NotFound)
+    end
+    return Ok()
+  end
+
+  function getTrustedSigner(edit s: SalStore, keyId: String) returns Result<TrustedSigner, StoreError>
+    effects [alloc, io]
+  do
+    let t = try qStore(edit s, "SELECT key_id, sig_algo, public_key_hex FROM trusted_signers WHERE key_id = ?1 AND revoked = 0", oneTxt(keyId))
+    if rowCount(t) == 0
+      return Err(StoreError::NotFound)
+    end
+    return Ok(TrustedSigner(
+      keyId: try cellStr(t, 0, 0),
+      sigAlgo: try cellStr(t, 0, 1),
+      publicKeyHex: try cellStr(t, 0, 2),
+      revoked: false,
+    ))
+  end
+
+  function getSymbolByKey(
+    edit s: SalStore,
+    key: String
+  ) returns Result<Option<StoredSymbol>, StoreError>
+    effects [alloc, io]
+  do
+    let t = try qStore(edit s, "SELECT content_key, symbol_id, namespace_name, contract_hash, ref_contract_hashes_json, body, cert_json, signer_key_id FROM symbols WHERE content_key = ?1", oneTxt(key))
+    if rowCount(t) == 0
+      return Ok(None)
+    end
+    return Ok(Some(try rowSym(t, 0)))
+  end
+
+  function putSymbol(edit s: SalStore, sym: StoredSymbol) returns Result<Unit, StoreError>
+    effects [alloc, io]
+  do
+    if isEmpty(sym.symbolId) or pkg::hasControlChars(sym.symbolId) or not isValidNamespace(sym.namespaceName) or isEmpty(sym.signerKeyId) or pkg::hasControlChars(sym.signerKeyId) or isEmpty(sym.certJson)
+      return Err(StoreError::InvalidPath)
+    end
+    if not pkg::isDigestHex(sym.contentKey) or not pkg::isDigestHex(sym.contractHash)
+      return Err(StoreError::HashMismatch)
+    end
+    let refsJson = try encodeRefHashesJson(sym.refContractHashes)
+    match try getSymbolByKey(edit s, sym.contentKey)
+      case Some(ex)
+        let exRefsJson = try encodeRefHashesJson(ex.refContractHashes)
+        if try verifyDigestHex(sym.body, try storeDigestHex(ex.body)) and stringEquals(ex.body, sym.body) and constantTimeEq(bytesFromString(ex.contractHash), bytesFromString(sym.contractHash)) and stringEquals(ex.symbolId, sym.symbolId) and stringEquals(ex.namespaceName, sym.namespaceName) and stringEquals(ex.certJson, sym.certJson) and stringEquals(ex.signerKeyId, sym.signerKeyId) and stringEquals(exRefsJson, refsJson)
+          return Ok()
+        end
+        return Err(StoreError::HashMismatch)
+      case None
+        let _ = 0
+    end
+    var ps: List<SqlValue> = listNew()
+    listPush(ps, SqlValue::Text(value: sym.contentKey))
+    listPush(ps, SqlValue::Text(value: sym.symbolId))
+    listPush(ps, SqlValue::Text(value: sym.namespaceName))
+    listPush(ps, SqlValue::Text(value: sym.contractHash))
+    listPush(ps, SqlValue::Text(value: refsJson))
+    listPush(ps, SqlValue::Text(value: sym.body))
+    listPush(ps, SqlValue::Text(value: sym.certJson))
+    listPush(ps, SqlValue::Text(value: sym.signerKeyId))
+    let _ = try xStore(edit s, "INSERT INTO symbols (content_key, symbol_id, namespace_name, contract_hash, ref_contract_hashes_json, body, cert_json, signer_key_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", ps)
+    return Ok()
+  end
+
+  function listSymbolsByNamespace(
+    edit s: SalStore,
+    ns: String
+  ) returns Result<List<StoredSymbol>, StoreError>
+    effects [alloc, io]
+  do
+    let t = try qStore(edit s, "SELECT content_key, symbol_id, namespace_name, contract_hash, ref_contract_hashes_json, body, cert_json, signer_key_id FROM symbols WHERE namespace_name = ?1 ORDER BY symbol_id ASC, content_key ASC", oneTxt(ns))
+    var out: List<StoredSymbol> = listNew()
+    for i in 0..rowCount(t)
+      listPush(out, try rowSym(t, i))
+    end
+    return Ok(out)
+  end
+
+  function pinNamespace(edit s: SalStore, ns: String, key: String) returns Result<Unit, StoreError>
+    effects [alloc, io]
+  do
+    if not isValidNamespace(ns) or not pkg::isDigestHex(key)
+      return Err(StoreError::InvalidPath)
+    end
+    var ps: List<SqlValue> = listNew()
+    listPush(ps, SqlValue::Text(value: ns))
+    listPush(ps, SqlValue::Text(value: key))
+    let _ = try xStore(edit s, "INSERT INTO pins (namespace_name, content_key) VALUES (?1, ?2) ON CONFLICT(namespace_name) DO UPDATE SET content_key = excluded.content_key", ps)
+    return Ok()
+  end
+
+  function resolvePin(edit s: SalStore, ns: String) returns Result<Option<String>, StoreError>
+    effects [alloc, io]
+  do
+    let t = try qStore(edit s, "SELECT content_key FROM pins WHERE namespace_name = ?1", oneTxt(ns))
+    if rowCount(t) == 0
+      return Ok(None)
+    end
+    return Ok(Some(try cellStr(t, 0, 0)))
+  end
+end

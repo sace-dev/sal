@@ -134,7 +134,8 @@ fn law_requires_bounds(law: &LawDecl) -> Vec<(String, RequiresBounds)> {
 /// Returns [`JitError`] if lowering or native compilation fails.
 pub fn compile_law_harnesses_native(sal_mod: &Module) -> Result<LawHarnessModule, JitError> {
     let start = Instant::now();
-    let (mir, entries) = lower_law_harnesses_to_mir(sal_mod).map_err(mir_error)?;
+    let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
+    let (mir, entries) = lower_law_harnesses_to_mir(&sal_mod).map_err(mir_error)?;
     let compiled = if mir.functions.is_empty() {
         None
     } else {

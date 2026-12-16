@@ -58,7 +58,7 @@ pub fn lower(module: &Module) -> (Module, MirModule) {
             Item::ExternFn(sig) => sig.params.iter().for_each(|p| closure_free_type(&p.ty)),
             Item::Test(t) => closure_free_body(&t.body),
             Item::Law(_) | Item::Use(_) => {}
-            Item::Unit(_) | Item::Interface(_) => {}
+            Item::Unit(_) | Item::TypeAlias(_) | Item::Interface(_) => {}
         }
     }
     assert_eq!(monomorphize_module(module).ok(), Some(out.clone()), "deterministic");

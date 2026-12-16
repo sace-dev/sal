@@ -75,7 +75,7 @@ pub(super) fn slice_len_stmts(_fir: &LeanFir<'_>, f: &FirFn, call: &str) -> Vec<
 pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, EmitError> {
     let mut names = BTreeSet::new();
     lean_callees(&caller.body, &mut names);
-    names.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || !f.ensures.is_empty() || !f.requires.is_empty() || has_modular_no_fault(f))
+    names.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || !f.ensures.is_empty() || !f.requires.is_empty() || has_modular_no_fault(f) || fir.fn_has_target_overrides(&f.name))
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
@@ -83,7 +83,7 @@ pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, Emit
 /// usefully unfold; the law then cites their proved `«$total»` facts instead.
 // @sace-calls call_rule
 pub(super) fn law_rules(fir: &LeanFir<'_>, roots: &BTreeSet<String>) -> Result<Vec<Rule>, EmitError> {
-    roots.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body)).enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
+    roots.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || fir.fn_has_target_overrides(&f.name)).enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
 /// Failure is excluded separately: holds alone is vacuous on an error.

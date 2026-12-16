@@ -95,6 +95,7 @@ pub(super) fn lean_loop_fns(
         ensures: Vec::new(),
         body: lp.body.clone(),
         sites: Vec::new(),
+        has_target_overrides: false,
     };
     let mut spine = Vec::new();
     fir_binders(lp.body, &mut spine);

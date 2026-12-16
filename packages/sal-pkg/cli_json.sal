@@ -1,0 +1,126 @@
+use sal::pkg as pkg
+use stdlib::json as json
+
+namespace sal.pkg.cli
+  private function addStrField(edit doc: json::JsonDoc, objId: Int, key: String, val: String)
+    effects [alloc]
+  do
+    let v = json::addString(edit doc, val)
+    let _ = json::objectSet(edit doc, objId, json::ObjectEntry(key: key, valueId: v))
+  end
+
+  function symbolEntryToJson(entry: pkg::PkgSymbolEntry) returns String effects [alloc]
+  do
+    var doc = json::docNew()
+    let rootId = json::addObject(edit doc)
+    addStrField(edit doc, rootId, "symbolId", entry.symbolId)
+    addStrField(edit doc, rootId, "namespaceName", entry.namespaceName)
+    addStrField(edit doc, rootId, "contractHash", entry.contractHash)
+    let refsId = json::addArray(edit doc)
+    for i in 0..listLength(entry.refContractHashes)
+      let itemId = json::addString(edit doc, listGet(entry.refContractHashes, i))
+      let _ = json::arrayPush(edit doc, refsId, itemId)
+    end
+    let _ = json::objectSet(edit doc, rootId, json::ObjectEntry(key: "refContractHashes", valueId: refsId))
+    addStrField(edit doc, rootId, "body", entry.body)
+    let _ = json::setRoot(edit doc, rootId)
+    let out = json::stringifyCanonical(doc)
+    json::docDrop(take doc)
+    return out
+  end
+
+  private function reqEntryStr(
+    doc: json::JsonDoc,
+    objId: Int,
+    key: String
+  ) returns Result<String, pkg::PkgError>
+    effects [alloc]
+  do
+    return match json::objectGet(doc, objId, key)
+      case Some(id)
+        match json::asString(doc, id)
+          case Some(s)
+            Ok(s)
+          case None
+            Err(pkg::PkgError::InvalidCert)
+        end
+      case None
+        Err(pkg::PkgError::InvalidCert)
+    end
+  end
+
+  private function fillOptionalRefs(
+    doc: json::JsonDoc,
+    objId: Int,
+    edit refs: List<String>
+  ) returns Result<Unit, pkg::PkgError>
+    effects [alloc]
+  do
+    match json::objectGet(doc, objId, "refContractHashes")
+      case None
+        return Ok()
+      case Some(arrId)
+        match json::arrayLen(doc, arrId)
+          case None
+            return Err(pkg::PkgError::InvalidCert)
+          case Some(n)
+            for i in 0..n
+              match json::arrayGet(doc, arrId, i)
+                case Some(elId)
+                  match json::asString(doc, elId)
+                    case Some(s)
+                      listPush(refs, s)
+                    case None
+                      return Err(pkg::PkgError::InvalidCert)
+                  end
+                case None
+                  return Err(pkg::PkgError::InvalidCert)
+              end
+            end
+            return Ok()
+        end
+    end
+  end
+
+  function symbolEntryFromJson(text: String) returns Result<pkg::PkgSymbolEntry, pkg::PkgError>
+    effects [alloc]
+  do
+    let doc = match json::parse(text)
+      case Ok(d)
+        d
+      case Err(_)
+        return Err(pkg::PkgError::JsonError)
+    end
+    let rootId = json::root(doc)
+    if json::kind(doc, rootId) != Some(json::JsonKind::Object)
+      json::docDrop(take doc)
+      return Err(pkg::PkgError::InvalidCert)
+    end
+    let rSym = reqEntryStr(doc, rootId, "symbolId")
+    let rNs = reqEntryStr(doc, rootId, "namespaceName")
+    let rHash = reqEntryStr(doc, rootId, "contractHash")
+    var refs: List<String> = listNew()
+    let rRefs = fillOptionalRefs(doc, rootId, edit refs)
+    let rBody = reqEntryStr(doc, rootId, "body")
+    json::docDrop(take doc)
+    if isErr(rSym) or isErr(rNs) or isErr(rHash) or isErr(rRefs) or isErr(rBody)
+      let _ = listDrop(refs)
+      return Err(pkg::PkgError::InvalidCert)
+    end
+    let symId = try rSym
+    let ns = try rNs
+    let hash = try rHash
+    let body = try rBody
+    if stringLength(symId) == 0 or pkg::hasControlChars(symId) or not pkg::isValidNamespace(ns) or not pkg::isDigestHex(hash) or isErr(pkg::validateRefContractHashes(refs))
+      let _ = listDrop(refs)
+      return Err(pkg::PkgError::InvalidCert)
+    end
+    return Ok(pkg::PkgSymbolEntry(
+      symbolId: symId,
+      namespaceName: ns,
+      contractHash: hash,
+      refContractHashes: refs,
+      body: body,
+    ))
+  end
+end

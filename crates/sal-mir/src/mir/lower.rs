@@ -28,8 +28,9 @@ pub(super) struct ModuleCtx<'a> {
     pub fns: BTreeMap<&'a str, &'a FnDecl>,
     pub externs: BTreeMap<&'a str, &'a FnSig>,
     units: BTreeMap<String, TypeExpr>,
-    record_decls: BTreeMap<String, RecordDecl>,
-    choice_decls: BTreeMap<String, ChoiceDecl>,
+    pub refined: crate::refined::RefinedAliasMap,
+    pub record_decls: BTreeMap<String, RecordDecl>,
+    pub choice_decls: BTreeMap<String, ChoiceDecl>,
     uses_decimal: bool,
 }
 
@@ -44,6 +45,7 @@ impl<'a> ModuleCtx<'a> {
             fns: BTreeMap::new(),
             externs: BTreeMap::new(),
             units: BTreeMap::new(),
+            refined: crate::refined::RefinedAliasMap::from_module(module),
             record_decls: BTreeMap::new(),
             choice_decls: BTreeMap::new(),
             uses_decimal: module_uses_decimal(module),
@@ -52,6 +54,9 @@ impl<'a> ModuleCtx<'a> {
             match item {
                 Item::Unit(u) => {
                     ctx.units.insert(u.name.clone(), u.base.clone());
+                }
+                Item::TypeAlias(t) => {
+                    ctx.units.insert(t.name.clone(), t.base.clone());
                 }
                 Item::Record(r) => {
                     ctx.record_decls.insert(r.name.clone(), r.clone());
@@ -88,7 +93,7 @@ impl<'a> ModuleCtx<'a> {
                 .collect();
             tys.choices.insert(name.clone(), MirChoice { name: name.clone(), variants, size: 0, align: 0, tag_bytes: 0, origin: super::MirChoiceOrigin::User });
         }
-        for (name, base) in &ctx.units {
+        for (name, base) in ctx.units.iter().filter(|(n, _)| !ctx.refined.contains(n)) {
             tys.units.insert(name.clone(), ctx.resolve(base));
         }
         tys.scrubs.fields = secret_fields(&ctx.record_decls, &ctx.choice_decls, &ctx.units);
@@ -206,11 +211,13 @@ impl<'a> ModuleCtx<'a> {
 // @sace-calls record
 // @sace-calls carry
 // @sace-calls stmts_mut
-fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>) -> Result<MirModule, MirError> {
+fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>, inject_contracts: bool) -> Result<MirModule, MirError> {
     let resolved = sal_core::checker::resolve_module(module);
     let mono = crate::mono::monomorphize_resolved(&resolved)
         .map_err(|e| MirError::Lower { function: "<monomorphize>".to_string(), message: e.to_string() })?;
-    let module = &mono;
+    // @sace-calls propagate_refined_contracts
+    let propagated = if inject_contracts { crate::refined::propagate_refined_contracts(&mono) } else { std::borrow::Cow::Borrowed(&mono) };
+    let module = &propagated;
     let ctx = ModuleCtx::collect(module)?;
     let mut out = ctx.tys.clone();
     if entries.is_none() && spans.is_none() {
@@ -274,8 +281,8 @@ fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mu
 // @sace-calls carry
 // @sace-calls stmts_mut
 /// [`super::lower_module_to_mir`], with `spans` (`-g`) recording every function's spans.
-pub(crate) fn lower_module_to_mir_spanned(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>) -> Result<MirModule, MirError> {
-    let mut mir = lower_module(module, entries, spans.as_deref_mut())?;
+pub(crate) fn lower_module_to_mir_spanned(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mut LoweredSpans>, inject_contracts: bool) -> Result<MirModule, MirError> {
+    let mut mir = lower_module(module, entries, spans.as_deref_mut(), inject_contracts)?;
     super::verify_mir(&mir)?;
     carry(&mut mir, spans.map(LoweredSpans::stmts_mut), super::opt::optimize_mir)?;
     Ok(mir)
@@ -309,6 +316,7 @@ pub(super) struct FnLower<'m, 'a> {
     pub(super) secrets: FnSecrets,
     /// `-g` only: the source span of each span marker put in the body (see `crate::debug_map`).
     pub(super) marks: Option<Vec<Option<Span>>>,
+    pub(super) local_aliases: BTreeMap<String, (String, bool)>,
 }
 
 pub(super) fn not(cond: MirExpr) -> MirExpr {
@@ -334,7 +342,7 @@ impl<'m, 'a> FnLower<'m, 'a> {
             move_candidate: None,
             ens_params: BTreeMap::new(),
             secrets: FnSecrets { ret: m.qual(&decl.sig.ret), places: BTreeMap::new() },
-            marks: None,
+            marks: None, local_aliases: BTreeMap::new(),
         }
     }
 
@@ -390,6 +398,7 @@ impl<'m, 'a> FnLower<'m, 'a> {
         let mut params = self.m.mir_params(&decl.sig);
         for (p, src) in params.iter_mut().zip(&decl.sig.params) {
             p.name = self.bind(&p.name, p.ty.clone());
+            self.record_local_alias(&p.name, &src.ty);
             self.secret_bind(&p.name, self.m.qual(&src.ty));
             if p.mode == ParamMode::Take {
                 self.own_local(&p.name, &p.ty);

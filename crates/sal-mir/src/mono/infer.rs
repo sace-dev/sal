@@ -126,33 +126,36 @@ impl Infer {
             .collect()
     }
 
-    /// Unifies the callee-side `pattern` with the caller-side `actual`, binding variables.
+        /// Unifies the callee-side `pattern` with the caller-side `actual`, binding variables.
     // @sace-calls canon
     // @sace-calls diverges
     pub(crate) fn unify_with(&mut self, table: &SymbolTable, pattern: &TypeExpr, actual: &TypeExpr) -> bool {
-        if diverges(actual) {
-            return true;
-        }
-        match (pattern, actual) {
-            (TypeExpr::Named(v), _) if self.vars.contains(v) => match self.subst.get(v) {
-                Some(bound) => table.types_equal(bound, actual),
-                None => {
-                    self.subst.insert(v.clone(), canon(actual));
-                    true
+        fn go(inf: &mut Infer, table: &SymbolTable, pattern: &TypeExpr, actual: &TypeExpr, strict: bool) -> bool {
+            if diverges(actual) {
+                return true;
+            }
+            match (pattern, actual) {
+                (TypeExpr::Named(v), _) if inf.vars.contains(v) => match inf.subst.get(v) {
+                    Some(bound) => if strict { table.types_alias_equal(bound, actual) } else { table.types_equal(bound, actual) },
+                    None => {
+                        inf.subst.insert(v.clone(), canon(actual));
+                        true
+                    }
+                },
+                (TypeExpr::Generic { name: pn, args: pa }, TypeExpr::Generic { name: an, args: aa }) => {
+                    pn == an && pa.len() == aa.len() && pa.iter().zip(aa).all(|(p, a)| go(inf, table, p, a, true))
                 }
-            },
-            (TypeExpr::Generic { name: pn, args: pa }, TypeExpr::Generic { name: an, args: aa }) => {
-                pn == an && pa.len() == aa.len() && pa.iter().zip(aa).all(|(p, a)| self.unify_with(table, p, a))
+                (TypeExpr::Array { elem: pe, size: ps }, TypeExpr::Array { elem: ae, size: asz }) => {
+                    ps == asz && go(inf, table, pe, ae, true)
+                }
+                (TypeExpr::Fn { params: pp, ret: pr, .. }, TypeExpr::Fn { params: ap, ret: ar, .. }) => {
+                    pp.len() == ap.len()
+                        && pp.iter().zip(ap).all(|(p, a)| p.mode == a.mode && go(inf, table, &p.ty, &a.ty, true))
+                        && go(inf, table, pr, ar, true)
+                }
+                _ => if strict { table.types_alias_equal(pattern, actual) } else { table.types_equal(pattern, actual) },
             }
-            (TypeExpr::Array { elem: pe, size: ps }, TypeExpr::Array { elem: ae, size: asz }) => {
-                ps == asz && self.unify_with(table, pe, ae)
-            }
-            (TypeExpr::Fn { params: pp, ret: pr, .. }, TypeExpr::Fn { params: ap, ret: ar, .. }) => {
-                pp.len() == ap.len()
-                    && pp.iter().zip(ap).all(|(p, a)| p.mode == a.mode && self.unify_with(table, &p.ty, &a.ty))
-                    && self.unify_with(table, pr, ar)
-            }
-            _ => table.types_equal(pattern, actual),
         }
+        go(self, table, pattern, actual, false)
     }
 }

@@ -123,7 +123,8 @@ impl LlvmArtifact {
 
 /// Lower a checked module to native `SAL-MIR` (tree-shaken to `entries`) and emit LLVM IR text.
 pub fn emit_module_llvm_ir(module: &Module, entries: Option<&[&str]>) -> Result<String, LlvmError> {
-    let mir = lower_module_to_mir(module, entries).and_then(crate::jit::driver::native_mir)?;
+    let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
+    let mir = lower_module_to_mir(&module, entries).and_then(crate::jit::driver::native_mir)?;
     emit_mir_llvm_ir_for_entries(&mir, LlvmOptLevel::O3, entries)
 }
 
@@ -138,11 +139,12 @@ type Lowered = (MirModule, elide_body::ProvedNodes, Vec<String>, Option<debug::L
 /// certified calls sent to those clones, and the rest of [`Lowered`] (with `-g`, spans numbered
 /// on exactly this module, clones included).
 fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<Lowered, LlvmError> {
+    let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
     let Some(facts) = options.proved_facts.as_ref() else {
-        let (mir, dbg) = ll_lower(module, options, entries)?;
+        let (mir, dbg) = ll_lower(&module, options, entries)?;
         return Ok((mir, elide_body::ProvedNodes::new(), Vec::new(), dbg));
     };
-    let el = elide::elide_proved(module, facts, entries, options.elide_smt);
+    let el = elide::elide_proved(&module, facts, entries, options.elide_smt);
     let (mut mir, mut dbg) = ll_lower(&el.module, options, entries)?;
     let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries, dbg.as_mut())?;
     Ok((mir, proved, lines, dbg))

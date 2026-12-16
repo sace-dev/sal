@@ -171,8 +171,11 @@ pub(super) fn lean_unsupported(construct: impl Into<String>) -> EmitError {
 ///
 /// # Errors
 /// [`EmitError::Unsupported`] for anything `FIR` v1 or the Lean extraction cannot represent.
+// @sace-calls inject_lean_refined_contracts
+// @sace-calls emit_lean
 pub fn emit_lean_from_module(module: &Module, entries: Option<&[&str]>, opts: &LeanEmitOptions) -> Result<LeanEmitted, EmitError> {
-    let fir = lower_module_to_fir(module, entries).map_err(|e| lean_unsupported(e.to_string()))?;
+    let refined = super::lean_refined::inject_lean_refined_contracts(module);
+    let fir = lower_module_to_fir(&refined, entries).map_err(|e| lean_unsupported(e.to_string()))?;
     emit_lean(&fir, opts)
 }
 

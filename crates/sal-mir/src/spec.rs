@@ -25,7 +25,7 @@
 //! whose bodies are the law's `let`s preceding the clause followed by `return <clause>`; the
 //! [`MirLaw`] side-table lists them. With `entries`, only laws named in `entries` are kept.
 
-use crate::mir::{MirError, MirModule, lower_module_to_mir};
+use crate::mir::{MirError, MirModule};
 use sal_core::ast::{
     ContractClause, EffectSet, Expr, FnDecl, FnSig, Item, LawClause, LawDecl, LawProof, Module, Param, ParamMode,
     Pattern, Stmt, TypeExpr, qualify,
@@ -94,6 +94,8 @@ pub struct SpecModule {
     pub contracts: BTreeMap<String, MirContract>,
     /// Every kept `law`, in source order.
     pub laws: Vec<MirLaw>,
+    /// Qualified base function names that declare at least one `target(...)` override.
+    pub target_overridden: BTreeSet<String>,
 }
 
 impl SpecModule {
@@ -126,7 +128,7 @@ fn spec_mir_name(sig: &FnSig) -> String {
 
 /// `true` when `law` is kept for `entries` (all laws without entries).
 fn spec_keeps_law(law: &LawDecl, entries: Option<&[&str]>) -> bool {
-    entries.is_none_or(|list| list.contains(&qualify(&law.namespace, &law.name).as_str()))
+    entries.is_none_or(|list| list.contains(&sal_core::qualify_idempotent(&law.namespace, &law.name).as_str()))
 }
 
 // @sace-calls as_check_fn
@@ -146,7 +148,7 @@ pub(crate) fn spec_law_predicates(module: &Module, entries: Option<&[&str]>) -> 
             continue;
         }
         let sig = law.as_check_fn().sig;
-        let mut out = MirLaw { name: qualify(&law.namespace, &law.name), requires: Vec::new(), ensures: Vec::new(), proof: law.proof.clone() };
+        let mut out = MirLaw { name: sal_core::qualify_idempotent(&law.namespace, &law.name), requires: Vec::new(), ensures: Vec::new(), proof: law.proof.clone() };
         let mut lets: Vec<Stmt> = Vec::new();
         for clause in &law.clauses {
             let (e, kind, list) = match clause {
@@ -160,7 +162,7 @@ pub(crate) fn spec_law_predicates(module: &Module, entries: Option<&[&str]>) -> 
             let name = format!("{SPEC_LAW_PREFIX}{}#{kind}#{}", law.name, list.len());
             let mut pred = spec_predicate_fn(&sig, name, &sig.params, e.clone());
             pred.body.splice(0..0, lets.iter().cloned());
-            list.push(qualify(&law.namespace, &pred.sig.name));
+            list.push(sal_core::qualify_idempotent(&law.namespace, &pred.sig.name));
             items.push(Item::Fn(pred));
         }
         laws.push(out);
@@ -173,48 +175,34 @@ fn spec_err(function: &str, message: impl Into<String>) -> MirError {
 }
 
 // @sace-calls monomorphize_module
-// @sace-calls lower_module_to_mir
 // @sace-calls spec_predicates
 // @sace-calls spec_law_predicates
-// @sace-calls resolve_entry
-/// Lower the spec view of `module` (see the module docs). With `entries`, the view keeps the
-/// functions executable lowering keeps for those entries (including every helper a contract
-/// calls) plus their clause predicates.
+// @sace-calls propagate_refined_contracts
+// @sace-calls propagate_law_refined_contracts
+// @sace-calls lower_module_to_mir_spanned
+// @sace-calls index_spec_overrides
+// @sace-calls resolve_spec_entries
+// @sace-calls spec_reachable_fixpoint
+/// Lower the spec view of `module` (see module docs), keeping transitive `target(...)` overrides.
 ///
 /// # Errors
 /// Returns [`MirError`] if monomorphization, lowering, or verification fails, or if a
 /// parameter name collides with a synthesized `__old_<p>` / `result` parameter.
 pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Result<SpecModule, MirError> {
-    let resolved = entries.map(|list| -> Result<(Vec<String>, BTreeSet<String>), MirError> {
-        let (mut fn_names, mut law_names) = (BTreeSet::new(), BTreeSet::new());
-        for item in &module.items {
-            match item {
-                Item::Fn(f) => { fn_names.insert(qualify(&f.sig.namespace, &f.sig.name)); }
-                Item::Law(l) => { law_names.insert(qualify(&l.namespace, &l.name)); }
-                _ => {}
-            }
-        }
-        let all: BTreeSet<&str> = fn_names.iter().chain(&law_names).map(String::as_str).collect();
-        let (mut fns, mut laws) = (Vec::new(), BTreeSet::new());
-        for &entry in list {
-            let name = crate::mir::resolve_entry(entry, all.iter().copied())?.to_string();
-            if law_names.contains(&name) { laws.insert(name.clone()); }
-            if fn_names.contains(&name) { fns.push(name); }
-        }
-        Ok((fns, laws))
-    }).transpose()?;
+    let expanded = sal_core::expand_module_target_overrides_for_spec_cow(module);
+    let idx = crate::spec_reach::index_spec_overrides(module, expanded.as_ref());
+    let resolved = entries.map(|list| crate::spec_reach::resolve_spec_entries(&idx, list)).transpose()?;
     let law_filter: Option<Vec<&str>> = resolved.as_ref().map(|(_, ls)| ls.iter().map(String::as_str).collect());
-    let (module, laws) = spec_law_predicates(module, law_filter.as_deref());
+    let law_module = crate::refined::propagate_law_refined_contracts(expanded.as_ref());
+    let (module, laws) = spec_law_predicates(law_module.as_ref(), law_filter.as_deref());
     let reachable: Option<BTreeSet<String>> = match &resolved {
-        Some((selected_fns, _)) => {
-            let law_roots = laws.iter().flat_map(|l| l.requires.iter().chain(&l.ensures));
-            let fns: Vec<&str> = selected_fns.iter().chain(law_roots).map(String::as_str).collect();
-            Some(lower_module_to_mir(&module, Some(&fns))?.functions.into_iter().map(|f| f.name).collect())
-        }
+        Some((selected_fns, _)) => Some(crate::spec_reach::spec_reachable_fixpoint(
+            &module, selected_fns, &laws, &idx.overrides_of,
+        )?),
         None => None,
     };
-    let mono = crate::mono::monomorphize_module(&module)
-        .map_err(|e| spec_err("<monomorphize>", e.to_string()))?;
+    let mono = crate::mono::monomorphize_module(&module).map_err(|e| spec_err("<monomorphize>", e.to_string()))?;
+    let mono = crate::refined::propagate_refined_contracts(&mono).into_owned();
     let mut items = Vec::with_capacity(mono.items.len());
     let mut contracts = BTreeMap::new();
     for item in mono.items {
@@ -237,19 +225,19 @@ pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Re
         keep.iter().cloned().chain(preds.cloned()).collect()
     });
     let root_refs: Option<Vec<&str>> = roots.as_ref().map(|r| r.iter().map(String::as_str).collect());
-    let mir = lower_module_to_mir(&Module { items }, root_refs.as_deref())?;
+    let mir = crate::mir::lower_module_to_mir_spanned(&Module { items }, root_refs.as_deref(), None, false)?;
     contracts.retain(|name, _| mir.function(name).is_some());
     for c in contracts.values() {
-        if let Some(missing) = c.requires.iter().chain(&c.ensures).find(|p| mir.function(p).is_none()) {
-            return Err(spec_err(&c.function, format!("contract predicate `{missing}` was not lowered")));
+        if let Some(m) = c.requires.iter().chain(&c.ensures).find(|p| mir.function(p).is_none()) {
+            return Err(spec_err(&c.function, format!("contract predicate `{m}` was not lowered")));
         }
     }
     for law in &laws {
-        if let Some(missing) = law.requires.iter().chain(&law.ensures).find(|p| mir.function(p).is_none()) {
-            return Err(spec_err(&law.name, format!("law predicate `{missing}` was not lowered")));
+        if let Some(m) = law.requires.iter().chain(&law.ensures).find(|p| mir.function(p).is_none()) {
+            return Err(spec_err(&law.name, format!("law predicate `{m}` was not lowered")));
         }
     }
-    Ok(SpecModule { mir, contracts, laws })
+    Ok(SpecModule { mir, contracts, laws, target_overridden: idx.target_overridden })
 }
 
 // @sace-calls spec_predicate_fn
@@ -312,7 +300,7 @@ fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr) -> 
         name, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
         effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
     };
-    FnDecl { sig, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }] }
+    FnDecl { sig, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }
 }
 
 // @sace-calls spec_rename_vars

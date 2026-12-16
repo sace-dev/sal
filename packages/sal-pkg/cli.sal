@@ -1,0 +1,321 @@
+use sal::pkg as pkg
+use sal::pkg::store as st
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+use stdlib::fs as fs
+use stdlib::os as os
+use stdlib::text as text
+
+namespace sal.pkg.cli
+  function pkgErrorLabel(e: pkg::PkgError) returns String
+  do
+    return match e
+      case pkg::PkgError::InvalidManifest
+        "invalid manifest"
+      case pkg::PkgError::InvalidCert
+        "invalid certificate"
+      case pkg::PkgError::HashMismatch
+        "hash mismatch"
+      case pkg::PkgError::SignatureInvalid
+        "signature invalid"
+      case pkg::PkgError::UntrustedSigner
+        "untrusted signer"
+      case pkg::PkgError::UnsupportedAlgo
+        "unsupported algorithm"
+      case pkg::PkgError::IoError
+        "io error"
+      case pkg::PkgError::JsonError
+        "json parse error"
+    end
+  end
+
+  function storeErrorLabel(e: st::StoreError) returns String
+  do
+    return match e
+      case st::StoreError::DbError
+        "store database error"
+      case st::StoreError::NotFound
+        "not found"
+      case st::StoreError::HashMismatch
+        "store hash mismatch"
+      case st::StoreError::InvalidPath
+        "invalid path or namespace"
+      case st::StoreError::IoError
+        "store io error"
+      case st::StoreError::DuplicateKey
+        "duplicate key"
+    end
+  end
+
+  function usageText() returns String
+  do
+    return "sal-pkg — SAL verified package CLI\n\nUSAGE:\n  sal-pkg help\n  sal-pkg init <name> [version] [--out <path>]\n  sal-pkg check-manifest <manifest.json>\n  sal-pkg verify-cert <entry.json> <cert.json> <pubkey-hex>\n  sal-pkg store-list <store.db> <namespace>\n  sal-pkg materialize <store.db> <namespace> <out-dir>\n"
+  end
+
+  private function writeErr(msg: String) returns Int32 effects [alloc, io]
+  do
+    let _ = os::stderrWrite(stringConcat("error: ", stringConcat(msg, "\n")))
+    return 1
+  end
+
+  private function cmdInit(args: List<String>) returns Int32 effects [alloc, io]
+  do
+    let n = listLength(args)
+    if n < 3 or n > 6
+      return writeErr("usage: sal-pkg init <name> [version] [--out <path>]")
+    end
+    let name = listGet(args, 2)
+    var version = "0.1.0"
+    var hasOut = false
+    var outPath = ""
+    var idx = 3
+    if idx < n and not stringEquals(listGet(args, idx), "--out")
+      version = listGet(args, idx)
+      idx = idx + 1
+    end
+    if idx < n
+      if not stringEquals(listGet(args, idx), "--out") or idx + 1 >= n or idx + 2 != n
+        return writeErr("usage: sal-pkg init <name> [version] [--out <path>]")
+      end
+      hasOut = true
+      outPath = listGet(args, idx + 1)
+    end
+    if hasOut
+      if stringLength(outPath) == 0 or not st::isSafeStorePath(outPath, true)
+        return writeErr("invalid output path")
+      end
+      if fs::exists(outPath)
+        return writeErr("output path already exists")
+      end
+    end
+    let payload = match initManifest(name, version, "src/main.sal")
+      case Ok(s)
+        s
+      case Err(e)
+        return writeErr(pkgErrorLabel(e))
+    end
+    if hasOut
+      return match fs::writeTextAtomic(outPath, stringConcat(payload, "\n"))
+        case Ok(_)
+          let _ = os::stdoutWrite(stringConcat("OK wrote ", stringConcat(outPath, "\n")))
+          0
+        case Err(_)
+          writeErr("failed to write manifest")
+      end
+    end
+    let _ = os::stdoutWrite(stringConcat(payload, "\n"))
+    return 0
+  end
+
+  private function cmdCheckManifest(args: List<String>) returns Int32 effects [alloc, io]
+  do
+    if listLength(args) != 3
+      return writeErr("usage: sal-pkg check-manifest <manifest.json>")
+    end
+    let raw = match fs::readText(listGet(args, 2))
+      case Ok(s)
+        s
+      case Err(_)
+        return writeErr("cannot read manifest file")
+    end
+    return match pkg::manifestFromJson(raw)
+      case Ok(m)
+        let depCount = text::formatInt64(listLength(m.deps) as Int64)
+        let line = stringConcat("OK manifest ", stringConcat(m.name, stringConcat("@", stringConcat(m.version, stringConcat(" (", stringConcat(depCount, " deps)\n"))))))
+        let _ = os::stdoutWrite(line)
+        0
+      case Err(e)
+        writeErr(pkgErrorLabel(e))
+    end
+  end
+
+  private function cmdVerifyCert(args: List<String>) returns Int32 effects [alloc, io]
+  do
+    if listLength(args) != 5
+      return writeErr("usage: sal-pkg verify-cert <entry.json> <cert.json> <pubkey-hex>")
+    end
+    let entryRaw = match fs::readText(listGet(args, 2))
+      case Ok(s)
+        s
+      case Err(_)
+        return writeErr("cannot read entry file")
+    end
+    let certRaw = match fs::readText(listGet(args, 3))
+      case Ok(s)
+        s
+      case Err(_)
+        return writeErr("cannot read certificate file")
+    end
+    let pubHex = listGet(args, 4)
+    if not pkg::isLowerHexString(pubHex)
+      return writeErr("public key must be lowercase hex")
+    end
+    let pubKey = match encoding::hexDecode(pubHex)
+      case Ok(b)
+        b
+      case Err(_)
+        return writeErr("invalid public key hex")
+    end
+    let entry = match symbolEntryFromJson(entryRaw)
+      case Ok(e)
+        e
+      case Err(e)
+        return writeErr(pkgErrorLabel(e))
+    end
+    let cert = match pkg::certFromJson(certRaw)
+      case Ok(c)
+        c
+      case Err(e)
+        return writeErr(pkgErrorLabel(e))
+    end
+    let derivedKeyId = match pkg::deriveSignerKeyId(pubKey)
+      case Ok(kid)
+        kid
+      case Err(e)
+        return writeErr(pkgErrorLabel(e))
+    end
+    if not crypto::constantTimeEq(bytesFromString(derivedKeyId), bytesFromString(cert.signerKeyId))
+      return writeErr(pkgErrorLabel(pkg::PkgError::UntrustedSigner))
+    end
+    return match pkg::verifySymbolCertWithPublicKey(entry, cert, pubKey)
+      case Ok(_)
+        let msg = stringConcat("OK verified ", stringConcat(cert.symbolId, stringConcat(" (", stringConcat(cert.contentKey, ")\n"))))
+        let _ = os::stdoutWrite(msg)
+        0
+      case Err(e)
+        writeErr(pkgErrorLabel(e))
+    end
+  end
+
+  private function cmdStoreList(args: List<String>) returns Int32 effects [alloc, io]
+  do
+    if listLength(args) != 4
+      return writeErr("usage: sal-pkg store-list <store.db> <namespace>")
+    end
+    let dbPath = listGet(args, 2)
+    let ns = listGet(args, 3)
+    if not pkg::isValidNamespace(ns)
+      return writeErr("invalid namespace")
+    end
+    match st::openStoreReadOnly(dbPath)
+      case Err(e)
+        return writeErr(storeErrorLabel(e))
+      case Ok(s)
+        let st::SalStore(handle: h) = take s
+        var store = st::SalStore(handle: h)
+        let pinRes = st::resolvePin(edit store, ns)
+        let listRes = st::listSymbolsByNamespace(edit store, ns)
+        let _ = st::closeStore(take store)
+        match pinRes
+          case Ok(pinOpt)
+            match pinOpt
+              case Some(pinKey)
+                let _ = os::stdoutWrite(stringConcat("pin\t", stringConcat(pinKey, "\n")))
+              case None
+                let _ = 0
+            end
+          case Err(e)
+            return writeErr(storeErrorLabel(e))
+        end
+        return match listRes
+          case Ok(syms)
+            for i in 0..listLength(syms)
+              let sym = listGet(syms, i)
+              let row = stringConcat(sym.symbolId, stringConcat("\t", stringConcat(sym.contentKey, stringConcat("\t", stringConcat(sym.signerKeyId, "\n")))))
+              let _ = os::stdoutWrite(row)
+            end
+            0
+          case Err(e)
+            writeErr(storeErrorLabel(e))
+        end
+    end
+  end
+
+  private function cmdMaterialize(args: List<String>) returns Int32 effects [alloc, io]
+  do
+    if listLength(args) != 5
+      return writeErr("usage: sal-pkg materialize <store.db> <namespace> <out-dir>")
+    end
+    let dbPath = listGet(args, 2)
+    let ns = listGet(args, 3)
+    let outDir = listGet(args, 4)
+    if not pkg::isValidNamespace(ns)
+      return writeErr(storeErrorLabel(st::StoreError::InvalidPath))
+    end
+    match st::openStoreReadOnly(dbPath)
+      case Err(e)
+        return writeErr(storeErrorLabel(e))
+      case Ok(s)
+        let st::SalStore(handle: h) = take s
+        var store = st::SalStore(handle: h)
+        let rowsRes = st::listSymbolsByNamespace(edit store, ns)
+        match rowsRes
+          case Err(e)
+            let _ = st::closeStore(take store)
+            return writeErr(storeErrorLabel(e))
+          case Ok(rows)
+            if listLength(rows) == 0
+              let _ = st::closeStore(take store)
+              return writeErr(storeErrorLabel(st::StoreError::NotFound))
+            end
+        end
+        match verifyNamespaceRows(edit store, ns, None)
+          case Err(e)
+            let _ = st::closeStore(take store)
+            return writeErr(pkgErrorLabel(e))
+          case Ok(_)
+            let _ = 0
+        end
+        let res = st::materializeNamespace(edit store, ns, outDir)
+        let _ = st::closeStore(take store)
+        return match res
+          case Ok(path)
+            let _ = os::stdoutWrite(stringConcat("OK materialized ", stringConcat(path, "\n")))
+            0
+          case Err(e)
+            writeErr(storeErrorLabel(e))
+        end
+    end
+  end
+
+  function runCli(args: List<String>) returns Int32 effects [alloc, io, net]
+  do
+    if listLength(args) < 2
+      let _ = os::stderrWrite(usageText())
+      return 2
+    end
+    let cmd = listGet(args, 1)
+    if stringEquals(cmd, "help") or stringEquals(cmd, "--help") or stringEquals(cmd, "-h")
+      let _ = os::stdoutWrite(usageText())
+      return 0
+    end
+    if stringEquals(cmd, "init")
+      return cmdInit(args)
+    end
+    if stringEquals(cmd, "check-manifest")
+      return cmdCheckManifest(args)
+    end
+    if stringEquals(cmd, "verify-cert")
+      return cmdVerifyCert(args)
+    end
+    if stringEquals(cmd, "store-list")
+      return cmdStoreList(args)
+    end
+    if stringEquals(cmd, "materialize")
+      return cmdMaterialize(args)
+    end
+    let _ = os::stderrWrite(stringConcat("error: unknown command '", stringConcat(cmd, "'\n")))
+    let _ = os::stderrWrite(usageText())
+    return 2
+  end
+end
+
+function salPkgMain() returns Int32 effects [alloc, io, net]
+do
+  return sal::pkg::cli::runCli(stdlib::os::args())
+end
+
+function main() returns Int32 effects [alloc, io, net]
+do
+  return salPkgMain()
+end

@@ -52,9 +52,9 @@ impl<'a> ArgCursor<'a> {
     }
 }
 
-/// Rejects an empty CLI input list unless `--stdlib` is active.
+/// Rejects an empty CLI input list unless `--stdlib` or `--manifest` is active.
 pub(crate) fn require_inputs(inputs: &[String], usage_line: Option<&str>) -> Result<(), ExitCode> {
-    if !inputs.is_empty() || crate::stdlib_resolve::active() {
+    if !inputs.is_empty() || crate::stdlib_resolve::active() || crate::manifest::manifest_active() {
         return Ok(());
     }
     match usage_line {

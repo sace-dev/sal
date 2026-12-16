@@ -148,6 +148,7 @@ fn reserved_names(items: &[Item]) -> BTreeSet<String> {
             Item::ExternFn(sig) => check(&sig.name),
             Item::Interface(i) => check(&i.name),
             Item::Unit(u) => check(&u.name),
+            Item::TypeAlias(t) => check(&t.name),
             Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
         }
     }
@@ -287,6 +288,7 @@ impl Mono {
     fn concrete_item(&mut self, item: &Item) -> MonoResult<Option<Item>> {
         Ok(Some(match item {
             Item::Unit(u) => Item::Unit(UnitDecl { base: canon(&u.base), ..u.clone() }),
+            Item::TypeAlias(t) => Item::TypeAlias(sal_core::ast::TypeAliasDecl { base: canon(&t.base), ..t.clone() }),
             Item::Record(r) if !r.type_params.is_empty() => return Ok(None),
             Item::Choice(c) if !c.type_params.is_empty() => return Ok(None),
             Item::Fn(f) if !f.sig.type_params.is_empty() || closures::is_template(f) => return Ok(None),
@@ -385,6 +387,7 @@ impl Mono {
             sig: FnSig { params, ret, type_params: Vec::new(), ..decl.sig.clone() },
             contracts,
             body,
+            target_overrides: Vec::new(),
         })
     }
 }

@@ -3,6 +3,7 @@ use super::{CheckError, Diagnostic, diag};
 use crate::ast::{
     ChoiceDecl, FnDecl, FnSig, InterfaceDecl, Item, RecordDecl, Span, TypeExpr, UnitDecl,
 };
+use crate::ast::TypeAliasDecl;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn unknown_type_diag(symbol: &str, span: Span, label: String, ty: &TypeExpr) -> Diagnostic {
@@ -29,6 +30,7 @@ pub fn contains_secret(table: &SymbolTable, ty: &TypeExpr) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct SymbolTable {
     pub units: BTreeMap<String, UnitDecl>,
+    pub type_aliases: BTreeMap<String, TypeAliasDecl>,
     pub records: BTreeMap<String, RecordDecl>,
     pub choices: BTreeMap<String, ChoiceDecl>,
     pub interfaces: BTreeMap<String, InterfaceDecl>,
@@ -99,6 +101,12 @@ impl SymbolTable {
                         diags.push(diag(&name, span, format!("duplicate unit `{name}`"), None));
                     }
                 }
+                Header::Item(Item::TypeAlias(t)) => {
+                    let (name, span) = (t.name.clone(), t.span);
+                    if table.type_aliases.insert(name.clone(), t).is_some() {
+                        diags.push(diag(&name, span, format!("duplicate type alias `{name}`"), None));
+                    }
+                }
                 Header::Item(Item::Record(r)) => {
                     let (name, span) = (r.name.clone(), r.span);
                     if table.records.insert(name.clone(), r).is_some() {
@@ -139,37 +147,20 @@ impl SymbolTable {
     }
 
     // @sace-calls is_never
+        // @sace-calls is_never
+    // @sace-calls peel_type_aliases
+    // @sace-calls types_alias_equal
     pub fn types_equal(&self, a: &TypeExpr, b: &TypeExpr) -> bool {
         if super::branch_expr::is_never(a) || super::branch_expr::is_never(b) {
             return true;
         }
+        let a = self.peel_type_aliases(a);
+        let b = self.peel_type_aliases(b);
         match (a, b) {
             (TypeExpr::Named(na), TypeExpr::Named(nb)) => {
                 Self::canonical_type_name(na) == Self::canonical_type_name(nb)
             }
-            (
-                TypeExpr::Generic { name: na, args: aa },
-                TypeExpr::Generic { name: nb, args: ab },
-            ) => {
-                na == nb
-                    && aa.len() == ab.len()
-                    && aa.iter().zip(ab.iter()).all(|(x, y)| self.types_equal(x, y))
-            }
-            (
-                TypeExpr::Array { elem: ea, size: sa },
-                TypeExpr::Array { elem: eb, size: sb },
-            ) => sa == sb && self.types_equal(ea, eb),
-            (
-                TypeExpr::Fn { params: pa, ret: ra, effects: fa, once: oa },
-                TypeExpr::Fn { params: pb, ret: rb, effects: fb, once: ob },
-            ) => {
-                oa == ob
-                    && fa == fb
-                    && pa.len() == pb.len()
-                    && pa.iter().zip(pb).all(|(x, y)| x.mode == y.mode && self.types_equal(&x.ty, &y.ty))
-                    && self.types_equal(ra, rb)
-            }
-            _ => false,
+            _ => self.types_alias_equal(a, b),
         }
     }
 
@@ -200,5 +191,42 @@ impl SymbolTable {
         // @sace-calls peel_units
     pub fn is_numeric_type(&self, ty: &TypeExpr) -> bool {
         is_primitive_numeric_type(self.peel_units(ty))
+    }
+    /// Strict structural type equality that preserves `type` alias names (invariant with
+    /// respect to refined type aliases). Used inside compound types (`Generic`, `Array`,
+    /// `Fn`) and for `edit` parameters.
+    // @sace-calls is_never
+    pub fn types_alias_equal(&self, a: &TypeExpr, b: &TypeExpr) -> bool {
+        if super::branch_expr::is_never(a) || super::branch_expr::is_never(b) {
+            return true;
+        }
+        match (a, b) {
+            (TypeExpr::Named(na), TypeExpr::Named(nb)) => {
+                Self::canonical_type_name(na) == Self::canonical_type_name(nb)
+            }
+            (
+                TypeExpr::Generic { name: na, args: aa },
+                TypeExpr::Generic { name: nb, args: ab },
+            ) => {
+                na == nb
+                    && aa.len() == ab.len()
+                    && aa.iter().zip(ab.iter()).all(|(x, y)| self.types_alias_equal(x, y))
+            }
+            (
+                TypeExpr::Array { elem: ea, size: sa },
+                TypeExpr::Array { elem: eb, size: sb },
+            ) => sa == sb && self.types_alias_equal(ea, eb),
+            (
+                TypeExpr::Fn { params: pa, ret: ra, effects: fa, once: oa },
+                TypeExpr::Fn { params: pb, ret: rb, effects: fb, once: ob },
+            ) => {
+                oa == ob
+                    && fa == fb
+                    && pa.len() == pb.len()
+                    && pa.iter().zip(pb).all(|(x, y)| x.mode == y.mode && self.types_alias_equal(&x.ty, &y.ty))
+                    && self.types_alias_equal(ra, rb)
+            }
+            _ => false,
+        }
     }
 }

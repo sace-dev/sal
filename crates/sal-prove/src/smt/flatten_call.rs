@@ -168,7 +168,7 @@ impl Encoder<'_> {
         let ret_ty = call_ret_ty(f);
         let vals: Vec<(Vec<Leaf>, FirType)> = vs.into_iter().map(|v| (v.leaves, v.ty)).collect();
         let contract_free = f.requires.is_empty() && f.ensures.is_empty();
-        if contract_free && self.depth < INLINE_DEPTH && fir_size(&f.body, INLINE_NODES) < INLINE_NODES {
+        if contract_free && !fir.fn_has_target_overrides(callee) && self.depth < INLINE_DEPTH && fir_size(&f.body, INLINE_NODES) < INLINE_NODES {
             let binds: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
             let mark = self.path.len();
             self.path.push(ok_args.clone());

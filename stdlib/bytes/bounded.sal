@@ -1,0 +1,348 @@
+namespace stdlib.bytes
+  record Octets3
+    b0: UInt8
+    b1: UInt8
+    b2: UInt8
+  end
+
+  record Octets6
+    b0: UInt8
+    b1: UInt8
+    b2: UInt8
+    b3: UInt8
+    b4: UInt8
+    b5: UInt8
+  end
+
+  function UINT24_MAX() returns UInt32
+    ensures result == 16777215
+  do
+    return 16777215
+  end
+
+  function INT24_MIN() returns Int32
+    ensures result == -8388608
+  do
+    return -8388608
+  end
+
+  function INT24_MAX() returns Int32
+    ensures result == 8388607
+  do
+    return 8388607
+  end
+
+  function UINT48_MAX() returns UInt64
+    ensures result == 281474976710655
+  do
+    return 281474976710655
+  end
+
+  function PORT_MIN() returns UInt16
+    ensures result == 1
+  do
+    return 1
+  end
+
+  function PORT_MAX() returns UInt16
+    ensures result == 65535
+  do
+    return 65535
+  end
+
+  function isValidUInt24(v: UInt32) returns Bool
+    ensures result == (v <= 16777215)
+  do
+    return v <= 16777215
+  end
+
+  function isValidInt24(v: Int32) returns Bool
+    ensures result == (v >= -8388608 and v <= 8388607)
+  do
+    return v >= -8388608 and v <= 8388607
+  end
+
+  function isValidUInt48(v: UInt64) returns Bool
+    ensures result == (v <= 281474976710655)
+  do
+    return v <= 281474976710655
+  end
+
+  function isValidPort(p: UInt16) returns Bool
+    ensures result == (p >= 1 and p <= 65535)
+  do
+    return p >= 1 and p <= 65535
+  end
+
+  function packU24Be(v: UInt32) returns Octets3
+    requires v <= 16777215
+  do
+    return Octets3(b0: (v >> 16 & 255) as UInt8, b1: (v >> 8 & 255) as UInt8, b2: (v & 255) as UInt8)
+  end
+
+  function unpackU24Be(p: Octets3) returns UInt32
+    ensures result <= 16777215
+  do
+    return p.b0 as UInt32 << 16 | p.b1 as UInt32 << 8 | p.b2 as UInt32
+  end
+
+  function packU24Le(v: UInt32) returns Octets3
+    requires v <= 16777215
+  do
+    return Octets3(b0: (v & 255) as UInt8, b1: (v >> 8 & 255) as UInt8, b2: (v >> 16 & 255) as UInt8)
+  end
+
+  function unpackU24Le(p: Octets3) returns UInt32
+    ensures result <= 16777215
+  do
+    return p.b2 as UInt32 << 16 | p.b1 as UInt32 << 8 | p.b0 as UInt32
+  end
+
+  function i24ToU24(v: Int32) returns UInt32
+    requires v >= -8388608 and v <= 8388607
+    ensures result <= 16777215
+  do
+    return if v >= 0
+      v as UInt32
+    else
+      (v + 16777216) as UInt32
+    end
+  end
+
+  function u24ToI24(v: UInt32) returns Int32
+    requires v <= 16777215
+    ensures result >= -8388608 and result <= 8388607
+  do
+    return if v <= 8388607
+      v as Int32
+    else
+      v as Int32 - 16777216
+    end
+  end
+
+  function packI24Be(v: Int32) returns Octets3
+    requires v >= -8388608 and v <= 8388607
+  do
+    return packU24Be(i24ToU24(v))
+  end
+
+  function unpackI24Be(p: Octets3) returns Int32
+    ensures result >= -8388608 and result <= 8388607
+  do
+    return u24ToI24(unpackU24Be(p))
+  end
+
+  function packI24Le(v: Int32) returns Octets3
+    requires v >= -8388608 and v <= 8388607
+  do
+    return packU24Le(i24ToU24(v))
+  end
+
+  function unpackI24Le(p: Octets3) returns Int32
+    ensures result >= -8388608 and result <= 8388607
+  do
+    return u24ToI24(unpackU24Le(p))
+  end
+
+  function packU48Be(v: UInt64) returns Octets6
+    requires v <= 281474976710655
+  do
+    return Octets6(
+      b0: (v >> 40 & 255) as UInt8,
+      b1: (v >> 32 & 255) as UInt8,
+      b2: (v >> 24 & 255) as UInt8,
+      b3: (v >> 16 & 255) as UInt8,
+      b4: (v >> 8 & 255) as UInt8,
+      b5: (v & 255) as UInt8,
+    )
+  end
+
+  function unpackU48Be(p: Octets6) returns UInt64
+    ensures result <= 281474976710655
+  do
+    return p.b0 as UInt64 << 40 | p.b1 as UInt64 << 32 | p.b2 as UInt64 << 24 | p.b3 as UInt64 << 16 | p.b4 as UInt64 << 8 | p.b5 as UInt64
+  end
+
+  function packU48Le(v: UInt64) returns Octets6
+    requires v <= 281474976710655
+  do
+    return Octets6(
+      b0: (v & 255) as UInt8,
+      b1: (v >> 8 & 255) as UInt8,
+      b2: (v >> 16 & 255) as UInt8,
+      b3: (v >> 24 & 255) as UInt8,
+      b4: (v >> 32 & 255) as UInt8,
+      b5: (v >> 40 & 255) as UInt8,
+    )
+  end
+
+  function unpackU48Le(p: Octets6) returns UInt64
+    ensures result <= 281474976710655
+  do
+    return p.b5 as UInt64 << 40 | p.b4 as UInt64 << 32 | p.b3 as UInt64 << 24 | p.b2 as UInt64 << 16 | p.b1 as UInt64 << 8 | p.b0 as UInt64
+  end
+
+  function packPort(p: UInt16) returns Octets2
+    requires p >= 1
+  do
+    return packU16Be(p)
+  end
+
+  function unpackPort(p: Octets2) returns Result<UInt16, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) >= 1
+  do
+    let v = unpackU16Be(p)
+    if v == 0
+      return Err(OutOfBounds)
+    end
+    return Ok(v)
+  end
+
+  private function boundedClaim(edit r: ByteReader, n: Int) returns Result<Int, BufError>
+  do
+    if n < 0 or r.pos < 0 or r.pos > bytesLength(r.data)
+      return Err(OutOfBounds)
+    end
+    if n > remaining(r)
+      return Err(UnexpectedEof)
+    end
+    let start = r.pos
+    r.pos = start + n
+    return Ok(start)
+  end
+
+  private function readerOctets3(edit r: ByteReader) returns Result<Octets3, BufError>
+  do
+    let s = try boundedClaim(edit r, 3)
+    let d = r.data
+    return Ok(Octets3(b0: bytesGet(d, s), b1: bytesGet(d, s + 1), b2: bytesGet(d, s + 2)))
+  end
+
+  private function readerOctets6(edit r: ByteReader) returns Result<Octets6, BufError>
+  do
+    let s = try boundedClaim(edit r, 6)
+    let d = r.data
+    return Ok(Octets6(
+      b0: bytesGet(d, s),
+      b1: bytesGet(d, s + 1),
+      b2: bytesGet(d, s + 2),
+      b3: bytesGet(d, s + 3),
+      b4: bytesGet(d, s + 4),
+      b5: bytesGet(d, s + 5),
+    ))
+  end
+
+  private function writerPut3(edit w: ByteWriter, p: Octets3) effects [alloc]
+  do
+    writeU8(edit w, p.b0)
+    writeU8(edit w, p.b1)
+    writeU8(edit w, p.b2)
+  end
+
+  private function writerPut6(edit w: ByteWriter, p: Octets6) effects [alloc]
+  do
+    writeU8(edit w, p.b0)
+    writeU8(edit w, p.b1)
+    writeU8(edit w, p.b2)
+    writeU8(edit w, p.b3)
+    writeU8(edit w, p.b4)
+    writeU8(edit w, p.b5)
+  end
+
+  function readU24Be(edit r: ByteReader) returns Result<UInt32, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) <= 16777215
+  do
+    return Ok(unpackU24Be(try readerOctets3(edit r)))
+  end
+
+  function readU24Le(edit r: ByteReader) returns Result<UInt32, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) <= 16777215
+  do
+    return Ok(unpackU24Le(try readerOctets3(edit r)))
+  end
+
+  function writeU24Be(edit w: ByteWriter, v: UInt32)
+    effects [alloc]
+    requires v <= 16777215
+  do
+    writerPut3(edit w, packU24Be(v))
+  end
+
+  function writeU24Le(edit w: ByteWriter, v: UInt32)
+    effects [alloc]
+    requires v <= 16777215
+  do
+    writerPut3(edit w, packU24Le(v))
+  end
+
+  function readI24Be(edit r: ByteReader) returns Result<Int32, BufError>
+    ensures isOk(result) implies isValidInt24(unwrapOr(result, 0))
+  do
+    return Ok(unpackI24Be(try readerOctets3(edit r)))
+  end
+
+  function readI24Le(edit r: ByteReader) returns Result<Int32, BufError>
+    ensures isOk(result) implies isValidInt24(unwrapOr(result, 0))
+  do
+    return Ok(unpackI24Le(try readerOctets3(edit r)))
+  end
+
+  function writeI24Be(edit w: ByteWriter, v: Int32)
+    effects [alloc]
+    requires v >= -8388608 and v <= 8388607
+  do
+    writerPut3(edit w, packI24Be(v))
+  end
+
+  function writeI24Le(edit w: ByteWriter, v: Int32)
+    effects [alloc]
+    requires v >= -8388608 and v <= 8388607
+  do
+    writerPut3(edit w, packI24Le(v))
+  end
+
+  function readU48Be(edit r: ByteReader) returns Result<UInt64, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) <= 281474976710655
+  do
+    return Ok(unpackU48Be(try readerOctets6(edit r)))
+  end
+
+  function readU48Le(edit r: ByteReader) returns Result<UInt64, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) <= 281474976710655
+  do
+    return Ok(unpackU48Le(try readerOctets6(edit r)))
+  end
+
+  function writeU48Be(edit w: ByteWriter, v: UInt64)
+    effects [alloc]
+    requires v <= 281474976710655
+  do
+    writerPut6(edit w, packU48Be(v))
+  end
+
+  function writeU48Le(edit w: ByteWriter, v: UInt64)
+    effects [alloc]
+    requires v <= 281474976710655
+  do
+    writerPut6(edit w, packU48Le(v))
+  end
+
+  function readPort(edit r: ByteReader) returns Result<UInt16, BufError>
+    ensures isOk(result) implies unwrapOr(result, 0) >= 1
+  do
+    let start = r.pos
+    let raw = try readU16Be(edit r)
+    if raw == 0
+      r.pos = start
+      return Err(OutOfBounds)
+    end
+    return Ok(raw)
+  end
+
+  function writePort(edit w: ByteWriter, p: UInt16)
+    effects [alloc]
+    requires p >= 1
+  do
+    writeU16Be(edit w, p)
+  end
+end

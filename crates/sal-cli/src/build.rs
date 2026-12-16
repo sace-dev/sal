@@ -244,6 +244,8 @@ fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module, quiet: bool)
             return Ok(None);
         }
     };
+    let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
+    let module = resolved.as_ref();
     let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
     let (_, report) = elide_proved_contracts(module, &facts, (!roots.is_empty()).then_some(roots.as_slice()), cfg.elide_smt);
     for n in &report.notes {
@@ -297,11 +299,12 @@ fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
 // @sace-calls compile_module_wasm_for_entries_with_options
 // @sace-calls shake_entries
 fn emit_wasm_bundle(module: &sal_core::Module, cfg: &BuildRequest, check_us: u128) -> ExitCode {
-    let Ok(shaken) = shake_entries(module, &cfg.entries, "error") else {
+    let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
+    let Ok(shaken) = shake_entries(resolved.as_ref(), &cfg.entries, "error") else {
         return ExitCode::FAILURE;
     };
     let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
-    let target_mod = shaken.as_ref().unwrap_or(module);
+    let target_mod = shaken.as_ref().unwrap_or(resolved.as_ref());
     let opts = WasmBuildOptions {
         initial_memory_pages: cfg.wasm_memory_pages,
         opt_size: cfg.size,
@@ -341,31 +344,38 @@ fn emit_wasm_bundle(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
 // @sace-calls split_link_flags
 // @sace-calls report_link_inputs
 // @sace-calls shake_entries
+// @sace-calls verify_dependency_targets
 /// Execute `sal build [--target native|wasm] [--release] [--size] [--entry <fn>]... [--link <x>]... <path>... -o <out_path>`.
 ///
 /// Plain native builds stay on the millisecond Cranelift AOT path (optionally tree-shaken to the
 /// `--entry` roots); `--release` / `--size` lower through `SAL-MIR` to LLVM IR and run clang.
 /// Native builds then list `--link` inputs and stage `libsal_stdlib_ffi.a` for `sal_std_*` externs.
 pub fn cmd_build(args: &[String]) -> ExitCode {
-    let Ok((args, links)) = crate::stdlib_resolve::split_link_flags(args) else { return ExitCode::FAILURE };
+    let Ok((args, mut links)) = crate::stdlib_resolve::split_link_flags(args) else { return ExitCode::FAILURE };
     let Ok(mut cfg) = parse_cli_flags(&args) else { return ExitCode::FAILURE };
     if cfg.target == BuildTarget::Wasm && !links.is_empty() {
         eprintln!("error: `--link` applies to `--target native` objects");
         return ExitCode::FAILURE;
     }
-    let Ok(crate::source::Loaded { module, check_us, sources, .. }) = load_and_check(&cfg.input) else {
+    let Ok(loaded) = load_and_check(&cfg.input) else { return ExitCode::FAILURE };
+    if let Some(rm) = &loaded.manifest {
+        if cfg.entries.is_empty() { cfg.entries.clone_from(&rm.manifest.entries); }
+        if cfg.target == BuildTarget::Native { links.extend(rm.manifest.link_flags.iter().cloned()); }
+    }
+    let target_id = match cfg.target { BuildTarget::Native => sal_core::TargetId::Native, BuildTarget::Wasm => sal_core::TargetId::Wasm };
+    if crate::source::verify_dependency_targets(&loaded, &[target_id], &cfg.entries).is_err() {
         return ExitCode::FAILURE;
-    };
+    }
+    let crate::source::Loaded { module, check_us, sources, .. } = loaded;
     cfg.debug = cfg.debug.and(Some(sources));
     let built = match cfg.target {
         BuildTarget::Native if cfg.release => emit_llvm_object(&module, &cfg, check_us),
         BuildTarget::Native => {
-            let Ok(shaken) = shake_entries(&module, &cfg.entries, "error") else {
-                return ExitCode::FAILURE;
-            };
+            let resolved = sal_core::resolve_module_for_target_cow(&module, sal_core::TargetId::Native);
+            let Ok(shaken) = shake_entries(resolved.as_ref(), &cfg.entries, "error") else { return ExitCode::FAILURE };
             let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
             let entry_slice = (!roots.is_empty()).then_some(roots.as_slice());
-            emit_native_object(shaken.as_ref().unwrap_or(&module), entry_slice, &cfg.out, check_us)
+            emit_native_object(shaken.as_ref().unwrap_or(resolved.as_ref()), entry_slice, &cfg.out, check_us)
         }
         BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg, check_us),
     };
@@ -405,9 +415,18 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
     if require_inputs(&cfg.input, Some(&format!("error: missing input `<path>...`\n{EMIT_LLVM_USAGE}"))).is_err() {
         return ExitCode::FAILURE;
     }
-    let Ok(crate::source::Loaded { module, sources, .. }) = load_and_check(&cfg.input) else {
+    let Ok(loaded) = load_and_check(&cfg.input) else {
         return ExitCode::FAILURE;
     };
+    if cfg.entries.is_empty()
+        && let Some(rm) = &loaded.manifest
+    {
+        cfg.entries.clone_from(&rm.manifest.entries);
+    }
+    if crate::source::verify_dependency_targets(&loaded, &[sal_core::TargetId::Native], &cfg.entries).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let crate::source::Loaded { module, sources, .. } = loaded;
     let debug = cfg.debug.is_some().then_some(sources);
     let proved_facts = match load_proved_facts(&cfg, &module, true) {
         Ok(f) => f,

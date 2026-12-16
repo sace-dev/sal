@@ -202,6 +202,9 @@ pub fn retain_reachable_items(module: &Module, entries: &[&str]) -> Result<Modul
         if let Item::Fn(function) = item {
             let mut methods = BTreeSet::new();
             collect_block_methods(&function.body, &mut methods);
+            for ov in &function.target_overrides {
+                collect_block_methods(&ov.body, &mut methods);
+            }
             for method in &methods {
                 for &(k_ns, k_name) in by_key.keys() {
                     if k_ns == "value" && k_name.rsplit("::").next() == Some(method.as_str()) {

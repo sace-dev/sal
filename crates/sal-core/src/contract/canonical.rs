@@ -52,11 +52,19 @@ pub(super) fn fn_type_suffix(item: &Item) -> String {
 fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
     let mut types = Vec::new();
     item.visit_signature_types(|ty| types.push(ty));
-    if let Item::Fn(f) = item {
-        for clause in &f.contracts {
-            let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
-            expr_types(e, &mut types);
+    match item {
+        Item::Fn(f) => {
+            for clause in &f.contracts {
+                let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+                expr_types(e, &mut types);
+            }
         }
+        Item::TypeAlias(t) => {
+            if let Some(pred) = &t.predicate {
+                expr_types(pred, &mut types);
+            }
+        }
+        _ => {}
     }
     types
 }

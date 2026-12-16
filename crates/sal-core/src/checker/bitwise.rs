@@ -31,7 +31,7 @@ fn const_count(count: &Expr) -> Option<i128> {
 /// Reject a constant shift or rotate count outside `0..bit_width` of `value_ty`.
 // @sace-calls const_count
 fn check_const_count(checker: &mut FnChecker<'_>, count: &Expr, value_ty: &TypeExpr, what: &str) {
-    let (Some(width), Some(n)) = (integer_width(value_ty), const_count(count)) else {
+    let (Some(width), Some(n)) = (checker.table.alias_base_width(value_ty), const_count(count)) else {
         return;
     };
     let bits = i128::from(width.bit_width());
@@ -46,7 +46,7 @@ fn check_const_count(checker: &mut FnChecker<'_>, count: &Expr, value_ty: &TypeE
 
 /// A count operand must match the value width or be `UInt32`.
 fn count_type_ok(checker: &FnChecker<'_>, value_ty: &TypeExpr, count_ty: &TypeExpr) -> bool {
-    integer_width(count_ty).is_some()
+    checker.table.alias_base_width(count_ty).is_some()
         && (checker.table.types_equal(value_ty, count_ty)
             || checker.table.types_equal(count_ty, &TypeExpr::named("UInt32")))
 }
@@ -60,9 +60,11 @@ pub(super) fn check_bitwise_binary(
     expected: Option<&TypeExpr>,
 ) -> Option<TypeExpr> {
     // @sace-calls integer_width, check_const_count, count_type_ok, check_binary_operands
-    let hint = expected.filter(|t| integer_width(t).is_some());
+    let hint = expected
+        .map(|t| checker.table.peel_type_aliases(t))
+        .filter(|t| integer_width(t).is_some());
     let (lt, rt) = check_binary_operands(checker, lhs, rhs, hint)?;
-    if integer_width(&lt).is_none() || integer_width(&rt).is_none() {
+    if checker.table.alias_base_width(&lt).is_none() || checker.table.alias_base_width(&rt).is_none() {
         checker.push(
             span,
             format!("bitwise operator `{op}` requires integer operands (`Int`, `Int8`..`UInt64`), got `{lt}` and `{rt}`"),
@@ -88,7 +90,7 @@ pub(super) fn check_bitwise_binary(
         );
         return None;
     }
-    Some(lt)
+    Some(checker.table.peel_type_aliases(&lt).clone())
 }
 
 pub(super) fn check_bit_not(
@@ -97,13 +99,15 @@ pub(super) fn check_bit_not(
     span: Span,
     expected: Option<&TypeExpr>,
 ) -> Option<TypeExpr> {
-    let hint = expected.filter(|t| integer_width(t).is_some());
+    let hint = expected
+        .map(|t| checker.table.peel_type_aliases(t))
+        .filter(|t| integer_width(t).is_some());
     let ty = checker.check_expr_expected(operand, hint)?;
-    if integer_width(&ty).is_none() {
+    if checker.table.alias_base_width(&ty).is_none() {
         checker.push(span, format!("`~` requires an integer operand, got `{ty}`"), None);
         return None;
     }
-    Some(ty)
+    Some(checker.table.peel_type_aliases(&ty).clone())
 }
 
 /// Type-check `rotateLeft(value, count)` / `rotateRight(value, count)`; an expected
@@ -124,13 +128,15 @@ pub(super) fn check_rotate_builtin_call(
     if !check_read_intrinsic_args(checker, callee, args, 2, span) {
         return Some(None);
     }
-    let hint = expected.filter(|t| integer_width(t).is_some());
+    let hint = expected
+        .map(|t| checker.table.peel_type_aliases(t))
+        .filter(|t| integer_width(t).is_some());
     if matches!(callee, "min" | "max" | "wrappingAdd" | "wrappingSub" | "wrappingMul") {
         // P2-18a: `min` / `max` also order two values of one `unit` over an integer (`Millis`).
         let extremum = matches!(callee, "min" | "max");
         return Some(check_binary_operands(checker, &args[0].expr, &args[1].expr, hint).and_then(|(l, r)| {
             let same = checker.table.types_equal(&l, &r);
-            let int = integer_width(if extremum { checker.table.peel_units(&l) } else { &l }).is_some();
+            let int = integer_width(if extremum { checker.table.peel_units(&l) } else { checker.table.peel_type_aliases(&l) }).is_some();
             if int && same {
                 return Some(l);
             }
@@ -152,7 +158,7 @@ pub(super) fn check_rotate_builtin_call(
     let Some(count_ty) = checker.check_expr_expected(&args[1].expr, Some(&value_ty)) else {
         return Some(None);
     };
-    if integer_width(&value_ty).is_none() {
+    if checker.table.alias_base_width(&value_ty).is_none() {
         checker.push(args[0].span, format!("`{callee}` requires an integer value, got `{value_ty}`"), None);
         return Some(None);
     }
@@ -185,7 +191,7 @@ pub(super) fn check_popcount_builtin_call(
     }
     let arg = &args[0];
     let Some(value_ty) = checker.check_expr(&arg.expr) else { return Some(None) };
-    if integer_width(&value_ty).is_none() {
+    if checker.table.alias_base_width(&value_ty).is_none() {
         checker.push(arg.span, format!("`{callee}` requires an integer value, got `{value_ty}`"), None);
         return Some(None);
     }

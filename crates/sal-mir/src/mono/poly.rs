@@ -54,12 +54,13 @@ impl FnCx<'_> {
         Ok(variant(&target, bindings.iter().map(|b| (*b).to_string()).collect()))
     }
 
-    /// `Some(x)` / `None` / `Ok(x)` / `Err(x)`; `None` when `callee` is none of them.
+        /// `Some(x)` / `None` / `Ok(x)` / `Err(x)`; `None` when `callee` is none of them.
     // @sace-calls ctor_of
     // @sace-calls diverges
     // @sace-calls err
     // @sace-calls expr
     // @sace-calls generic
+    // @sace-calls guard_refined_arg
     // @sace-calls option_payload
     // @sace-calls result_payloads
     // @sace-calls var
@@ -75,7 +76,11 @@ impl FnCx<'_> {
             ("Some", [arg]) => {
                 let hint = option_payload(exp);
                 let (x, xt) = self.expr(&arg.expr, hint.as_ref())?;
-                let payload = if diverges(&xt) { hint.unwrap_or(xt) } else { xt };
+                let payload = match &hint {
+                    Some(h) if diverges(&xt) || self.m.table.types_equal(&xt, h) => h.clone(),
+                    _ => xt.clone(),
+                };
+                let x = self.guard_refined_arg(x, &xt, &payload, arg.span);
                 self.ctor_of(generic("Option", vec![payload]), "Some", "value", arg, x, span).map(Some)
             }
             ("Ok", []) => {
@@ -90,7 +95,8 @@ impl FnCx<'_> {
                 let (ok, err) = result_payloads(exp)
                     .ok_or_else(|| self.err(format!("`{callee}` needs an expected `Result<T, E>` type")))?;
                 let (field, hint) = if callee == "Ok" { ("value", ok.clone()) } else { ("error", err.clone()) };
-                let (x, _) = self.expr(&arg.expr, Some(&hint))?;
+                let (x, xt) = self.expr(&arg.expr, Some(&hint))?;
+                let x = self.guard_refined_arg(x, &xt, &hint, arg.span);
                 self.ctor_of(generic("Result", vec![ok, err]), callee, field, arg, x, span).map(Some)
             }
             _ => Ok(None),
@@ -339,5 +345,15 @@ pub(crate) fn try_expr(&mut self, inner: &Expr, span: Span, exp: Option<&TypeExp
             _ => return Err(self.err(format!("`{callee}` on `{first}`"))),
         };
         Ok(Some((Expr::Call { callee: callee.to_string(), args: out, span, type_args: Vec::new() }, ty)))
+    }
+    /// Wraps `expr` in `Expr::Cast { ty: target, .. }` when `target` is a refined alias with
+    /// predicates and `actual` is not already that exact alias, so `SAL-MIR` lowering emits
+    /// the `TRAP_CONTRACT` refinement guard.
+    pub(crate) fn guard_refined_arg(&self, expr: Expr, actual: &TypeExpr, target: &TypeExpr, span: Span) -> Expr {
+        if !self.m.table.alias_predicates(target).is_empty() && !self.m.table.types_alias_equal(actual, target) {
+            Expr::Cast { expr: Box::new(expr), ty: target.clone(), span }
+        } else {
+            expr
+        }
     }
 }

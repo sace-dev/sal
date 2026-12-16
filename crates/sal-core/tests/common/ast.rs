@@ -67,7 +67,7 @@ pub fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effs: &[&str]) -> FnSi
 }
 
 pub fn func(sig: FnSig, body: Vec<Stmt>) -> Item {
-    Item::Fn(FnDecl { sig, contracts: Vec::new(), body })
+    Item::Fn(FnDecl { sig, contracts: Vec::new(), body, target_overrides: Vec::new() })
 }
 
 pub fn messages(items: Vec<Item>) -> Vec<String> {

@@ -4,7 +4,7 @@
 //! `Item`, `Stmt`, or `Expr` variant fails to compile here first and every passive
 //! pass automatically traverses it.
 
-use super::{Expr, FnSig, Item, Stmt, TypeExpr};
+use super::{Expr, FnDecl, FnSig, Item, Stmt, TypeExpr};
 
 /// One direct structural child of a [`Stmt`] or [`Expr`].
 #[derive(Clone, Copy)]
@@ -121,6 +121,7 @@ impl Item {
     pub fn visit_signature_types<'a>(&'a self, mut visit: impl FnMut(&'a TypeExpr)) {
         match self {
             Self::Unit(u) => visit(&u.base),
+            Self::TypeAlias(t) => visit(&t.base),
             Self::Record(r) => {
                 for f in &r.fields {
                     visit(&f.ty);
@@ -139,6 +140,16 @@ impl Item {
             Self::Fn(f) => visit_sig_types(&f.sig, &mut visit),
             Self::ExternFn(sig) => visit_sig_types(sig, &mut visit),
             Self::Test(_) | Self::Law(_) | Self::Use(_) => {}
+        }
+    }
+}
+
+impl FnDecl {
+    /// Visits the `default` body followed by every `target(...)` override body in source order.
+    pub fn visit_bodies<'a>(&'a self, mut visit: impl FnMut(&'a [Stmt])) {
+        visit(&self.body);
+        for ov in &self.target_overrides {
+            visit(&ov.body);
         }
     }
 }

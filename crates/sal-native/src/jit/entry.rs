@@ -20,7 +20,8 @@ pub type TestOutcomes = Vec<(String, Result<(), String>)>;
 // @sace-calls mir_error
 pub fn run_module_tests_native(sal_mod: &Module) -> Result<TestOutcomes, JitError> {
     let start = Instant::now();
-    let (mir, names) = lower_test_fns_to_mir(sal_mod).map_err(mir_error)?;
+    let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
+    let (mir, names) = lower_test_fns_to_mir(&sal_mod).map_err(mir_error)?;
     let compiled = JitBuildState::prepare(mir)?.finish(start)?;
     Ok(names
         .into_iter()

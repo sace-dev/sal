@@ -1,0 +1,149 @@
+namespace sal.pkg
+  function validateCert(cert: PkgCertificate) returns Result<Unit, PkgError>
+  do
+    if cert.protocolVersion != pkgProtocolVersion()
+      return Err(PkgError::InvalidCert)
+    end
+    if stringLength(cert.symbolId) == 0 or hasControlChars(cert.symbolId)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isValidNamespace(cert.namespaceName)
+      return Err(PkgError::InvalidCert)
+    end
+    if stringLength(cert.signerKeyId) == 0 or hasControlChars(cert.signerKeyId)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isDigestHex(cert.contentKey) or not isDigestHex(cert.contractHash)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isLowerHexString(cert.signatureHex)
+      return Err(PkgError::InvalidCert)
+    end
+    return Ok()
+  end
+
+  private function setCertField(edit doc: stdlib::json::JsonDoc, objId: Int, key: String, valueId: Int)
+    effects [alloc]
+  do
+    let _ = stdlib::json::objectSet(edit doc, objId, stdlib::json::ObjectEntry(key: key, valueId: valueId))
+  end
+
+  private function reqCertField(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String
+  ) returns Result<Int, PkgError>
+  do
+    return match stdlib::json::objectGet(doc, objId, key)
+      case Some(id)
+        Ok(id)
+      case None
+        Err(PkgError::InvalidCert)
+    end
+  end
+
+  private function reqCertStr(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String
+  ) returns Result<String, PkgError>
+    effects [alloc]
+  do
+    let fieldId = try reqCertField(doc, objId, key)
+    return match stdlib::json::asString(doc, fieldId)
+      case Some(text)
+        Ok(text)
+      case None
+        Err(PkgError::InvalidCert)
+    end
+  end
+
+  private function reqCertInt(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String
+  ) returns Result<Int, PkgError>
+  do
+    let fieldId = try reqCertField(doc, objId, key)
+    return match stdlib::json::asInt(doc, fieldId)
+      case Some(v)
+        Ok(v as Int)
+      case None
+        Err(PkgError::InvalidCert)
+    end
+  end
+
+  function certToJson(cert: PkgCertificate) returns String effects [alloc]
+  do
+    var doc = stdlib::json::docNew()
+    let rootId = stdlib::json::addObject(edit doc)
+    let verId = stdlib::json::addInt(edit doc, cert.protocolVersion as Int64)
+    let symId = stdlib::json::addString(edit doc, cert.symbolId)
+    let nsId = stdlib::json::addString(edit doc, cert.namespaceName)
+    let hashId = stdlib::json::addString(edit doc, hashAlgoName(cert.hashAlgo))
+    let keyId = stdlib::json::addString(edit doc, cert.contentKey)
+    let contractId = stdlib::json::addString(edit doc, cert.contractHash)
+    let sigAlgoId = stdlib::json::addString(edit doc, sigAlgoName(cert.sigAlgo))
+    let signerId = stdlib::json::addString(edit doc, cert.signerKeyId)
+    let sigHexId = stdlib::json::addString(edit doc, cert.signatureHex)
+    setCertField(edit doc, rootId, "protocolVersion", verId)
+    setCertField(edit doc, rootId, "symbolId", symId)
+    setCertField(edit doc, rootId, "namespaceName", nsId)
+    setCertField(edit doc, rootId, "hashAlgo", hashId)
+    setCertField(edit doc, rootId, "contentKey", keyId)
+    setCertField(edit doc, rootId, "contractHash", contractId)
+    setCertField(edit doc, rootId, "sigAlgo", sigAlgoId)
+    setCertField(edit doc, rootId, "signerKeyId", signerId)
+    setCertField(edit doc, rootId, "signatureHex", sigHexId)
+    let _ = stdlib::json::setRoot(edit doc, rootId)
+    let text = stdlib::json::stringifyCanonical(doc)
+    stdlib::json::docDrop(take doc)
+    return text
+  end
+
+  private function decodeCertDoc(doc: stdlib::json::JsonDoc) returns Result<PkgCertificate, PkgError>
+    effects [alloc]
+  do
+    let rootId = stdlib::json::root(doc)
+    if stdlib::json::kind(doc, rootId) != Some(stdlib::json::JsonKind::Object)
+      return Err(PkgError::InvalidCert)
+    end
+    let protocolVersion = try reqCertInt(doc, rootId, "protocolVersion")
+    let symbolId = try reqCertStr(doc, rootId, "symbolId")
+    let namespaceName = try reqCertStr(doc, rootId, "namespaceName")
+    let hashAlgoText = try reqCertStr(doc, rootId, "hashAlgo")
+    let hashAlgo = try parseHashAlgo(hashAlgoText)
+    let contentKey = try reqCertStr(doc, rootId, "contentKey")
+    let contractHash = try reqCertStr(doc, rootId, "contractHash")
+    let sigAlgoText = try reqCertStr(doc, rootId, "sigAlgo")
+    let sigAlgo = try parseSigAlgo(sigAlgoText)
+    let signerKeyId = try reqCertStr(doc, rootId, "signerKeyId")
+    let signatureHex = try reqCertStr(doc, rootId, "signatureHex")
+    let cert = PkgCertificate(
+      protocolVersion: protocolVersion,
+      symbolId: symbolId,
+      namespaceName: namespaceName,
+      hashAlgo: hashAlgo,
+      contentKey: contentKey,
+      contractHash: contractHash,
+      sigAlgo: sigAlgo,
+      signerKeyId: signerKeyId,
+      signatureHex: signatureHex,
+    )
+    let _ = try validateCert(cert)
+    return Ok(cert)
+  end
+
+  function certFromJson(text: String) returns Result<PkgCertificate, PkgError>
+    effects [alloc]
+  do
+    match stdlib::json::parse(text)
+      case Ok(doc)
+        let decoded = decodeCertDoc(doc)
+        stdlib::json::docDrop(take doc)
+        return decoded
+      case Err(_)
+        return Err(PkgError::JsonError)
+    end
+  end
+end

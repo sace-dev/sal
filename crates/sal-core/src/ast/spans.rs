@@ -56,6 +56,12 @@ impl Module {
 fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
     match item {
         Item::Unit(UnitDecl { name: _, base: _, namespace: _, visibility: _, span }) => f(span),
+        Item::TypeAlias(crate::ast::TypeAliasDecl { name: _, base: _, predicate, namespace: _, visibility: _, span }) => {
+            f(span);
+            if let Some(pred) = predicate {
+                map_expr_spans(pred, f);
+            }
+        }
         Item::Record(RecordDecl { name: _, is_must: _, type_params: _, fields, namespace: _, visibility: _, span }) => {
             f(span);
             map_fields_spans(fields, f);
@@ -73,13 +79,17 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_sig_spans(sig, f);
             }
         }
-        Item::Fn(FnDecl { sig, contracts, body }) => {
+        Item::Fn(FnDecl { sig, contracts, body, target_overrides }) => {
             map_sig_spans(sig, f);
             for ContractClause::Requires(expr, span) | ContractClause::Ensures(expr, span) in contracts {
                 f(span);
                 map_expr_spans(expr, f);
             }
             map_body_spans(body, f);
+            for ov in target_overrides {
+                f(&mut ov.span);
+                map_body_spans(&mut ov.body, f);
+            }
         }
         Item::ExternFn(sig) => map_sig_spans(sig, f),
         Item::Test(TestDecl { name: _, effects: _, body, namespace: _, span }) => {

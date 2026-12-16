@@ -11,6 +11,7 @@ const INDEX_TYPES: [&str; 3] = ["Int", "Int32", "UInt32"];
 /// using an expected `Array<T, N>` for the elements.
 // @sace-calls check_repeat_elem
 // @sace-calls check_own_copy
+// @sace-calls check_refined_const_expr
 pub(super) fn check_array_lit(
     checker: &mut FnChecker<'_>,
     elements: &[Expr],
@@ -45,7 +46,10 @@ pub(super) fn check_array_lit(
             Some(prev) => checker.table.type_join(prev, &ty),
         };
         match (joined, &elem_ty) {
-            (Some(joined), _) => elem_ty = Some(joined),
+            (Some(joined), _) => {
+                super::refined::check_refined_const_expr(checker, element, &joined, element.span());
+                elem_ty = Some(joined);
+            }
             (None, Some(want)) => {
                 checker.push(
                     element.span(),
@@ -109,8 +113,9 @@ pub(super) fn check_array_index(checker: &mut FnChecker<'_>, callee: &str, arg: 
     }
 }
 
-/// `arraySet(edit array, index, value) -> Unit` updates one element in place.
+// `arraySet(edit array, index, value) -> Unit` updates one element in place.
 // @sace-calls check_array_index
+// @sace-calls check_refined_const_expr
 pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], span: Span) -> Option<TypeExpr> {
     let [array, index, value] = args else {
         checker.push(span, format!("`arraySet` expects 3 argument(s), got {}", args.len()), None);
@@ -171,10 +176,12 @@ pub(super) fn check_array_set(checker: &mut FnChecker<'_>, args: &[CallArg], spa
     if checker.table.is_must_type(&elem) {
         checker.push(span, format!("`arraySet` cannot overwrite linear `must` elements of type `{elem}`"), None);
     }
-    if let Some(val_ty) = checker.check_expr_expected(&value.expr, Some(&elem))
-        && !checker.table.type_assignable(&val_ty, &elem)
-    {
-        checker.push(value.span, format!("`arraySet` value expects `{elem}`, got `{val_ty}`"), None);
+    if let Some(val_ty) = checker.check_expr_expected(&value.expr, Some(&elem)) {
+        if !checker.table.type_assignable(&val_ty, &elem) {
+            checker.push(value.span, format!("`arraySet` value expects `{elem}`, got `{val_ty}`"), None);
+        } else {
+            super::refined::check_refined_const_expr(checker, &value.expr, &elem, value.span);
+        }
     }
     Some(TypeExpr::unit())
 }

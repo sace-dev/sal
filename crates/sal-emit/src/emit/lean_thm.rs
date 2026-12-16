@@ -29,17 +29,10 @@ mod lean_call;
 
 /// One obligation before rendering.
 struct LeanObligation {
-    name: String,
-    binders: String,
-    hyps: Vec<String>,
-    stmt: String,
-    intro: &'static str,
-    cases: Vec<(String, String)>,
-    unfold: Vec<String>,
-    calls: Vec<lean_call::Rule>,
+    name: String, binders: String, hyps: Vec<String>, stmt: String, intro: &'static str,
+    cases: Vec<(String, String)>, unfold: Vec<String>, calls: Vec<lean_call::Rule>,
     range_index: Option<String>, loop_index: Option<String>,
-    quantified: bool, partial_loop: bool,
-    /// What the theorem discharges (`None`: a helper lemma).
+    quantified: bool, partial_loop: bool, opaque_override: bool,
     target: Option<LeanTheoremTarget>,
 }
 
@@ -89,19 +82,28 @@ fn lean_fn_closure(fir: &FirModule, roots: BTreeSet<String>) -> BTreeSet<String>
     seen
 }
 
-/// The definitions a proof unfolds: every reachable function and its `requires` clauses, plus `extra`.
+/// Definitions a proof unfolds (never `eq_def` of any `target(...)`-overridden callee != `owner`),
+/// plus whether any overridden callee was kept opaque.
 // @sace-calls lean_ref
-// @sace-calls lean_fn_closure
-fn lean_unfold_set(fir: &LeanFir<'_>, roots: BTreeSet<String>, extra: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = extra.to_vec();
-    for name in lean_fn_closure(fir, roots) {
+// @sace-calls lean_callees
+// @sace-calls lean_is_eq_helper
+fn lean_unfold_set(fir: &LeanFir<'_>, owner: Option<&str>, roots: BTreeSet<String>, extra: &[String]) -> (Vec<String>, bool) {
+    let (mut out, mut seen, mut opaque) = (extra.to_vec(), BTreeSet::new(), false);
+    let mut work: Vec<String> = roots.into_iter().collect();
+    while let Some(name) = work.pop() {
+        if lean_is_eq_helper(&name) || !seen.insert(name.clone()) { continue; }
         let lean = lean_ref(fir, &name);
+        let skip_body = owner != Some(name.as_str()) && fir.fn_has_target_overrides(&name);
         if let Some(f) = fir.function(&name) {
             out.extend(f.requires.iter().map(|c| format!("{lean}.requires_{}", c.index)));
+            let mut next = BTreeSet::new();
+            if !skip_body { lean_callees(&f.body, &mut next); }
+            f.requires.iter().chain(&f.ensures).for_each(|c| lean_callees(&c.body, &mut next));
+            work.extend(next);
         }
-        out.push(lean);
+        if skip_body { opaque = true; } else { out.push(lean); }
     }
-    out
+    (out, opaque)
 }
 
 /// `(binders, args, case splits)` of a parameter list.
@@ -218,19 +220,11 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
     let mut out = Vec::new();
     let base = |target: Option<LeanTheoremTarget>, oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| {
         let quantified = closure_quantified(fir, &roots);
+        let (unfold, opaque_override) = lean_unfold_set(fir, Some(f.name.as_str()), roots, extra);
         LeanObligation {
-            name: oname,
-            binders: binders.clone(),
-            hyps: hyps.clone(),
-            stmt,
-            intro,
-            cases: cases.clone(),
-            unfold: lean_unfold_set(fir, roots, extra),
-            calls: calls.clone(),
-            range_index: range_precondition(f),
-            loop_index: loop_index_param(f),
-            quantified,
-            partial_loop: false, target,
+            name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro, cases: cases.clone(),
+            unfold, calls: calls.clone(), range_index: range_precondition(f), loop_index: loop_index_param(f),
+            quantified, partial_loop: false, opaque_override, target,
         }
     };
     if super::lean_expr::lean_loop::annotated(&f.body) {
@@ -256,7 +250,7 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
         }
         return Ok(out);
     }
-    if lean_may_fault(fir, f) || (called && !f.ensures.is_empty()) {
+    if lean_may_fault(fir, f) || (called && (!f.ensures.is_empty() || fir.fn_has_target_overrides(&f.name))) {
         out.push(base(Some(LeanTheoremTarget::FnNoFault(f.name.clone())), lean_proof_name(&f.name, "noFault"), format!("∀ «$e», {call} ≠ .error «$e»"), "intro «$e»; ", roots.clone(), &[]));
     }
     for c in &f.ensures {
@@ -294,10 +288,11 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
         let stmt = format!("{} = .ok true", if args.is_empty() { clause.clone() } else { format!("{clause} {args}") });
         let quantified = closure_quantified(fir, &roots)
             || law.requires.iter().chain(std::iter::once(c)).any(|d| expr_quantified(&d.body));
+        let (unfold, opaque_override) = lean_unfold_set(fir, None, roots.clone(), &extra);
         out.push(LeanObligation {
             name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro: "", cases: cases.clone(),
-            calls: calls.clone(), range_index: None, loop_index: None, quantified, partial_loop: false, target: Some(LeanTheoremTarget::LawEnsures(law.name.clone(), c.index)),
-            unfold: lean_unfold_set(fir, roots.clone(), &extra),
+            calls: calls.clone(), range_index: None, loop_index: None, quantified, partial_loop: false, opaque_override,
+            target: Some(LeanTheoremTarget::LawEnsures(law.name.clone(), c.index)), unfold,
         });
         extra.pop();
     }
@@ -371,24 +366,20 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
         if quantified { tactic.push_str(&proof); } else { let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))"); }
     } else if let Some(proof) = lean_call::holds_modular(o, prior) {
         let _ = write!(tactic, "(first | (solve | ({proof})) | ({direct}))");
-    } else if quantified && o.binders.is_empty() && o.hyps.is_empty() {
+    } else if !o.opaque_override && quantified && o.binders.is_empty() && o.hyps.is_empty() {
         let _ = write!(tactic, "(first | rfl | ({direct}))");
     } else {
         tactic.push_str(&direct);
     }
-    if let Some(fin) = lean_call::finite_u8_proof(o) { tactic = format!("first | ({tactic}) | ({fin})"); }
+    if !o.opaque_override && let Some(fin) = lean_call::finite_u8_proof(o) { tactic = format!("first | ({tactic}) | ({fin})"); }
     let _ = writeln!(out, "{sig} :\n    {} := by\n  {tactic}\n", o.stmt);
 }
 
 /// `o` as a theorem (see [`lean_theorem`]), recorded in `emitted` with its 1-based line span.
 // @sace-calls lean_theorem
 fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmitted) {
-    // Keep the local budget outside the recorded theorem span.
-    if o.name.contains("«$sal_loop") && o.quantified {
-        out.push_str("set_option maxHeartbeats 30000 in\n");
-    } else if o.partial_loop || o.name.contains(".slice_len_") {
-        out.push_str("set_option maxHeartbeats 60000 in\n");
-    }
+    if o.name.contains("«$sal_loop") && o.quantified { out.push_str("set_option maxHeartbeats 30000 in\n"); }
+    else if o.partial_loop || o.name.contains(".slice_len_") { out.push_str("set_option maxHeartbeats 60000 in\n"); }
     let (start, at) = (out.matches('\n').count() + 1, out.len());
     lean_theorem(o, &emitted.theorems, out);
     emitted.theorems.push(o.name.clone());
@@ -399,12 +390,8 @@ fn lean_push_theorem(o: &LeanObligation, out: &mut String, emitted: &mut LeanEmi
 /// `o` as an unproved `Prop` definition (never `sorry`).
 fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
     let mut prop = o.stmt.clone();
-    for h in o.hyps.iter().rev() {
-        prop = format!("{h} = .ok true → {prop}");
-    }
-    if !o.binders.is_empty() {
-        prop = format!("∀ {}, {prop}", o.binders);
-    }
+    for h in o.hyps.iter().rev() { prop = format!("{h} = .ok true → {prop}"); }
+    if !o.binders.is_empty() { prop = format!("∀ {}, {prop}", o.binders); }
     let _ = writeln!(out, "-- {note}\ndef {name} : Prop :=\n  {prop}\n", name = lean_obligation_name(&o.name));
 }
 
@@ -419,8 +406,11 @@ pub(super) fn lean_obligations(
     let mut items: Vec<(LeanObligation, Option<String>, Option<&str>)> = Vec::new();
     let mut called = BTreeSet::new();
     for f in fns { lean_callees(&f.body, &mut called); }
+    for law in &fir.laws { let mut lc = BTreeSet::new(); law.requires.iter().chain(&law.ensures).for_each(|c| lean_callees(&c.body, &mut lc)); called.extend(lc.into_iter().filter(|n| fir.fn_has_target_overrides(n))); }
+    let mut seal_at: Vec<(usize, String)> = Vec::new();
     for f in fns {
         items.extend(lean_fn_obligations(fir, f, called.contains(&f.name), per_clause_loops)?.into_iter().map(|o| (o, None, None)));
+        if fir.fn_has_target_overrides(&f.name) { seal_at.push((items.len(), lean_ref(fir, &f.name))); }
     }
     for law in &fir.laws {
         let (note, companion) = match &law.proof {
@@ -432,15 +422,21 @@ pub(super) fn lean_obligations(
     }
     super::lean_expr::lean_loop::for_ok_rule(out, emitted, !opts.allow_unproved && items.iter().any(|(o, n, c)| n.is_none() && c.is_none() && o.stmt.starts_with("∀ «$e», ")));
     out.push_str("-- ── proof obligations ──\n\n");
-    for (o, note, companion) in &items {
-        if skip.contains(&o.name) { continue; }
-        match (note, companion) {
-            (_, Some(thm)) => { lean_call::companion_theorem(o, thm, out, emitted)?; emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); continue; }
-            (Some(n), None) => lean_obligation_def(o, n, out),
-            (None, None) if opts.allow_unproved || opts.unproved.contains(&o.name) => lean_obligation_def(o, "unproved (`--allow-unproved`)", out),
-            (None, None) => { lean_push_theorem(o, out, emitted); emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); continue; }
+    let mut si = 0;
+    let flush_seals = |pos: usize, si: &mut usize, out: &mut String| {
+        while *si < seal_at.len() && seal_at[*si].0 == pos { let _ = writeln!(out, "attribute [local irreducible] {}\n", seal_at[*si].1); *si += 1; }
+    };
+    flush_seals(0, &mut si, out);
+    for (idx, (o, note, companion)) in items.iter().enumerate() {
+        if !skip.contains(&o.name) {
+            match (note, *companion) {
+                (_, Some(thm)) => { lean_call::companion_theorem(o, thm, out, emitted)?; emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); }
+                (Some(n), None) => { lean_obligation_def(o, n, out); emitted.obligations.push(lean_obligation_name(&o.name)); }
+                (None, None) if opts.allow_unproved || opts.unproved.contains(&o.name) => { lean_obligation_def(o, "unproved (`--allow-unproved`)", out); emitted.obligations.push(lean_obligation_name(&o.name)); }
+                (None, None) => { lean_push_theorem(o, out, emitted); emitted.targets.extend(o.target.clone().map(|t| (o.name.clone(), t))); }
+            }
         }
-        emitted.obligations.push(lean_obligation_name(&o.name));
+        flush_seals(idx + 1, &mut si, out);
     }
     Ok(())
 }

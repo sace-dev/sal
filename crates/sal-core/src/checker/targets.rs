@@ -63,6 +63,37 @@ impl TargetId {
     pub const fn profile(self) -> &'static TargetProfile {
         crate::targets::profile_of(self)
     }
+    /// Canonical lowercase keyword used in `target(<name>)` overrides.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Wasm => "wasm",
+            Self::C11 => "c",
+            Self::Rust => "rust",
+            Self::Swift => "swift",
+            Self::Kotlin => "kotlin",
+            Self::Js => "js",
+            Self::Wgsl => "wgsl",
+            Self::St => "st",
+        }
+    }
+    /// Parses a `target(<name>)` override keyword (canonical lowercase names plus `c11`).
+    #[must_use]
+    pub fn parse_keyword(name: &str) -> Option<Self> {
+        match name {
+            "native" => Some(Self::Native),
+            "wasm" => Some(Self::Wasm),
+            "c" | "c11" => Some(Self::C11),
+            "rust" => Some(Self::Rust),
+            "swift" => Some(Self::Swift),
+            "kotlin" => Some(Self::Kotlin),
+            "js" => Some(Self::Js),
+            "wgsl" => Some(Self::Wgsl),
+            "st" => Some(Self::St),
+            _ => None,
+        }
+    }
 }
 
 /// Deterministic reason code explaining why a target cannot compile a symbol.
@@ -143,6 +174,8 @@ impl TargetCompat {
 pub struct SymbolTargetReport {
     pub facts: ResourceFacts,
     pub targets: BTreeMap<TargetId, TargetCompat>,
+    /// Per-target resource facts when overridden by `target(...)` bodies.
+    pub target_facts: BTreeMap<TargetId, ResourceFacts>,
 }
 
 impl SymbolTargetReport {
@@ -277,26 +310,66 @@ fn propagate(nodes: &mut BTreeMap<Key, Node>) {
 /// Compute every symbol's capability tier and per-target verdict, including transitive ones.
 #[must_use]
 // @sace-calls resolve_module
+// @sace-calls resolve_module_for_target
 pub fn analyze_module_targets(module: &Module) -> ModuleTargetReport {
+    let run_pass = |m: &Module| -> ModuleTargetReport {
+        // Duplicate declarations yield an empty table, so every user call fails closed.
+        let table = SymbolTable::from_items(&m.items).unwrap_or_default();
+        let mut nodes: BTreeMap<Key, Node> = m
+            .items
+            .iter()
+            .map(|item| ((item.namespace(), item.name().to_string()), scan_symbol(item, &table)))
+            .collect();
+        mark_call_graph(&mut nodes);
+        propagate(&mut nodes);
+        let mut report = ModuleTargetReport::default();
+        for ((namespace, name), node) in nodes {
+            let map = match namespace {
+                "type" => &mut report.types,
+                "test" => &mut report.tests,
+                _ => &mut report.functions,
+            };
+            map.insert(name, node.finish());
+        }
+        report
+    };
+    let merge = |base: &mut BTreeMap<String, SymbolTargetReport>,
+                 per: &BTreeMap<String, SymbolTargetReport>,
+                 target: TargetId| {
+        for (name, sym) in base {
+            let Some(per_sym) = per.get(name) else { continue };
+            if let Some(compat) = per_sym.targets.get(&target) {
+                sym.targets.insert(target, compat.clone());
+                sym.facts.compatible_targets = sym
+                    .targets
+                    .iter()
+                    .filter(|(_, c)| **c == TargetCompat::Compatible)
+                    .map(|(t, _)| *t)
+                    .collect();
+            }
+            let mut per_facts = per_sym.facts.clone();
+            per_facts.compatible_targets.clone_from(&sym.facts.compatible_targets);
+            sym.target_facts.insert(target, per_facts);
+        }
+    };
     // Symbols are keyed and linked by their qualified (`a::b::name`) names.
-    let module = &super::resolve_module(module);
-    // Duplicate declarations yield an empty table, so every user call fails closed.
-    let table = SymbolTable::from_items(&module.items).unwrap_or_default();
-    let mut nodes: BTreeMap<Key, Node> = module
+    let resolved = super::resolve_module(module);
+    let mut report = run_pass(&resolved);
+    let overridden: BTreeSet<TargetId> = resolved
         .items
         .iter()
-        .map(|item| ((item.namespace(), item.name().to_string()), scan_symbol(item, &table)))
+        .filter_map(|item| match item {
+            Item::Fn(f) if !f.target_overrides.is_empty() => Some(&f.target_overrides),
+            _ => None,
+        })
+        .flatten()
+        .map(|ov| ov.target)
         .collect();
-    mark_call_graph(&mut nodes);
-    propagate(&mut nodes);
-    let mut report = ModuleTargetReport::default();
-    for ((namespace, name), node) in nodes {
-        let map = match namespace {
-            "type" => &mut report.types,
-            "test" => &mut report.tests,
-            _ => &mut report.functions,
-        };
-        map.insert(name, node.finish());
+    for target in overridden {
+        let per = run_pass(&super::target_overrides::resolve_module_for_target(&resolved, target));
+        merge(&mut report.types, &per.types, target);
+        merge(&mut report.functions, &per.functions, target);
+        merge(&mut report.tests, &per.tests, target);
     }
     report
 }
@@ -315,6 +388,12 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
     let mut node = Node::default();
     match item {
         Item::Unit(u) => node.use_type(&u.base),
+        Item::TypeAlias(t) => {
+            node.use_type(&t.base);
+            if let Some(pred) = &t.predicate {
+                node.use_expr(pred, table);
+            }
+        }
         Item::Record(r) => {
             for field in &r.fields {
                 node.use_type(&field.ty);

@@ -160,6 +160,7 @@ fn rejects_unknown_effect_names_and_non_finite_float_literals() {
             },
             contracts: vec![],
             body: vec![Stmt::Return { value: None, span: sp }],
+            target_overrides: Vec::new(),
         })],
     };
     let cerr = check_module(&ast_mod).expect_err("checker must reject unknown effect");

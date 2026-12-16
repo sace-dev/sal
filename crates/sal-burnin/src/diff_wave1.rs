@@ -42,6 +42,7 @@ fn is_int_type(m: &Module, ty: &TypeExpr) -> bool {
             TypeExpr::Named(n) => {
                 let Some(next) = m.items.iter().find_map(|it| match it {
                     Item::Unit(u) if u.name == *n => Some(&u.base),
+                    Item::TypeAlias(t) if t.name == *n => Some(&t.base),
                     _ => None,
                 }) else { return false };
                 cur = next;

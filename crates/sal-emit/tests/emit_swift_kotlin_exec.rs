@@ -243,6 +243,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
             },
             contracts: Vec::new(),
             body: vec![Stmt::Return { value: Some(expr), span }],
+            target_overrides: Vec::new(),
         })],
     };
     let old_m = wrap(Expr::Old { expr: Box::new(Expr::Var("x".to_string(), span)), span });
@@ -266,6 +267,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
             },
             Stmt::Return { value: Some(Expr::Call { callee: "two".to_string(), args: vec![alias_arg.clone(), alias_arg], span, type_args: Vec::new() }), span },
         ],
+        target_overrides: Vec::new(),
     }));
     for target in [EmitTarget::Swift, EmitTarget::Kotlin] {
         assert!(emit_module(&rec_alias, target).is_err());

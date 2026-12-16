@@ -117,7 +117,14 @@ impl<'a> FnChecker<'a> {
         if let Some(actual) = &arg_ty {
             let ok = match (&mut ctor.infer, &expected) {
                 // @sace-calls type_assignable
-                (_, Some(want)) => self.table.type_assignable(actual, want),
+                (_, Some(want)) => {
+                let ok = self.table.type_assignable(actual, want);
+                if ok {
+                    // @sace-calls check_refined_const_expr
+                    super::refined::check_refined_const_expr(self, &arg.expr, want, arg.span);
+                }
+                ok
+            }
                 (Some(infer), None) => infer.unify(self.table, &ef.ty, actual),
                 (None, None) => true,
             };

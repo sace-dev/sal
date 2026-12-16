@@ -197,7 +197,8 @@ pub fn compile_mir_object(mir: &sal_mir::mir::MirModule) -> Result<AotArtifact, 
 // @sace-calls mir_object_for_isa
 fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder, entries: Option<&[&str]>) -> Result<AotArtifact, AotError> {
     let start = Instant::now();
-    let mir = sal_mir::mir::lower_module_to_mir(sal_mod, entries).and_then(native_mir).map_err(|e| aot_error(mir_error(e)))?;
+    let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
+    let mir = sal_mir::mir::lower_module_to_mir(&sal_mod, entries).and_then(native_mir).map_err(|e| aot_error(mir_error(e)))?;
     mir_object_for_isa(&mir, isa_builder, start, entries)
 }
 

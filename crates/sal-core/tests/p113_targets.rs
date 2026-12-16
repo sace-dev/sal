@@ -53,7 +53,7 @@ fn func(name: &str, params: Vec<Param>, ret_ty: TypeExpr, contracts: Vec<Contrac
         visibility: Visibility::Public,
         span: Span::default(),
     };
-    Item::Fn(FnDecl { sig, contracts, body })
+    Item::Fn(FnDecl { sig, contracts, body, target_overrides: Vec::new() })
 }
 
 const S: Span = Span::new(1, 1);

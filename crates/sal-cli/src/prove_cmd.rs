@@ -74,7 +74,7 @@ fn prove_flags(args: &[String]) -> Result<ProveRequest, String> {
             path => req.input.push(path.to_owned()),
         }
     }
-    if req.input.is_empty() && !crate::stdlib_resolve::active() {
+    if req.input.is_empty() && !crate::stdlib_resolve::active() && !crate::manifest::manifest_active() {
         return Err(PROVE_USAGE.to_string());
     }
     Ok(req)
@@ -205,9 +205,26 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         }
     };
     let start = Instant::now();
-    let Ok(crate::source::Loaded { module, anchor, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
-    let entries: Vec<&str> = req.entries.iter().map(String::as_str).collect();
-    let spec = match lower_module_to_spec_mir(&module, (!entries.is_empty()).then_some(entries.as_slice())) {
+    let Ok(crate::source::Loaded { module, anchor, manifest, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
+    let base_entries = if req.entries.is_empty() { manifest.map_or_else(Vec::new, |m| m.manifest.entries) } else { req.entries.clone() };
+    let mut effective_entries = base_entries.clone();
+    if !effective_entries.is_empty() {
+        let mut extra = Vec::new();
+        for item in &module.items {
+            let sal_core::Item::Fn(f) = item else { continue };
+            let qual = sal_core::qualify_idempotent(&f.sig.namespace, &f.sig.name);
+            if effective_entries.iter().any(|e| e == &qual || e == &f.sig.name) {
+                for ov in &f.target_overrides {
+                    extra.push(sal_core::target_override_spec_name(&qual, ov.target));
+                }
+            }
+        }
+        effective_entries.extend(extra);
+    }
+    let expanded = sal_core::expand_module_target_overrides_for_spec(&module);
+    let verify_module = sal_prove::lower_refined_module_contracts(&expanded);
+    let entries: Vec<&str> = effective_entries.iter().map(String::as_str).collect();
+    let spec = match lower_module_to_spec_mir(&verify_module, (!entries.is_empty()).then_some(entries.as_slice())) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("prove error: {e}");
@@ -227,7 +244,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     // A law's `requires` sites are its domain, never obligations (or cache entries): only an
     // open obligation site needs the JIT harnesses, and only laws in `fir` (`--entry`) are run.
     let open_laws = fir.laws.iter().any(|l| l.sites.iter().any(|s| law_site_is_obligation(s) && !known.contains_key(&format!("{}#s{}", l.name, s.id.0))));
-    let harnesses = if open_laws { compile_law_harnesses_native(&module).map_err(|e| notes.push(format!("law harnesses unavailable ({e}): no pre-filter"))).ok() } else { None };
+    let harnesses = if open_laws { compile_law_harnesses_native(&verify_module).map_err(|e| notes.push(format!("law harnesses unavailable ({e}): no pre-filter"))).ok() } else { None };
     let ready = harnesses.iter().flat_map(LawHarnessModule::entries).filter_map(|e| if let LawHarnessEntry::Ready(h) = e { Some(h) } else { None });
     let laws: Vec<PrefilterLaw> = ready.filter(|h| fir.law(&h.law).is_some()).map(|h| PrefilterLaw { name: h.law.clone(), params: h.params.clone() }).collect();
     let mut exec = harnesses.as_ref().map(JitLawExecutor::new);
@@ -237,7 +254,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let input = ProveInput { fir: &fir, skipped: &skipped, laws: &laws };
     let mut report = prove_module_cached(input, &known, exec.as_mut().map(|e| e as &mut dyn CaseExecutor), &opts);
     report.notes.extend(notes);
-    let skipped_laws = lean_skipped_laws(&module, &req.entries);
+    let skipped_laws = lean_skipped_laws(&module, &base_entries);
     if !skipped_laws.is_empty() {
         report.notes.push(format!("skipped {} law(s) not named by --entry (not proved): {}", skipped_laws.len(), skipped_laws.join(", ")));
     }

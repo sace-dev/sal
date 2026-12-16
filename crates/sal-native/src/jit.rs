@@ -363,7 +363,8 @@ impl JitBuildState {
 /// ownership pass, and JIT-compile it.
 fn compile_mir_entries(sal_mod: &Module, entries: Option<&[&str]>) -> Result<CompiledModule, JitError> {
     let start = Instant::now();
-    let mir = lower_module_to_mir(sal_mod, entries).and_then(native_mir).map_err(mir_error)?;
+    let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
+    let mir = lower_module_to_mir(&sal_mod, entries).and_then(native_mir).map_err(mir_error)?;
     JitBuildState::prepare(mir)?.finish(start)
 }
 

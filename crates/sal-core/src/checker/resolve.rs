@@ -302,6 +302,16 @@ impl Resolver<'_> {
                 self.ty(&mut unit.base);
                 unit.name = own_name(&ns, &unit.name);
             }
+            Item::TypeAlias(alias) => {
+                self.ty(&mut alias.base);
+                if let Some(pred) = &mut alias.predicate {
+                    let saved = self.locals.clone();
+                    self.locals.insert("self".to_string());
+                    self.expr(pred);
+                    self.locals = saved;
+                }
+                alias.name = own_name(&ns, &alias.name);
+            }
             Item::Record(record) => {
                 record.fields.iter_mut().for_each(|field| self.ty(&mut field.ty));
                 record.name = own_name(&ns, &record.name);
@@ -335,7 +345,12 @@ impl Resolver<'_> {
                         }
                     }
                 }
+                let saved = self.locals.clone();
                 self.stmts(&mut function.body);
+                for ov in &mut function.target_overrides {
+                    self.locals = saved.clone();
+                    self.stmts(&mut ov.body);
+                }
             }
             Item::ExternFn(sig) => self.sig(sig),
             Item::Test(test) => {

@@ -308,8 +308,10 @@ fn prop_law_harness(mir: &MirModule, law: &MirLaw) -> Result<(MirFunction, LawHa
 ///
 /// # Errors
 /// Returns [`MirError`] if monomorphization, lowering, or verification fails.
+// @sace-calls propagate_law_refined_contracts
 pub fn lower_law_harnesses_to_mir(module: &Module) -> Result<(MirModule, Vec<LawHarnessEntry>), MirError> {
-    let items = module.items.iter().filter(|i| !matches!(i, Item::Test(_))).cloned().collect();
+    let law_module = crate::refined::propagate_law_refined_contracts(module);
+    let items = law_module.items.iter().filter(|i| !matches!(i, Item::Test(_))).cloned().collect();
     let (spec_module, laws) = spec_law_predicates(&Module { items }, None);
     if laws.is_empty() {
         return Ok((MirModule::default(), Vec::new()));

@@ -1,0 +1,250 @@
+namespace sal.pkg
+  choice PkgError
+    InvalidManifest
+    InvalidCert
+    HashMismatch
+    SignatureInvalid
+    UntrustedSigner
+    UnsupportedAlgo
+    IoError
+    JsonError
+  end
+
+  choice HashAlgo
+    Blake3
+    Sha3_256
+  end
+
+  choice SigAlgo
+    MlDsa65
+    SlhDsa128s
+  end
+
+  record PkgDep
+    namespaceName: String
+    contentKey: String
+    signerKeyId: String
+    sourceHint: String
+  end
+
+  record PkgManifest
+    schemaVersion: Int
+    name: String
+    version: String
+    sources: List<String>
+    entries: List<String>
+    targets: List<String>
+    linkFlags: List<String>
+    deps: List<PkgDep>
+  end
+
+  record PkgSymbolEntry
+    symbolId: String
+    namespaceName: String
+    contractHash: String
+    refContractHashes: List<String>
+    body: String
+  end
+
+  record PkgCertificate
+    protocolVersion: Int
+    symbolId: String
+    namespaceName: String
+    hashAlgo: HashAlgo
+    contentKey: String
+    contractHash: String
+    sigAlgo: SigAlgo
+    signerKeyId: String
+    signatureHex: String
+  end
+
+  record TrustedSigner
+    signerKeyId: String
+    sigAlgo: SigAlgo
+    publicKeyHex: String
+  end
+
+  record CertSignOptions
+    hashAlgo: HashAlgo
+    sigAlgo: SigAlgo
+    signerKeyId: String
+    policy: stdlib::crypto::CryptoPolicy
+  end
+
+  function pkgSchemaVersion() returns Int
+    ensures result == 1
+  do
+    return 1
+  end
+
+  function pkgProtocolVersion() returns Int
+    ensures result == 1
+  do
+    return 1
+  end
+
+  function defaultSignOptions(
+    hashAlgo: HashAlgo,
+    sigAlgo: SigAlgo,
+    signerKeyId: String
+  ) returns CertSignOptions
+  do
+    return CertSignOptions(
+      hashAlgo: hashAlgo,
+      sigAlgo: sigAlgo,
+      signerKeyId: signerKeyId,
+      policy: stdlib::crypto::CryptoPolicy::PostQuantumStrict,
+    )
+  end
+
+  function hashAlgoName(algo: HashAlgo) returns String
+  do
+    return match algo
+      case HashAlgo::Blake3
+        "blake3"
+      case HashAlgo::Sha3_256
+        "sha3-256"
+    end
+  end
+
+  function parseHashAlgo(name: String) returns Result<HashAlgo, PkgError>
+  do
+    if stringEquals(name, "blake3")
+      return Ok(HashAlgo::Blake3)
+    end
+    if stringEquals(name, "sha3-256")
+      return Ok(HashAlgo::Sha3_256)
+    end
+    return Err(PkgError::UnsupportedAlgo)
+  end
+
+  function sigAlgoName(algo: SigAlgo) returns String
+  do
+    return match algo
+      case SigAlgo::MlDsa65
+        "ml-dsa-65"
+      case SigAlgo::SlhDsa128s
+        "slh-dsa-128s"
+    end
+  end
+
+  function parseSigAlgo(name: String) returns Result<SigAlgo, PkgError>
+  do
+    if stringEquals(name, "ml-dsa-65")
+      return Ok(SigAlgo::MlDsa65)
+    end
+    if stringEquals(name, "slh-dsa-128s")
+      return Ok(SigAlgo::SlhDsa128s)
+    end
+    return Err(PkgError::UnsupportedAlgo)
+  end
+
+  function isLowerHexByte(b: UInt8) returns Bool
+  do
+    let isDigit = b >= 48 and b <= 57
+    let isLower = b >= 97 and b <= 102
+    return isDigit or isLower
+  end
+
+  function isLowerHexString(text: String) returns Bool
+  do
+    let n = stringLength(text)
+    if n == 0 or n % 2 != 0
+      return false
+    end
+    for i in 0..n
+      if not isLowerHexByte(stringByteAt(text, i) as UInt8)
+        return false
+      end
+    end
+    return true
+  end
+
+  function isDigestHex(text: String) returns Bool
+  do
+    return stringLength(text) == 64 and isLowerHexString(text)
+  end
+
+  private function isAsciiAlphaByte(b: UInt8) returns Bool
+  do
+    return b >= 65 and b <= 90 or b >= 97 and b <= 122
+  end
+
+  private function isAsciiAlnumByte(b: UInt8) returns Bool
+  do
+    return isAsciiAlphaByte(b) or b >= 48 and b <= 57
+  end
+
+  function isValidNamespace(ns: String) returns Bool
+  do
+    let n = stringLength(ns)
+    if n == 0 or n > 256
+      return false
+    end
+    var seg = 0
+    for i in 0..n
+      let b = stringByteAt(ns, i) as UInt8
+      if b == 46
+        if seg == 0
+          return false
+        end
+        seg = 0
+      else
+        if seg == 0 and not (isAsciiAlphaByte(b) or b == 95)
+          return false
+        end
+        if seg > 0 and not (isAsciiAlnumByte(b) or b == 95)
+          return false
+        end
+        seg = seg + 1
+      end
+    end
+    return seg > 0
+  end
+
+  function hasControlChars(text: String) returns Bool
+  do
+    for i in 0..stringLength(text)
+      let b = stringByteAt(text, i) as UInt8
+      if b < 32 or b == 127
+        return true
+      end
+    end
+    return false
+  end
+
+  function isSafeManifestPath(path: String) returns Bool
+  do
+    let n = stringLength(path)
+    if n == 0
+      return false
+    end
+    for i in 0..n
+      let b = stringByteAt(path, i) as UInt8
+      if b < 32 or b == 127 or b == 92
+        return false
+      end
+      if b == 46 and i + 1 < n and stringByteAt(path, i + 1) as UInt8 == 46
+        return false
+      end
+    end
+    return true
+  end
+
+  function validateRefContractHashes(refs: List<String>) returns Result<Unit, PkgError>
+  do
+    let n = listLength(refs)
+    for i in 0..n
+      let r = listGet(refs, i)
+      if not isDigestHex(r)
+        return Err(PkgError::InvalidCert)
+      end
+      for j in 0..i
+        if stringEquals(listGet(refs, j), r)
+          return Err(PkgError::InvalidCert)
+        end
+      end
+    end
+    return Ok()
+  end
+end

@@ -1,0 +1,315 @@
+namespace stdlib.bytes
+  private function boundedTestNibble(c: Int) returns Int
+  do
+    if c >= 48 and c <= 57
+      return c - 48
+    end
+    if c >= 97 and c <= 102
+      return c - 87
+    end
+    return c - 55
+  end
+
+  private function boundedTestHex(text: String) returns Bytes effects [alloc]
+  do
+    let output = bytesNew()
+    var i = 0
+    while i + 1 < stringLength(text)
+      let hi = boundedTestNibble(stringByteAt(text, i))
+      let lo = boundedTestNibble(stringByteAt(text, i + 1))
+      bytesPush(output, (hi * 16 + lo) as UInt8)
+      i = i + 2
+    end
+    return output
+  end
+
+  private function boundedTestErrIs<a>(result: Result<a, BufError>, want: BufError) returns Bool
+  do
+    match result
+      case Ok(_)
+        return false
+      case Err(e)
+        return e == want
+    end
+  end
+
+  private function boundedTestOct3Eq(a: Octets3, b: Octets3) returns Bool
+  do
+    return a.b0 == b.b0 and a.b1 == b.b1 and a.b2 == b.b2
+  end
+
+  private function boundedTestOct6Eq(a: Octets6, b: Octets6) returns Bool
+  do
+    return a.b0 == b.b0 and a.b1 == b.b1 and a.b2 == b.b2 and a.b3 == b.b3 and a.b4 == b.b4 and a.b5 == b.b5
+  end
+
+  test "bounded domain constants and validators enforce exact ranges" effects none
+  do
+    assertEq(UINT24_MAX(), 16777215)
+    assertEq(INT24_MIN(), -8388608)
+    assertEq(INT24_MAX(), 8388607)
+    assertEq(UINT48_MAX(), 281474976710655)
+    assertEq(PORT_MIN(), 1)
+    assertEq(PORT_MAX(), 65535)
+    assert(isValidUInt24(0) and isValidUInt24(1) and isValidUInt24(8388607) and isValidUInt24(8388608) and isValidUInt24(16777215))
+    assert(not isValidUInt24(16777216) and not isValidUInt24(4294967295))
+    assert(isValidInt24(-8388608) and isValidInt24(-1) and isValidInt24(0) and isValidInt24(1) and isValidInt24(8388607))
+    assert(not isValidInt24(-8388609) and not isValidInt24(8388608))
+    assert(not isValidInt24(-2147483647 - 1) and not isValidInt24(2147483647))
+    assert(isValidUInt48(0) and isValidUInt48(1) and isValidUInt48(281474976710655))
+    assert(not isValidUInt48(281474976710656) and not isValidUInt48(18446744073709551615))
+    assert(not isValidPort(0))
+    assert(isValidPort(1) and isValidPort(80) and isValidPort(443) and isValidPort(65535))
+  end
+
+  test "UInt24 wire packing is exact 3-byte BE and LE" effects [alloc]
+  do
+    let vals: Array<UInt32, 6> = [0, 1, 66051, 8388607, 8388608, 16777215]
+    var wBe = writerNew()
+    var wLe = writerNew()
+    for i in 0..6
+      writeU24Be(edit wBe, arrayGet(vals, i))
+      writeU24Le(edit wLe, arrayGet(vals, i))
+    end
+    assertEq(writerLen(wBe), 18)
+    assertEq(writerLen(wLe), 18)
+    let wireBe = writerFinish(take wBe)
+    let wireLe = writerFinish(take wLe)
+    assert(bytesEquals(wireBe, boundedTestHex("0000000000010102037fffff800000ffffff")))
+    assert(bytesEquals(wireLe, boundedTestHex("000000010000030201ffff7f000080ffffff")))
+    var rBe = readerNew(wireBe)
+    var rLe = readerNew(wireLe)
+    for i in 0..6
+      assertEq(unwrapOr(readU24Be(edit rBe), 99), arrayGet(vals, i))
+      assertEq(unwrapOr(readU24Le(edit rLe), 99), arrayGet(vals, i))
+    end
+    assert(isEmpty(rBe) and isEmpty(rLe))
+  end
+
+  test "Int24 two's-complement wire packing sign-extends BE and LE" effects [alloc]
+  do
+    let vals: Array<Int32, 9> = [-8388608, -8388607, -256, -2, -1, 0, 1, 66051, 8388607]
+    var wBe = writerNew()
+    var wLe = writerNew()
+    for i in 0..9
+      writeI24Be(edit wBe, arrayGet(vals, i))
+      writeI24Le(edit wLe, arrayGet(vals, i))
+    end
+    assertEq(writerLen(wBe), 27)
+    assertEq(writerLen(wLe), 27)
+    let wireBe = writerFinish(take wBe)
+    let wireLe = writerFinish(take wLe)
+    let wantBe = boundedTestHex("800000800001ffff00fffffeffffff0000000000010102037fffff")
+    let wantLe = boundedTestHex("00008001008000fffffeffffffffff000000010000030201ffff7f")
+    assert(bytesEquals(wireBe, wantBe))
+    assert(bytesEquals(wireLe, wantLe))
+    var rBe = readerNew(wireBe)
+    var rLe = readerNew(wireLe)
+    for i in 0..9
+      assertEq(unwrapOr(readI24Be(edit rBe), 77), arrayGet(vals, i))
+      assertEq(unwrapOr(readI24Le(edit rLe), 77), arrayGet(vals, i))
+    end
+    assert(isEmpty(rBe) and isEmpty(rLe))
+  end
+
+  test "UInt48 wire packing is exact 6-byte BE and LE" effects [alloc]
+  do
+    let vals: Array<UInt64, 7> = [0, 1, 1108152157446, 1099511562240, 140737488355327, 140737488355328, 281474976710655]
+    var wBe = writerNew()
+    var wLe = writerNew()
+    for i in 0..7
+      writeU48Be(edit wBe, arrayGet(vals, i))
+      writeU48Le(edit wLe, arrayGet(vals, i))
+    end
+    assertEq(writerLen(wBe), 42)
+    assertEq(writerLen(wLe), 42)
+    let wireBe = writerFinish(take wBe)
+    let wireLe = writerFinish(take wLe)
+    let wantBe = boundedTestHex("00000000000000000000000101020304050600ffffff00007fffffffffff800000000000ffffffffffff")
+    let wantLe = boundedTestHex("0000000000000100000000000605040302010000ffffff00ffffffffff7f000000000080ffffffffffff")
+    assert(bytesEquals(wireBe, wantBe))
+    assert(bytesEquals(wireLe, wantLe))
+    var rBe = readerNew(wireBe)
+    var rLe = readerNew(wireLe)
+    for i in 0..7
+      assertEq(unwrapOr(readU48Be(edit rBe), 99), arrayGet(vals, i))
+      assertEq(unwrapOr(readU48Le(edit rLe), 99), arrayGet(vals, i))
+    end
+    assert(isEmpty(rBe) and isEmpty(rLe))
+  end
+
+  test "Port wire packing uses 2-byte network order and rejects port 0" effects [alloc]
+  do
+    let ports: Array<UInt16, 5> = [1, 80, 443, 8080, 65535]
+    var w = writerNew()
+    for i in 0..5
+      writePort(edit w, arrayGet(ports, i))
+    end
+    assertEq(writerLen(w), 10)
+    let wire = writerFinish(take w)
+    assert(bytesEquals(wire, boundedTestHex("0001005001bb1f90ffff")))
+    var r = readerNew(wire)
+    for i in 0..5
+      assertEq(unwrapOr(readPort(edit r), 0), arrayGet(ports, i))
+    end
+    assert(isEmpty(r))
+    var rZero = readerNew(boundedTestHex("0050000001bb"))
+    assertEq(unwrapOr(readPort(edit rZero), 0), 80)
+    assertEq(position(rZero), 2)
+    assert(boundedTestErrIs(readPort(edit rZero), OutOfBounds))
+    assertEq(position(rZero), 2)
+    assertEq(unwrapOr(readU16Be(edit rZero), 99), 0)
+    assertEq(unwrapOr(readPort(edit rZero), 0), 443)
+    assert(isEmpty(rZero))
+    assert(boundedTestErrIs(unpackPort(Octets2(b0: 0, b1: 0)), OutOfBounds))
+    assertEq(unwrapOr(unpackPort(packPort(443)), 0), 443)
+  end
+
+  test "truncated bounded reads fail with UnexpectedEof without moving" effects [alloc]
+  do
+    var r0 = readerNew(boundedTestHex(""))
+    assert(boundedTestErrIs(readU24Be(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readU24Le(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Be(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Le(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Be(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Le(edit r0), UnexpectedEof))
+    assert(boundedTestErrIs(readPort(edit r0), UnexpectedEof))
+    assertEq(position(r0), 0)
+    var r1 = readerNew(boundedTestHex("aa"))
+    assert(boundedTestErrIs(readU24Be(edit r1), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Le(edit r1), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Be(edit r1), UnexpectedEof))
+    assert(boundedTestErrIs(readPort(edit r1), UnexpectedEof))
+    assertEq(position(r1), 0)
+    var r2 = readerNew(boundedTestHex("aabb"))
+    assert(boundedTestErrIs(readU24Be(edit r2), UnexpectedEof))
+    assert(boundedTestErrIs(readU24Le(edit r2), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Be(edit r2), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Le(edit r2), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Be(edit r2), UnexpectedEof))
+    assertEq(position(r2), 0)
+    var r5 = readerNew(boundedTestHex("aabbccddee"))
+    assert(boundedTestErrIs(readU48Be(edit r5), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Le(edit r5), UnexpectedEof))
+    assertEq(position(r5), 0)
+    var rTail = readerNew(boundedTestHex("01020304050607"))
+    rTail.pos = 5
+    assert(boundedTestErrIs(readU24Be(edit rTail), UnexpectedEof))
+    assert(boundedTestErrIs(readI24Le(edit rTail), UnexpectedEof))
+    assert(boundedTestErrIs(readU48Be(edit rTail), UnexpectedEof))
+    assertEq(position(rTail), 5)
+    rTail.pos = 6
+    assert(boundedTestErrIs(readPort(edit rTail), UnexpectedEof))
+    assertEq(position(rTail), 6)
+  end
+
+  test "hostile reader positions fail closed for bounded reads" effects [alloc]
+  do
+    var r = ByteReader(data: boundedTestHex("010203040506"), pos: -1)
+    assert(boundedTestErrIs(readU24Be(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readU24Le(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readI24Be(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readI24Le(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readU48Be(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readU48Le(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readPort(edit r), OutOfBounds))
+    assertEq(position(r), -1)
+    r.pos = 99
+    assert(boundedTestErrIs(readU24Be(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readI24Be(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readU48Le(edit r), OutOfBounds))
+    assert(boundedTestErrIs(readPort(edit r), OutOfBounds))
+    assertEq(position(r), 99)
+  end
+
+  test "pseudo-random bounded values round trip through writer and reader" effects [alloc]
+  do
+    var w = writerNew()
+    var x: UInt64 = 88172645463325252
+    for i in 0..250
+      x = x ^ x << 13
+      x = x ^ x >> 7
+      x = x ^ x << 17
+      let u24 = (x & 16777215) as UInt32
+      let i24 = u24ToI24((x >> 8 & 16777215) as UInt32)
+      let u48 = x & 281474976710655
+      let p = (x % 65535 + 1) as UInt16
+      writeU24Be(edit w, u24)
+      writeU24Le(edit w, u24)
+      writeI24Be(edit w, i24)
+      writeI24Le(edit w, i24)
+      writeU48Be(edit w, u48)
+      writeU48Le(edit w, u48)
+      writePort(edit w, p)
+    end
+    var r = readerNew(writerFinish(take w))
+    x = 88172645463325252
+    for i in 0..250
+      x = x ^ x << 13
+      x = x ^ x >> 7
+      x = x ^ x << 17
+      let u24 = (x & 16777215) as UInt32
+      let i24 = u24ToI24((x >> 8 & 16777215) as UInt32)
+      let u48 = x & 281474976710655
+      let p = (x % 65535 + 1) as UInt16
+      assertEq(unwrapOr(readU24Be(edit r), 0), u24)
+      assertEq(unwrapOr(readU24Le(edit r), 0), u24)
+      assertEq(unwrapOr(readI24Be(edit r), 0), i24)
+      assertEq(unwrapOr(readI24Le(edit r), 0), i24)
+      assertEq(unwrapOr(readU48Be(edit r), 0), u48)
+      assertEq(unwrapOr(readU48Le(edit r), 0), u48)
+      assertEq(unwrapOr(readPort(edit r), 0), p)
+    end
+    assert(isEmpty(r))
+  end
+
+  law u24BeRoundTrip(raw: UInt32)
+    ensures unpackU24Be(packU24Be(raw & 16777215)) == raw & 16777215
+  end
+
+  law u24LeRoundTrip(raw: UInt32)
+    ensures unpackU24Le(packU24Le(raw & 16777215)) == raw & 16777215
+  end
+
+  law u24BeIsReversedLe(raw: UInt32)
+    ensures packU24Be(raw & 16777215).b0 == packU24Le(raw & 16777215).b2 and packU24Be(raw & 16777215).b1 == packU24Le(raw & 16777215).b1 and packU24Be(raw & 16777215).b2 == packU24Le(raw & 16777215).b0
+  end
+
+  law u24OctetsRoundTrip(b0: UInt8, b1: UInt8, b2: UInt8)
+    ensures boundedTestOct3Eq(packU24Be(unpackU24Be(Octets3(b0: b0, b1: b1, b2: b2))), Octets3(b0: b0, b1: b1, b2: b2)) and boundedTestOct3Eq(packU24Le(unpackU24Le(Octets3(b0: b0, b1: b1, b2: b2))), Octets3(b0: b0, b1: b1, b2: b2)) and isValidUInt24(unpackU24Be(Octets3(b0: b0, b1: b1, b2: b2)))
+  end
+
+  law i24SignedRoundTrip(raw: UInt32)
+    ensures i24ToU24(u24ToI24(raw & 16777215)) == raw & 16777215 and unpackI24Be(packI24Be(u24ToI24(raw & 16777215))) == u24ToI24(raw & 16777215) and unpackI24Le(packI24Le(u24ToI24(raw & 16777215))) == u24ToI24(raw & 16777215)
+  end
+
+  law i24OctetsSignExtendRoundTrip(b0: UInt8, b1: UInt8, b2: UInt8)
+    ensures boundedTestOct3Eq(packI24Be(unpackI24Be(Octets3(b0: b0, b1: b1, b2: b2))), Octets3(b0: b0, b1: b1, b2: b2)) and boundedTestOct3Eq(packI24Le(unpackI24Le(Octets3(b0: b0, b1: b1, b2: b2))), Octets3(b0: b0, b1: b1, b2: b2)) and isValidInt24(unpackI24Be(Octets3(b0: b0, b1: b1, b2: b2))) and b0 >= 128 == (unpackI24Be(Octets3(b0: b0, b1: b1, b2: b2)) < 0) and b2 >= 128 == (unpackI24Le(Octets3(b0: b0, b1: b1, b2: b2)) < 0)
+  end
+
+  law u48BeRoundTrip(raw: UInt64)
+    ensures unpackU48Be(packU48Be(raw & 281474976710655)) == raw & 281474976710655
+  end
+
+  law u48LeRoundTrip(raw: UInt64)
+    ensures unpackU48Le(packU48Le(raw & 281474976710655)) == raw & 281474976710655
+  end
+
+  law u48BeIsReversedLe(raw: UInt64)
+    ensures packU48Be(raw & 281474976710655).b0 == packU48Le(raw & 281474976710655).b5 and packU48Be(raw & 281474976710655).b1 == packU48Le(raw & 281474976710655).b4 and packU48Be(raw & 281474976710655).b2 == packU48Le(raw & 281474976710655).b3 and packU48Be(raw & 281474976710655).b3 == packU48Le(raw & 281474976710655).b2 and packU48Be(raw & 281474976710655).b4 == packU48Le(raw & 281474976710655).b1 and packU48Be(raw & 281474976710655).b5 == packU48Le(raw & 281474976710655).b0
+  end
+
+  law u48OctetsRoundTrip(b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8, b4: UInt8, b5: UInt8)
+    ensures boundedTestOct6Eq(packU48Be(unpackU48Be(Octets6(b0: b0, b1: b1, b2: b2, b3: b3, b4: b4, b5: b5))), Octets6(b0: b0, b1: b1, b2: b2, b3: b3, b4: b4, b5: b5)) and boundedTestOct6Eq(packU48Le(unpackU48Le(Octets6(b0: b0, b1: b1, b2: b2, b3: b3, b4: b4, b5: b5))), Octets6(b0: b0, b1: b1, b2: b2, b3: b3, b4: b4, b5: b5)) and isValidUInt48(unpackU48Be(Octets6(b0: b0, b1: b1, b2: b2, b3: b3, b4: b4, b5: b5)))
+  end
+
+  law portRoundTrip(p: UInt16)
+    requires p >= 1
+    ensures unpackPort(packPort(p)) == Ok(p)
+  end
+
+  law portOctetsZeroRejected(b0: UInt8, b1: UInt8)
+    ensures (b0 == 0 and b1 == 0) == isErr(unpackPort(Octets2(b0: b0, b1: b1)))
+  end
+end

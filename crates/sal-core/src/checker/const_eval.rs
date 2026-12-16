@@ -69,6 +69,14 @@ pub fn check_int_literal(
     expected: Option<&TypeExpr>,
 ) -> Option<TypeExpr> {
     if let Some(TypeExpr::Named(name)) = expected {
+        // @sace-calls check_refined_const_value
+        if checker.table.type_aliases.contains_key(name) {
+            let target = TypeExpr::Named(name.clone());
+            if !super::refined::check_refined_const_value(checker, value, &target, span) {
+                return None;
+            }
+            return Some(target);
+        }
         if let Some(width) = IntWidth::from_type_name(name) {
             if !width.in_range(value) {
                 checker.push(
@@ -117,15 +125,19 @@ pub fn check_const_int_for_type(
     let TypeExpr::Named(name) = ty else {
         return true;
     };
-    let Some(width) = IntWidth::from_type_name(name) else {
+    let Some(width) = checker.table.alias_base_width(ty) else {
         return true;
+    };
+    let base_name = match checker.table.peel_type_aliases(ty) {
+        TypeExpr::Named(n) => n.as_str(),
+        _ => name.as_str(),
     };
     match fold_const_int(expr, 0) {
         ConstInt::DivByZero => {
             checker.push(span, "constant integer division or remainder by zero", None);
             false
         }
-        ConstInt::Value(v) if name != "Int" && !width.in_range(v) => {
+        ConstInt::Value(v) if base_name != "Int" && !width.in_range(v) => {
             checker.push(
                 span,
                 format!(
@@ -137,7 +149,11 @@ pub fn check_const_int_for_type(
             );
             false
         }
-        ConstInt::Overflow if name != "Int" && width != IntWidth::UInt128 => {
+        // @sace-calls check_refined_const_value
+        ConstInt::Value(v) if checker.table.is_refined_alias(ty) => {
+            super::refined::check_refined_const_value(checker, v, ty, span)
+        }
+        ConstInt::Overflow if base_name != "Int" && width != IntWidth::UInt128 => {
             checker.push(span, format!("constant integer expression overflows `{name}`"), None);
             false
         }

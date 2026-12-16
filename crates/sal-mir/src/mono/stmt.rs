@@ -190,7 +190,7 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
                 let (value, actual) = self.expr(value, declared.as_ref())?;
                 let lowered = match &declared {
                     Some(t) => Some(self.m.lower_ty(t)?),
-                    None if spells_secret(&actual) => Some(self.m.lower_ty(&actual)?),
+                    None if spells_secret(&actual) || self.m.table.is_refined_alias(&actual) => Some(self.m.lower_ty(&actual)?),
                     None => None,
                 };
                 // @sace-calls bind_local

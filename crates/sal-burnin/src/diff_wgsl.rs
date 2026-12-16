@@ -23,6 +23,7 @@ fn zero_value(module: &Module, ty: &TypeExpr) -> Result<EvalValue, String> {
             "Bool" => Ok(EvalValue::Bool(false)),
             _ => match module.items.iter().find(|item| item.name() == name) {
                 Some(Item::Unit(unit)) => zero_value(module, &unit.base),
+                Some(Item::TypeAlias(alias)) => zero_value(module, &alias.base),
                 Some(Item::Record(record)) => {
                     let fields = record.fields.iter().map(|field| {
                         Ok((field.name.clone(), zero_value(module, &field.ty)?))

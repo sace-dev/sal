@@ -267,7 +267,7 @@ impl Mono {
             visibility: Visibility::Public,
             span,
         };
-        Ok(FnDecl { sig, contracts: Vec::new(), body: vec![match_stmt(var("__sal_fn"), arms)] })
+        Ok(FnDecl { sig, contracts: Vec::new(), body: vec![match_stmt(var("__sal_fn"), arms)], target_overrides: Vec::new() })
     }
 }
 

@@ -146,3 +146,57 @@ end
     let module = parse_module(&combined).expect("parse renamed record module");
     check_module(&module).expect("typecheck renamed record module");
 }
+
+#[test]
+fn rename_preserves_fn_param_across_target_overrides_and_renames_target_calls() {
+    let adapter = SalAdapter::new();
+    // H2a: `cb` is a depth-0 Fn param; `default` also shadows `helper` with a local `let`.
+    // Crossing `target(wasm)` must drop `default`'s local `helper` (depth 1) while preserving `cb` (depth 0).
+    let with_overrides = "\
+function apply(cb: Fn(Int) returns Int, x: Int) returns Int
+  effects none
+default
+  let helper: Fn(Int) returns Int = cb
+  return helper(x)
+target(wasm)
+  return cb(helper(x))
+end
+";
+    let (out_cb, n_cb) = adapter
+        .rename_symbol_body("sal", with_overrides, "cb", "globalCb", false)
+        .expect("rename global cb must not touch shadowed param cb in target(wasm)");
+    assert_eq!(n_cb, 0, "depth-0 param `cb` must stay shadowed in target(wasm):\n{out_cb}");
+
+    let (out_helper, n_helper) = adapter
+        .rename_symbol_body("sal", with_overrides, "helper", "helper2", false)
+        .expect("rename global helper across target(wasm)");
+    assert_eq!(n_helper, 1, "only target(wasm) call to global helper should rename:\n{out_helper}");
+    assert!(out_helper.contains("return helper(x)"), "{out_helper}");
+    assert!(out_helper.contains("return cb(helper2(x))"), "{out_helper}");
+
+    // H2b: calls to a user function named `target` inside `do..end` and `default` must still rename.
+    let call_target = "\
+function useTargetDo(c: Int) returns Int
+  effects none
+do
+  target(c)
+  return c
+end
+
+function useTargetDefault(x: Int) returns Int
+  effects none
+default
+  target(x)
+  return x
+target(wasm)
+  return x + 1
+end
+";
+    let (out_t, n_t) = adapter
+        .rename_symbol_body("sal", call_target, "target", "dispatch", false)
+        .expect("rename calls to function `target`");
+    assert_eq!(n_t, 2, "expected both `target(c)` and `target(x)` calls renamed:\n{out_t}");
+    assert!(out_t.contains("dispatch(c)"), "{out_t}");
+    assert!(out_t.contains("dispatch(x)"), "{out_t}");
+    assert!(out_t.contains("target(wasm)"), "override header must NOT be renamed:\n{out_t}");
+}

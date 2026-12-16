@@ -32,6 +32,8 @@ impl SymbolTable {
             TypeExpr::Named(n) => {
                 if let Some(u) = self.units.get(n) {
                     vec![u.base.clone()]
+                } else if let Some(t) = self.type_aliases.get(n) {
+                    vec![t.base.clone()]
                 } else if let Some((_, fields)) = self.record_instance(ty) {
                     fields.into_iter().map(|f| f.ty).collect()
                 } else if let Some((_, variants)) = self.choice_instance(ty) {
@@ -79,11 +81,14 @@ impl SymbolTable {
     pub fn peel_units<'a>(&'a self, ty: &'a TypeExpr) -> &'a TypeExpr {
         let mut cur = ty;
         let mut seen = BTreeSet::new();
-        while let TypeExpr::Named(n) = cur
-            && seen.insert(n.as_str())
-            && let Some(u) = self.units.get(n)
-        {
-            cur = &u.base;
+        while let TypeExpr::Named(n) = cur && seen.insert(n.as_str()) {
+            if let Some(u) = self.units.get(n) {
+                cur = &u.base;
+            } else if let Some(t) = self.type_aliases.get(n) {
+                cur = &t.base;
+            } else {
+                break;
+            }
         }
         cur
     }

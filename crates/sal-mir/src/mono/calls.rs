@@ -209,7 +209,10 @@ impl FnCx<'_> {
             None => (sig.params.iter().map(|p| p.ty.clone()).collect(), canon(&sig.ret)),
         };
         for (i, arg) in args.iter().enumerate().skip(out.len()) {
-            let (x, _) = self.expr(&arg.expr, params.get(i))?;
+            let expected = params.get(i);
+            let (x, xt) = self.expr(&arg.expr, expected)?;
+            // @sace-calls guard_refined_arg
+            let x = match expected { Some(t) => self.guard_refined_arg(x, &xt, t, arg.span), None => x };
             out.push(with_expr(arg, x));
         }
         let type_args = self.lower_type_args(type_args)?;
@@ -259,7 +262,9 @@ impl FnCx<'_> {
                     TypeExpr::Generic { name, args } if name == "Slice" => args.first().map(canon),
                     _ => None,
                 };
-                let (vx, _) = self.expr(&v.expr, elem.as_ref())?;
+                let (vx, vt) = self.expr(&v.expr, elem.as_ref())?;
+                // @sace-calls guard_refined_arg
+                let vx = match &elem { Some(t) => self.guard_refined_arg(vx, &vt, t, v.span), None => vx };
                 (rebuild(vec![with_expr(a, x), with_expr(i, ix), with_expr(v, vx)]), unit)
             }
             ("rotateLeft" | "rotateRight", [v, c]) => {

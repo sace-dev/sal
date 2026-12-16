@@ -96,7 +96,8 @@ fn key_closure(fir: &FirModule, root: &FirFn, deep: bool) -> BTreeMap<KeyRole, B
             fir_callees(&c.body, &mut clauses);
         }
         for g in body {
-            let opaque = fir.function(&g).is_some_and(|h| !h.requires.is_empty() || !h.ensures.is_empty());
+            let opaque = fir.fn_has_target_overrides(&g)
+                || fir.function(&g).is_some_and(|h| !h.requires.is_empty() || !h.ensures.is_empty());
             work.push((g, if deep { KeyRole::Body } else if opaque { KeyRole::Contract } else { KeyRole::Body }));
         }
         work.extend(clauses.into_iter().map(|g| (g, KeyRole::Helper)));
@@ -111,7 +112,8 @@ fn key_closure(fir: &FirModule, root: &FirFn, deep: bool) -> BTreeMap<KeyRole, B
             continue;
         };
         let text = if role == KeyRole::Contract { print_fir_fn(fir, &key_contract_shell(f)) } else { print_fir_fn(fir, f) };
-        out.entry(role).or_default().insert(format!("{name}\0{text}"));
+        let tag = if fir.fn_has_target_overrides(&name) { "overrides\0" } else { "" };
+        out.entry(role).or_default().insert(format!("{name}\0{tag}{text}"));
         push_calls(f, (role != KeyRole::Contract).then_some(role), &mut work);
     }
     out

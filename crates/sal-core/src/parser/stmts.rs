@@ -303,6 +303,7 @@ impl Parser {
 
     // @sace-calls parse_destructuring_take
     // @sace-calls at_destructuring_take
+    // @sace-calls parse_block_item
     pub fn parse_block(&mut self, terminators: &[TokenKind]) -> Result<Vec<Stmt>, ParseError> {
         self.enter_depth()?;
         let mut stmts = Vec::new();
@@ -310,13 +311,7 @@ impl Parser {
         while !matches!(self.peek_kind(), TokenKind::Eof)
             && !terminators.contains(self.peek_kind())
         {
-            if self.at_defer_stmt() {
-                stmts.push(self.parse_defer()?);
-            } else if self.at_destructuring_take() {
-                self.parse_destructuring_take(&mut stmts)?;
-            } else {
-                stmts.push(self.parse_stmt()?);
-            }
+            self.parse_block_item(&mut stmts)?;
             self.skip_newlines();
         }
         self.exit_depth();
@@ -349,6 +344,18 @@ impl Parser {
             body.push(self.parse_stmt()?);
         }
         Ok(Stmt::Defer { body, span })
+    }
+    // @sace-calls parse_destructuring_take
+    // @sace-calls at_destructuring_take
+    pub(super) fn parse_block_item(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), ParseError> {
+        if self.at_defer_stmt() {
+            stmts.push(self.parse_defer()?);
+        } else if self.at_destructuring_take() {
+            self.parse_destructuring_take(stmts)?;
+        } else {
+            stmts.push(self.parse_stmt()?);
+        }
+        Ok(())
     }
 }
 

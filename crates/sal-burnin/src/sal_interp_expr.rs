@@ -225,6 +225,7 @@ impl<'a> Interpreter<'a> {
     fn unit_base(&self, name: &str) -> Option<&'a TypeExpr> {
         self.module.items.iter().find_map(|item| match item {
             Item::Unit(unit) if unit.name == name => Some(&unit.base),
+            Item::TypeAlias(alias) if alias.name == name => Some(&alias.base),
             _ => None,
         })
     }

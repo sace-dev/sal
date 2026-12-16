@@ -110,6 +110,11 @@ pub(in crate::emit::lean) fn lean_goal_items(fir: &LeanFir<'_>, fns: &[&FirFn], 
     let mut synth = Vec::new();
     out.push_str("-- ── per-site goals (`sal prove --lean`) ──\n\n");
     for f in fns {
+        if fir.fn_has_target_overrides(&f.name) {
+            let _ = std::fmt::Write::write_fmt(out, format_args!("attribute [local irreducible] {}\n\n", lean_ref(fir, &f.name)));
+        }
+    }
+    for f in fns {
         if plan.requires_wf {
             for (o, sites) in lean_requires_wf(fir, f)? {
                 lean_push_theorem(&o, out, emitted);
@@ -174,6 +179,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
         let call = format!("{name}.requires_{}{}", c.index, if args.is_empty() { String::new() } else { format!(" {args}") });
         let quantified = super::closure_quantified(fir, &roots)
             || before.iter().chain(std::iter::once(&c)).any(|d| super::expr_quantified(&d.body));
+        let (unfold, opaque_override) = lean_unfold_set(fir, None, roots, &extra);
         let o = LeanObligation {
             name: lean_proof_name(&f.name, &format!("requires_{}_wf", c.index)),
             binders: binders.clone(),
@@ -186,8 +192,9 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             loop_index: None,
             quantified,
             partial_loop: false,
+            opaque_override,
             target: None,
-            unfold: lean_unfold_set(fir, roots, &extra),
+            unfold,
         };
         out.push((o, sites));
     }

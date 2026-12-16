@@ -380,7 +380,7 @@ pub struct MirModule {
 /// # Errors
 /// Returns [`MirError`] if lowering, tree-shaking, or structural verification fails.
 pub fn lower_module_to_mir(module: &Module, entry_filter: Option<&[&str]>) -> Result<MirModule, MirError> {
-    lower::lower_module_to_mir_spanned(module, entry_filter, None)
+    lower::lower_module_to_mir_spanned(module, entry_filter, None, true)
 }
 
 /// Name prefix of the synthetic `SAL-MIR` function lowered for the `i`-th `test` item.
@@ -446,3 +446,5 @@ pub enum WrapOp {
     Sub,
     Mul,
 }
+
+mod refined_guards;

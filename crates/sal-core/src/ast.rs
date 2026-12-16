@@ -37,6 +37,8 @@ pub struct Module {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Unit(UnitDecl),
+    /// `[public|private] type Name = Base [where pred]`: a refined bounded integer alias.
+    TypeAlias(TypeAliasDecl),
     Record(RecordDecl),
     Choice(ChoiceDecl),
     Interface(InterfaceDecl),
@@ -55,6 +57,7 @@ impl Item {
     pub fn name(&self) -> &str {
         match self {
             Self::Unit(u) => &u.name,
+            Self::TypeAlias(t) => &t.name,
             Self::Record(r) => &r.name,
             Self::Choice(c) => &c.name,
             Self::Interface(i) => &i.name,
@@ -69,6 +72,7 @@ impl Item {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Self::Unit(_) => "unit",
+            Self::TypeAlias(_) => "type_alias",
             Self::Record(r) if r.is_must => "must_record",
             Self::Record(_) => "record",
             Self::Choice(_) => "choice",
@@ -83,7 +87,7 @@ impl Item {
 
     pub fn namespace(&self) -> &'static str {
         match self {
-            Self::Unit(_) | Self::Record(_) | Self::Choice(_) | Self::Interface(_) => "type",
+            Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) | Self::Interface(_) => "type",
             Self::Fn(_) | Self::ExternFn(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
@@ -96,6 +100,7 @@ impl Item {
     pub fn visibility(&self) -> Visibility {
         match self {
             Self::Unit(u) => u.visibility,
+            Self::TypeAlias(t) => t.visibility,
             Self::Record(r) => r.visibility,
             Self::Choice(c) => c.visibility,
             Self::Interface(i) => i.visibility,
@@ -111,6 +116,7 @@ impl Item {
     pub fn namespace_path(&self) -> &[String] {
         match self {
             Self::Unit(u) => &u.namespace,
+            Self::TypeAlias(t) => &t.namespace,
             Self::Record(r) => &r.namespace,
             Self::Choice(c) => &c.namespace,
             Self::Interface(i) => &i.namespace,
@@ -132,6 +138,7 @@ impl Item {
     pub fn set_scope(&mut self, namespace: &[String], visibility: Visibility) {
         let (ns, vis) = match self {
             Self::Unit(u) => (&mut u.namespace, Some(&mut u.visibility)),
+            Self::TypeAlias(t) => (&mut t.namespace, Some(&mut t.visibility)),
             Self::Record(r) => (&mut r.namespace, Some(&mut r.visibility)),
             Self::Choice(c) => (&mut c.namespace, Some(&mut c.visibility)),
             Self::Interface(i) => (&mut i.namespace, Some(&mut i.visibility)),
@@ -150,6 +157,7 @@ impl Item {
     pub fn span(&self) -> Span {
         match self {
             Self::Unit(u) => u.span,
+            Self::TypeAlias(t) => t.span,
             Self::Record(r) => r.span,
             Self::Choice(c) => c.span,
             Self::Interface(i) => i.span,
@@ -254,6 +262,8 @@ pub struct FnDecl {
     pub sig: FnSig,
     pub contracts: Vec<ContractClause>,
     pub body: Vec<Stmt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_overrides: Vec<TargetOverride>,
 }
 
 /// A short pattern is interpreted only within the scrutinee's choice.
@@ -304,6 +314,7 @@ impl TestDecl {
             },
             contracts: Vec::new(),
             body: self.body.clone(),
+            target_overrides: Vec::new(),
         }
     }
 }
@@ -382,6 +393,7 @@ impl LawDecl {
             },
             contracts: Vec::new(),
             body,
+            target_overrides: Vec::new(),
         }
     }
 }
@@ -414,4 +426,28 @@ impl UseDecl {
         };
         Self { namespace: Vec::new(), path, alias, name, span }
     }
+}
+
+/// `[public|private] type Name = Base [where pred]`: a named refined bounded integer alias.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypeAliasDecl {
+    #[serde(default)]
+    pub visibility: Visibility,
+    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
+    #[serde(default)]
+    pub namespace: Vec<String>,
+    pub name: String,
+    pub base: TypeExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<Expr>,
+    pub span: Span,
+}
+
+/// Target-specific body override (`target(wasm) ...`) checked against the enclosing
+/// function's shared signature, effects, and contracts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetOverride {
+    pub target: crate::targets::TargetId,
+    pub body: Vec<Stmt>,
+    pub span: Span,
 }

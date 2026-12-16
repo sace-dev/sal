@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 pub(super) fn reject_builtin_type_name(item: &Item, diags: &mut Vec<Diagnostic>) {
     let (kind, name, span) = match item {
         Item::Unit(u) => ("unit", &u.name, u.span),
+        Item::TypeAlias(t) => ("type alias", &t.name, t.span),
         Item::Record(r) => ("record", &r.name, r.span),
         Item::Choice(c) => ("choice", &c.name, c.span),
         Item::Interface(i) => ("interface", &i.name, i.span),

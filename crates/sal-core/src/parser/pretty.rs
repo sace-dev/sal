@@ -292,6 +292,13 @@ fn render_item_body(item: &Item) -> String {
         Item::Unit(u) => {
             let _ = writeln!(out, "unit {}: {}", u.name, u.base);
         }
+        Item::TypeAlias(t) => {
+            let _ = write!(out, "type {} = {}", t.name, render_type(&t.base, false));
+            if let Some(pred) = &t.predicate {
+                let _ = write!(out, " where {}", render_expr(pred));
+            }
+            out.push('\n');
+        }
         Item::Record(r) => {
             let prefix = if r.is_must { "must record" } else { "record" };
             let _ = writeln!(out, "{prefix} {}{}", r.name, type_list(&r.type_params));
@@ -336,8 +343,17 @@ fn render_item_body(item: &Item) -> String {
                     }
                 }
             }
-            out.push_str("do\n");
-            format_block(&mut out, &f.body, 2);
+            if f.target_overrides.is_empty() {
+                out.push_str("do\n");
+                format_block(&mut out, &f.body, 2);
+            } else {
+                out.push_str("default\n");
+                format_block(&mut out, &f.body, 2);
+                for ov in &f.target_overrides {
+                    let _ = writeln!(out, "target({})", ov.target.keyword());
+                    format_block(&mut out, &ov.body, 2);
+                }
+            }
             out.push_str("end\n");
         }
         Item::ExternFn(sig) => _ = writeln!(out, "extern {}", render_signature(sig)),

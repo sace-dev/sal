@@ -326,9 +326,10 @@ pub fn compile_module_wasm_for_entries_with_options(
             "invalid WASM initial memory pages `{p}`: expected {MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}"
         )));
     }
+    let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
     // `Secret<T>` lowers to `T`; each scrub `Drop` zeroes its linear-memory bytes or fails closed.
-    let mut mir = sal_mir::mir::lower_module_to_mir(module, entries).map_err(mir_error)?;
-    demote_private_fns(&mut mir, module, entries);
+    let mut mir = sal_mir::mir::lower_module_to_mir(&module, entries).map_err(mir_error)?;
+    demote_private_fns(&mut mir, &module, entries);
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut rodata = rodata::collect_rodata(&mir, &ordered);

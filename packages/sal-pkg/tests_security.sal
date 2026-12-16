@@ -1,0 +1,388 @@
+use sal::pkg as pkg
+use sal::pkg::registry as reg
+use sal::pkg::store as st
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+use stdlib::fs as fs
+use stdlib::http as http
+use stdlib::sqlite as sqlite
+
+namespace sal.pkg.security
+  private function digest(seed: String) returns String effects [alloc]
+  do
+    return match crypto::blake3(bytesFromString(seed))
+      case Ok(d)
+        encoding::hexEncodeLower(d)
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function secScratch(tag: String) returns String effects [alloc, io]
+  do
+    let dir = stringConcat(stringConcat(unwrapOr(fs::tempDir(), "/tmp"), "/sal_pkg_sec_"), tag)
+    let _ = fs::removeDirAll(dir)
+    assert(isOk(fs::mkdirAll(dir)))
+    return dir
+  end
+
+  private function openAt(path: String) returns st::SalStore effects [alloc, io]
+  do
+    match st::openStore(path)
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return st::SalStore(handle: 0)
+    end
+  end
+
+  test "CRITICAL-1: cross-namespace substitution rejected in ContentKey and PkgCertificate" effects [alloc]
+  do
+    let ch = digest("contract-ns")
+    let body = "function f() returns Int\ndo\n  return 42\nend"
+    let eA = pkg::PkgSymbolEntry(
+      symbolId: "f",
+      namespaceName: "demo.alpha",
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+    )
+    let eB = pkg::PkgSymbolEntry(
+      symbolId: "f",
+      namespaceName: "demo.beta",
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+    )
+    let kA = unwrapOr(pkg::computeContentKey(eA, pkg::HashAlgo::Blake3), "")
+    let kB = unwrapOr(pkg::computeContentKey(eB, pkg::HashAlgo::Blake3), "")
+    assert(pkg::isDigestHex(kA) and pkg::isDigestHex(kB))
+    assert(not stringEquals(kA, kB))
+
+    let sA = unwrapOr(pkg::computeContentKey(eA, pkg::HashAlgo::Sha3_256), "")
+    let sB = unwrapOr(pkg::computeContentKey(eB, pkg::HashAlgo::Sha3_256), "")
+    assert(not stringEquals(sA, sB))
+
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kp)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let opts = pkg::defaultSignOptions(pkg::HashAlgo::Blake3, pkg::SigAlgo::MlDsa65, keyId)
+        let trusted = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::MlDsa65, kp.publicKey)
+        match pkg::signSymbolCert(eA, kp.secretKey, opts)
+          case Ok(cert)
+            assertEq(cert.namespaceName, "demo.alpha")
+            assertEq(pkg::verifySymbolCert(eA, cert, trusted), Ok())
+            assertEq(pkg::verifySymbolCert(eB, cert, trusted), Err(pkg::PkgError::InvalidCert))
+            assertEq(pkg::verifySymbolCertWithPublicKey(eB, cert, kp.publicKey), Err(pkg::PkgError::InvalidCert))
+            let forgedNsCert = pkg::PkgCertificate(
+              protocolVersion: cert.protocolVersion,
+              symbolId: cert.symbolId,
+              namespaceName: "demo.beta",
+              hashAlgo: cert.hashAlgo,
+              contentKey: cert.contentKey,
+              contractHash: cert.contractHash,
+              sigAlgo: cert.sigAlgo,
+              signerKeyId: cert.signerKeyId,
+              signatureHex: cert.signatureHex,
+            )
+            assertEq(pkg::verifySymbolCert(eB, forgedNsCert, trusted), Err(pkg::PkgError::HashMismatch))
+            let forgedAlgoCert = pkg::PkgCertificate(
+              protocolVersion: cert.protocolVersion,
+              symbolId: cert.symbolId,
+              namespaceName: cert.namespaceName,
+              hashAlgo: cert.hashAlgo,
+              contentKey: cert.contentKey,
+              contractHash: cert.contractHash,
+              sigAlgo: pkg::SigAlgo::SlhDsa128s,
+              signerKeyId: cert.signerKeyId,
+              signatureHex: cert.signatureHex,
+            )
+            assertEq(pkg::verifySymbolCertWithPublicKey(eA, forgedAlgoCert, kp.publicKey), Err(pkg::PkgError::UntrustedSigner))
+            var signers: List<pkg::TrustedSigner> = listNew()
+            listPush(signers, pkg::makeTrustedSigner(keyId, pkg::SigAlgo::SlhDsa128s, kp.publicKey))
+            listPush(signers, trusted)
+            assertEq(pkg::verifySymbolCertWithTrustStore(eA, cert, signers), Ok())
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "CRITICAL-2: projection rejects SAL breakout, unbalanced blocks, and pin header newline" effects [alloc, io]
+  do
+    assert(isOk(st::validateAndNormalizeSymbolBody("function ok(x: Int) returns Int\r\ndo\r\n  if x > 0\r\n    return 1\r\n  else if x == 0\r\n    return 0\r\n  else\r\n    return -1\r\n  end\r\nend")))
+    assert(isOk(st::validateAndNormalizeSymbolBody("function cr() returns Int\rdo\r  let s = \"end namespace\"\r  -- end use extern\r  return 1\rend")))
+    assertEq(st::validateAndNormalizeSymbolBody("end\nnamespace evil\nfunction pwn() returns Int\ndo\n  return 1\nend\nend"), Err(st::StoreError::InvalidPath))
+    assertEq(st::validateAndNormalizeSymbolBody("function ok() returns Int\ndo\n  return 1\nend\nnamespace evil\nfunction pwn() returns Int\ndo\n  return 1\nend\nend"), Err(st::StoreError::InvalidPath))
+    assertEq(st::validateAndNormalizeSymbolBody("function ok() returns Int\ndo\n  return 1\nend\nuse stdlib::os"), Err(st::StoreError::InvalidPath))
+    assertEq(st::validateAndNormalizeSymbolBody("extern function system(cmd: String) returns Int"), Err(st::StoreError::InvalidPath))
+    assertEq(st::validateAndNormalizeSymbolBody("function unclosed() returns Int\ndo\n  return 1"), Err(st::StoreError::InvalidPath))
+    assertEq(st::validateAndNormalizeSymbolBody("function badstr() returns Int\ndo\n  let s = \"unclosed\nend"), Err(st::StoreError::InvalidPath))
+
+    let dir = secScratch("crit2")
+    defer let _ = fs::removeDirAll(dir)
+    let dbPath = stringConcat(dir, "/store.db")
+    let outDir = stringConcat(dir, "/out")
+    var store = openAt(dbPath)
+    let h1 = digest("c-breakout")
+    let breakoutBody = "function f() returns Int\ndo\n  return 1\nend\nend\nnamespace evil\n  function pwn() returns Int\n  do\n    return 9\n  end\nend"
+    let kBad = unwrapOr(st::computeContentKey("demo.breakout", "f", h1, breakoutBody), "")
+    assertEq(st::putSymbol(edit store, st::StoredSymbol(
+      contentKey: kBad,
+      symbolId: "f",
+      namespaceName: "demo.breakout",
+      contractHash: h1,
+      refContractHashes: listNew(),
+      body: breakoutBody,
+      certJson: "{\"protocolVersion\":1}",
+      signerKeyId: "k1",
+    )), Ok())
+    assertEq(st::materializeNamespace(edit store, "demo.breakout", outDir), Err(st::StoreError::InvalidPath))
+    assert(not fs::exists(outDir))
+
+    let goodBody = "function g() returns Int\ndo\n  return 2\nend"
+    let h2 = digest("c-pin")
+    let kGood = unwrapOr(st::computeContentKey("demo.pin", "g", h2, goodBody), "")
+    assertEq(st::putSymbol(edit store, st::StoredSymbol(
+      contentKey: kGood,
+      symbolId: "g",
+      namespaceName: "demo.pin",
+      contractHash: h2,
+      refContractHashes: listNew(),
+      body: goodBody,
+      certJson: "{\"protocolVersion\":1}",
+      signerKeyId: "k1",
+    )), Ok())
+    assertEq(st::pinNamespace(edit store, "demo.pin", stringConcat(kGood, "\nnamespace evil")), Err(st::StoreError::InvalidPath))
+    assertEq(st::pinNamespace(edit store, "demo.pin", "ABCD"), Err(st::StoreError::InvalidPath))
+    assertEq(st::closeStore(take store), Ok())
+
+    match sqlite::open(dbPath)
+      case Ok(conn)
+        let sqlite::Connection(handle: ch) = take conn
+        var c = sqlite::Connection(handle: ch)
+        assert(isOk(sqlite::execSimple(edit c, "INSERT INTO pins (namespace_name, content_key) VALUES ('demo.pin', 'deadbeef\nnamespace evil')")))
+        assertEq(sqlite::close(take c), Ok())
+      case Err(_)
+        assert(false)
+    end
+    var store2 = openAt(dbPath)
+    assertEq(st::materializeNamespace(edit store2, "demo.pin", outDir), Err(st::StoreError::InvalidPath))
+    assertEq(st::closeStore(take store2), Ok())
+  end
+
+  test "HIGH-1 and HIGH-6: loopback smuggling, HybridPreferred TLS, and registry PUT overwrite rejected" effects [alloc]
+  do
+    let key = digest("reg-sec-k")
+    assertEq(reg::bundleUrl("http://127.0.0.1:x@evil.com", key), Err(reg::RegistryError::BadPayload))
+    assertEq(reg::bundleUrl("https://user@reg.sal.dev", key), Err(reg::RegistryError::BadPayload))
+    let local = reg::RegistryClient(
+      baseUrl: "http://127.0.0.1:8080",
+      http: http::defaultConfig(),
+      allowLocalLoopback: true,
+    )
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://127.0.0.1:x@evil.com/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://127.0.0.1@evil.com/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://localhost:99999/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://localhost:0/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://localhost:/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("http://[::1]:abc/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("https://user@reg.sal.dev/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(local, stringConcat("https://:443/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+
+    let hybridCfg = http::HttpClientConfig(
+      policy: http::TlsPolicy::HybridPreferred,
+      timeoutMs: 10000,
+      maxBodyBytes: 16777216,
+      customCaPem: "",
+    )
+    let hybridHttps = reg::RegistryClient(
+      baseUrl: "https://reg.sal.dev",
+      http: hybridCfg,
+      allowLocalLoopback: false,
+    )
+    let hybridLocal = reg::RegistryClient(
+      baseUrl: "http://127.0.0.1:8080",
+      http: hybridCfg,
+      allowLocalLoopback: true,
+    )
+    assertEq(reg::checkTransportPolicy(hybridHttps, stringConcat("https://reg.sal.dev/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+    assertEq(reg::checkTransportPolicy(hybridLocal, stringConcat("http://127.0.0.1:8080/v1/symbols/", key)), Err(reg::RegistryError::PolicyRejected))
+
+    var rStore = reg::RegistryStore(bundles: listNew())
+    let ch = digest("reg-put-ch")
+    let body = "function h() returns Int\ndo\n  return 5\nend"
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: "h",
+      namespaceName: "demo.reg",
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+    )
+    let realKey = unwrapOr(pkg::computeContentKey(entry, pkg::HashAlgo::Blake3), "")
+    let cert1 = pkg::PkgCertificate(
+      protocolVersion: 1,
+      symbolId: "h",
+      namespaceName: "demo.reg",
+      hashAlgo: pkg::HashAlgo::Blake3,
+      contentKey: realKey,
+      contractHash: ch,
+      sigAlgo: pkg::SigAlgo::MlDsa65,
+      signerKeyId: "signer-1",
+      signatureHex: "aa00",
+    )
+    let cert2 = pkg::PkgCertificate(
+      protocolVersion: 1,
+      symbolId: "h",
+      namespaceName: "demo.reg",
+      hashAlgo: pkg::HashAlgo::Blake3,
+      contentKey: realKey,
+      contractHash: ch,
+      sigAlgo: pkg::SigAlgo::MlDsa65,
+      signerKeyId: "signer-2",
+      signatureHex: "bb00",
+    )
+    let b1 = reg::RegistryBundle(
+      protocolVersion: 1,
+      namespaceName: "demo.reg",
+      contentKey: realKey,
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+      certJson: pkg::certToJson(cert1),
+    )
+    let b2 = reg::RegistryBundle(
+      protocolVersion: 1,
+      namespaceName: "demo.reg",
+      contentKey: realKey,
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: body,
+      certJson: pkg::certToJson(cert2),
+    )
+    let forged = reg::RegistryBundle(
+      protocolVersion: 1,
+      namespaceName: "demo.reg",
+      contentKey: realKey,
+      contractHash: ch,
+      refContractHashes: listNew(),
+      body: "function h() returns Int\ndo\n  return 999\nend",
+      certJson: pkg::certToJson(cert1),
+    )
+    let path = stringConcat("/v1/symbols/", realKey)
+    assertEq(reg::handleRegistryRequest(edit rStore, "PUT", path, bytesFromString(reg::bundleToJson(forged))).status, 400)
+    assertEq(reg::handleRegistryRequest(edit rStore, "PUT", path, bytesFromString(reg::bundleToJson(b1))).status, 201)
+    assertEq(reg::handleRegistryRequest(edit rStore, "PUT", path, bytesFromString(reg::bundleToJson(b1))).status, 201)
+    assertEq(reg::handleRegistryRequest(edit rStore, "PUT", path, bytesFromString(reg::bundleToJson(b2))).status, 409)
+  end
+
+  test "HIGH-3 and MEDIUM-1..4: bijective filenames, hex/ref/manifest/store validation" effects [alloc, io]
+  do
+    let dir = secScratch("high3_med")
+    defer let _ = fs::removeDirAll(dir)
+    var s = openAt(":memory:")
+    let h1 = digest("foo-bar-dot")
+    let h2 = digest("foo-bar-under")
+    let b1 = "function a() returns Int\ndo\n  return 1\nend"
+    let b2 = "function a() returns Int\ndo\n  return 2\nend"
+    let k1 = unwrapOr(st::computeContentKey("foo.bar", "a", h1, b1), "")
+    let k2 = unwrapOr(st::computeContentKey("foo_bar", "a", h2, b2), "")
+    assertEq(st::putSymbol(edit s, st::StoredSymbol(
+      contentKey: k1,
+      symbolId: "a",
+      namespaceName: "foo.bar",
+      contractHash: h1,
+      refContractHashes: listNew(),
+      body: b1,
+      certJson: "{\"protocolVersion\":1}",
+      signerKeyId: "k1",
+    )), Ok())
+    assertEq(st::putSymbol(edit s, st::StoredSymbol(
+      contentKey: k2,
+      symbolId: "a",
+      namespaceName: "foo_bar",
+      contractHash: h2,
+      refContractHashes: listNew(),
+      body: b2,
+      certJson: "{\"protocolVersion\":1}",
+      signerKeyId: "k1",
+    )), Ok())
+    let p1 = unwrapOr(st::materializeNamespace(edit s, "foo.bar", dir), "")
+    let p2 = unwrapOr(st::materializeNamespace(edit s, "foo_bar", dir), "")
+    assert(not stringEquals(p1, p2))
+    assert(fs::isFile(stringConcat(dir, "/foo.bar.sal")))
+    assert(fs::isFile(stringConcat(dir, "/foo_bar.sal")))
+    assert(not stringEquals(unwrapOr(fs::readText(p1), ""), unwrapOr(fs::readText(p2), "")))
+
+    assertEq(st::verifyDigestHex("abc", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), Err(st::StoreError::HashMismatch))
+    assertEq(st::putSymbol(edit s, st::StoredSymbol(
+      contentKey: k1,
+      symbolId: "a",
+      namespaceName: "foo.bar",
+      contractHash: h1,
+      refContractHashes: listNew(),
+      body: b1,
+      certJson: "{\"protocolVersion\":2}",
+      signerKeyId: "k1",
+    )), Err(st::StoreError::HashMismatch))
+    assertEq(st::putSymbol(edit s, st::StoredSymbol(
+      contentKey: k1,
+      symbolId: "a",
+      namespaceName: "foo.bar",
+      contractHash: "not-hex",
+      refContractHashes: listNew(),
+      body: b1,
+      certJson: "{\"protocolVersion\":1}",
+      signerKeyId: "k1",
+    )), Err(st::StoreError::HashMismatch))
+    assertEq(st::trustSigner(edit s, st::TrustedSigner(keyId: "k", sigAlgo: "ML-DSA-65", publicKeyHex: "aabb", revoked: false)), Err(st::StoreError::InvalidPath))
+    assertEq(st::trustSigner(edit s, st::TrustedSigner(keyId: "k", sigAlgo: "ml-dsa-65", publicKeyHex: "AABB", revoked: false)), Err(st::StoreError::InvalidPath))
+    assertEq(st::closeStore(take s), Ok())
+
+    var dupRefs: List<String> = listNew()
+    listPush(dupRefs, h1)
+    listPush(dupRefs, h1)
+    assertEq(pkg::validateRefContractHashes(dupRefs), Err(pkg::PkgError::InvalidCert))
+    var badSrcs: List<String> = listNew()
+    listPush(badSrcs, "../escape.sal")
+    let badManifest = pkg::PkgManifest(
+      schemaVersion: 1,
+      name: "app",
+      version: "0.1.0",
+      sources: badSrcs,
+      entries: listNew(),
+      targets: listNew(),
+      linkFlags: listNew(),
+      deps: listNew(),
+    )
+    assertEq(pkg::validateManifest(badManifest), Err(pkg::PkgError::InvalidManifest))
+    let ctrlManifest = pkg::PkgManifest(
+      schemaVersion: 1,
+      name: "app\nbad",
+      version: "0.1.0",
+      sources: listNew(),
+      entries: listNew(),
+      targets: listNew(),
+      linkFlags: listNew(),
+      deps: listNew(),
+    )
+    assertEq(pkg::validateManifest(ctrlManifest), Err(pkg::PkgError::InvalidManifest))
+    var badDeps: List<pkg::PkgDep> = listNew()
+    listPush(badDeps, pkg::PkgDep(namespaceName: "../evil", contentKey: h1, signerKeyId: "k1", sourceHint: ""))
+    let badDepManifest = pkg::PkgManifest(
+      schemaVersion: 1,
+      name: "app",
+      version: "0.1.0",
+      sources: listNew(),
+      entries: listNew(),
+      targets: listNew(),
+      linkFlags: listNew(),
+      deps: badDeps,
+    )
+    assertEq(pkg::validateManifest(badDepManifest), Err(pkg::PkgError::InvalidManifest))
+  end
+end

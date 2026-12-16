@@ -1,0 +1,429 @@
+use sal::pkg as pkg
+use sal::pkg::registry as reg
+use sal::pkg::store as st
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+use stdlib::fs as fs
+use stdlib::http as http
+use stdlib::sqlite as sqlite
+use stdlib::text as text
+
+namespace sal.pkg.cli
+  private function cliScratch(tag: String) returns String effects [alloc, io]
+  do
+    let dir = stringConcat(stringConcat(unwrapOr(fs::tempDir(), "/tmp"), "/sal_pkg_cli_e2e_"), tag)
+    let _ = fs::removeDirAll(dir)
+    assert(isOk(fs::mkdirAll(dir)))
+    return dir
+  end
+
+  private function openStoreOrFail(path: String) returns st::SalStore effects [alloc, io]
+  do
+    match st::openStore(path)
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return st::SalStore(handle: 0)
+    end
+  end
+
+  private function hashOf(label: String) returns String effects [alloc]
+  do
+    return match crypto::blake3(bytesFromString(label))
+      case Ok(d)
+        encoding::hexEncodeLower(d)
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function mkEntry(ns: String, sym: String, body: String) returns pkg::PkgSymbolEntry
+    effects [alloc]
+  do
+    let noRefs: List<String> = listNew()
+    return pkg::PkgSymbolEntry(
+      symbolId: sym,
+      namespaceName: ns,
+      contractHash: hashOf(stringConcat(ns, stringConcat("::", sym))),
+      refContractHashes: noRefs,
+      body: body,
+    )
+  end
+
+  private function pqTlsClientCfg() returns http::HttpClientConfig
+  do
+    let ca = "-----BEGIN CERTIFICATE-----\nMIIBLjCB4aADAgECAgEBMAUGAytlcDAeMRwwGgYDVQQDDBNTQUwgVGVzdCBFZDI1\nNTE5IENBMCAXDTI2MTIxNTE1Mjg0NVoYDzIwOTkxMDEzMTUyODQ1WjAeMRwwGgYD\nVQQDDBNTQUwgVGVzdCBFZDI1NTE5IENBMCowBQYDK2VwAyEAp/2ZUeWcps1f2Jro\nHjSJjh01QtllbpMgbbFhsbnrzPGjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P\nAQH/BAQDAgEGMB0GA1UdDgQWBBTRH8hCZs4z+nVrFAhi11JJUbLfCzAFBgMrZXAD\nQQCsd0AsUHnkKMV/ioRze6DVFEzJ3rgcQFmTxQ1snn3+3v8FeoqolKSNjoIrL/2h\n2JNs80uCNtp7PYbOidBH+uMF\n-----END CERTIFICATE-----\n"
+    return http::HttpClientConfig(
+      policy: http::TlsPolicy::PostQuantumStrict,
+      timeoutMs: 10000,
+      maxBodyBytes: 16777216,
+      customCaPem: ca,
+    )
+  end
+
+  private function bindLoopbackServer(useTls: Bool) returns http::HttpServer effects [io, net]
+  do
+    let res = if useTls
+      let cert = "-----BEGIN CERTIFICATE-----\nMIIBdjCCASigAwIBAgIBAjAFBgMrZXAwHjEcMBoGA1UEAwwTU0FMIFRlc3QgRWQy\nNTUxOSBDQTAgFw0yNjEyMTUxNTI4NDVaGA8yMDk5MTAxMzE1Mjg0NVowFDESMBAG\nA1UEAwwJbG9jYWxob3N0MCowBQYDK2VwAyEAf0VeMsVRp7+UBqAvTxvEO2JbjTT3\nyB7lsigUnzkBPsmjgZIwgY8wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/AAAB\nMB0GA1UdDgQWBBQJ5mHRHF4z8YpUgsPT7Q/HgrRICDAfBgNVHSMEGDAWgBTRH8hC\nZs4z+nVrFAhi11JJUbLfCzAFBgMrZXADQQDsYgQUw7vbRAOiwTs3ac7pd9oJKkqT\nH7zHfiOmd1V7TldYcMbliaBGymPnbWZQVasD9PjJkeO8RykUvLQs9l4L\n-----END CERTIFICATE-----\n"
+      let key = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICDfJtST+Z5s/VXGAhbONS1cRY7WiG/u5lmR+SIxk5Hc\n-----END PRIVATE KEY-----\n"
+      http::serverBindTls(http::TlsServerConfig(
+        address: "127.0.0.1:0",
+        certPem: cert,
+        keyPem: key,
+        policy: http::TlsPolicy::PostQuantumStrict,
+      ))
+    else
+      http::serverBind("127.0.0.1:0")
+    end
+    match res
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return http::HttpServer(handle: 0)
+    end
+  end
+
+  private function acceptRegistryOnce(
+    edit srv: http::HttpServer,
+    edit regStore: reg::RegistryStore
+  ) returns http::TlsInfo
+    effects [alloc, io, net]
+  do
+    match http::serverAccept(edit srv, 10000)
+      case Ok(ex)
+        let info = ex.tls
+        let reply = reg::handleRegistryRequest(edit regStore, ex.method, ex.path, ex.body)
+        assertEq(http::respond(take ex, reply), Ok())
+        return info
+      case Err(_)
+        assert(false)
+        return http::TlsInfo(isTls: false, isPostQuantum: false, negotiatedGroup: "", cipherSuite: "")
+    end
+  end
+
+  private function serverUrl(scheme: String, edit srv: http::HttpServer) returns String
+    effects [alloc, io, net]
+  do
+    let p = match http::serverPort(edit srv)
+      case Ok(port)
+        port
+      case Err(_)
+        assert(false)
+        0
+    end
+    return stringConcat(stringConcat(scheme, "://127.0.0.1:"), text::formatInt64(p))
+  end
+
+  private function mkDepManifest(dep: pkg::PkgDep) returns pkg::PkgManifest effects [alloc]
+  do
+    var srcs: List<String> = listNew()
+    listPush(srcs, "src/main.sal")
+    var ents: List<String> = listNew()
+    listPush(ents, "main")
+    var tgts: List<String> = listNew()
+    listPush(tgts, "native")
+    let flags: List<String> = listNew()
+    var deps: List<pkg::PkgDep> = listNew()
+    listPush(deps, dep)
+    return pkg::PkgManifest(
+      schemaVersion: 1,
+      name: "app-workspace",
+      version: "1.0.0",
+      sources: srcs,
+      entries: ents,
+      targets: tgts,
+      linkFlags: flags,
+      deps: deps,
+    )
+  end
+
+  private function pushArg(xs: List<String>, v: String) returns List<String> effects [alloc]
+  do
+    var out = listClone(xs)
+    listPush(out, v)
+    return out
+  end
+
+  private function argv(a0: String, a1: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a0)
+    listPush(xs, a1)
+    return xs
+  end
+
+  private function resolveErrOf(r: Result<List<String>, pkg::PkgError>) returns Option<pkg::PkgError>
+  do
+    return match r
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  private function mustPack(
+    entry: pkg::PkgSymbolEntry,
+    sk: Secret<Bytes>,
+    h: pkg::HashAlgo,
+    s: pkg::SigAlgo,
+    kid: String
+  ) returns SignedBundle
+    effects [alloc]
+  do
+    return match packAndSignSymbol(entry, sk, pkg::defaultSignOptions(h, s, kid))
+      case Ok(b)
+        b
+      case Err(_)
+        assert(false)
+        SignedBundle(
+          entry: entry,
+          cert: pkg::PkgCertificate(
+            protocolVersion: 1,
+            symbolId: "",
+            namespaceName: "",
+            hashAlgo: h,
+            contentKey: "",
+            contractHash: "",
+            sigAlgo: s,
+            signerKeyId: "",
+            signatureHex: "",
+          ),
+          certJson: "",
+        )
+    end
+  end
+
+  test "initManifest, packAndSignSymbol, and verifyAndStoreSymbol fail closed before store write" effects [alloc, io]
+  do
+    let jsonText = unwrapOr(initManifest("demo-pkg", "0.3.0", "src/app.sal"), "")
+    match pkg::manifestFromJson(jsonText)
+      case Ok(m)
+        assertEq(m.name, "demo-pkg")
+        assertEq(m.version, "0.3.0")
+        assertEq(listGet(m.sources, 0), "src/app.sal")
+      case Err(_)
+        assert(false)
+    end
+    assertEq(initManifest("", "0.1.0", "src/main.sal"), Err(pkg::PkgError::InvalidManifest))
+
+    var store = openStoreOrFail(":memory:")
+    let entry = mkEntry("demo.arith", "add", "function add(a: Int, b: Int) returns Int\ndo\n  return a + b\nend")
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kp)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let trusted = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::MlDsa65, kp.publicKey)
+        let signed = mustPack(entry, kp.secretKey, pkg::HashAlgo::Blake3, pkg::SigAlgo::MlDsa65, keyId)
+        let tampered = mkEntry("demo.arith", "add", "function add(a: Int, b: Int) returns Int\ndo\n  return a - b\nend")
+        assertEq(verifyAndStoreSymbol(edit store, entry, signed.cert, trusted), Err(pkg::PkgError::UntrustedSigner))
+        assertEq(trustPkgSigner(edit store, trusted), Ok())
+        assertEq(verifyAndStoreSymbol(edit store, tampered, signed.cert, trusted), Err(pkg::PkgError::HashMismatch))
+        assert(isNone(unwrapOr(st::getSymbolByKey(edit store, signed.cert.contentKey), None)))
+        assertEq(verifyAndStoreSymbol(edit store, entry, signed.cert, trusted), Ok())
+        assert(isSome(unwrapOr(st::getSymbolByKey(edit store, signed.cert.contentKey), None)))
+      case Err(_)
+        assert(false)
+    end
+    assertEq(st::closeStore(take store), Ok())
+  end
+
+  test "e2e PQ-HTTPS publish, ML-DSA-65 verify, SalStore persist, materialize, and resolveWorkspaceDeps" effects [alloc, io, net]
+  do
+    let sqlBefore = sqlite::openCount()
+    let httpBefore = http::openCount()
+    let dir = cliScratch("pq_https")
+    defer let _ = fs::removeDirAll(dir)
+    var srv = bindLoopbackServer(true)
+    let base = serverUrl("https", edit srv)
+    let client = reg::RegistryClient(baseUrl: base, http: pqTlsClientCfg(), allowLocalLoopback: false)
+    let emptyReg: List<reg::RegistryBundle> = listNew()
+    var regStore = reg::RegistryStore(bundles: emptyReg)
+    var store = openStoreOrFail(stringConcat(dir, "/store.db"))
+
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kp)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let signer = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::MlDsa65, kp.publicKey)
+        let entry = mkEntry("demo.pqmath", "double", "function double(x: Int) returns Int\ndo\n  return x * 2\nend")
+        let signed = mustPack(entry, kp.secretKey, pkg::HashAlgo::Blake3, pkg::SigAlgo::MlDsa65, keyId)
+        match reg::publishBundleStart(client, toRegistryBundle(signed))
+          case Ok(pPub)
+            let tlsPub = acceptRegistryOnce(edit srv, edit regStore)
+            assert(tlsPub.isTls and tlsPub.isPostQuantum)
+            assertEq(tlsPub.negotiatedGroup, "X25519MLKEM768")
+            assertEq(reg::publishBundleFinish(take pPub), Ok())
+          case Err(_)
+            assert(false)
+        end
+        assertEq(trustPkgSigner(edit store, signer), Ok())
+        let dep = pkg::PkgDep(
+          namespaceName: "demo.pqmath",
+          contentKey: signed.cert.contentKey,
+          signerKeyId: keyId,
+          sourceHint: base,
+        )
+        let out1 = stringConcat(dir, "/out1")
+        let out2 = stringConcat(dir, "/out2")
+        let installedPath = match installDependencyStart(edit store, client, base, dep)
+          case Ok(pInst)
+            let tlsGet = acceptRegistryOnce(edit srv, edit regStore)
+            assert(tlsGet.isTls and tlsGet.isPostQuantum)
+            assertEq(tlsGet.negotiatedGroup, "X25519MLKEM768")
+            unwrapOr(installDependencyFinish(edit store, take pInst, out1), "")
+          case Err(_)
+            assert(false)
+            ""
+        end
+        assert(fs::isFile(installedPath))
+        match resolveWorkspaceDeps(edit store, mkDepManifest(dep), out2)
+          case Ok(ps)
+            assertEq(listLength(ps), 1)
+            assertEq(unwrapOr(fs::readText(installedPath), ""), unwrapOr(fs::readText(listGet(ps, 0)), ""))
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+    assertEq(st::closeStore(take store), Ok())
+    assertEq(http::serverClose(take srv), Ok())
+    assertEq(sqlite::openCount(), sqlBefore)
+    assertEq(http::openCount(), httpBefore)
+  end
+
+  test "e2e loopback HTTP SLH-DSA-128s install plus tampered bundle and revoked signer fail closed" effects [alloc, io, net]
+  do
+    let dir = cliScratch("slh_neg")
+    defer let _ = fs::removeDirAll(dir)
+    var srv = bindLoopbackServer(false)
+    let base = serverUrl("http", edit srv)
+    let client = reg::RegistryClient(baseUrl: base, http: http::defaultConfig(), allowLocalLoopback: true)
+    let emptyReg: List<reg::RegistryBundle> = listNew()
+    var regStore = reg::RegistryStore(bundles: emptyReg)
+    var store = openStoreOrFail(stringConcat(dir, "/slh.db"))
+
+    match crypto::sigKeygen(crypto::SigAlg::SlhDsa128s)
+      case Ok(kp)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let signer = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::SlhDsa128s, kp.publicKey)
+        let entry = mkEntry("demo.slh", "inc", "function inc(n: Int) returns Int\ndo\n  return n + 1\nend")
+        let signed = mustPack(entry, kp.secretKey, pkg::HashAlgo::Sha3_256, pkg::SigAlgo::SlhDsa128s, keyId)
+        let dep = pkg::PkgDep(
+          namespaceName: "demo.slh",
+          contentKey: signed.cert.contentKey,
+          signerKeyId: keyId,
+          sourceHint: base,
+        )
+
+        assertEq(installDependency(edit store, client, base, dep, stringConcat(dir, "/untrusted")), Err(pkg::PkgError::UntrustedSigner))
+        assertEq(trustPkgSigner(edit store, signer), Ok())
+
+        let badBundle = reg::RegistryBundle(
+          protocolVersion: 1,
+          namespaceName: "demo.slh",
+          contentKey: signed.cert.contentKey,
+          contractHash: entry.contractHash,
+          refContractHashes: listNew(),
+          body: "function inc(n: Int) returns Int\ndo\n  return n + 999\nend",
+          certJson: signed.certJson,
+        )
+        match installDependencyStart(edit store, client, base, dep)
+          case Ok(pTamper)
+            match http::serverAccept(edit srv, 10000)
+              case Ok(ex)
+                let noH: List<http::Header> = listNew()
+                assertEq(http::respond(take ex, http::HttpReply(
+                  status: 200,
+                  headers: noH,
+                  body: bytesFromString(reg::bundleToJson(badBundle)),
+                )), Ok())
+              case Err(_)
+                assert(false)
+            end
+            assertEq(installDependencyFinish(edit store, take pTamper, stringConcat(dir, "/tampered")), Err(pkg::PkgError::HashMismatch))
+          case Err(_)
+            assert(false)
+        end
+        assert(isNone(unwrapOr(st::getSymbolByKey(edit store, signed.cert.contentKey), None)))
+
+        match reg::publishBundleStart(client, toRegistryBundle(signed))
+          case Ok(pPub)
+            let _ = acceptRegistryOnce(edit srv, edit regStore)
+            assertEq(reg::publishBundleFinish(take pPub), Ok())
+          case Err(_)
+            assert(false)
+        end
+        match installDependencyStart(edit store, client, base, dep)
+          case Ok(pOk)
+            let _ = acceptRegistryOnce(edit srv, edit regStore)
+            assert(isOk(installDependencyFinish(edit store, take pOk, stringConcat(dir, "/ok"))))
+          case Err(_)
+            assert(false)
+        end
+        let manifest = mkDepManifest(dep)
+        assert(isOk(resolveWorkspaceDeps(edit store, manifest, stringConcat(dir, "/res1"))))
+        let wrongDep = pkg::PkgDep(
+          namespaceName: "demo.slh",
+          contentKey: hashOf("wrong-key"),
+          signerKeyId: keyId,
+          sourceHint: base,
+        )
+        assertEq(resolveErrOf(resolveWorkspaceDeps(edit store, mkDepManifest(wrongDep), stringConcat(dir, "/badpin"))), Some(pkg::PkgError::HashMismatch))
+
+        assertEq(st::revokeSigner(edit store, keyId), Ok())
+        assertEq(installDependency(edit store, client, base, dep, stringConcat(dir, "/rev1")), Err(pkg::PkgError::UntrustedSigner))
+        assertEq(resolveErrOf(resolveWorkspaceDeps(edit store, manifest, stringConcat(dir, "/rev2"))), Some(pkg::PkgError::UntrustedSigner))
+        assert(not fs::exists(stringConcat(dir, "/rev2")))
+      case Err(_)
+        assert(false)
+    end
+    assertEq(st::closeStore(take store), Ok())
+    assertEq(http::serverClose(take srv), Ok())
+  end
+
+  test "CLI subcommands run end-to-end with clean exit codes" effects [alloc, io, net]
+  do
+    let dir = cliScratch("cli_cmds")
+    defer let _ = fs::removeDirAll(dir)
+    let manPath = stringConcat(dir, "/sal.manifest.json")
+    let entryPath = stringConcat(dir, "/entry.json")
+    let certPath = stringConcat(dir, "/cert.json")
+    let dbPath = stringConcat(dir, "/cli.db")
+    let matDir = stringConcat(dir, "/mat")
+
+    assertEq(runCli(argv("sal-pkg", "help")), 0)
+    assertEq(runCli(argv("sal-pkg", "unknown-cmd")), 2)
+    assertEq(runCli(pushArg(pushArg(pushArg(pushArg(argv("sal-pkg", "init"), "cli-demo"), "0.4.0"), "--out"), manPath)), 0)
+    assert(fs::isFile(manPath))
+    assertEq(runCli(pushArg(argv("sal-pkg", "check-manifest"), manPath)), 0)
+    assert(runCli(pushArg(argv("sal-pkg", "check-manifest"), stringConcat(dir, "/missing.json"))) != 0)
+
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kp)
+        let pubHex = encoding::hexEncodeLower(kp.publicKey)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let entry = mkEntry("demo.cli", "greet", "function greet() returns Int\ndo\n  return 7\nend")
+        let signed = mustPack(entry, kp.secretKey, pkg::HashAlgo::Blake3, pkg::SigAlgo::MlDsa65, keyId)
+        assertEq(fs::writeTextAtomic(entryPath, symbolEntryToJson(entry)), Ok())
+        assertEq(fs::writeTextAtomic(certPath, signed.certJson), Ok())
+        assertEq(runCli(pushArg(pushArg(pushArg(argv("sal-pkg", "verify-cert"), entryPath), certPath), pubHex)), 0)
+        assert(runCli(pushArg(pushArg(pushArg(argv("sal-pkg", "verify-cert"), entryPath), certPath), "deadbeef")) != 0)
+
+        var store = openStoreOrFail(dbPath)
+        let trusted = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::MlDsa65, kp.publicKey)
+        assertEq(trustPkgSigner(edit store, trusted), Ok())
+        assertEq(verifyAndStoreSymbol(edit store, entry, signed.cert, trusted), Ok())
+        assertEq(st::pinNamespace(edit store, "demo.cli", signed.cert.contentKey), Ok())
+        assertEq(st::closeStore(take store), Ok())
+
+        assertEq(runCli(pushArg(pushArg(argv("sal-pkg", "store-list"), dbPath), "demo.cli")), 0)
+        assertEq(runCli(pushArg(pushArg(pushArg(argv("sal-pkg", "materialize"), dbPath), "demo.cli"), matDir)), 0)
+        assert(fs::isFile(stringConcat(matDir, "/demo.cli.sal")))
+      case Err(_)
+        assert(false)
+    end
+  end
+end

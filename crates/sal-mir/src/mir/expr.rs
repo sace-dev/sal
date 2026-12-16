@@ -156,6 +156,7 @@ impl FnLower<'_, '_> {
     // @sace-calls adopt_siblings
     /// Constructor fields, left to right; every owning field but the last is held in a `$sib`
     /// slot until the node is built (dropped if a later field exits early).
+    // @sace-calls guard_ctor_field
     fn ctor_fields(&mut self, owner: &str, decl: &[MirField], args: &[CallArg]) -> Result<Vec<(String, MirExpr)>, MirError> {
         let mut out = Vec::with_capacity(args.len());
         let mut held = Vec::new();
@@ -169,6 +170,7 @@ impl FnLower<'_, '_> {
             };
             let mark = self.pre.len();
             let value = self.typed_arg(arg, &field.ty, &format!("field `{owner}.{}`", field.name), true)?;
+            let value = self.guard_ctor_field(owner, &field.name, value, &arg.expr)?;
             self.spill_exprs(mark, out.iter_mut().map(|(_, v)| v));
             let value = if idx + 1 < args.len() { self.hold_sibling(value, &mut held) } else { value };
             out.push((field.name.clone(), value));
@@ -221,6 +223,8 @@ impl FnLower<'_, '_> {
                     if !place.ty.same_layout(&pty) {
                         return self.err(format!("{what}: `edit` place type mismatch"));
                     }
+                    // @sace-calls note_edit_place_alias
+                    self.note_edit_place_alias(&place, &param.ty);
                     MirArg::Place(place)
                 } else {
                     let take = param.mode == ParamMode::Take;
@@ -350,6 +354,7 @@ impl FnLower<'_, '_> {
         Ok(MirExpr::new(ty, MirExprKind::Binary { op, lhs: Box::new(l), rhs: Box::new(r) }))
     }
 
+    // @sace-calls guard_expr_pre
     fn lower_cast(&mut self, e: &Expr, target: &TypeExpr) -> Result<MirExpr, MirError> {
         let dst = self.m.resolve(target);
         let direct = match &dst {
@@ -359,12 +364,13 @@ impl FnLower<'_, '_> {
             _ => false,
         };
         let v = self.lower_expr(e, direct.then_some(&dst))?;
-        if v.ty == dst {
-            return Ok(v);
-        }
-        if !cast_supported(&v.ty, &dst) {
+        let cast = if v.ty == dst {
+            v
+        } else if !cast_supported(&v.ty, &dst) {
             return self.err(format!("unsupported cast from {:?} to {dst:?}", v.ty));
-        }
-        Ok(MirExpr::new(dst, MirExprKind::Cast(Box::new(v))))
+        } else {
+            MirExpr::new(dst, MirExprKind::Cast(Box::new(v)))
+        };
+        self.guard_expr_pre(cast, target, e)
     }
 }

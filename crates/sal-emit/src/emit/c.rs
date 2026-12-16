@@ -255,8 +255,9 @@ pub fn emit_c_from_module(module: &Module, opts: CEmitOptions) -> Result<String,
 // @sace-calls mir_hash_use
 // @sace-calls attach_hash_helpers
 pub fn emit_c_with_abi(module: &Module, opts: CEmitOptions, abi: CAbi) -> Result<String, EmitError> {
-    check_module_view_places(module, TARGET)?;
-    let mir = lower_for_emit(module, TARGET).map_err(|e| {
+    let module = sal_core::resolve_module_for_target_cow(module, TargetId::C11);
+    check_module_view_places(&module, TARGET)?;
+    let mir = lower_for_emit(&module, TARGET).map_err(|e| {
         let EmitError::Unsupported { ref construct, .. } = e;
         if construct.contains("cyclic value aggregate layout") {
             unsupported(TARGET, "cyclic type")

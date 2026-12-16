@@ -99,7 +99,7 @@ impl<'m> FnCx<'m> {
     // @sace-calls member_call
     fn expr_inner(&mut self, e: &Expr, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
         match e {
-            Expr::IntLit(..) => Ok((e.clone(), int_literal_type(exp))),
+            Expr::IntLit(..) => Ok((e.clone(), int_literal_type(exp.map(|t| self.m.table.peel_type_aliases(t))))),
             Expr::FloatLit(..) => Ok((e.clone(), float_literal_type(exp))),
             Expr::BoolLit(..) => Ok((e.clone(), named("Bool"))),
             Expr::StrLit(..) => Ok((e.clone(), TypeExpr::named("String"))),
@@ -430,17 +430,14 @@ fn value_tail(&mut self, body: &[Stmt], exp: Option<&TypeExpr>) -> MonoResult<(V
     // @sace-calls err
     // @sace-calls expr
     // @sace-calls new
-    fn array_lit(&mut self, elements: &[Expr], span: Span, repeat: Option<usize>, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
-        let mut elem = match exp {
-            Some(TypeExpr::Array { elem, .. }) => Some(elem.as_ref().clone()),
-            _ => None,
-        };
+        fn array_lit(&mut self, elements: &[Expr], span: Span, repeat: Option<usize>, exp: Option<&TypeExpr>) -> MonoResult<Typed> {
+        let mut elem = match exp { Some(TypeExpr::Array { elem, .. }) => Some(elem.as_ref().clone()), _ => None };
         let mut out = Vec::with_capacity(elements.len());
         for element in elements {
             let (x, ty) = self.expr(element, elem.as_ref())?;
-            if elem.is_none() && !diverges(&ty) {
-                elem = Some(ty);
-            }
+            if elem.is_none() && !diverges(&ty) { elem = Some(ty.clone()); }
+            // @sace-calls guard_refined_arg
+            let x = match &elem { Some(t) => self.guard_refined_arg(x, &ty, t, element.span()), None => x };
             out.push(x);
         }
         let elem = elem.ok_or_else(|| self.err("cannot type an empty array literal"))?;

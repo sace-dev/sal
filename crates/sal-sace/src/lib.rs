@@ -5,20 +5,34 @@
 //! - True O(|to_check| + deg) scoped validation: parses only `to_check` symbols and their direct
 //!   referenced dependencies, never scanning untouched symbols in large repositories.
 //! - Deterministic content-addressed validation cache and incremental work-set planner (`cache`).
+//! - `SalStore` v1 (`protocol_version = 1`) 6-op wire protocol and offline `.salstore` archives (`store`).
+//! - Symbol-stored workspace manifests inside SACE snapshots (`manifest`).
 //! - Supports `parse_in_memory`, `import_repo`, `import_files`, `language_for_path`, `is_public`,
 //!   and token-aware `rename_symbol_body`.
 
 pub mod cache;
 mod import;
+pub mod manifest;
 mod project;
 mod refs;
 mod rename;
+pub mod store;
 mod validate;
 
 pub use cache::{
     CacheStats, ContentKey, SalValidationCache, ScopedValidationReport, plan_work_set,
 };
+pub use manifest::{
+    MANIFEST_LANGUAGE, MANIFEST_SCHEMA_VERSION, ManifestDep, ResolvedDep, ResolvedWorkspace,
+    WorkspaceManifest, insert_manifest_into_snapshot, load_manifest_from_snapshot,
+    manifest_container_id, manifest_symbol_id, manifest_to_symbol_version, parse_manifest_symbol,
+    render_manifest_symbol, resolve_manifest_deps,
+};
 pub use refs::symbol_refs;
+pub use store::{
+    ARCHIVE_FORMAT, ArtifactKind, CompiledBlob, EditBatch, PROTOCOL_VERSION, PackageCertificate,
+    SalStore, StoreError, SymbolEdit, SymbolRecord,
+};
 
 use sace_engine::{CompatClass, InMemoryParseError, LanguageAdapter, ParsedSymbol, SoundnessMode};
 use sace_model::{

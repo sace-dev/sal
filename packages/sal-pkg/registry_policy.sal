@@ -1,0 +1,197 @@
+use sal::pkg as pkg
+use stdlib::http as http
+use stdlib::text as text
+
+namespace sal.pkg.registry
+  function validateContentKeyHex(key: String) returns Bool
+  do
+    return pkg::isDigestHex(key)
+  end
+
+  function validateNamespaceName(ns: String) returns Bool
+  do
+    return pkg::isValidNamespace(ns)
+  end
+
+  private function hasForbiddenUrlByte(s: String) returns Bool
+  do
+    let n = stringLength(s)
+    for i in 0..n
+      let b = stringByteAt(s, i) as UInt8
+      if b <= 32 or b >= 127 or b == 64 or b == 63 or b == 35 or b == 92
+        return true
+      end
+    end
+    return false
+  end
+
+  private function isValidPort(portStr: String) returns Bool
+  do
+    let n = stringLength(portStr)
+    if n < 1 or n > 5
+      return false
+    end
+    let first = stringByteAt(portStr, 0) as UInt8
+    if first < 49 or first > 57
+      return false
+    end
+    var port: Int = 0
+    for i in 0..n
+      let b = stringByteAt(portStr, i) as UInt8
+      if b < 48 or b > 57
+        return false
+      end
+      port = port * 10 + (b - 48) as Int
+    end
+    return port >= 1 and port <= 65535
+  end
+
+  private function extractAuthority(rest: String) returns String effects [alloc]
+  do
+    let n = stringLength(rest)
+    for i in 0..n
+      if stringByteAt(rest, i) as UInt8 == 47
+        return stringSlice(rest, 0, i)
+      end
+    end
+    return rest
+  end
+
+  private function isValidLoopbackAuthority(auth: String) returns Bool effects [alloc]
+  do
+    let n = stringLength(auth)
+    var hostLen = 0
+    if text::startsWith(auth, "127.0.0.1") or text::startsWith(auth, "localhost")
+      hostLen = 9
+    else if text::startsWith(auth, "[::1]")
+      hostLen = 5
+    else
+      return false
+    end
+    if n == hostLen
+      return true
+    end
+    if stringByteAt(auth, hostLen) as UInt8 != 58
+      return false
+    end
+    return isValidPort(stringSlice(auth, hostLen + 1, n))
+  end
+
+  private function isValidHttpsAuthority(auth: String) returns Bool effects [alloc]
+  do
+    let n = stringLength(auth)
+    if n == 0
+      return false
+    end
+    if stringByteAt(auth, 0) as UInt8 == 91
+      var closeIdx = -1
+      for i in 1..n
+        if stringByteAt(auth, i) as UInt8 == 93
+          closeIdx = i
+          break
+        end
+      end
+      if closeIdx <= 1
+        return false
+      end
+      if closeIdx + 1 == n
+        return true
+      end
+      if stringByteAt(auth, closeIdx + 1) as UInt8 != 58
+        return false
+      end
+      return isValidPort(stringSlice(auth, closeIdx + 2, n))
+    end
+    var colonIdx = -1
+    for i in 0..n
+      if stringByteAt(auth, i) as UInt8 == 58
+        colonIdx = i
+        break
+      end
+    end
+    if colonIdx == 0
+      return false
+    end
+    if colonIdx > 0
+      return isValidPort(stringSlice(auth, colonIdx + 1, n))
+    end
+    return true
+  end
+
+  private function normalizeBaseUrl(base: String) returns Result<String, RegistryError>
+    effects [alloc]
+  do
+    if hasForbiddenUrlByte(base)
+      return Err(RegistryError::BadPayload)
+    end
+    let n = stringLength(base)
+    let sl = if text::startsWith(base, "https://")
+      8
+    else
+      7
+    end
+    if text::contains(base, "..") or sl == 7 and not text::startsWith(base, "http://")
+      return Err(RegistryError::BadPayload)
+    end
+    var cn = n
+    if n > sl and stringByteAt(base, n - 1) as UInt8 == 47
+      cn = n - 1
+    end
+    if cn <= sl or stringByteAt(base, sl) as UInt8 == 47 or stringByteAt(base, cn - 1) as UInt8 == 47
+      return Err(RegistryError::BadPayload)
+    end
+    let auth = extractAuthority(stringSlice(base, sl, cn))
+    if not isValidHttpsAuthority(auth)
+      return Err(RegistryError::BadPayload)
+    end
+    return Ok(stringSlice(base, 0, cn))
+  end
+
+  function bundleUrl(baseUrl: String, contentKey: String) returns Result<String, RegistryError>
+    effects [alloc]
+  do
+    let clean = try normalizeBaseUrl(baseUrl)
+    if not validateContentKeyHex(contentKey)
+      return Err(RegistryError::BadPayload)
+    end
+    return Ok(stringConcat(stringConcat(clean, "/v1/symbols/"), contentKey))
+  end
+
+  function namespaceIndexUrl(baseUrl: String, ns: String) returns Result<String, RegistryError>
+    effects [alloc]
+  do
+    let clean = try normalizeBaseUrl(baseUrl)
+    if not validateNamespaceName(ns)
+      return Err(RegistryError::BadPayload)
+    end
+    return Ok(stringConcat(stringConcat(clean, "/v1/namespaces/"), ns))
+  end
+
+  function checkTransportPolicy(
+    client: RegistryClient,
+    url: String
+  ) returns Result<Unit, RegistryError>
+    effects [alloc]
+  do
+    if client.http.policy != http::TlsPolicy::PostQuantumStrict
+      return Err(RegistryError::PolicyRejected)
+    end
+    if hasForbiddenUrlByte(url)
+      return Err(RegistryError::PolicyRejected)
+    end
+    if text::startsWith(url, "https://")
+      let auth = extractAuthority(stringSlice(url, 8, stringLength(url)))
+      if isValidHttpsAuthority(auth)
+        return Ok()
+      end
+      return Err(RegistryError::PolicyRejected)
+    end
+    if client.allowLocalLoopback and text::startsWith(url, "http://")
+      let auth = extractAuthority(stringSlice(url, 7, stringLength(url)))
+      if isValidLoopbackAuthority(auth)
+        return Ok()
+      end
+    end
+    return Err(RegistryError::PolicyRejected)
+  end
+end

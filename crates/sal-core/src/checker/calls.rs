@@ -119,6 +119,8 @@ impl<'a> FnChecker<'a> {
             // @sace-calls check_arg_assignable
             if let Some(want) = expected {
                 self.check_arg_assignable(sig, arg, param, actual, want);
+                // @sace-calls check_refined_const_expr
+                super::refined::check_refined_const_expr(self, &arg.expr, want, arg.span);
             }
             if table::contains_secret(self.table, actual)
                 && sig.effects.contains_any(&SECRET_SINK_EFFECTS)

@@ -230,6 +230,7 @@ fn try_and_old_expressions_fail_closed() {
             },
             contracts: Vec::new(),
             body: vec![Stmt::Return { value: Some(expr), span }],
+            target_overrides: Vec::new(),
         })],
     };
     let old_mod = single_int_fn(
@@ -278,6 +279,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
                 },
                 contracts: Vec::new(),
                 body: vec![Stmt::Return { value: Some(Expr::IntLit(0, span)), span }],
+                target_overrides: Vec::new(),
             }),
             Item::Fn(FnDecl {
                 sig: FnSig {
@@ -309,6 +311,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
                         span,
                     },
                 ],
+                target_overrides: Vec::new(),
             }),
         ],
     };

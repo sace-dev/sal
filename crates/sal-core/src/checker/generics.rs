@@ -63,6 +63,7 @@ impl SymbolTable {
             TypeExpr::Named(n) => {
                 types::has_flag(n, types::SCALAR)
                     || self.units.contains_key(n)
+                    || self.type_aliases.contains_key(n)
                     || self.interfaces.contains_key(n)
                     || self.decl_type_params(n).is_some_and(<[String]>::is_empty)
             }
@@ -184,42 +185,59 @@ impl Infer {
         self.vars.iter().filter(|v| !self.subst.contains_key(*v)).collect()
     }
 
-    /// Unifies the callee-side `pattern` with the caller-side `actual`, binding variables.
+        /// Unifies the callee-side `pattern` with the caller-side `actual`, binding variables.
     /// Caller types are rigid: a caller's own type parameter named like one of ours is a
-    /// distinct opaque type, because bindings are substituted exactly once.
+    /// distinct opaque type, because bindings are substituted exactly once. Inside compound
+    /// types (`Generic`, `Array`, `Fn`), refined type aliases are invariant.
     // @sace-calls is_never
-    // @sace-calls unify
+    // @sace-calls types_alias_equal
+    // @sace-calls types_equal
     pub(super) fn unify(&mut self, table: &SymbolTable, pattern: &TypeExpr, actual: &TypeExpr) -> bool {
-        if super::branch_expr::is_never(actual) {
-            return true;
-        }
-        match (pattern, actual) {
-            (TypeExpr::Named(v), _) if self.vars.contains(v) => match self.subst.get(v) {
-                Some(bound) => table.types_equal(bound, actual),
-                None => {
-                    self.subst.insert(v.clone(), actual.clone());
-                    true
+        fn go(inf: &mut Infer, table: &SymbolTable, pattern: &TypeExpr, actual: &TypeExpr, strict: bool) -> bool {
+            if super::branch_expr::is_never(actual) {
+                return true;
+            }
+            match (pattern, actual) {
+                (TypeExpr::Named(v), _) if inf.vars.contains(v) => match inf.subst.get(v) {
+                    Some(bound) => {
+                        if strict {
+                            table.types_alias_equal(bound, actual)
+                        } else {
+                            table.types_equal(bound, actual)
+                        }
+                    }
+                    None => {
+                        inf.subst.insert(v.clone(), actual.clone());
+                        true
+                    }
+                },
+                (TypeExpr::Generic { name: pn, args: pa }, TypeExpr::Generic { name: an, args: aa }) => {
+                    pn == an && pa.len() == aa.len() && pa.iter().zip(aa).all(|(p, a)| go(inf, table, p, a, true))
                 }
-            },
-            (TypeExpr::Generic { name: pn, args: pa }, TypeExpr::Generic { name: an, args: aa }) => {
-                pn == an && pa.len() == aa.len() && pa.iter().zip(aa).all(|(p, a)| self.unify(table, p, a))
+                (TypeExpr::Array { elem: pe, size: ps }, TypeExpr::Array { elem: ae, size: asz }) => {
+                    ps == asz && go(inf, table, pe, ae, true)
+                }
+                // Function types unify slot by slot (same modes); the actual effects must stay
+                // within the pattern's and a single-use `FnOnce` only fits a `FnOnce` pattern.
+                (
+                    TypeExpr::Fn { params: pp, ret: pr, effects: pe, once: po },
+                    TypeExpr::Fn { params: ap, ret: ar, effects: ae, once: ao },
+                ) => {
+                    pp.len() == ap.len()
+                        && pp.iter().zip(ap).all(|(p, a)| p.mode == a.mode && go(inf, table, &p.ty, &a.ty, true))
+                        && go(inf, table, pr, ar, true)
+                        && ae.is_subset_of(pe)
+                        && (!*ao || *po)
+                }
+                _ => {
+                    if strict {
+                        table.types_alias_equal(pattern, actual)
+                    } else {
+                        table.types_equal(pattern, actual)
+                    }
+                }
             }
-            (TypeExpr::Array { elem: pe, size: ps }, TypeExpr::Array { elem: ae, size: asz }) => {
-                ps == asz && self.unify(table, pe, ae)
-            }
-            // Function types unify slot by slot (same modes); the actual effects must stay
-            // within the pattern's and a single-use `FnOnce` only fits a `FnOnce` pattern.
-            (
-                TypeExpr::Fn { params: pp, ret: pr, effects: pe, once: po },
-                TypeExpr::Fn { params: ap, ret: ar, effects: ae, once: ao },
-            ) => {
-                pp.len() == ap.len()
-                    && pp.iter().zip(ap).all(|(p, a)| p.mode == a.mode && self.unify(table, &p.ty, &a.ty))
-                    && self.unify(table, pr, ar)
-                    && ae.is_subset_of(pe)
-                    && (!*ao || *po)
-            }
-            _ => table.types_equal(pattern, actual),
         }
+        go(self, table, pattern, actual, false)
     }
 }

@@ -35,7 +35,7 @@ pub(crate) fn returns_fn_value(item: &Item) -> bool {
     match item {
         Item::Fn(decl) => matches!(decl.sig.ret, TypeExpr::Fn { .. }),
         Item::ExternFn(sig) => matches!(sig.ret, TypeExpr::Fn { .. }),
-        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) => false,
+        Item::Unit(_) | Item::TypeAlias(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) => false,
     }
 }
 
@@ -53,7 +53,10 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
                     ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) => walker.expr(e),
                 }
             }
-            walker.stmts(&decl.body);
+            walker.scoped(Vec::new(), &decl.body);
+            for ov in &decl.target_overrides {
+                walker.scoped(Vec::new(), &ov.body);
+            }
             extract_refs(&Item::ExternFn(decl.sig.clone()))
         }
         Item::Test(test) => {
@@ -65,6 +68,14 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
             walker.scopes.push(law.params.iter().map(|p| binder(&p.name, &p.ty)).collect());
             walker.stmts(&law.as_check_fn().body);
             BTreeSet::new()
+        }
+        Item::TypeAlias(t) => {
+            if let Some(pred) = &t.predicate {
+                walker.scopes.push(vec![("self".to_string(), false)]);
+                walker.expr(pred);
+                walker.scopes.pop();
+            }
+            extract_refs(item)
         }
         Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {
             extract_refs(item)

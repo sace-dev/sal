@@ -346,3 +346,35 @@ end
         ("distance", &[1, 2, -1], RangeOutcome::Trap),
     ]);
 }
+
+#[test]
+fn m1_target_native_override_matches_proved_facts_and_elides_ensures() {
+    let ov_src = "\
+function bumpNative(x: Int) returns Int
+  effects none
+  requires x >= 0 and x <= 100
+  ensures result >= x
+default
+  return x + 1
+target(native)
+  return x + 2
+end
+";
+    let module = check_sal(ov_src);
+    let proved = facts(&module, FactTrust::Certified, &none);
+    assert!(
+        proved.functions.contains_key("bumpNative#target_native"),
+        "expected bumpNative#target_native in proved facts"
+    );
+    let resolved = sal_core::resolve_module_for_target(&module, sal_core::TargetId::Native);
+    let (_, report) = elide_proved_contracts(&resolved, &proved, None, false);
+    assert!(
+        report.elided.contains(&"bumpNative ensures 0".to_string()),
+        "M1: expected bumpNative ensures 0 elided via target(native) fact! report={report:?}"
+    );
+    assert!(
+        report.notes.iter().all(|n| !n.contains("FIR hash mismatch")),
+        "M1: unexpected stale hash note: {:?}",
+        report.notes
+    );
+}

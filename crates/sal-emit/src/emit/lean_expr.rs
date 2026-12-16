@@ -56,7 +56,7 @@ pub(super) fn lean_has_checks(e: &FirExpr) -> bool {
 /// overflows the kernel's recursion depth).
 pub(super) fn lean_const_call<'f>(fir: &'f FirModule, e: &FirExpr) -> Option<&'f FirLit> {
     let FirExpr::Call { callee, args } = e else { return None };
-    let f = fir.function(callee).filter(|f| args.is_empty() && f.params.is_empty() && f.requires.is_empty())?;
+    let f = fir.function(callee).filter(|f| !fir.fn_has_target_overrides(callee) && args.is_empty() && f.params.is_empty() && f.requires.is_empty())?;
     let mut body = &f.body;
     while let FirExpr::Ret(x) = body {
         body = x;

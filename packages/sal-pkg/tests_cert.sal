@@ -1,0 +1,419 @@
+namespace sal.pkg
+  private function sampleDigestA() returns String
+  do
+    return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  end
+
+  private function sampleDigestB() returns String
+  do
+    return "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  end
+
+  private function sampleDigestC() returns String
+  do
+    return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  end
+
+  private function sampleEntry(refs: List<String>, body: String) returns PkgSymbolEntry
+  do
+    return PkgSymbolEntry(
+      symbolId: "sal:value:demo::math::add",
+      namespaceName: "demo.math",
+      contractHash: sampleDigestA(),
+      refContractHashes: refs,
+      body: body,
+    )
+  end
+
+  private function makeList1(a: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a)
+    return xs
+  end
+
+  private function makeList2(a: String, b: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a)
+    listPush(xs, b)
+    return xs
+  end
+
+  private function makeList3(a: String, b: String, c: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a)
+    listPush(xs, b)
+    listPush(xs, c)
+    return xs
+  end
+
+  private function makeManifest(schemaVersion: Int, name: String, deps: List<PkgDep>) returns PkgManifest
+    effects [alloc]
+  do
+    return PkgManifest(
+      schemaVersion: schemaVersion,
+      name: name,
+      version: "0.2.0",
+      sources: makeList2("src/main.sal", "src/math.sal"),
+      entries: makeList1("demo::main"),
+      targets: makeList2("native", "wasm"),
+      linkFlags: makeList1("-lm"),
+      deps: deps,
+    )
+  end
+
+  private function flipFirstHexChar(hex: String) returns String effects [alloc]
+  do
+    let replacement = if stringByteAt(hex, 0) as UInt8 == 48
+      "1"
+    else
+      "0"
+    end
+    return stringConcat(replacement, stringSlice(hex, 1, stringLength(hex)))
+  end
+
+  private function okKey(r: Result<String, PkgError>) returns String
+  do
+    return match r
+      case Ok(k)
+        k
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function manifestErrOf(r: Result<PkgManifest, PkgError>) returns Option<PkgError>
+  do
+    return match r
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  test "manifest JSON canonical round-trip preserves all fields" effects [alloc]
+  do
+    var deps: List<PkgDep> = listNew()
+    listPush(deps, PkgDep(
+      namespaceName: "demo.core",
+      contentKey: sampleDigestA(),
+      signerKeyId: "signer-root-1",
+      sourceHint: "https://pkg.sal-lang.org/demo.core",
+    ))
+    listPush(deps, PkgDep(
+      namespaceName: "demo.io",
+      contentKey: sampleDigestB(),
+      signerKeyId: "signer-root-2",
+      sourceHint: "",
+    ))
+    let json1 = manifestToJson(makeManifest(1, "demo-app", deps))
+    match manifestFromJson(json1)
+      case Ok(parsed)
+        assertEq(parsed.schemaVersion, 1)
+        assertEq(parsed.name, "demo-app")
+        assertEq(parsed.version, "0.2.0")
+        assertEq(listLength(parsed.sources), 2)
+        assertEq(listGet(parsed.sources, 0), "src/main.sal")
+        assertEq(listGet(parsed.entries, 0), "demo::main")
+        assertEq(listGet(parsed.targets, 1), "wasm")
+        assertEq(listGet(parsed.linkFlags, 0), "-lm")
+        assertEq(listLength(parsed.deps), 2)
+        assertEq(listGet(parsed.deps, 0).namespaceName, "demo.core")
+        assertEq(listGet(parsed.deps, 0).contentKey, sampleDigestA())
+        assertEq(listGet(parsed.deps, 1).namespaceName, "demo.io")
+        assertEq(manifestToJson(parsed), json1)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "manifestFromJson rejects malformed and invalid manifests" effects [alloc]
+  do
+    assertEq(manifestErrOf(manifestFromJson("{not-json")), Some(PkgError::JsonError))
+    assertEq(manifestErrOf(manifestFromJson("[1,2,3]")), Some(PkgError::InvalidManifest))
+    assertEq(manifestErrOf(manifestFromJson("{\"schemaVersion\":1,\"name\":\"x\"}")), Some(PkgError::InvalidManifest))
+    assertEq(manifestErrOf(manifestFromJson(manifestToJson(makeManifest(2, "app", listNew())))), Some(PkgError::InvalidManifest))
+    assertEq(manifestErrOf(manifestFromJson(manifestToJson(makeManifest(1, "", listNew())))), Some(PkgError::InvalidManifest))
+    var badHexDeps: List<PkgDep> = listNew()
+    listPush(badHexDeps, PkgDep(
+      namespaceName: "dep.a",
+      contentKey: "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      signerKeyId: "k1",
+      sourceHint: "",
+    ))
+    assertEq(manifestErrOf(manifestFromJson(manifestToJson(makeManifest(1, "app", badHexDeps)))), Some(PkgError::InvalidManifest))
+    var emptyNsDeps: List<PkgDep> = listNew()
+    listPush(emptyNsDeps, PkgDep(namespaceName: "", contentKey: sampleDigestA(), signerKeyId: "k1", sourceHint: ""))
+    assertEq(manifestErrOf(manifestFromJson(manifestToJson(makeManifest(1, "app", emptyNsDeps)))), Some(PkgError::InvalidManifest))
+    var dupDeps: List<PkgDep> = listNew()
+    listPush(dupDeps, PkgDep(
+      namespaceName: "same.ns",
+      contentKey: sampleDigestA(),
+      signerKeyId: "k1",
+      sourceHint: "",
+    ))
+    listPush(dupDeps, PkgDep(
+      namespaceName: "same.ns",
+      contentKey: sampleDigestB(),
+      signerKeyId: "k2",
+      sourceHint: "",
+    ))
+    assertEq(manifestErrOf(manifestFromJson(manifestToJson(makeManifest(1, "app", dupDeps)))), Some(PkgError::InvalidManifest))
+  end
+
+  test "ContentKey is deterministic and order-independent for BLAKE3 and SHA3-256" effects [alloc]
+  do
+    let a = sampleDigestA()
+    let b = sampleDigestB()
+    let c = sampleDigestC()
+    let body = "function add(x: Int, y: Int) returns Int do return x + y end"
+    let e1 = sampleEntry(makeList3(a, b, c), body)
+    let e2 = sampleEntry(makeList3(c, a, b), body)
+    let e3 = sampleEntry(makeList3(b, c, a), body)
+    let e4 = sampleEntry(makeList3(c, b, a), body)
+
+    let b3One = okKey(computeContentKey(e1, HashAlgo::Blake3))
+    assert(isDigestHex(b3One))
+    assertEq(b3One, okKey(computeContentKey(e2, HashAlgo::Blake3)))
+    assertEq(b3One, okKey(computeContentKey(e3, HashAlgo::Blake3)))
+    assertEq(b3One, okKey(computeContentKey(e4, HashAlgo::Blake3)))
+
+    let shaOne = okKey(computeContentKey(e1, HashAlgo::Sha3_256))
+    assert(isDigestHex(shaOne))
+    assertEq(shaOne, okKey(computeContentKey(e2, HashAlgo::Sha3_256)))
+    assertEq(shaOne, okKey(computeContentKey(e3, HashAlgo::Sha3_256)))
+    assertEq(shaOne, okKey(computeContentKey(e4, HashAlgo::Sha3_256)))
+    assert(not stringEquals(b3One, shaOne))
+
+    let diffBody = sampleEntry(makeList3(a, b, c), "function add(x: Int, y: Int) returns Int do return x - y end")
+    assert(not stringEquals(b3One, okKey(computeContentKey(diffBody, HashAlgo::Blake3))))
+    assert(not stringEquals(shaOne, okKey(computeContentKey(diffBody, HashAlgo::Sha3_256))))
+
+    let split1 = PkgSymbolEntry(
+      symbolId: "ab",
+      namespaceName: "n",
+      contractHash: a,
+      refContractHashes: listNew(),
+      body: "c",
+    )
+    let split2 = PkgSymbolEntry(
+      symbolId: "a",
+      namespaceName: "n",
+      contractHash: a,
+      refContractHashes: listNew(),
+      body: "bc",
+    )
+    assert(not stringEquals(okKey(computeContentKey(split1, HashAlgo::Blake3)), okKey(computeContentKey(split2, HashAlgo::Blake3))))
+  end
+
+  private function checkCertNegativeCases(
+    entry: PkgSymbolEntry,
+    cert: PkgCertificate,
+    trusted: TrustedSigner,
+    otherKey: Bytes,
+    otherSigAlgo: SigAlgo
+  )
+    effects [alloc]
+  do
+    let tamperedBody = sampleEntry(makeList2(sampleDigestB(), sampleDigestC()), "function add(x: Int, y: Int) returns Int do return x * y end")
+    assertEq(verifySymbolCert(tamperedBody, cert, trusted), Err(PkgError::HashMismatch))
+    let swappedContract = PkgSymbolEntry(
+      symbolId: entry.symbolId,
+      namespaceName: entry.namespaceName,
+      contractHash: sampleDigestB(),
+      refContractHashes: makeList2(sampleDigestB(), sampleDigestC()),
+      body: entry.body,
+    )
+    assertEq(verifySymbolCert(swappedContract, cert, trusted), Err(PkgError::HashMismatch))
+    let swappedRefs = sampleEntry(makeList2(sampleDigestA(), sampleDigestC()), entry.body)
+    assertEq(verifySymbolCert(swappedRefs, cert, trusted), Err(PkgError::HashMismatch))
+    let swappedSym = PkgSymbolEntry(
+      symbolId: "sal:value:demo::math::sub",
+      namespaceName: entry.namespaceName,
+      contractHash: entry.contractHash,
+      refContractHashes: makeList2(sampleDigestB(), sampleDigestC()),
+      body: entry.body,
+    )
+    assertEq(verifySymbolCert(swappedSym, cert, trusted), Err(PkgError::InvalidCert))
+    let tamperedSig = PkgCertificate(
+      protocolVersion: cert.protocolVersion,
+      symbolId: cert.symbolId,
+      namespaceName: cert.namespaceName,
+      hashAlgo: cert.hashAlgo,
+      contentKey: cert.contentKey,
+      contractHash: cert.contractHash,
+      sigAlgo: cert.sigAlgo,
+      signerKeyId: cert.signerKeyId,
+      signatureHex: flipFirstHexChar(cert.signatureHex),
+    )
+    assertEq(verifySymbolCert(entry, tamperedSig, trusted), Err(PkgError::SignatureInvalid))
+    let wrongSignerId = TrustedSigner(
+      signerKeyId: "untrusted-signer",
+      sigAlgo: trusted.sigAlgo,
+      publicKeyHex: trusted.publicKeyHex,
+    )
+    assertEq(verifySymbolCert(entry, cert, wrongSignerId), Err(PkgError::UntrustedSigner))
+    let wrongAlgo = TrustedSigner(
+      signerKeyId: trusted.signerKeyId,
+      sigAlgo: otherSigAlgo,
+      publicKeyHex: trusted.publicKeyHex,
+    )
+    assertEq(verifySymbolCert(entry, cert, wrongAlgo), Err(PkgError::UntrustedSigner))
+    let wrongKey = makeTrustedSigner(trusted.signerKeyId, trusted.sigAlgo, otherKey)
+    assertEq(verifySymbolCert(entry, cert, wrongKey), Err(PkgError::SignatureInvalid))
+    var store: List<TrustedSigner> = listNew()
+    listPush(store, wrongSignerId)
+    assertEq(verifySymbolCertWithTrustStore(entry, cert, store), Err(PkgError::UntrustedSigner))
+    listPush(store, trusted)
+    assertEq(verifySymbolCertWithTrustStore(entry, cert, store), Ok())
+  end
+
+  private function checkCertRoundTripAndTampering(
+    hashAlgo: HashAlgo,
+    sigAlgo: SigAlgo,
+    otherSigAlgo: SigAlgo,
+    cryptoAlg: stdlib::crypto::SigAlg
+  )
+    effects [alloc]
+  do
+    let entry = sampleEntry(makeList2(sampleDigestB(), sampleDigestC()), "function add(x: Int, y: Int) returns Int do return x + y end")
+    match stdlib::crypto::sigKeygen(cryptoAlg)
+      case Ok(kp)
+        let signerId = okKey(deriveSignerKeyId(kp.publicKey))
+        let opts = defaultSignOptions(hashAlgo, sigAlgo, signerId)
+        let trusted = makeTrustedSigner(signerId, sigAlgo, kp.publicKey)
+        match signSymbolCert(entry, kp.secretKey, opts)
+          case Ok(cert)
+            assertEq(verifySymbolCert(entry, cert, trusted), Ok())
+            assertEq(verifySymbolCertWithPublicKey(entry, cert, kp.publicKey), Ok())
+            let certJson = certToJson(cert)
+            match certFromJson(certJson)
+              case Ok(reparsed)
+                assertEq(certToJson(reparsed), certJson)
+                assertEq(verifySymbolCert(entry, reparsed, trusted), Ok())
+              case Err(_)
+                assert(false)
+            end
+            let reordered = sampleEntry(makeList2(sampleDigestC(), sampleDigestB()), entry.body)
+            assertEq(verifySymbolCert(reordered, cert, trusted), Ok())
+            match stdlib::crypto::sigKeygen(cryptoAlg)
+              case Ok(otherKp)
+                checkCertNegativeCases(entry, cert, trusted, otherKp.publicKey, otherSigAlgo)
+              case Err(_)
+                assert(false)
+            end
+          case Err(_)
+            assert(false)
+        end
+        let nonPqOpts = CertSignOptions(
+          hashAlgo: hashAlgo,
+          sigAlgo: sigAlgo,
+          signerKeyId: signerId,
+          policy: stdlib::crypto::CryptoPolicy::HybridPreferred,
+        )
+        assertEq(signSymbolCert(entry, kp.secretKey, nonPqOpts), Err(PkgError::UnsupportedAlgo))
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "ML-DSA-65 + BLAKE3 certificate signs, verifies, and rejects tampering" effects [alloc]
+  do
+    checkCertRoundTripAndTampering(HashAlgo::Blake3, SigAlgo::MlDsa65, SigAlgo::SlhDsa128s, stdlib::crypto::SigAlg::MlDsa65)
+  end
+
+  test "SLH-DSA-128s + SHA3-256 certificate signs, verifies, and rejects tampering" effects [alloc]
+  do
+    checkCertRoundTripAndTampering(HashAlgo::Sha3_256, SigAlgo::SlhDsa128s, SigAlgo::MlDsa65, stdlib::crypto::SigAlg::SlhDsa128s)
+  end
+
+  test "certFromJson rejects malformed and unsupported algorithm certificates" effects [alloc]
+  do
+    assertEq(certFromJson("{"), Err(PkgError::JsonError))
+    assertEq(certFromJson("42"), Err(PkgError::InvalidCert))
+    let badHash = "{\"contentKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"contractHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"hashAlgo\":\"md5\",\"namespaceName\":\"demo.math\",\"protocolVersion\":1,\"sigAlgo\":\"ml-dsa-65\",\"signatureHex\":\"aa\",\"signerKeyId\":\"k1\",\"symbolId\":\"sal:value:a\"}"
+    assertEq(certFromJson(badHash), Err(PkgError::UnsupportedAlgo))
+    let badSig = "{\"contentKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"contractHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"hashAlgo\":\"blake3\",\"namespaceName\":\"demo.math\",\"protocolVersion\":1,\"sigAlgo\":\"rsa-2048\",\"signatureHex\":\"aa\",\"signerKeyId\":\"k1\",\"symbolId\":\"sal:value:a\"}"
+    assertEq(certFromJson(badSig), Err(PkgError::UnsupportedAlgo))
+    let badVer = "{\"contentKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"contractHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"hashAlgo\":\"blake3\",\"namespaceName\":\"demo.math\",\"protocolVersion\":99,\"sigAlgo\":\"ml-dsa-65\",\"signatureHex\":\"aa\",\"signerKeyId\":\"k1\",\"symbolId\":\"sal:value:a\"}"
+    assertEq(certFromJson(badVer), Err(PkgError::InvalidCert))
+    let badNs = "{\"contentKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"contractHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"hashAlgo\":\"blake3\",\"namespaceName\":\"../evil\",\"protocolVersion\":1,\"sigAlgo\":\"ml-dsa-65\",\"signatureHex\":\"aa\",\"signerKeyId\":\"k1\",\"symbolId\":\"sal:value:a\"}"
+    assertEq(certFromJson(badNs), Err(PkgError::InvalidCert))
+  end
+
+  private function sampleRefString(i: UInt8) returns String
+  do
+    return match i % 8
+      case 0
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      case 1
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      case 2
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      case 3
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      case 4
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      case 5
+        "1111111111111111111111111111111111111111111111111111111111111111"
+      case 6
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      else
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    end
+  end
+
+  private function sampleHashAlgo(b: Bool) returns HashAlgo
+  do
+    return if b
+      HashAlgo::Blake3
+    else
+      HashAlgo::Sha3_256
+    end
+  end
+
+  private function sampleSigAlgo(b: Bool) returns SigAlgo
+  do
+    return if b
+      SigAlgo::MlDsa65
+    else
+      SigAlgo::SlhDsa128s
+    end
+  end
+
+  law hashAlgoNameRoundTrips(b: Bool)
+    let algo = sampleHashAlgo(b)
+    ensures parseHashAlgo(hashAlgoName(algo)) == Ok(algo)
+    proof tested
+  end
+
+  law sigAlgoNameRoundTrips(b: Bool)
+    let algo = sampleSigAlgo(b)
+    ensures parseSigAlgo(sigAlgoName(algo)) == Ok(algo)
+    proof tested
+  end
+
+  law envelopeKeyIdDeterministic(i: UInt8)
+    let id = sampleRefString(i)
+    ensures envelopeKeyId(id) == envelopeKeyId(id)
+    proof tested
+  end
+
+  law canonicalRefPairHashCommutesAndDeterministic(i: UInt8, j: UInt8)
+    let a = sampleRefString(i)
+    let b = sampleRefString(j)
+    ensures canonicalRefPairHash(a, b) == canonicalRefPairHash(b, a)
+    ensures canonicalRefPairHash(a, b) == canonicalRefPairHash(a, b)
+    proof tested
+  end
+
+  law lowerHexRejectsUppercase(b: UInt8)
+    requires b >= 65 and b <= 70
+    ensures not isLowerHexByte(b)
+    proof tested
+  end
+end

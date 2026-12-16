@@ -44,6 +44,9 @@ pub struct SymbolContract {
     /// Derived from the dependency closure; never part of `hash`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_facts: Option<ResourceFacts>,
+    /// Per-target resource facts for functions with `target(...)` overrides; never part of `hash`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_resource_facts: BTreeMap<TargetId, ResourceFacts>,
     /// Per-target verdicts with reason codes; never part of `hash`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub target_compat: BTreeMap<TargetId, TargetCompat>,
@@ -64,6 +67,10 @@ fn type_param_list(params: &[String]) -> String {
 pub fn extract_contract(item: &Item) -> SymbolContract {
     let surface = match item {
         Item::Unit(u) => format!("unit {}:{}", u.name, u.base),
+        Item::TypeAlias(t) => match &t.predicate {
+            Some(pred) => format!("type {}={} where {}", t.name, t.base, format_expr(pred)),
+            None => format!("type {}={}", t.name, t.base),
+        },
         Item::Record(r) => {
             let k = if r.is_must { "must record" } else { "record" };
             let fields: Vec<String> = r
@@ -129,6 +136,7 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
         surface,
         hash,
         resource_facts: None,
+        target_resource_facts: BTreeMap::new(),
         target_compat: BTreeMap::new(),
         opt_deps: Vec::new(),
     }
@@ -147,6 +155,7 @@ pub fn extract_module_contracts(module: &Module) -> Vec<SymbolContract> {
             let mut contract = extract_contract(item);
             if let Some(symbol) = report.for_item(item) {
                 contract.resource_facts = Some(symbol.facts.clone());
+                contract.target_resource_facts.clone_from(&symbol.target_facts);
                 contract.target_compat.clone_from(&symbol.targets);
             }
             contract
@@ -177,10 +186,18 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
                     }
                 }
             }
-            collect_block(&f.body, &mut refs);
+            collect_scoped(&mut refs, &[], |r| collect_block(&f.body, r));
+            for ov in &f.target_overrides {
+                collect_scoped(&mut refs, &[], |r| collect_block(&ov.body, r));
+            }
         }
         Item::Test(t) => collect_block(&t.body, &mut refs),
         Item::Law(l) => collect_block(&l.as_check_fn().body, &mut refs),
+        Item::TypeAlias(t) => {
+            if let Some(pred) = &t.predicate {
+                collect_expr_refs(pred, &mut refs);
+            }
+        }
         Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {}
     }
     let mut out = refs.out;

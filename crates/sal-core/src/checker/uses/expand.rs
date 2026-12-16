@@ -376,6 +376,15 @@ impl UseExpander<'_> {
         let span = self.item_span;
         match item {
             Item::Unit(u) => self.ty(&mut u.base, span),
+            Item::TypeAlias(alias) => {
+                self.ty(&mut alias.base, span);
+                if let Some(pred) = &mut alias.predicate {
+                    let saved = self.locals.clone();
+                    self.locals.insert("self".to_string());
+                    self.expr(pred);
+                    self.locals = saved;
+                }
+            }
             Item::Record(r) => {
                 for f in &mut r.fields {
                     self.ty(&mut f.ty, f.span);
@@ -409,7 +418,9 @@ impl UseExpander<'_> {
                         }
                     }
                 }
+                let saved = self.locals.clone();
                 self.stmts(&mut function.body);
+                for ov in &mut function.target_overrides { self.locals = saved.clone(); self.stmts(&mut ov.body); }
             }
             Item::ExternFn(sig) => self.sig(sig),
             Item::Test(test) => self.stmts(&mut test.body),

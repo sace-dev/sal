@@ -50,6 +50,9 @@ impl Scan<'_> {
                 if let Some(unit) = self.table.units.get(name) {
                     self.text_in(&unit.base, seen, out);
                 }
+                if let Some(alias) = self.table.type_aliases.get(name) {
+                    self.text_in(&alias.base, seen, out);
+                }
                 for field in self.table.records.get(name).into_iter().flat_map(|r| &r.fields) {
                     self.text_in(&field.ty, seen, out);
                 }

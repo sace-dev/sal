@@ -1,0 +1,322 @@
+use sal::pkg as pkg
+use sal::pkg::cli as cli
+use sal::pkg::registry as reg
+use sal::pkg::store as st
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+use stdlib::fs as fs
+use stdlib::http as http
+use stdlib::sqlite as sqlite
+use stdlib::text as text
+
+namespace sal.pkg.security
+  private function hashStr(seed: String) returns String effects [alloc]
+  do
+    return match crypto::blake3(bytesFromString(seed))
+      case Ok(d)
+        encoding::hexEncodeLower(d)
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function e2eScratch(tag: String) returns String effects [alloc, io]
+  do
+    let dir = stringConcat(stringConcat(unwrapOr(fs::tempDir(), "/tmp"), "/sal_pkg_sec_e2e_"), tag)
+    let _ = fs::removeDirAll(dir)
+    assert(isOk(fs::mkdirAll(dir)))
+    return dir
+  end
+
+  private function openDb(path: String) returns st::SalStore effects [alloc, io]
+  do
+    match st::openStore(path)
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return st::SalStore(handle: 0)
+    end
+  end
+
+  private function bindLoopback() returns http::HttpServer effects [io, net]
+  do
+    match http::serverBind("127.0.0.1:0")
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return http::HttpServer(handle: 0)
+    end
+  end
+
+  private function mkArgv2(a0: String, a1: String) returns List<String> effects [alloc]
+  do
+    var xs: List<String> = listNew()
+    listPush(xs, a0)
+    listPush(xs, a1)
+    return xs
+  end
+
+  private function addArg(xs: List<String>, v: String) returns List<String> effects [alloc]
+  do
+    var out = listClone(xs)
+    listPush(out, v)
+    return out
+  end
+
+  private function depManifest(dep: pkg::PkgDep) returns pkg::PkgManifest effects [alloc]
+  do
+    var srcs: List<String> = listNew()
+    listPush(srcs, "src/main.sal")
+    var ents: List<String> = listNew()
+    listPush(ents, "main")
+    var tgts: List<String> = listNew()
+    listPush(tgts, "native")
+    var deps: List<pkg::PkgDep> = listNew()
+    listPush(deps, dep)
+    return pkg::PkgManifest(
+      schemaVersion: 1,
+      name: "sec-app",
+      version: "1.0.0",
+      sources: srcs,
+      entries: ents,
+      targets: tgts,
+      linkFlags: listNew(),
+      deps: deps,
+    )
+  end
+
+  private function resErr(r: Result<List<String>, pkg::PkgError>) returns Option<pkg::PkgError>
+  do
+    return match r
+      case Ok(_)
+        None
+      case Err(e)
+        Some(e)
+    end
+  end
+
+  private function packOk(
+    entry: pkg::PkgSymbolEntry,
+    sk: Secret<Bytes>,
+    kid: String
+  ) returns cli::SignedBundle
+    effects [alloc]
+  do
+    return match cli::packAndSignSymbol(entry, sk, pkg::defaultSignOptions(pkg::HashAlgo::Blake3, pkg::SigAlgo::MlDsa65, kid))
+      case Ok(b)
+        b
+      case Err(_)
+        assert(false)
+        cli::SignedBundle(
+          entry: entry,
+          cert: pkg::PkgCertificate(
+            protocolVersion: 1,
+            symbolId: "",
+            namespaceName: "",
+            hashAlgo: pkg::HashAlgo::Blake3,
+            contentKey: "",
+            contractHash: "",
+            sigAlgo: pkg::SigAlgo::MlDsa65,
+            signerKeyId: "",
+            signatureHex: "",
+          ),
+          certJson: "",
+        )
+    end
+  end
+
+  private function serveOnce(edit srv: http::HttpServer, edit regStore: reg::RegistryStore)
+    effects [alloc, io, net]
+  do
+    match http::serverAccept(edit srv, 10000)
+      case Ok(ex)
+        let rep = reg::handleRegistryRequest(edit regStore, ex.method, ex.path, ex.body)
+        assertEq(http::respond(take ex, rep), Ok())
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "HIGH-2 and MEDIUM-3: revoked signer, keyId binding, cmdMaterialize verify, and signer scoping" effects [alloc, io, net]
+  do
+    let dir = e2eScratch("high2")
+    defer let _ = fs::removeDirAll(dir)
+    let dbPath = stringConcat(dir, "/sec.db")
+    let matDir = stringConcat(dir, "/mat")
+    let entryPath = stringConcat(dir, "/entry.json")
+    let certPath = stringConcat(dir, "/cert.json")
+    var srv = bindLoopback()
+    let base = stringConcat("http://127.0.0.1:", text::formatInt64(unwrapOr(http::serverPort(edit srv), 0)))
+    let client = reg::RegistryClient(baseUrl: base, http: http::defaultConfig(), allowLocalLoopback: true)
+    var regStore = reg::RegistryStore(bundles: listNew())
+
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kpA)
+        match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+          case Ok(kpB)
+            let idA = unwrapOr(pkg::deriveSignerKeyId(kpA.publicKey), "")
+            let idB = unwrapOr(pkg::deriveSignerKeyId(kpB.publicKey), "")
+            let signerA = pkg::makeTrustedSigner(idA, pkg::SigAlgo::MlDsa65, kpA.publicKey)
+            let signerB = pkg::makeTrustedSigner(idB, pkg::SigAlgo::MlDsa65, kpB.publicKey)
+            let spoofSigner = pkg::makeTrustedSigner("forged-key-id", pkg::SigAlgo::MlDsa65, kpA.publicKey)
+
+            var store = openDb(dbPath)
+            assertEq(cli::trustPkgSigner(edit store, spoofSigner), Err(pkg::PkgError::UntrustedSigner))
+            assertEq(cli::trustPkgSigner(edit store, signerA), Ok())
+            assertEq(cli::trustPkgSigner(edit store, signerB), Ok())
+
+            let e1 = pkg::PkgSymbolEntry(
+              symbolId: "alpha",
+              namespaceName: "demo.shared",
+              contractHash: hashStr("shared-alpha"),
+              refContractHashes: listNew(),
+              body: "function alpha() returns Int\ndo\n  return 1\nend",
+            )
+            let e2 = pkg::PkgSymbolEntry(
+              symbolId: "beta",
+              namespaceName: "demo.shared",
+              contractHash: hashStr("shared-beta"),
+              refContractHashes: listNew(),
+              body: "function beta() returns Int\ndo\n  return 2\nend",
+            )
+            let s1 = packOk(e1, kpA.secretKey, idA)
+            let s2 = packOk(e2, kpB.secretKey, idB)
+            let spoofCert = packOk(e1, kpA.secretKey, "not-derived-id")
+            assertEq(fs::writeTextAtomic(entryPath, cli::symbolEntryToJson(e1)), Ok())
+            assertEq(fs::writeTextAtomic(certPath, spoofCert.certJson), Ok())
+            assert(cli::runCli(addArg(addArg(addArg(mkArgv2("sal-pkg", "verify-cert"), entryPath), certPath), encoding::hexEncodeLower(kpA.publicKey))) != 0)
+
+            assertEq(cli::verifyAndStoreSymbol(edit store, e2, s2.cert, signerB), Ok())
+            match reg::publishBundleStart(client, cli::toRegistryBundle(s1))
+              case Ok(pPub)
+                serveOnce(edit srv, edit regStore)
+                assertEq(reg::publishBundleFinish(take pPub), Ok())
+              case Err(_)
+                assert(false)
+            end
+            let depA = pkg::PkgDep(
+              namespaceName: "demo.shared",
+              contentKey: s1.cert.contentKey,
+              signerKeyId: idA,
+              sourceHint: base,
+            )
+            match cli::installDependencyStart(edit store, client, base, depA)
+              case Ok(pInst)
+                serveOnce(edit srv, edit regStore)
+                assertEq(cli::installDependencyFinish(edit store, take pInst, matDir), Err(pkg::PkgError::UntrustedSigner))
+              case Err(_)
+                assert(false)
+            end
+            assert(not fs::exists(matDir))
+
+            assertEq(st::pinNamespace(edit store, "demo.shared", s1.cert.contentKey), Ok())
+            assertEq(resErr(cli::resolveWorkspaceDeps(edit store, depManifest(depA), matDir)), Some(pkg::PkgError::UntrustedSigner))
+            assert(not fs::exists(matDir))
+
+            assertEq(st::revokeSigner(edit store, idA), Ok())
+            assertEq(cli::verifyAndStoreSymbol(edit store, e1, s1.cert, signerA), Err(pkg::PkgError::UntrustedSigner))
+            assertEq(st::closeStore(take store), Ok())
+
+            assert(cli::runCli(addArg(addArg(addArg(mkArgv2("sal-pkg", "materialize"), dbPath), "demo.shared"), matDir)) != 0)
+            assert(not fs::exists(stringConcat(matDir, "/demo.shared.sal")))
+          case Err(_)
+            assert(false)
+        end
+      case Err(_)
+        assert(false)
+    end
+    assertEq(http::serverClose(take srv), Ok())
+  end
+
+  test "HIGH-4: CLI init --out rejects empty, traversal, backslash, and existing files" effects [alloc, io, net]
+  do
+    let dir = e2eScratch("high4")
+    defer let _ = fs::removeDirAll(dir)
+    let target = stringConcat(dir, "/sal.manifest.json")
+
+    assert(cli::runCli(addArg(addArg(addArg(addArg(mkArgv2("sal-pkg", "init"), "demo"), "0.1.0"), "--out"), "")) != 0)
+    assert(cli::runCli(addArg(addArg(addArg(addArg(mkArgv2("sal-pkg", "init"), "demo"), "0.1.0"), "--out"), stringConcat(dir, "/../evil.json"))) != 0)
+    assert(cli::runCli(addArg(addArg(addArg(addArg(mkArgv2("sal-pkg", "init"), "demo"), "0.1.0"), "--out"), stringConcat(dir, "\\evil.json"))) != 0)
+    assertEq(cli::runCli(addArg(addArg(addArg(addArg(mkArgv2("sal-pkg", "init"), "demo"), "0.1.0"), "--out"), target)), 0)
+    let firstText = unwrapOr(fs::readText(target), "")
+    assert(cli::runCli(addArg(addArg(addArg(addArg(mkArgv2("sal-pkg", "init"), "overwrite-demo"), "9.9.9"), "--out"), target)) != 0)
+    assertEq(unwrapOr(fs::readText(target), ""), firstText)
+  end
+
+  test "HIGH-5: non-empty refContractHashes round-trips end-to-end through registry, store, and CLI" effects [alloc, io, net]
+  do
+    let dir = e2eScratch("high5")
+    defer let _ = fs::removeDirAll(dir)
+    let dbPath = stringConcat(dir, "/refs.db")
+    let outInstall = stringConcat(dir, "/inst")
+    let outResolve = stringConcat(dir, "/res")
+    let outCli = stringConcat(dir, "/cli")
+
+    var srv = bindLoopback()
+    let base = stringConcat("http://127.0.0.1:", text::formatInt64(unwrapOr(http::serverPort(edit srv), 0)))
+    let client = reg::RegistryClient(baseUrl: base, http: http::defaultConfig(), allowLocalLoopback: true)
+    var regStore = reg::RegistryStore(bundles: listNew())
+
+    match crypto::sigKeygen(crypto::SigAlg::MlDsa65)
+      case Ok(kp)
+        var store = openDb(dbPath)
+        let keyId = unwrapOr(pkg::deriveSignerKeyId(kp.publicKey), "")
+        let signer = pkg::makeTrustedSigner(keyId, pkg::SigAlgo::MlDsa65, kp.publicKey)
+        assertEq(cli::trustPkgSigner(edit store, signer), Ok())
+        var refs: List<String> = listNew()
+        listPush(refs, hashStr("dep-ref-b"))
+        listPush(refs, hashStr("dep-ref-a"))
+        let entry = pkg::PkgSymbolEntry(
+          symbolId: "compose",
+          namespaceName: "demo.refs",
+          contractHash: hashStr("compose-contract"),
+          refContractHashes: refs,
+          body: "function compose(x: Int) returns Int\ndo\n  return x + 10\nend",
+        )
+        let signed = packOk(entry, kp.secretKey, keyId)
+        match reg::publishBundleStart(client, cli::toRegistryBundle(signed))
+          case Ok(pPub)
+            serveOnce(edit srv, edit regStore)
+            assertEq(reg::publishBundleFinish(take pPub), Ok())
+          case Err(_)
+            assert(false)
+        end
+        let dep = pkg::PkgDep(
+          namespaceName: "demo.refs",
+          contentKey: signed.cert.contentKey,
+          signerKeyId: keyId,
+          sourceHint: base,
+        )
+        match cli::installDependencyStart(edit store, client, base, dep)
+          case Ok(pInst)
+            serveOnce(edit srv, edit regStore)
+            assert(isOk(cli::installDependencyFinish(edit store, take pInst, outInstall)))
+          case Err(_)
+            assert(false)
+        end
+        assert(fs::isFile(stringConcat(outInstall, "/demo.refs.sal")))
+        assert(isOk(cli::resolveWorkspaceDeps(edit store, depManifest(dep), outResolve)))
+        assertEq(st::closeStore(take store), Ok())
+
+        assertEq(cli::runCli(addArg(addArg(addArg(mkArgv2("sal-pkg", "materialize"), dbPath), "demo.refs"), outCli)), 0)
+        assert(fs::isFile(stringConcat(outCli, "/demo.refs.sal")))
+
+        match sqlite::open(dbPath)
+          case Ok(conn)
+            let sqlite::Connection(handle: h) = take conn
+            var c = sqlite::Connection(handle: h)
+            assert(isOk(sqlite::execSimple(edit c, "UPDATE symbols SET ref_contract_hashes_json = '[]' WHERE namespace_name = 'demo.refs'")))
+            assertEq(sqlite::close(take c), Ok())
+          case Err(_)
+            assert(false)
+        end
+        assert(cli::runCli(addArg(addArg(addArg(mkArgv2("sal-pkg", "materialize"), dbPath), "demo.refs"), stringConcat(dir, "/tampered"))) != 0)
+      case Err(_)
+        assert(false)
+    end
+    assertEq(http::serverClose(take srv), Ok())
+  end
+end

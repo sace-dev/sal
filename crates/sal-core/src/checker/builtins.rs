@@ -61,6 +61,13 @@ fn check_builtin_variant_payload(
         );
         return None;
     }
+    if let Some(want) = expected_inner {
+        // @sace-calls check_refined_const_expr
+        super::refined::check_refined_const_expr(checker, &arg.expr, want, arg.span);
+        if checker.table.type_assignable(&payload, want) {
+            return Some(want.clone());
+        }
+    }
     Some(payload)
 }
 

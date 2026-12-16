@@ -1,6 +1,14 @@
 #![forbid(unsafe_code)]
 //! Core language-agnostic, zero-I/O frontend for SAL (Symbol-Addressed Language).
 
+pub use ast::{TargetOverride, TypeAliasDecl};
+pub use checker::target_overrides::{
+    TARGET_OVERRIDE_SPEC_SEP, expand_module_target_overrides_for_spec,
+    expand_module_target_overrides_for_spec_cow, module_has_target_overrides, qualify_idempotent,
+    resolve_module_for_target, resolve_module_for_target_cow, select_target_body,
+    target_override_base_name, target_override_spec_name,
+};
+
 pub mod ast;
 pub mod builtins;
 pub mod checker;

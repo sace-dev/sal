@@ -363,6 +363,7 @@ fn constructor_duplicates_const_folding_try_return_and_checker_depth() {
             },
             contracts: vec![],
             body: vec![Stmt::Return { value: Some(deep), span: sp }],
+            target_overrides: Vec::new(),
         })],
     };
     let derr = check_module(&deep_mod).expect_err("200-deep AST must trigger checker depth guard");

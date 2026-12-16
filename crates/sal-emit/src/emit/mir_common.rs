@@ -173,6 +173,9 @@ fn find_secret(module: &Module) -> Option<String> {
             Item::Unit(u) => {
                 if let Some(t) = check(&u.base) { return Some(t); }
             }
+            Item::TypeAlias(ta) => {
+                if let Some(t) = check(&ta.base) { return Some(t); }
+            }
             Item::ExternFn(sig) => {
                 if let Some(t) = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]).find_map(check) { return Some(t); }
             }
@@ -203,13 +206,14 @@ fn find_secret(module: &Module) -> Option<String> {
 // @sace-calls lower_module_to_mir
 // @sace-calls unsupported
 pub(crate) fn lower_for_emit(module: &Module, target: &'static str) -> Result<MirModule, EmitError> {
+    let module = sal_core::TargetId::parse_keyword(target).map_or(std::borrow::Cow::Borrowed(module), |t| sal_core::resolve_module_for_target_cow(module, t));
     if let Some(Item::Interface(i)) = module.items.iter().find(|i| matches!(i, Item::Interface(_))) {
         return Err(unsupported(target, format!("interface `{}`", i.name)));
     }
-    if let Some(ty) = find_secret(module).filter(|_| target != "c") {
+    if let Some(ty) = find_secret(&module).filter(|_| target != "c") {
         return Err(unsupported(target, format!("`{ty}`: Secret values")));
     }
-    sal_mir::mir::lower_module_to_mir(module, None).map_err(|e| unsupported(target, e.to_string()))
+    sal_mir::mir::lower_module_to_mir(&module, None).map_err(|e| unsupported(target, e.to_string()))
 }
 
 /// Direct function callees of `f`.

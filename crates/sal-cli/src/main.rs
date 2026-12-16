@@ -36,8 +36,10 @@ fn usage() {
            sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
            sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
            sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...\n\n\
-         `sal build` also takes `--link <lib_or_path>` (repeatable). Every command but `fmt` takes `--stdlib[=<dir>]`:\n\
-         add every .sal file under the stdlib (default: $SAL_STDLIB_DIR, ./stdlib, <exe_dir>/stdlib, <exe_dir>/../share/sal/stdlib)."
+         `sal build` also takes `--link <lib_or_path>` (repeatable). Every command but `fmt` takes:\n\
+           --manifest <path>          load a workspace sal.manifest.json and its dependencies (also auto-discovered in input dirs)\n\
+           --diag-format=text|json    format diagnostics as human text (default) or structured JSON\n\
+           --stdlib[=<dir>]           add every .sal file under the stdlib (default: $SAL_STDLIB_DIR, ./stdlib, <exe_dir>/stdlib, <exe_dir>/../share/sal/stdlib)."
     );
 }
 
@@ -114,16 +116,24 @@ fn run_args_text(args: &[i64], widths: &[Option<sal_core::numeric::IntWidth>]) -
 // @sace-calls run_value_text
 // @sace-calls run_args_text
 pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
-    if args.len() < 2 {
-        usage();
-        return ExitCode::FAILURE;
-    }
-    let fn_name = &args[1];
-    let Ok(source::Loaded { module, check_us, .. }) = load_and_check(&args[..1]) else {
+    let (inputs, fn_name, raw_args): (&[String], &str, &[String]) = if manifest::manifest_active() {
+        if args.is_empty() {
+            usage();
+            return ExitCode::FAILURE;
+        }
+        (&[], &args[0], &args[1..])
+    } else {
+        if args.len() < 2 {
+            usage();
+            return ExitCode::FAILURE;
+        }
+        (&args[..1], &args[1], &args[2..])
+    };
+    let Ok(source::Loaded { module, check_us, .. }) = load_and_check(inputs) else {
         return ExitCode::FAILURE;
     };
     let (param_widths, ret_width) = run_signature(&module, fn_name);
-    let Ok(call_args) = parse_i64_args(&args[2..], &param_widths) else {
+    let Ok(call_args) = parse_i64_args(raw_args, &param_widths) else {
         return ExitCode::FAILURE;
     };
     let shown_args = run_args_text(&call_args, &param_widths);
@@ -266,8 +276,9 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, 
 // @sace-calls cmd_emit_lean
 // @sace-calls parse_emit_flags
 // @sace-calls shake_entries
+// @sace-calls verify_dependency_targets
 fn cmd_emit(args: &[String]) -> ExitCode {
-    if args.len() < 2 {
+    if args.is_empty() || (args.len() < 2 && !stdlib_resolve::active() && !manifest::manifest_active()) {
         usage();
         return ExitCode::FAILURE;
     }
@@ -284,16 +295,35 @@ fn cmd_emit(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let Ok(req) = parse_emit_flags(target, &args[1..]) else {
+    let Ok(mut req) = parse_emit_flags(target, &args[1..]) else {
         return ExitCode::FAILURE;
     };
-    let Ok(crate::source::Loaded { module, .. }) = load_and_check(&req.input) else {
+    let Ok(loaded) = load_and_check(&req.input) else {
         return ExitCode::FAILURE;
     };
-    let Ok(shaken) = shake_entries(&module, &req.entries, "emit error") else {
+    if req.entries.is_empty()
+        && let Some(rm) = &loaded.manifest
+    {
+        req.entries.clone_from(&rm.manifest.entries);
+    }
+    let target_id = match target {
+        EmitTarget::C => sal_core::TargetId::C11,
+        EmitTarget::Rust => sal_core::TargetId::Rust,
+        EmitTarget::Swift => sal_core::TargetId::Swift,
+        EmitTarget::Kotlin => sal_core::TargetId::Kotlin,
+        EmitTarget::Js => sal_core::TargetId::Js,
+        EmitTarget::St => sal_core::TargetId::St,
+        EmitTarget::Wgsl => sal_core::TargetId::Wgsl,
+    };
+    if source::verify_dependency_targets(&loaded, &[target_id], &req.entries).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let crate::source::Loaded { module, .. } = loaded;
+    let resolved = sal_core::resolve_module_for_target_cow(&module, target_id);
+    let Ok(shaken) = shake_entries(resolved.as_ref(), &req.entries, "emit error") else {
         return ExitCode::FAILURE;
     };
-    let module = shaken.as_ref().unwrap_or(&module);
+    let module = shaken.as_ref().unwrap_or(resolved.as_ref());
     let emitted = if target == EmitTarget::C && req.used_c_flag {
         emit_c_with_abi(module, req.c_opts, req.abi)
     } else {
@@ -315,28 +345,55 @@ fn cmd_emit(args: &[String]) -> ExitCode {
 // @sace-calls cmd_emit
 // @sace-calls cmd_prove
 // @sace-calls cmd_fmt
+// @sace-calls take_diag_format_flag
 // @sace-calls take_stdlib_flag
+// @sace-calls take_manifest_flag
+// @sace-calls emit_diagnostics
+// @sace-calls verify_dependency_targets
 // @sace-calls active
+// @sace-calls manifest_active
+// @sace-calls display_label
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|cmd| cmd == "fmt") {
         return fmt_cmd::cmd_fmt(&args[2..]);
     }
-    if let Err(e) = stdlib_resolve::take_stdlib_flag(&mut args) {
+    if let Err(e) = source::take_diag_format_flag(&mut args) {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
-    if args.len() < 3 && !(args.len() == 2 && stdlib_resolve::active()) {
+    if let Err(e) = stdlib_resolve::take_stdlib_flag(&mut args) {
+        source::emit_diagnostics(&[source::SymbolSpanDiagnostic::plain("", format!("error: {e}"))]);
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = manifest::take_manifest_flag(&mut args) {
+        source::emit_diagnostics(&[source::SymbolSpanDiagnostic::plain("", format!("error: {e}"))]);
+        return ExitCode::FAILURE;
+    }
+    if args.len() < 3 && !(args.len() == 2 && (stdlib_resolve::active() || manifest::manifest_active())) {
         usage();
         return ExitCode::FAILURE;
     }
     match args[1].as_str() {
         "check" => match load_and_check(&args[2..]) {
-            Ok(source::Loaded { module, check_us: us, .. }) => {
+            Ok(loaded) => {
+                if let Some(rm) = &loaded.manifest
+                    && !rm.manifest.targets.is_empty()
+                    && source::verify_dependency_targets(&loaded, &rm.manifest.targets, &rm.manifest.entries).is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+                let label = if args.len() > 2 {
+                    args[2..].join(" ").replace(['\r', '\n'], " ")
+                } else if let Some(rm) = &loaded.manifest {
+                    rm.display_label()
+                } else {
+                    "--stdlib".to_string()
+                };
                 crate::output::line!(
-                    "OK `{}` — {} symbol(s) verified (types + units + MVS + effects + linear) in {us} µs",
-                    if args.len() > 2 { args[2..].join(" ").replace(['\r', '\n'], " ") } else { "--stdlib".to_string() },
-                    module.items.len()
+                    "OK `{label}` — {} symbol(s) verified (types + units + MVS + effects + linear) in {} µs",
+                    loaded.module.items.len(),
+                    loaded.check_us
                 );
                 ExitCode::SUCCESS
             }
@@ -379,3 +436,4 @@ mod output {
 }
 
 mod flags;
+mod manifest;

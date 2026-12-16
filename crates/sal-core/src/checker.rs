@@ -130,6 +130,8 @@ pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), Chec
 fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     decls::reject_builtin_type_name(item, diags);
     match item {
+        // @sace-calls check_type_alias_decl
+        Item::TypeAlias(t) => refined::check_type_alias_decl(t, table, diags),
         Item::Unit(u) => {
             if !table.is_valid_type(&u.base) {
                 diags.push(table::unknown_type_diag(
@@ -263,7 +265,7 @@ pub(super) struct FnChecker<'a> {
     pub(super) diags: &'a mut Vec<Diagnostic>,
     pub(super) in_ensures: bool,
     pub(super) in_contract: bool,
-    spec: Option<loops::SpecContext>,
+    pub(in crate::checker) spec: Option<loops::SpecContext>,
     pub(super) depth: usize,
     /// Each enclosing loop; `must` bindings at or above its watermark are loop-local.
     pub(super) loop_stack: Vec<loops::LoopFrame>,
@@ -367,6 +369,8 @@ fn check_fn(law: bool, f: &FnDecl, table: &SymbolTable, diags: &mut Vec<Diagnost
             );
         }
     }
+    // @sace-calls check_target_overrides
+    target_overrides::check_target_overrides(law, f, table, diags);
 }
 
 fn diag(
@@ -436,3 +440,5 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
 }
 
 mod defer;
+mod refined;
+pub(crate) mod target_overrides;

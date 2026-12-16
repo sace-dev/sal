@@ -129,7 +129,7 @@ pub(crate) fn match_expr(scrutinee: Expr, arms: Vec<MatchArm>, span: Span) -> Ex
 // @sace-calls new
 // @sace-calls signature
 pub(crate) fn function(name: &str, params: Vec<(&str, TypeExpr)>, ret_ty: TypeExpr, body: Vec<Stmt>) -> FnDecl {
-    FnDecl { sig: signature(name, params, ret_ty), contracts: Vec::new(), body }
+    FnDecl { sig: signature(name, params, ret_ty), contracts: Vec::new(), body, target_overrides: Vec::new() }
 }
 
 /// A pure, public, top-level signature with `read` parameters.

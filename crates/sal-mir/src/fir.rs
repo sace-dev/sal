@@ -239,6 +239,8 @@ pub struct FirFn {
     pub body: FirExpr,
     /// Every obligation site, in [`SiteId`] order.
     pub sites: Vec<ObligationSite>,
+    /// True when this function declares `target(...)` overrides (callers must verify modularly).
+    pub has_target_overrides: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +288,7 @@ impl FirLaw {
             ensures: self.ensures.clone(),
             body: FirExpr::Lit(FirLit::Bool(true)),
             sites: self.sites.clone(),
+            has_target_overrides: false,
         }
     }
 }
@@ -308,6 +311,12 @@ impl FirModule {
     #[must_use]
     pub fn law(&self, name: &str) -> Option<&FirLaw> {
         self.laws.iter().find(|l| l.name == name)
+    }
+
+        /// True when `name` has `target(...)` overrides (flagged on `FirFn` or via `#target_` companion).
+    #[must_use]
+    pub fn fn_has_target_overrides(&self, name: &str) -> bool {
+        self.function(name).is_some_and(|f| f.has_target_overrides) || self.functions.iter().any(|f| sal_core::target_override_base_name(&f.name) == Some(name))
     }
 }
 

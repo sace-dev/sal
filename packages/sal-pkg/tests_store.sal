@@ -1,0 +1,332 @@
+use stdlib::fs
+use stdlib::sqlite
+use stdlib::text
+
+namespace sal.pkg.store
+  private function mustOpen(path: String) returns SalStore effects [alloc, io]
+  do
+    match openStore(path)
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return SalStore(handle: 0)
+    end
+  end
+
+  private function testHash(seed: String) returns String effects [alloc]
+  do
+    return match storeDigestHex(seed)
+      case Ok(h)
+        h
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function mustKey(ns: String, id: String, hash: String, body: String) returns String
+    effects [alloc]
+  do
+    return match computeContentKey(ns, id, hash, body)
+      case Ok(k)
+        k
+      case Err(_)
+        assert(false)
+        ""
+    end
+  end
+
+  private function makeSym(
+    ns: String,
+    id: String,
+    hash: String,
+    body: String,
+    key: String
+  ) returns StoredSymbol
+    effects [alloc]
+  do
+    let noRefs: List<String> = listNew()
+    return StoredSymbol(
+      contentKey: key,
+      symbolId: id,
+      namespaceName: ns,
+      contractHash: hash,
+      refContractHashes: noRefs,
+      body: body,
+      certJson: "{\"protocol_version\":1}",
+      signerKeyId: "signer-root-1",
+    )
+  end
+
+  private function mustSym(r: Result<Option<StoredSymbol>, StoreError>) returns StoredSymbol
+    effects [alloc]
+  do
+    match r
+      case Ok(opt)
+        match opt
+          case Some(sym)
+            return sym
+          case None
+            assert(false)
+            return makeSym("", "", "", "", "")
+        end
+      case Err(_)
+        assert(false)
+        return makeSym("", "", "", "", "")
+    end
+  end
+
+  private function scratchDir(tag: String) returns String effects [alloc, io]
+  do
+    let base = unwrapOr(tempDir(), "/tmp")
+    let dir = stringConcat(stringConcat(base, "/sal_pkg_store_test_"), tag)
+    let _ = removeDirAll(dir)
+    assert(isOk(mkdirAll(dir)))
+    return dir
+  end
+
+  test "schema creation, file persistence, and leak-free closeStore" effects [alloc, io]
+  do
+    let before = openCount()
+    let dir = scratchDir("persist")
+    defer let _ = removeDirAll(dir)
+    let dbPath = stringConcat(dir, "/cache.sqlite")
+    var s1 = mustOpen(dbPath)
+    let signer = TrustedSigner(
+      keyId: "k-persist",
+      sigAlgo: "ml-dsa-65",
+      publicKeyHex: "aabbccdd",
+      revoked: false,
+    )
+    assertEq(trustSigner(edit s1, signer), Ok())
+    let body = "function one() returns Int\ndo\n  return 1\nend"
+    let h1 = testHash("h1")
+    let key = mustKey("demo.persist", "one", h1, body)
+    assertEq(stringLength(key), 64)
+    assertEq(putSymbol(edit s1, makeSym("demo.persist", "one", h1, body, key)), Ok())
+    assertEq(pinNamespace(edit s1, "demo.persist", key), Ok())
+    assertEq(closeStore(take s1), Ok())
+    assertEq(openCount(), before)
+
+    var s2 = mustOpen(dbPath)
+    assertEq(getTrustedSigner(edit s2, "k-persist"), Ok(signer))
+    assertEq(resolvePin(edit s2, "demo.persist"), Ok(Some(key)))
+    let sym = mustSym(getSymbolByKey(edit s2, key))
+    assertEq(sym.symbolId, "one")
+    assertEq(sym.namespaceName, "demo.persist")
+    assertEq(sym.body, body)
+    assertEq(closeStore(take s2), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "trustSigner, revokeSigner, and fail-closed getTrustedSigner" effects [alloc, io]
+  do
+    let before = openCount()
+    var s = mustOpen(":memory:")
+    let alice = TrustedSigner(
+      keyId: "alice-1",
+      sigAlgo: "ml-dsa-65",
+      publicKeyHex: "0123456789abcdef",
+      revoked: false,
+    )
+    assertEq(getTrustedSigner(edit s, "alice-1"), Err(StoreError::NotFound))
+    assertEq(revokeSigner(edit s, "alice-1"), Err(StoreError::NotFound))
+    assertEq(trustSigner(edit s, alice), Ok())
+    assertEq(trustSigner(edit s, alice), Ok())
+    assertEq(getTrustedSigner(edit s, "alice-1"), Ok(alice))
+
+    let spoof = TrustedSigner(
+      keyId: "alice-1",
+      sigAlgo: "ml-dsa-65",
+      publicKeyHex: "ffffffffffffffff",
+      revoked: false,
+    )
+    assertEq(trustSigner(edit s, spoof), Err(StoreError::DuplicateKey))
+
+    assertEq(revokeSigner(edit s, "alice-1"), Ok())
+    assertEq(getTrustedSigner(edit s, "alice-1"), Err(StoreError::NotFound))
+    assertEq(trustSigner(edit s, alice), Err(StoreError::DuplicateKey))
+
+    let bad = TrustedSigner(keyId: "", sigAlgo: "ml-dsa-65", publicKeyHex: "aa", revoked: false)
+    assertEq(trustSigner(edit s, bad), Err(StoreError::InvalidPath))
+    assertEq(closeStore(take s), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "putSymbol is idempotent and rejects body or contractHash tampering" effects [alloc, io]
+  do
+    let before = openCount()
+    var s = mustOpen(":memory:")
+    let body = "function add(a: Int, b: Int) returns Int\ndo\n  return a + b\nend"
+    let h1 = testHash("contract-v1")
+    let h2 = testHash("contract-v2")
+    let key = mustKey("demo.math", "add", h1, body)
+    let sym = makeSym("demo.math", "add", h1, body, key)
+
+    assert(isNone(unwrapOr(getSymbolByKey(edit s, key), None)))
+    assertEq(putSymbol(edit s, sym), Ok())
+    assertEq(putSymbol(edit s, sym), Ok())
+
+    let badBody = makeSym("demo.math", "add", h1, "function add(a: Int, b: Int) returns Int\ndo\n  return a - b\nend", key)
+    assertEq(putSymbol(edit s, badBody), Err(StoreError::HashMismatch))
+
+    let badHash = makeSym("demo.math", "add", h2, body, key)
+    assertEq(putSymbol(edit s, badHash), Err(StoreError::HashMismatch))
+
+    let badSymId = makeSym("demo.math", "sub", h1, body, key)
+    assertEq(putSymbol(edit s, badSymId), Err(StoreError::HashMismatch))
+
+    let got = mustSym(getSymbolByKey(edit s, key))
+    assertEq(got.body, body)
+    assertEq(got.contractHash, h1)
+    assertEq(got.symbolId, "add")
+    assertEq(verifyDigestHex("hello", "not-hex!"), Err(StoreError::HashMismatch))
+    assertEq(closeStore(take s), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "pinNamespace, resolvePin, and deterministic listSymbolsByNamespace ordering" effects [alloc, io]
+  do
+    let before = openCount()
+    var s = mustOpen(":memory:")
+    assertEq(resolvePin(edit s, "demo.sort"), Ok(None))
+
+    let bZ = "function zeta() returns Int\ndo\n  return 3\nend"
+    let bA = "function alpha() returns Int\ndo\n  return 1\nend"
+    let bM = "function mid() returns Int\ndo\n  return 2\nend"
+    let bOther = "function other() returns Int\ndo\n  return 9\nend"
+
+    let hZ = testHash("hz")
+    let hA = testHash("ha")
+    let hM = testHash("hm")
+    let hO = testHash("ho")
+    let kZ = mustKey("demo.sort", "zeta", hZ, bZ)
+    let kA = mustKey("demo.sort", "alpha", hA, bA)
+    let kM = mustKey("demo.sort", "mid", hM, bM)
+    let kO = mustKey("demo.other", "other", hO, bOther)
+
+    assertEq(putSymbol(edit s, makeSym("demo.sort", "zeta", hZ, bZ, kZ)), Ok())
+    assertEq(putSymbol(edit s, makeSym("demo.sort", "alpha", hA, bA, kA)), Ok())
+    assertEq(putSymbol(edit s, makeSym("demo.sort", "mid", hM, bM, kM)), Ok())
+    assertEq(putSymbol(edit s, makeSym("demo.other", "other", hO, bOther, kO)), Ok())
+
+    match listSymbolsByNamespace(edit s, "demo.sort")
+      case Ok(syms)
+        assertEq(listLength(syms), 3)
+        assertEq(listGet(syms, 0).symbolId, "alpha")
+        assertEq(listGet(syms, 1).symbolId, "mid")
+        assertEq(listGet(syms, 2).symbolId, "zeta")
+      case Err(_)
+        assert(false)
+    end
+
+    assertEq(pinNamespace(edit s, "demo.sort", kA), Ok())
+    assertEq(resolvePin(edit s, "demo.sort"), Ok(Some(kA)))
+    assertEq(pinNamespace(edit s, "demo.sort", kZ), Ok())
+    assertEq(resolvePin(edit s, "demo.sort"), Ok(Some(kZ)))
+    assertEq(pinNamespace(edit s, "../escape", kA), Err(StoreError::InvalidPath))
+    assertEq(closeStore(take s), Ok())
+    assertEq(openCount(), before)
+  end
+
+  test "path traversal and invalid namespaces are rejected fail-closed" effects [alloc, io]
+  do
+    assert(isSafeFilename("demo.math.sal"))
+    assert(not isSafeFilename(""))
+    assert(not isSafeFilename("."))
+    assert(not isSafeFilename(".."))
+    assert(not isSafeFilename("../evil.sal"))
+    assert(not isSafeFilename("sub/file.sal"))
+    assert(not isSafeFilename("sub\\file.sal"))
+    assert(not isSafeFilename("foo..bar.sal"))
+
+    assert(isValidNamespace("demo.math"))
+    assert(isValidNamespace("sal.pkg.v1_core"))
+    assert(not isValidNamespace(""))
+    assert(not isValidNamespace(".demo"))
+    assert(not isValidNamespace("demo."))
+    assert(not isValidNamespace("demo..math"))
+    assert(not isValidNamespace("../demo"))
+    assert(not isValidNamespace("demo/math"))
+    assert(not isValidNamespace("demo\\math"))
+    assert(not isValidNamespace("1bad.ns"))
+
+    match openStore("../escape.db")
+      case Err(e)
+        assertEq(e, StoreError::InvalidPath)
+      case Ok(s)
+        assert(false)
+        let _ = closeStore(take s)
+    end
+
+    var s = mustOpen(":memory:")
+    assertEq(materializeNamespace(edit s, "../evil", "/tmp/out"), Err(StoreError::InvalidPath))
+    assertEq(materializeNamespace(edit s, "demo.math", "/tmp/../evil"), Err(StoreError::InvalidPath))
+    assertEq(materializeNamespace(edit s, "demo.missing", "/tmp/sal_pkg_missing"), Err(StoreError::NotFound))
+    assertEq(closeStore(take s), Ok())
+  end
+
+  test "materializeNamespace writes deterministic compilable .sal projection and honors pin" effects [alloc, io]
+  do
+    let before = openCount()
+    let dir1 = scratchDir("mat1")
+    let dir2 = scratchDir("mat2")
+    defer let _ = removeDirAll(dir1)
+    defer let _ = removeDirAll(dir2)
+
+    var s = mustOpen(":memory:")
+    let bodyMul = "function mul(a: Int, b: Int) returns Int\ndo\n  return a * b\nend"
+    let bodyAddV1 = "function add(a: Int, b: Int) returns Int\ndo\n  return a + b\nend"
+    let bodyAddV2 = "function add(a: Int, b: Int) returns Int\ndo\n  return a + b + 0\nend"
+
+    let hMul = testHash("hmul")
+    let hAdd1 = testHash("hadd1")
+    let hAdd2 = testHash("hadd2")
+    let kMul = mustKey("demo.math", "mul", hMul, bodyMul)
+    let kAdd1 = mustKey("demo.math", "add", hAdd1, bodyAddV1)
+    let kAdd2 = mustKey("demo.math", "add", hAdd2, bodyAddV2)
+
+    assertEq(putSymbol(edit s, makeSym("demo.math", "mul", hMul, bodyMul, kMul)), Ok())
+    assertEq(putSymbol(edit s, makeSym("demo.math", "add", hAdd1, bodyAddV1, kAdd1)), Ok())
+    assertEq(putSymbol(edit s, makeSym("demo.math", "add", hAdd2, bodyAddV2, kAdd2)), Ok())
+    assertEq(pinNamespace(edit s, "demo.math", kAdd2), Ok())
+
+    let path1 = match materializeNamespace(edit s, "demo.math", dir1)
+      case Ok(p)
+        p
+      case Err(_)
+        assert(false)
+        ""
+    end
+    let path2 = match materializeNamespace(edit s, "demo.math", dir2)
+      case Ok(p)
+        p
+      case Err(_)
+        assert(false)
+        ""
+    end
+
+    assert(endsWith(path1, "/demo.math.sal"))
+    assert(isFile(path1))
+    assert(isFile(path2))
+    let txt1 = unwrapOr(readText(path1), "")
+    let txt2 = unwrapOr(readText(path2), "")
+    assertEq(txt1, txt2)
+    assert(contains(txt1, "-- Generated by sal.pkg.store\n"))
+    assert(contains(txt1, "-- namespace: demo.math\n"))
+    assert(contains(txt1, stringConcat("-- pin: ", stringConcat(kAdd2, "\n"))))
+    assert(contains(txt1, "-- blake3: "))
+    assert(contains(txt1, "namespace demo.math\n"))
+    assert(contains(txt1, "  return a + b + 0\n"))
+    assert(contains(txt1, "  return a * b\n"))
+    assert(endsWith(txt1, "\nend\n"))
+
+    let posAdd = unwrapOr(indexOf(txt1, "function add("), -1)
+    let posMul = unwrapOr(indexOf(txt1, "function mul("), -1)
+    assert(posAdd >= 0 and posMul > posAdd)
+
+    assertEq(closeStore(take s), Ok())
+    assertEq(openCount(), before)
+  end
+end

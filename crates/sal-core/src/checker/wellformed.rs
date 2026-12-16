@@ -50,8 +50,8 @@ impl SymbolTable {
             let mut cur = arg;
             for _ in 0..16 {
                 match cur {
-                    TypeExpr::Named(n) => match self.units.get(n) {
-                        Some(u) => cur = &u.base,
+                    TypeExpr::Named(n) => match self.units.get(n).map(|u| &u.base).or_else(|| self.type_aliases.get(n).map(|t| &t.base)) {
+                        Some(base) => cur = base,
                         // A `Bytes` buffer, like a `Pool`, has no runtime clone or child kind: a
                         // stored copy would alias the original, and a read out of a `read`
                         // container would hand its holder the caller's mutable buffer.
@@ -102,8 +102,13 @@ impl SymbolTable {
     // @sace-calls record_instance
     // @sace-calls choice_instance
     fn inline_parts(&self, ty: &TypeExpr) -> Vec<TypeExpr> {
-        if let TypeExpr::Named(n) = ty && let Some(u) = self.units.get(n) {
-            return vec![u.base.clone()];
+        if let TypeExpr::Named(n) = ty {
+            if let Some(u) = self.units.get(n) {
+                return vec![u.base.clone()];
+            }
+            if let Some(t) = self.type_aliases.get(n) {
+                return vec![t.base.clone()];
+            }
         }
         if let Some((_, fields)) = self.record_instance(ty) {
             return fields.into_iter().map(|f| f.ty).collect();
@@ -173,8 +178,8 @@ impl SymbolTable {
         }
         let (name, args) = match ty {
             TypeExpr::Named(n) if self.scope_params.contains(n) => return Ok(true),
-            TypeExpr::Named(n) => match self.units.get(n) {
-                Some(u) => return self.slot_key(&u.base, top, depth + 1),
+            TypeExpr::Named(n) => match self.units.get(n).map(|u| &u.base).or_else(|| self.type_aliases.get(n).map(|t| &t.base)) {
+                Some(base) => return self.slot_key(base, top, depth + 1),
                 None => (n, &[][..]),
             },
             TypeExpr::Generic { name, args } => (name, args.as_slice()),
@@ -210,6 +215,9 @@ impl SymbolTable {
         };
         if let Some(u) = self.units.get(name) {
             return part(&u.base);
+        }
+        if let Some(t) = self.type_aliases.get(name) {
+            return part(&t.base);
         }
         if let Some(w) = IntWidth::from_type_name(name) {
             return u64::from(w.bit_width() / 8);

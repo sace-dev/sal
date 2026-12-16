@@ -48,14 +48,16 @@ pub(super) fn is_once(ty: &TypeExpr) -> bool {
 }
 
 impl SymbolTable {
-    /// `actual` and `expected` are function types of the same shape: equal parameter modes
-    /// and types and an equal result, whatever their effects and single-use flags.
+        /// `actual` and `expected` are function types of the same shape: equal parameter modes
+    /// and types (invariant in refined type aliases) and an equal result, whatever their
+    /// effects and single-use flags.
+    // @sace-calls types_alias_equal
     pub(super) fn same_fn_shape(&self, actual: &TypeExpr, expected: &TypeExpr) -> bool {
         match (actual, expected) {
             (TypeExpr::Fn { params: pa, ret: ra, .. }, TypeExpr::Fn { params: pe, ret: re, .. }) => {
                 pa.len() == pe.len()
-                    && pa.iter().zip(pe).all(|(a, e)| a.mode == e.mode && self.types_equal(&a.ty, &e.ty))
-                    && self.types_equal(ra, re)
+                    && pa.iter().zip(pe).all(|(a, e)| a.mode == e.mode && self.types_alias_equal(&a.ty, &e.ty))
+                    && self.types_alias_equal(ra, re)
             }
             _ => false,
         }
@@ -118,19 +120,34 @@ pub(super) fn clamp_effects(actual: &TypeExpr, pattern: &TypeExpr) -> TypeExpr {
 }
 
 impl FnChecker<'_> {
-    /// Checks argument type `actual` against the (instantiated) parameter type `want`. A
+        /// Checks argument type `actual` against the (instantiated) parameter type `want`. A
     /// callback for a non-escaping `read` function parameter need only match its shape: its
     /// whole effect set is charged to this call (`SuspendPoly`), except when forwarding this
     /// function's own borrowed callback, whose declared effects were charged where it was
     /// created, so only effects beyond `want`'s are charged then.
+    ///
+    /// For `edit` parameters, exact nominal alias equality (`types_alias_equal`) is required
+    /// so a callee cannot widen or narrow away a place's refinement invariant.
     // @sace-calls is_ho_param
     // @sace-calls same_fn_shape
     // @sace-calls type_assignable
+    // @sace-calls types_alias_equal
     // @sace-calls is_own_param
     // @sace-calls inst_ho_effects
     // @sace-calls may_suspend
     // @sace-calls is_container_builtin
     pub(super) fn check_arg_assignable(&mut self, sig: &FnSig, arg: &CallArg, param: &Param, actual: &TypeExpr, want: &TypeExpr) {
+        if param.mode == ParamMode::Edit && !self.table.types_alias_equal(actual, want) {
+            self.push(
+                arg.span,
+                format!(
+                    "argument `{}` to `{}` is an `edit` parameter expecting exact type `{want}`, got `{actual}`",
+                    param.name, sig.name
+                ),
+                Some("`edit` parameters require exact nominal type equality and cannot widen or narrow refined aliases".to_string()),
+            );
+            return;
+        }
         let assignable = self.table.type_assignable(actual, want);
         let mismatch = format!("argument `{}` to `{}` expects `{want}`, got `{actual}`", param.name, sig.name);
         let (TypeExpr::Fn { effects: cb, once: oa, .. }, TypeExpr::Fn { effects: declared, once: oe, .. }) = (actual, want) else {

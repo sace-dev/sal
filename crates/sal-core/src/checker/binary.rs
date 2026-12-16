@@ -27,15 +27,17 @@ pub(super) fn check_binary_operands(
     }
     if num_hint.is_none() && hint_priority(lhs) > hint_priority(rhs) {
         let rt = checker.check_expr(rhs)?;
-        let lt = checker.check_expr_expected(lhs, Some(&rt))?;
+        let l_hint = checker.table.peel_type_aliases(&rt).clone();
+        let lt = checker.check_expr_expected(lhs, Some(&l_hint))?;
         Some((lt, rt))
     } else {
         let lt = checker.check_expr_expected(lhs, num_hint)?;
+        let peeled_lt = checker.table.peel_type_aliases(&lt).clone();
         let r_hint = if checker.table.is_numeric_type(&lt)
             || matches!(&lt, TypeExpr::Array { .. })
             || matches!(&lt, TypeExpr::Generic { name, .. } if name == "Option" || name == "Result")
         {
-            Some(&lt)
+            Some(&peeled_lt)
         } else {
             num_hint
         };
@@ -53,7 +55,9 @@ fn check_arith_binary(
     span: Span,
     expected: Option<&TypeExpr>,
 ) -> Option<TypeExpr> {
-    let num_hint = expected.filter(|t| checker.table.is_numeric_type(t));
+    let num_hint = expected
+        .map(|t| checker.table.peel_type_aliases(t))
+        .filter(|t| checker.table.is_numeric_type(t));
     let (lt, rt) = check_binary_operands(checker, lhs, rhs, num_hint)?;
     if op == BinOp::Add && lt == TypeExpr::named("String") && rt == TypeExpr::named("String") {
         if checker.in_contract {
@@ -94,10 +98,11 @@ fn check_arith_binary(
         checker.push(span, format!("operator `%` is not supported on floating-point `{lt}`: no target implements a float remainder"), None);
         return None;
     }
-    if !check_const_int_for_type(checker, full_expr, &lt, span) {
+    let res_ty = checker.table.peel_type_aliases(&lt).clone();
+    if !check_const_int_for_type(checker, full_expr, &res_ty, span) {
         return None;
     }
-    Some(lt)
+    Some(res_ty)
 }
 
 pub(super) fn check_binary_expr(

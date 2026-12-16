@@ -1,0 +1,336 @@
+use sal::pkg as pkg
+use stdlib::crypto
+use stdlib::encoding
+use stdlib::fs
+use stdlib::json as json
+use stdlib::text
+
+namespace sal.pkg.store
+  private function mapFs(r: Result<Unit, FsError>) returns Result<Unit, StoreError>
+  do
+    return match r
+      case Ok(_)
+        Ok()
+      case Err(_)
+        Err(StoreError::IoError)
+    end
+  end
+
+  private function fillSortedRefs(items: List<String>, edit out: List<String>) effects [alloc]
+  do
+    let n = listLength(items)
+    for i in 0..n
+      listPush(out, listGet(items, i))
+    end
+    for i in 1..n
+      let key = listGet(out, i)
+      var j = i
+      while j > 0 and compare(listGet(out, j - 1), key) > 0
+        listSet(out, j, listGet(out, j - 1))
+        j = j - 1
+      end
+      listSet(out, j, key)
+    end
+  end
+
+  function encodeRefHashesJson(refs: List<String>) returns Result<String, StoreError>
+    effects [alloc]
+  do
+    if isErr(pkg::validateRefContractHashes(refs))
+      return Err(StoreError::HashMismatch)
+    end
+    var sorted: List<String> = listNew()
+    fillSortedRefs(refs, edit sorted)
+    var doc = json::docNew()
+    let arr = json::addArray(edit doc)
+    for i in 0..listLength(sorted)
+      let sId = json::addString(edit doc, listGet(sorted, i))
+      let _ = json::arrayPush(edit doc, arr, sId)
+    end
+    let _ = listDrop(sorted)
+    let _ = json::setRoot(edit doc, arr)
+    let out = json::stringifyCanonical(doc)
+    json::docDrop(take doc)
+    return Ok(out)
+  end
+
+  function decodeRefHashesJson(raw: String) returns Result<List<String>, StoreError>
+    effects [alloc]
+  do
+    let doc = match json::parse(raw)
+      case Ok(d)
+        d
+      case Err(_)
+        return Err(StoreError::HashMismatch)
+    end
+    let r = json::root(doc)
+    var out: List<String> = listNew()
+    let ok = match json::arrayLen(doc, r)
+      case None
+        false
+      case Some(n)
+        var valid = true
+        for i in 0..n
+          match json::arrayGet(doc, r, i)
+            case Some(elId)
+              match json::asString(doc, elId)
+                case Some(s)
+                  listPush(out, s)
+                case None
+                  valid = false
+              end
+            case None
+              valid = false
+          end
+        end
+        valid
+    end
+    json::docDrop(take doc)
+    if not ok or isErr(pkg::validateRefContractHashes(out))
+      let _ = listDrop(out)
+      return Err(StoreError::HashMismatch)
+    end
+    return Ok(out)
+  end
+
+  function storeDigestHex(data: String) returns Result<String, StoreError> effects [alloc]
+  do
+    return match blake3(bytesFromString(data))
+      case Ok(d)
+        Ok(hexEncodeLower(d))
+      case Err(_)
+        Err(StoreError::HashMismatch)
+    end
+  end
+
+  function computeContentKeyWithRefs(
+    ns: String,
+    id: String,
+    hash: String,
+    refs: List<String>,
+    body: String
+  ) returns Result<String, StoreError>
+    effects [alloc]
+  do
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: id,
+      namespaceName: ns,
+      contractHash: hash,
+      refContractHashes: refs,
+      body: body,
+    )
+    return match pkg::computeContentKey(entry, pkg::HashAlgo::Blake3)
+      case Ok(k)
+        Ok(k)
+      case Err(_)
+        Err(StoreError::HashMismatch)
+    end
+  end
+
+  function computeContentKey(
+    ns: String,
+    id: String,
+    hash: String,
+    body: String
+  ) returns Result<String, StoreError>
+    effects [alloc]
+  do
+    var empty: List<String> = listNew()
+    let res = computeContentKeyWithRefs(ns, id, hash, empty, body)
+    let _ = listDrop(empty)
+    return res
+  end
+
+  function verifyDigestHex(data: String, hex: String) returns Result<Bool, StoreError>
+    effects [alloc]
+  do
+    if not pkg::isDigestHex(hex)
+      return Err(StoreError::HashMismatch)
+    end
+    let act = try storeDigestHex(data)
+    return Ok(constantTimeEq(bytesFromString(act), bytesFromString(hex)))
+  end
+
+  private function isWordStart(b: UInt8) returns Bool
+  do
+    return isAsciiAlpha(b) or b == 95
+  end
+
+  private function isWordCont(b: UInt8) returns Bool
+  do
+    return isAsciiAlnum(b) or b == 95
+  end
+
+  private function isBlockOpener(tok: String, depth: Int) returns Bool
+  do
+    if stringEquals(tok, "do") or stringEquals(tok, "record") or stringEquals(tok, "choice") or stringEquals(tok, "interface") or stringEquals(tok, "match") or stringEquals(tok, "while") or stringEquals(tok, "for")
+      return true
+    end
+    return depth == 0 and stringEquals(tok, "law")
+  end
+
+  private function isForbiddenTopLevel(tok: String) returns Bool
+  do
+    return stringEquals(tok, "namespace") or stringEquals(tok, "use") or stringEquals(tok, "extern")
+  end
+
+  function validateAndNormalizeSymbolBody(raw: String) returns Result<String, StoreError>
+    effects [alloc]
+  do
+    let normalized = trim(replace(replace(raw, "\r\n", "\n"), "\r", "\n"))
+    let n = stringLength(normalized)
+    if n == 0
+      return Err(StoreError::InvalidPath)
+    end
+    var i = 0
+    var depth = 0
+    var openedAny = false
+    var inString = false
+    var prevWasElse = false
+    while i < n
+      let b = stringByteAt(normalized, i) as UInt8
+      if b < 32 and b != 9 and b != 10 or b == 127
+        return Err(StoreError::InvalidPath)
+      end
+      if inString
+        if b == 10
+          return Err(StoreError::InvalidPath)
+        end
+        if b == 92
+          if i + 1 >= n
+            return Err(StoreError::InvalidPath)
+          end
+          i = i + 2
+        else
+          if b == 34
+            inString = false
+          end
+          i = i + 1
+        end
+      else if b == 34
+        inString = true
+        prevWasElse = false
+        i = i + 1
+      else if b == 45 and i + 1 < n and stringByteAt(normalized, i + 1) as UInt8 == 45
+        i = i + 2
+        while i < n and stringByteAt(normalized, i) as UInt8 != 10
+          let cb = stringByteAt(normalized, i) as UInt8
+          if cb < 32 and cb != 9 or cb == 127
+            return Err(StoreError::InvalidPath)
+          end
+          i = i + 1
+        end
+      else if isWordStart(b)
+        let start = i
+        i = i + 1
+        while i < n and isWordCont(stringByteAt(normalized, i) as UInt8)
+          i = i + 1
+        end
+        let tok = stringSlice(normalized, start, i)
+        if depth == 0 and isForbiddenTopLevel(tok)
+          return Err(StoreError::InvalidPath)
+        end
+        if stringEquals(tok, "end")
+          if depth <= 0
+            return Err(StoreError::InvalidPath)
+          end
+          depth = depth - 1
+          prevWasElse = false
+        else if stringEquals(tok, "if")
+          if not prevWasElse
+            depth = depth + 1
+            openedAny = true
+          end
+          prevWasElse = false
+        else if isBlockOpener(tok, depth)
+          depth = depth + 1
+          openedAny = true
+          prevWasElse = false
+        else if stringEquals(tok, "else")
+          prevWasElse = true
+        else
+          prevWasElse = false
+        end
+      else if b == 10
+        prevWasElse = false
+        i = i + 1
+      else if b == 32 or b == 9
+        i = i + 1
+      else
+        prevWasElse = false
+        i = i + 1
+      end
+    end
+
+    if inString or depth != 0 or not openedAny
+      return Err(StoreError::InvalidPath)
+    end
+    return Ok(normalized)
+  end
+
+  private function renderProj(
+    ns: String,
+    all: List<StoredSymbol>,
+    pin: Option<String>
+  ) returns Result<String, StoreError>
+    effects [alloc]
+  do
+    match pin
+      case Some(pinKey)
+        if not pkg::isDigestHex(pinKey)
+          return Err(StoreError::InvalidPath)
+        end
+      case None
+        let _ = 0
+    end
+    var body = stringConcat("namespace ", stringConcat(ns, "\n"))
+    var i = 0
+    while i < listLength(all)
+      var chosen = listGet(all, i)
+      var j = i + 1
+      while j < listLength(all) and stringEquals(listGet(all, j).symbolId, chosen.symbolId)
+        if pin == Some(listGet(all, j).contentKey)
+          chosen = listGet(all, j)
+        end
+        j = j + 1
+      end
+      let cleanBody = try validateAndNormalizeSymbolBody(chosen.body)
+      if i > 0
+        body = stringConcat(body, "\n")
+      end
+      body = stringConcat(body, stringConcat("  ", stringConcat(replace(cleanBody, "\n", "\n  "), "\n")))
+      i = j
+    end
+    body = stringConcat(body, "end\n")
+    var hdr = stringConcat("-- Generated by sal.pkg.store\n-- namespace: ", stringConcat(ns, "\n"))
+    if isSome(pin)
+      hdr = stringConcat(hdr, stringConcat("-- pin: ", stringConcat(unwrapOr(pin, ""), "\n")))
+    end
+    return Ok(stringConcat(hdr, stringConcat("-- blake3: ", stringConcat(try storeDigestHex(body), stringConcat("\n", body)))))
+  end
+
+  function materializeNamespace(
+    edit s: SalStore,
+    ns: String,
+    outDir: String
+  ) returns Result<String, StoreError>
+    effects [alloc, io]
+  do
+    let file = stringConcat(ns, ".sal")
+    if not isValidNamespace(ns) or not isSafeStorePath(outDir, true) or not isSafeFilename(file)
+      return Err(StoreError::InvalidPath)
+    end
+    let all = try listSymbolsByNamespace(edit s, ns)
+    if listLength(all) == 0
+      return Err(StoreError::NotFound)
+    end
+    let rendered = try renderProj(ns, all, try resolvePin(edit s, ns))
+    try mapFs(mkdirAll(outDir))
+    var path = stringConcat(stringConcat(outDir, "/"), file)
+    if endsWith(outDir, "/")
+      path = stringConcat(outDir, file)
+    end
+    try mapFs(writeTextAtomic(path, rendered))
+    return Ok(path)
+  end
+end

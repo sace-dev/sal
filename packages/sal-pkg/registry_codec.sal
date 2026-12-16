@@ -1,0 +1,167 @@
+use sal::pkg as pkg
+use stdlib::crypto as crypto
+use stdlib::json as json
+use stdlib::utf8 as utf8
+
+namespace sal.pkg.registry
+  function ctKeyEq(a: String, b: String) returns Bool effects [alloc]
+  do
+    return crypto::constantTimeEq(bytesFromString(a), bytesFromString(b))
+  end
+
+  private function setField(edit d: json::JsonDoc, o: Int, k: String, val: String) effects [alloc]
+  do
+    let v = json::addString(edit d, val)
+    let _ = json::objectSet(edit d, o, json::ObjectEntry(key: k, valueId: v))
+  end
+
+  private function reqStr(d: json::JsonDoc, o: Int, k: String) returns Result<String, RegistryError>
+    effects [alloc]
+  do
+    match json::asString(d, unwrapOr(json::objectGet(d, o, k), -1))
+      case Some(v)
+        return Ok(v)
+      case None
+        return Err(RegistryError::BadPayload)
+    end
+  end
+
+  private function fillStrArr(
+    d: json::JsonDoc,
+    o: Int,
+    k: String,
+    edit out: List<String>
+  ) returns Result<Unit, RegistryError>
+    effects [alloc]
+  do
+    let arrId = match json::objectGet(d, o, k)
+      case Some(id)
+        id
+      case None
+        return Err(RegistryError::BadPayload)
+    end
+    match json::arrayLen(d, arrId)
+      case None
+        return Err(RegistryError::BadPayload)
+      case Some(n)
+        for i in 0..n
+          match json::arrayGet(d, arrId, i)
+            case Some(elId)
+              match json::asString(d, elId)
+                case Some(s)
+                  listPush(out, s)
+                case None
+                  return Err(RegistryError::BadPayload)
+              end
+            case None
+              return Err(RegistryError::BadPayload)
+          end
+        end
+        return Ok()
+    end
+  end
+
+  function bundleToJson(bundle: RegistryBundle) returns String effects [alloc]
+  do
+    var doc = json::docNew()
+    let obj = json::addObject(edit doc)
+    let verId = json::addInt(edit doc, bundle.protocolVersion as Int64)
+    let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "protocolVersion", valueId: verId))
+    setField(edit doc, obj, "namespaceName", bundle.namespaceName)
+    setField(edit doc, obj, "contentKey", bundle.contentKey)
+    setField(edit doc, obj, "contractHash", bundle.contractHash)
+    let refsId = json::addArray(edit doc)
+    for i in 0..listLength(bundle.refContractHashes)
+      let elId = json::addString(edit doc, listGet(bundle.refContractHashes, i))
+      let _ = json::arrayPush(edit doc, refsId, elId)
+    end
+    let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "refContractHashes", valueId: refsId))
+    setField(edit doc, obj, "body", bundle.body)
+    setField(edit doc, obj, "certJson", bundle.certJson)
+    let _ = json::setRoot(edit doc, obj)
+    let out = json::stringifyCanonical(doc)
+    json::docDrop(take doc)
+    return out
+  end
+
+  function bundleFromJson(raw: String) returns Result<RegistryBundle, RegistryError>
+    effects [alloc]
+  do
+    let doc = match json::parse(raw)
+      case Ok(d)
+        d
+      case Err(_)
+        return Err(RegistryError::BadPayload)
+    end
+    let r = json::root(doc)
+    let verOpt = json::asInt(doc, unwrapOr(json::objectGet(doc, r, "protocolVersion"), -1))
+    let rNs = reqStr(doc, r, "namespaceName")
+    let rKey = reqStr(doc, r, "contentKey")
+    let rContract = reqStr(doc, r, "contractHash")
+    var refs: List<String> = listNew()
+    let rRefs = fillStrArr(doc, r, "refContractHashes", edit refs)
+    let rBody = reqStr(doc, r, "body")
+    let rCert = reqStr(doc, r, "certJson")
+    json::docDrop(take doc)
+    if not isSome(verOpt) or isErr(rNs) or isErr(rKey) or isErr(rContract) or isErr(rRefs) or isErr(rBody) or isErr(rCert)
+      let _ = listDrop(refs)
+      return Err(RegistryError::BadPayload)
+    end
+    return Ok(RegistryBundle(
+      protocolVersion: unwrapOr(verOpt, 0) as Int,
+      namespaceName: try rNs,
+      contentKey: try rKey,
+      contractHash: try rContract,
+      refContractHashes: refs,
+      body: try rBody,
+      certJson: try rCert,
+    ))
+  end
+
+  function decodeVerifyBundle(body: Bytes, key: String) returns Result<RegistryBundle, RegistryError>
+    effects [alloc]
+  do
+    let raw = match utf8::fromBytes(body)
+      case Ok(s)
+        s
+      case Err(_)
+        return Err(RegistryError::BadPayload)
+    end
+    let b = try bundleFromJson(raw)
+    if b.protocolVersion != pkg::pkgProtocolVersion() or not validateNamespaceName(b.namespaceName) or not validateContentKeyHex(b.contentKey) or not pkg::isDigestHex(b.contractHash) or isErr(pkg::validateRefContractHashes(b.refContractHashes))
+      return Err(RegistryError::BadPayload)
+    end
+    if not ctKeyEq(b.contentKey, key)
+      return Err(RegistryError::HashMismatch)
+    end
+    let cert = match pkg::certFromJson(b.certJson)
+      case Ok(c)
+        c
+      case Err(_)
+        return Err(RegistryError::BadPayload)
+    end
+    if not stringEquals(cert.namespaceName, b.namespaceName)
+      return Err(RegistryError::BadPayload)
+    end
+    if not ctKeyEq(cert.contentKey, b.contentKey) or not ctKeyEq(cert.contractHash, b.contractHash)
+      return Err(RegistryError::HashMismatch)
+    end
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: cert.symbolId,
+      namespaceName: b.namespaceName,
+      contractHash: b.contractHash,
+      refContractHashes: b.refContractHashes,
+      body: b.body,
+    )
+    let recomputed = match pkg::computeContentKey(entry, cert.hashAlgo)
+      case Ok(k)
+        k
+      case Err(_)
+        return Err(RegistryError::BadPayload)
+    end
+    if not ctKeyEq(recomputed, b.contentKey)
+      return Err(RegistryError::HashMismatch)
+    end
+    return Ok(b)
+  end
+end

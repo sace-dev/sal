@@ -1,0 +1,343 @@
+namespace sal.pkg
+  private function writeRawString(edit w: stdlib::bytes::ByteWriter, text: String) effects [alloc]
+  do
+    for i in 0..stringLength(text)
+      stdlib::bytes::writeU8(edit w, stringByteAt(text, i) as UInt8)
+    end
+  end
+
+  private function writeLengthPrefixedString(edit w: stdlib::bytes::ByteWriter, text: String)
+    effects [alloc]
+  do
+    stdlib::bytes::writeU64Be(edit w, stringLength(text) as UInt64)
+    writeRawString(edit w, text)
+  end
+
+  private function fillSortedStrings(items: List<String>, edit out: List<String>) effects [alloc]
+  do
+    let n = listLength(items)
+    for i in 0..n
+      listPush(out, listGet(items, i))
+    end
+    for i in 1..n
+      let key = listGet(out, i)
+      var j = i
+      while j > 0 and stdlib::text::compare(listGet(out, j - 1), key) > 0
+        listSet(out, j, listGet(out, j - 1))
+        j = j - 1
+      end
+      listSet(out, j, key)
+    end
+  end
+
+  function sortStrings(items: List<String>) returns List<String> effects [alloc]
+  do
+    var out: List<String> = listNew()
+    fillSortedStrings(items, edit out)
+    return out
+  end
+
+  function canonicalSymbolPayload(entry: PkgSymbolEntry) returns Bytes effects [alloc]
+  do
+    var w = stdlib::bytes::writerNew()
+    writeRawString(edit w, "SAL-PKG-SYM-V1")
+    stdlib::bytes::writeU8(edit w, 0)
+    writeLengthPrefixedString(edit w, entry.symbolId)
+    writeLengthPrefixedString(edit w, entry.namespaceName)
+    writeLengthPrefixedString(edit w, entry.contractHash)
+    var sortedRefs: List<String> = listNew()
+    fillSortedStrings(entry.refContractHashes, edit sortedRefs)
+    let refCount = listLength(sortedRefs)
+    stdlib::bytes::writeU64Be(edit w, refCount as UInt64)
+    for i in 0..refCount
+      writeLengthPrefixedString(edit w, listGet(sortedRefs, i))
+    end
+    let _ = listDrop(sortedRefs)
+    writeLengthPrefixedString(edit w, entry.body)
+    return stdlib::bytes::writerFinish(take w)
+  end
+
+  function computeContentKey(entry: PkgSymbolEntry, algo: HashAlgo) returns Result<String, PkgError>
+    effects [alloc]
+  do
+    if stringLength(entry.symbolId) == 0 or hasControlChars(entry.symbolId)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isValidNamespace(entry.namespaceName)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isDigestHex(entry.contractHash)
+      return Err(PkgError::InvalidCert)
+    end
+    let _ = try validateRefContractHashes(entry.refContractHashes)
+    let payload = canonicalSymbolPayload(entry)
+    let digestResult = match algo
+      case HashAlgo::Blake3
+        stdlib::crypto::blake3(payload)
+      case HashAlgo::Sha3_256
+        stdlib::crypto::sha3_256(payload)
+    end
+    return match digestResult
+      case Ok(digest)
+        Ok(stdlib::encoding::hexEncodeLower(digest))
+      case Err(_)
+        Err(PkgError::HashMismatch)
+    end
+  end
+
+  function envelopeKeyId(signerKeyId: String) returns UInt64
+  do
+    return stdlib::hash::fnv1a64String(signerKeyId)
+  end
+
+  function canonicalRefPairHash(a: String, b: String) returns UInt64
+  do
+    let first = if stdlib::text::compare(a, b) <= 0
+      a
+    else
+      b
+    end
+    let second = if stdlib::text::compare(a, b) <= 0
+      b
+    else
+      a
+    end
+    let h1 = stdlib::hash::fnv1a64String(first)
+    let h2 = stdlib::hash::fnv1a64String(second)
+    return stdlib::hash::fnv1a64Step(h1, (h2 & 255) as UInt8) ^ h2
+  end
+
+  private function toCryptoSigAlg(algo: SigAlgo) returns stdlib::crypto::SigAlg
+  do
+    return match algo
+      case SigAlgo::MlDsa65
+        stdlib::crypto::SigAlg::MlDsa65
+      case SigAlgo::SlhDsa128s
+        stdlib::crypto::SigAlg::SlhDsa128s
+    end
+  end
+
+  private function certDomainContext() returns Bytes effects [alloc]
+  do
+    return bytesFromString("sal.pkg.cert.v1")
+  end
+
+  function deriveSignerKeyId(publicKey: Bytes) returns Result<String, PkgError>
+    effects [alloc]
+  do
+    if bytesLength(publicKey) == 0
+      return Err(PkgError::UntrustedSigner)
+    end
+    var w = stdlib::bytes::writerNew()
+    writeRawString(edit w, "SAL-PKG-KEYID-V1")
+    stdlib::bytes::writeU8(edit w, 0)
+    stdlib::bytes::writeBytes(edit w, publicKey)
+    let input = stdlib::bytes::writerFinish(take w)
+    return match stdlib::crypto::blake3(input)
+      case Ok(digest)
+        Ok(stdlib::encoding::hexEncodeLower(digest))
+      case Err(_)
+        Err(PkgError::UntrustedSigner)
+    end
+  end
+
+  function makeTrustedSigner(
+    signerKeyId: String,
+    sigAlgo: SigAlgo,
+    publicKey: Bytes
+  ) returns TrustedSigner
+    effects [alloc]
+  do
+    return TrustedSigner(
+      signerKeyId: signerKeyId,
+      sigAlgo: sigAlgo,
+      publicKeyHex: stdlib::encoding::hexEncodeLower(publicKey),
+    )
+  end
+
+  private function canonicalCertPayloadFields(
+    protocolVersion: Int,
+    symbolId: String,
+    namespaceName: String,
+    hashAlgo: HashAlgo,
+    contentKey: String,
+    contractHash: String,
+    sigAlgo: SigAlgo,
+    signerKeyId: String
+  ) returns Bytes
+    effects [alloc]
+  do
+    var w = stdlib::bytes::writerNew()
+    writeRawString(edit w, "SAL-PKG-CERT-V1")
+    stdlib::bytes::writeU8(edit w, 0)
+    stdlib::bytes::writeU64Be(edit w, protocolVersion as UInt64)
+    writeLengthPrefixedString(edit w, symbolId)
+    writeLengthPrefixedString(edit w, namespaceName)
+    writeLengthPrefixedString(edit w, hashAlgoName(hashAlgo))
+    writeLengthPrefixedString(edit w, contentKey)
+    writeLengthPrefixedString(edit w, contractHash)
+    writeLengthPrefixedString(edit w, sigAlgoName(sigAlgo))
+    writeLengthPrefixedString(edit w, signerKeyId)
+    return stdlib::bytes::writerFinish(take w)
+  end
+
+  function canonicalCertPayload(cert: PkgCertificate) returns Bytes effects [alloc]
+  do
+    return canonicalCertPayloadFields(cert.protocolVersion, cert.symbolId, cert.namespaceName, cert.hashAlgo, cert.contentKey, cert.contractHash, cert.sigAlgo, cert.signerKeyId)
+  end
+
+  private function ctEqualsString(a: String, b: String) returns Bool effects [alloc]
+  do
+    let ab = bytesFromString(a)
+    let bb = bytesFromString(b)
+    return stdlib::crypto::constantTimeEq(ab, bb)
+  end
+
+  function signSymbolCert(
+    entry: PkgSymbolEntry,
+    secretKey: Secret<Bytes>,
+    options: CertSignOptions
+  ) returns Result<PkgCertificate, PkgError>
+    effects [alloc]
+  do
+    if options.policy != stdlib::crypto::CryptoPolicy::PostQuantumStrict
+      return Err(PkgError::UnsupportedAlgo)
+    end
+    if stringLength(entry.symbolId) == 0 or hasControlChars(entry.symbolId)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isValidNamespace(entry.namespaceName)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isDigestHex(entry.contractHash) or stringLength(options.signerKeyId) == 0 or hasControlChars(options.signerKeyId)
+      return Err(PkgError::InvalidCert)
+    end
+    let _ = try validateRefContractHashes(entry.refContractHashes)
+    let contentKey = try computeContentKey(entry, options.hashAlgo)
+    let payload = canonicalCertPayloadFields(pkgProtocolVersion(), entry.symbolId, entry.namespaceName, options.hashAlgo, contentKey, entry.contractHash, options.sigAlgo, options.signerKeyId)
+    let ctx = certDomainContext()
+    let req = stdlib::crypto::SignRequest(
+      algorithm: toCryptoSigAlg(options.sigAlgo),
+      keyId: envelopeKeyId(options.signerKeyId),
+      payload: payload,
+      context: ctx,
+    )
+    return match stdlib::crypto::signEnvelope(secretKey, req)
+      case Ok(envelope)
+        Ok(PkgCertificate(
+          protocolVersion: pkgProtocolVersion(),
+          symbolId: entry.symbolId,
+          namespaceName: entry.namespaceName,
+          hashAlgo: options.hashAlgo,
+          contentKey: contentKey,
+          contractHash: entry.contractHash,
+          sigAlgo: options.sigAlgo,
+          signerKeyId: options.signerKeyId,
+          signatureHex: stdlib::encoding::hexEncodeLower(envelope.signature),
+        ))
+      case Err(_)
+        Err(PkgError::SignatureInvalid)
+    end
+  end
+
+  function verifySymbolCertWithPublicKey(
+    entry: PkgSymbolEntry,
+    cert: PkgCertificate,
+    trustedPublicKey: Bytes
+  ) returns Result<Unit, PkgError>
+    effects [alloc]
+  do
+    let certValid = try validateCert(cert)
+    if not isValidNamespace(entry.namespaceName)
+      return Err(PkgError::InvalidCert)
+    end
+    if not stringEquals(cert.symbolId, entry.symbolId) or not stringEquals(cert.namespaceName, entry.namespaceName)
+      return Err(PkgError::InvalidCert)
+    end
+    if not isDigestHex(entry.contractHash) or not ctEqualsString(cert.contractHash, entry.contractHash)
+      return Err(PkgError::HashMismatch)
+    end
+    let _ = try validateRefContractHashes(entry.refContractHashes)
+    let recomputedKey = try computeContentKey(entry, cert.hashAlgo)
+    if not ctEqualsString(recomputedKey, cert.contentKey)
+      return Err(PkgError::HashMismatch)
+    end
+    match stdlib::encoding::hexDecode(cert.signatureHex)
+      case Ok(sigBytes)
+        let payload = canonicalCertPayload(cert)
+        let ctx = certDomainContext()
+        let alg = toCryptoSigAlg(cert.sigAlgo)
+        let envelope = stdlib::crypto::SignedEnvelope(
+          version: stdlib::crypto::envelopeVersion(),
+          algId: stdlib::crypto::sigAlgId(alg) as UInt32,
+          keyId: envelopeKeyId(cert.signerKeyId),
+          payload: payload,
+          signature: sigBytes,
+        )
+        let verdict = stdlib::crypto::verifyEnvelope(stdlib::crypto::VerifyEnvelopeRequest(
+          algorithm: alg,
+          publicKey: trustedPublicKey,
+          envelope: envelope,
+          context: ctx,
+        ))
+        return match verdict
+          case Ok(ok)
+            if ok
+              Ok()
+            else
+              Err(PkgError::SignatureInvalid)
+            end
+          case Err(err)
+            match err
+              case stdlib::crypto::CryptoError::InvalidKey
+                Err(PkgError::UntrustedSigner)
+              else
+                Err(PkgError::SignatureInvalid)
+            end
+        end
+      case Err(_)
+        return Err(PkgError::InvalidCert)
+    end
+  end
+
+  function verifySymbolCert(
+    entry: PkgSymbolEntry,
+    cert: PkgCertificate,
+    trusted: TrustedSigner
+  ) returns Result<Unit, PkgError>
+    effects [alloc]
+  do
+    let certValid = try validateCert(cert)
+    if not stringEquals(cert.signerKeyId, trusted.signerKeyId)
+      return Err(PkgError::UntrustedSigner)
+    end
+    if cert.sigAlgo != trusted.sigAlgo
+      return Err(PkgError::UntrustedSigner)
+    end
+    if not isLowerHexString(trusted.publicKeyHex)
+      return Err(PkgError::UntrustedSigner)
+    end
+    return match stdlib::encoding::hexDecode(trusted.publicKeyHex)
+      case Ok(pubKey)
+        verifySymbolCertWithPublicKey(entry, cert, pubKey)
+      case Err(_)
+        Err(PkgError::UntrustedSigner)
+    end
+  end
+
+  function verifySymbolCertWithTrustStore(
+    entry: PkgSymbolEntry,
+    cert: PkgCertificate,
+    signers: List<TrustedSigner>
+  ) returns Result<Unit, PkgError>
+    effects [alloc]
+  do
+    for i in 0..listLength(signers)
+      let signer = listGet(signers, i)
+      if stringEquals(signer.signerKeyId, cert.signerKeyId) and signer.sigAlgo == cert.sigAlgo
+        return verifySymbolCert(entry, cert, signer)
+      end
+    end
+    return Err(PkgError::UntrustedSigner)
+  end
+end

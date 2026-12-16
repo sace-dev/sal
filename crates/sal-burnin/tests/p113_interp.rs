@@ -102,7 +102,7 @@ fn function(name: &str, params: Vec<Param>, ret: TypeExpr, body: Vec<Stmt>) -> I
         visibility: Visibility::Public,
         span: S,
     };
-    Item::Fn(FnDecl { sig, contracts: Vec::new(), body })
+    Item::Fn(FnDecl { sig, contracts: Vec::new(), body, target_overrides: Vec::new() })
 }
 
 fn run(mut items: Vec<Item>, body: Vec<Stmt>, fuel: u64) -> EvalOutcome {

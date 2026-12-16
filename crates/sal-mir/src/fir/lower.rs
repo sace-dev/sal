@@ -109,7 +109,7 @@ pub(super) fn fir_lower_fn(spec: &SpecModule, name: &str) -> Result<FirFn, FirEr
     }
     cx.edits = f.params.iter().filter(|p| p.mode == ParamMode::Edit).map(|p| p.name.clone()).collect();
     let body = cx.fir_seq(&[&f.body], env, &Tail::Ret)?;
-    Ok(FirFn { name: name.to_string(), params, ret, requires, ensures, body, sites: cx.sites.sites })
+    Ok(FirFn { name: name.to_string(), params, ret, requires, ensures, body, sites: cx.sites.sites, has_target_overrides: spec.target_overridden.contains(name) })
 }
 
 // @sace-calls site_addr

@@ -42,6 +42,9 @@ fn named_heap_backed(name: &str, table: &SymbolTable, seen: &mut BTreeSet<String
     if let Some(unit) = table.units.get(name) {
         return heap_backed(&unit.base, table, seen);
     }
+    if let Some(alias) = table.type_aliases.get(name) {
+        return heap_backed(&alias.base, table, seen);
+    }
     if let Some(record) = table.records.get(name) {
         return record.fields.iter().any(|f| heap_backed(&f.ty, table, seen));
     }

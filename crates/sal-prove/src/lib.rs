@@ -25,15 +25,32 @@ pub mod interp;
 mod interp_prim;
 pub mod obligation;
 pub mod prefilter;
+pub mod refined;
+pub mod refined_encode;
+pub mod refined_module;
 pub mod replay;
 pub mod report;
 pub mod smt;
 pub mod smt_stage;
+pub mod target_overrides;
 pub mod tier0;
 pub mod tier0_iv;
 
 pub use engine::{ProveInput, ProveOptions, Verdicts, prove_module, prove_module_cached, tier0_module};
 pub use obligation::{Obligation, ObligationVerdict, OwnerKind, TrustLevel, enumerate_obligations};
 pub use prefilter::{PrefilterFinding, PrefilterLaw, run_prefilter_laws};
+pub use refined::{
+    RefinedIntSpec, eval_int_const, extract_refined_interval, refined_ensures_expr, refined_predicate_to_clause,
+    refined_predicate_to_fir, refined_predicate_to_smt, refined_requires_expr, refined_smt_assumptions,
+    substitute_self, substitute_self_var,
+};
+pub use refined_module::{
+    collect_refined_type_aliases, lower_refined_module_contracts, prove_module_with_refinements,
+};
 pub use report::{ObligationResult, ProveReport, ReportCounts};
 pub use smt_stage::{SmtConfig, SmtEngine};
+pub use target_overrides::{
+    OverrideReportSummary, OverrideVariant, TargetOverrideBody, VariantVerdict, collect_ast_target_overrides,
+    expand_fn_overrides, expand_module_overrides, override_synth_name, prove_module_all_targets,
+    prove_module_with_overrides, summarize_override_report, target_tag,
+};

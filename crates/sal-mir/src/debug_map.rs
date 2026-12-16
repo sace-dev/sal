@@ -229,7 +229,7 @@ impl LoweredSpans {
 /// [`lower_module_to_mir`]: crate::mir::lower_module_to_mir
 pub fn lower_module_to_mir_debug(module: &Module, entries: Option<&[&str]>, sources: &DebugSources) -> Result<(MirModule, MirDebugMap), MirError> {
     let mut spans = LoweredSpans::default();
-    let mir = crate::mir::lower_module_to_mir_spanned(module, entries, Some(&mut spans))?;
+    let mir = crate::mir::lower_module_to_mir_spanned(module, entries, Some(&mut spans), true)?;
     let mut map = MirDebugMap::default();
     for f in &mir.functions {
         let order = spans.stmts.remove(&f.name).unwrap_or_default();

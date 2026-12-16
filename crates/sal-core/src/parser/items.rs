@@ -5,6 +5,7 @@ use crate::ast::{
     Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
 };
 use crate::lexer::TokenKind;
+use crate::ast::TypeAliasDecl;
 use std::collections::BTreeSet;
 
 impl Parser {
@@ -319,15 +320,20 @@ impl Parser {
             }
         }
         self.skip_newlines();
-        if matches!(self.peek_kind(), TokenKind::Do) {
+        let saw_do = if matches!(self.peek_kind(), TokenKind::Do) {
             self.advance();
-        }
-        let body = self.parse_block(&[TokenKind::End])?;
+            true
+        } else {
+            false
+        };
+        // @sace-calls parse_fn_body_and_overrides
+        let (body, target_overrides) = self.parse_fn_body_and_overrides(saw_do)?;
         self.consume(&TokenKind::End, "`end`")?;
         Ok(FnDecl {
             sig,
             contracts,
             body,
+            target_overrides,
         })
     }
 
@@ -364,6 +370,8 @@ impl Parser {
         self.skip_newlines();
         match self.peek_kind() {
             TokenKind::Unit => Ok(Item::Unit(self.parse_unit()?)),
+            // @sace-calls parse_type_alias
+            TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
             TokenKind::Must => {
                 let span = self.advance().span;
                 Ok(Item::Record(self.parse_record(true, span)?))
@@ -405,4 +413,34 @@ impl Parser {
             )),
         }
     }
+}
+
+/// `[public|private] type Name = Base [where pred]`
+fn parse_type_alias(p: &mut Parser) -> Result<TypeAliasDecl, ParseError> {
+    let span = p.advance().span;
+    let (name, name_span) = p.expect_ident("type alias name")?;
+    if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return Err(ParseError {
+            line: name_span.line,
+            col: name_span.col,
+            message: format!("type alias name `{name}` must start with an uppercase letter"),
+        });
+    }
+    p.consume(&TokenKind::Eq, "`=`")?;
+    let base = p.parse_type()?;
+    let predicate = if matches!(p.peek_non_newline_kind(), TokenKind::Ident(w) if w == "where") {
+        p.skip_newlines();
+        p.advance();
+        Some(p.parse_expr()?)
+    } else {
+        None
+    };
+    Ok(TypeAliasDecl {
+        visibility: Visibility::Public,
+        namespace: Vec::new(),
+        name,
+        base,
+        predicate,
+        span,
+    })
 }

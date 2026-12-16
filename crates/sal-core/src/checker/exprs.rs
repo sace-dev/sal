@@ -127,7 +127,8 @@ impl<'a> FnChecker<'a> {
         if let TypeExpr::Named(target_name) = ty {
             // The cast gives a literal its type. An arithmetic operand has its
             // own type and must complete successfully before conversion.
-            if IntWidth::from_type_name(target_name).is_some()
+            if (IntWidth::from_type_name(target_name).is_some()
+                || self.table.type_aliases.contains_key(target_name))
                 && let Some(value) = expr.integer_literal()
             {
                 return check_int_literal(self, value, span, Some(ty));
@@ -170,6 +171,10 @@ impl<'a> FnChecker<'a> {
             self.push(span, format!("cannot cast `{inner_ty}` as `{ty}`"), None);
             return None;
         }
+        // @sace-calls check_refined_const_expr
+        if !super::refined::check_refined_const_expr(self, expr, ty, span) {
+            return None;
+        }
         Some(ty.clone())
     }
 
@@ -198,9 +203,7 @@ impl<'a> FnChecker<'a> {
                     self.push(span, format!("cannot negate non-numeric type `{ty}`"), None);
                     return None;
                 }
-                if let TypeExpr::Named(name) = &ty
-                    && IntWidth::from_type_name(name).is_some_and(|w| !w.is_signed())
-                {
+                if self.table.alias_base_width(&ty).is_some_and(|w| !w.is_signed()) {
                     self.push(span, format!("cannot negate unsigned integer type `{ty}`"), None);
                     return None;
                 }

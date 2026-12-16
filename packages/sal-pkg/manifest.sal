@@ -1,0 +1,338 @@
+namespace sal.pkg
+  private function validateStringList(
+    items: List<String>,
+    requireNonEmpty: Bool
+  ) returns Result<Unit, PkgError>
+  do
+    for i in 0..listLength(items)
+      let item = listGet(items, i)
+      if hasControlChars(item)
+        return Err(PkgError::InvalidManifest)
+      end
+      if requireNonEmpty and stringLength(item) == 0
+        return Err(PkgError::InvalidManifest)
+      end
+    end
+    return Ok()
+  end
+
+  private function validateSourceList(items: List<String>) returns Result<Unit, PkgError>
+  do
+    for i in 0..listLength(items)
+      if not isSafeManifestPath(listGet(items, i))
+        return Err(PkgError::InvalidManifest)
+      end
+    end
+    return Ok()
+  end
+
+  private function validateDeps(deps: List<PkgDep>) returns Result<Unit, PkgError>
+  do
+    let n = listLength(deps)
+    for i in 0..n
+      let dep = listGet(deps, i)
+      if not isValidNamespace(dep.namespaceName)
+        return Err(PkgError::InvalidManifest)
+      end
+      if not isDigestHex(dep.contentKey)
+        return Err(PkgError::InvalidManifest)
+      end
+      if stringLength(dep.signerKeyId) == 0 or hasControlChars(dep.signerKeyId)
+        return Err(PkgError::InvalidManifest)
+      end
+      if hasControlChars(dep.sourceHint)
+        return Err(PkgError::InvalidManifest)
+      end
+      for j in 0..i
+        if stringEquals(listGet(deps, j).namespaceName, dep.namespaceName)
+          return Err(PkgError::InvalidManifest)
+        end
+      end
+    end
+    return Ok()
+  end
+
+  function validateManifest(manifest: PkgManifest) returns Result<Unit, PkgError>
+  do
+    if manifest.schemaVersion != pkgSchemaVersion()
+      return Err(PkgError::InvalidManifest)
+    end
+    if stringLength(manifest.name) == 0 or stringLength(manifest.version) == 0
+      return Err(PkgError::InvalidManifest)
+    end
+    if hasControlChars(manifest.name) or hasControlChars(manifest.version)
+      return Err(PkgError::InvalidManifest)
+    end
+    let sourcesOk = try validateSourceList(manifest.sources)
+    let entriesOk = try validateStringList(manifest.entries, true)
+    let targetsOk = try validateStringList(manifest.targets, true)
+    let flagsOk = try validateStringList(manifest.linkFlags, false)
+    let depsOk = try validateDeps(manifest.deps)
+    return Ok()
+  end
+
+  private function setObjField(edit doc: stdlib::json::JsonDoc, objId: Int, key: String, valueId: Int)
+    effects [alloc]
+  do
+    let attached = stdlib::json::objectSet(edit doc, objId, stdlib::json::ObjectEntry(key: key, valueId: valueId))
+  end
+
+  private function buildStringArray(edit doc: stdlib::json::JsonDoc, items: List<String>) returns Int
+    effects [alloc]
+  do
+    let arrId = stdlib::json::addArray(edit doc)
+    for i in 0..listLength(items)
+      let itemId = stdlib::json::addString(edit doc, listGet(items, i))
+      let pushed = stdlib::json::arrayPush(edit doc, arrId, itemId)
+    end
+    return arrId
+  end
+
+  private function buildDepObject(edit doc: stdlib::json::JsonDoc, dep: PkgDep) returns Int
+    effects [alloc]
+  do
+    let objId = stdlib::json::addObject(edit doc)
+    let nsId = stdlib::json::addString(edit doc, dep.namespaceName)
+    let keyId = stdlib::json::addString(edit doc, dep.contentKey)
+    let signerId = stdlib::json::addString(edit doc, dep.signerKeyId)
+    let hintId = stdlib::json::addString(edit doc, dep.sourceHint)
+    setObjField(edit doc, objId, "namespaceName", nsId)
+    setObjField(edit doc, objId, "contentKey", keyId)
+    setObjField(edit doc, objId, "signerKeyId", signerId)
+    setObjField(edit doc, objId, "sourceHint", hintId)
+    return objId
+  end
+
+  function manifestToJson(manifest: PkgManifest) returns String effects [alloc]
+  do
+    var doc = stdlib::json::docNew()
+    let rootId = stdlib::json::addObject(edit doc)
+    let verId = stdlib::json::addInt(edit doc, manifest.schemaVersion as Int64)
+    let nameId = stdlib::json::addString(edit doc, manifest.name)
+    let pkgVerId = stdlib::json::addString(edit doc, manifest.version)
+    let sourcesId = buildStringArray(edit doc, manifest.sources)
+    let entriesId = buildStringArray(edit doc, manifest.entries)
+    let targetsId = buildStringArray(edit doc, manifest.targets)
+    let flagsId = buildStringArray(edit doc, manifest.linkFlags)
+    let depsId = stdlib::json::addArray(edit doc)
+    for i in 0..listLength(manifest.deps)
+      let depObj = buildDepObject(edit doc, listGet(manifest.deps, i))
+      let pushed = stdlib::json::arrayPush(edit doc, depsId, depObj)
+    end
+    setObjField(edit doc, rootId, "schemaVersion", verId)
+    setObjField(edit doc, rootId, "name", nameId)
+    setObjField(edit doc, rootId, "version", pkgVerId)
+    setObjField(edit doc, rootId, "sources", sourcesId)
+    setObjField(edit doc, rootId, "entries", entriesId)
+    setObjField(edit doc, rootId, "targets", targetsId)
+    setObjField(edit doc, rootId, "linkFlags", flagsId)
+    setObjField(edit doc, rootId, "deps", depsId)
+    let rooted = stdlib::json::setRoot(edit doc, rootId)
+    let text = stdlib::json::stringifyCanonical(doc)
+    stdlib::json::docDrop(take doc)
+    return text
+  end
+
+  private function requireField(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String,
+    err: PkgError
+  ) returns Result<Int, PkgError>
+  do
+    return match stdlib::json::objectGet(doc, objId, key)
+      case Some(id)
+        Ok(id)
+      case None
+        Err(err)
+    end
+  end
+
+  private function requireStringField(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String,
+    err: PkgError
+  ) returns Result<String, PkgError>
+    effects [alloc]
+  do
+    let fieldId = try requireField(doc, objId, key, err)
+    return match stdlib::json::asString(doc, fieldId)
+      case Some(text)
+        Ok(text)
+      case None
+        Err(err)
+    end
+  end
+
+  private function requireIntField(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String,
+    err: PkgError
+  ) returns Result<Int, PkgError>
+  do
+    let fieldId = try requireField(doc, objId, key, err)
+    return match stdlib::json::asInt(doc, fieldId)
+      case Some(v)
+        Ok(v as Int)
+      case None
+        Err(err)
+    end
+  end
+
+  private function fillStringArrayField(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    key: String,
+    err: PkgError,
+    edit items: List<String>
+  ) returns Result<Unit, PkgError>
+    effects [alloc]
+  do
+    let arrId = try requireField(doc, objId, key, err)
+    match stdlib::json::arrayLen(doc, arrId)
+      case Some(n)
+        for i in 0..n
+          match stdlib::json::arrayGet(doc, arrId, i)
+            case Some(elemId)
+              match stdlib::json::asString(doc, elemId)
+                case Some(s)
+                  listPush(items, s)
+                case None
+                  return Err(err)
+              end
+            case None
+              return Err(err)
+          end
+        end
+        return Ok()
+      case None
+        return Err(err)
+    end
+  end
+
+  private function decodeDep(doc: stdlib::json::JsonDoc, depId: Int) returns Result<PkgDep, PkgError>
+    effects [alloc]
+  do
+    if stdlib::json::kind(doc, depId) != Some(stdlib::json::JsonKind::Object)
+      return Err(PkgError::InvalidManifest)
+    end
+    let ns = try requireStringField(doc, depId, "namespaceName", PkgError::InvalidManifest)
+    let key = try requireStringField(doc, depId, "contentKey", PkgError::InvalidManifest)
+    let signer = try requireStringField(doc, depId, "signerKeyId", PkgError::InvalidManifest)
+    let hint = try requireStringField(doc, depId, "sourceHint", PkgError::InvalidManifest)
+    return Ok(PkgDep(namespaceName: ns, contentKey: key, signerKeyId: signer, sourceHint: hint))
+  end
+
+  private function fillDeps(
+    doc: stdlib::json::JsonDoc,
+    objId: Int,
+    edit deps: List<PkgDep>
+  ) returns Result<Unit, PkgError>
+    effects [alloc]
+  do
+    let arrId = try requireField(doc, objId, "deps", PkgError::InvalidManifest)
+    match stdlib::json::arrayLen(doc, arrId)
+      case Some(n)
+        for i in 0..n
+          match stdlib::json::arrayGet(doc, arrId, i)
+            case Some(elemId)
+              match decodeDep(doc, elemId)
+                case Ok(dep)
+                  listPush(deps, dep)
+                case Err(e)
+                  return Err(e)
+              end
+            case None
+              return Err(PkgError::InvalidManifest)
+          end
+        end
+        return Ok()
+      case None
+        return Err(PkgError::InvalidManifest)
+    end
+  end
+
+  private function decodeManifestDoc(doc: stdlib::json::JsonDoc) returns Result<PkgManifest, PkgError>
+    effects [alloc]
+  do
+    let rootId = stdlib::json::root(doc)
+    if stdlib::json::kind(doc, rootId) != Some(stdlib::json::JsonKind::Object)
+      return Err(PkgError::InvalidManifest)
+    end
+    let schemaVersion = try requireIntField(doc, rootId, "schemaVersion", PkgError::InvalidManifest)
+    let name = try requireStringField(doc, rootId, "name", PkgError::InvalidManifest)
+    let version = try requireStringField(doc, rootId, "version", PkgError::InvalidManifest)
+    var sources: List<String> = listNew()
+    var entries: List<String> = listNew()
+    var targets: List<String> = listNew()
+    var linkFlags: List<String> = listNew()
+    var deps: List<PkgDep> = listNew()
+    let r1 = fillStringArrayField(doc, rootId, "sources", PkgError::InvalidManifest, edit sources)
+    let r2 = if isOk(r1)
+      fillStringArrayField(doc, rootId, "entries", PkgError::InvalidManifest, edit entries)
+    else
+      r1
+    end
+    let r3 = if isOk(r2)
+      fillStringArrayField(doc, rootId, "targets", PkgError::InvalidManifest, edit targets)
+    else
+      r2
+    end
+    let r4 = if isOk(r3)
+      fillStringArrayField(doc, rootId, "linkFlags", PkgError::InvalidManifest, edit linkFlags)
+    else
+      r3
+    end
+    let r5 = if isOk(r4)
+      fillDeps(doc, rootId, edit deps)
+    else
+      r4
+    end
+    match r5
+      case Err(e)
+        let _ = listDrop(sources)
+        let _ = listDrop(entries)
+        let _ = listDrop(targets)
+        let _ = listDrop(linkFlags)
+        let _ = listDrop(deps)
+        return Err(e)
+      case Ok(_)
+        let manifest = PkgManifest(
+          schemaVersion: schemaVersion,
+          name: name,
+          version: version,
+          sources: sources,
+          entries: entries,
+          targets: targets,
+          linkFlags: linkFlags,
+          deps: deps,
+        )
+        match validateManifest(manifest)
+          case Ok(_)
+            return Ok(manifest)
+          case Err(e)
+            let _ = listDrop(sources)
+            let _ = listDrop(entries)
+            let _ = listDrop(targets)
+            let _ = listDrop(linkFlags)
+            let _ = listDrop(deps)
+            return Err(e)
+        end
+    end
+  end
+
+  function manifestFromJson(text: String) returns Result<PkgManifest, PkgError>
+    effects [alloc]
+  do
+    match stdlib::json::parse(text)
+      case Ok(doc)
+        let decoded = decodeManifestDoc(doc)
+        stdlib::json::docDrop(take doc)
+        return decoded
+      case Err(_)
+        return Err(PkgError::JsonError)
+    end
+  end
+end

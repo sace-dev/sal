@@ -1,0 +1,282 @@
+use stdlib::http as http
+use stdlib::json as json
+use stdlib::text as text
+use sal::pkg as pkg
+
+namespace sal.pkg.registry
+  choice RegistryError
+    NetworkError
+    PolicyRejected
+    NotFound
+    BadPayload
+    HashMismatch
+    HttpStatus(status: Int32)
+  end
+
+  record RegistryBundle
+    protocolVersion: Int
+    namespaceName: String
+    contentKey: String
+    contractHash: String
+    refContractHashes: List<String>
+    body: String
+    certJson: String
+  end
+
+  record RegistryClient
+    baseUrl: String
+    http: http::HttpClientConfig
+    allowLocalLoopback: Bool
+  end
+
+  record RegistryStore
+    bundles: List<RegistryBundle>
+  end
+
+  must record PendingRegistryRequest
+    pending: http::PendingRequest
+    client: RegistryClient
+    expectedKey: String
+  end
+
+  function defaultClient(baseUrl: String) returns RegistryClient
+  do
+    return RegistryClient(baseUrl: baseUrl, http: http::defaultConfig(), allowLocalLoopback: false)
+  end
+
+  private function mapHttpErr(e: http::HttpError) returns RegistryError
+  do
+    if e == http::HttpError::PolicyRejected
+      return RegistryError::PolicyRejected
+    end
+    if e == http::HttpError::InvalidUrl or e == http::HttpError::InvalidArg or e == http::HttpError::BodyTooLarge or e == http::HttpError::ProtocolError
+      return RegistryError::BadPayload
+    end
+    return RegistryError::NetworkError
+  end
+
+  private function startHttp(
+    c: RegistryClient,
+    spec: http::HttpRequestSpec,
+    key: String
+  ) returns Result<PendingRegistryRequest, RegistryError>
+    effects [alloc, io, net]
+  do
+    try checkTransportPolicy(c, spec.url)
+    match http::requestStart(c.http, spec)
+      case Ok(p)
+        return Ok(PendingRegistryRequest(pending: take p, client: c, expectedKey: key))
+      case Err(e)
+        return Err(mapHttpErr(e))
+    end
+  end
+
+  private function finishHttp(
+    take req: PendingRegistryRequest
+  ) returns Result<http::HttpResponse, RegistryError>
+    effects [alloc, io, net]
+  do
+    let PendingRegistryRequest(pending: p, client: c, expectedKey: k) = take req
+    let resp = match http::requestFinish(take p)
+      case Ok(r)
+        r
+      case Err(e)
+        return Err(mapHttpErr(e))
+    end
+    if c.http.policy != http::TlsPolicy::PostQuantumStrict
+      return Err(RegistryError::PolicyRejected)
+    end
+    let isHttps = text::startsWith(c.baseUrl, "https://")
+    let httpsOk = isHttps and resp.tls.isTls and resp.tls.isPostQuantum
+    if isHttps and not httpsOk or not isHttps and not c.allowLocalLoopback
+      return Err(RegistryError::PolicyRejected)
+    end
+    if resp.status == 404
+      return Err(RegistryError::NotFound)
+    end
+    return Ok(resp)
+  end
+
+  function fetchBundleStart(
+    client: RegistryClient,
+    key: String
+  ) returns Result<PendingRegistryRequest, RegistryError>
+    effects [alloc, io, net]
+  do
+    let u = try bundleUrl(client.baseUrl, key)
+    let hs: List<http::Header> = listNew()
+    return startHttp(client, http::HttpRequestSpec(method: "GET", url: u, headers: hs, body: bytesNew()), key)
+  end
+
+  function fetchBundleFinish(
+    take req: PendingRegistryRequest
+  ) returns Result<RegistryBundle, RegistryError>
+    effects [alloc, io, net]
+  do
+    let k = req.expectedKey
+    let resp = try finishHttp(take req)
+    if resp.status != 200
+      return Err(RegistryError::HttpStatus(status: resp.status))
+    end
+    return decodeVerifyBundle(resp.body, k)
+  end
+
+  function fetchBundle(
+    client: RegistryClient,
+    key: String
+  ) returns Result<RegistryBundle, RegistryError>
+    effects [alloc, io, net]
+  do
+    let p = try fetchBundleStart(client, key)
+    return fetchBundleFinish(take p)
+  end
+
+  private function startPublishJson(
+    client: RegistryClient,
+    contentKey: String,
+    payloadJson: String
+  ) returns Result<PendingRegistryRequest, RegistryError>
+    effects [alloc, io, net]
+  do
+    let u = try bundleUrl(client.baseUrl, contentKey)
+    var hs: List<http::Header> = listNew()
+    listPush(hs, http::Header(name: "Content-Type", value: "application/json"))
+    return startHttp(client, http::HttpRequestSpec(
+      method: "PUT",
+      url: u,
+      headers: hs,
+      body: bytesFromString(payloadJson),
+    ), contentKey)
+  end
+
+  private function publishPayload(
+    client: RegistryClient,
+    contentKey: String,
+    payloadJson: String
+  ) returns Result<Unit, RegistryError>
+    effects [alloc, io, net]
+  do
+    let p = try startPublishJson(client, contentKey, payloadJson)
+    return publishBundleFinish(take p)
+  end
+
+  private function validateBundleMeta(bundle: RegistryBundle) returns Result<Unit, RegistryError>
+  do
+    if bundle.protocolVersion != pkg::pkgProtocolVersion() or not validateNamespaceName(bundle.namespaceName) or not pkg::isDigestHex(bundle.contractHash) or isErr(pkg::validateRefContractHashes(bundle.refContractHashes))
+      return Err(RegistryError::BadPayload)
+    end
+    return Ok()
+  end
+
+  function publishBundleStart(
+    client: RegistryClient,
+    bundle: RegistryBundle
+  ) returns Result<PendingRegistryRequest, RegistryError>
+    effects [alloc, io, net]
+  do
+    try validateBundleMeta(bundle)
+    return startPublishJson(client, bundle.contentKey, bundleToJson(bundle))
+  end
+
+  function publishBundleFinish(take req: PendingRegistryRequest) returns Result<Unit, RegistryError>
+    effects [alloc, io, net]
+  do
+    let resp = try finishHttp(take req)
+    if resp.status == 200 or resp.status == 201 or resp.status == 204
+      return Ok()
+    end
+    return Err(RegistryError::HttpStatus(status: resp.status))
+  end
+
+  function publishBundle(
+    client: RegistryClient,
+    bundle: RegistryBundle
+  ) returns Result<Unit, RegistryError>
+    effects [alloc, io, net]
+  do
+    try validateBundleMeta(bundle)
+    return publishPayload(client, bundle.contentKey, bundleToJson(bundle))
+  end
+
+  private function replyJson(status: Int32, payload: String) returns http::HttpReply effects [alloc]
+  do
+    var hs: List<http::Header> = listNew()
+    listPush(hs, http::Header(name: "Content-Type", value: "application/json"))
+    return http::HttpReply(status: status, headers: hs, body: bytesFromString(payload))
+  end
+
+  function handleRegistryRequest(
+    edit store: RegistryStore,
+    method: String,
+    path: String,
+    body: Bytes
+  ) returns http::HttpReply
+    effects [alloc]
+  do
+    if text::startsWith(path, "/v1/symbols/")
+      let key = stringSlice(path, 12, stringLength(path))
+      if not validateContentKeyHex(key)
+        return replyJson(400, "{\"error\":\"invalid_content_key\"}")
+      end
+      if method == "GET"
+        for i in 0..listLength(store.bundles)
+          let cur = listGet(store.bundles, i)
+          if ctKeyEq(cur.contentKey, key)
+            return replyJson(200, bundleToJson(cur))
+          end
+        end
+        return replyJson(404, "{\"error\":\"not_found\"}")
+      end
+      if method != "PUT"
+        return replyJson(405, "{\"error\":\"method_not_allowed\"}")
+      end
+      let valid = match decodeVerifyBundle(body, key)
+        case Ok(b)
+          b
+        case Err(_)
+          return replyJson(400, "{\"error\":\"invalid_bundle\"}")
+      end
+      let validJson = bundleToJson(valid)
+      for i in 0..listLength(store.bundles)
+        let cur = listGet(store.bundles, i)
+        if ctKeyEq(cur.contentKey, valid.contentKey)
+          if stringEquals(bundleToJson(cur), validJson)
+            return replyJson(201, validJson)
+          end
+          return replyJson(409, "{\"error\":\"conflict\"}")
+        end
+      end
+      listPush(store.bundles, valid)
+      return replyJson(201, validJson)
+    end
+    if text::startsWith(path, "/v1/namespaces/")
+      let ns = stringSlice(path, 15, stringLength(path))
+      if not validateNamespaceName(ns)
+        return replyJson(400, "{\"error\":\"invalid_namespace\"}")
+      end
+      if method != "GET"
+        return replyJson(405, "{\"error\":\"method_not_allowed\"}")
+      end
+      var doc = json::docNew()
+      let obj = json::addObject(edit doc)
+      let arr = json::addArray(edit doc)
+      for i in 0..listLength(store.bundles)
+        let cur = listGet(store.bundles, i)
+        if cur.namespaceName == ns
+          let kid = json::addString(edit doc, cur.contentKey)
+          let _ = json::arrayPush(edit doc, arr, kid)
+        end
+      end
+      let verId = json::addInt(edit doc, 1)
+      let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "protocolVersion", valueId: verId))
+      let nsId = json::addString(edit doc, ns)
+      let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "namespaceName", valueId: nsId))
+      let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "contentKeys", valueId: arr))
+      let _ = json::setRoot(edit doc, obj)
+      let payload = json::stringifyCanonical(doc)
+      json::docDrop(take doc)
+      return replyJson(200, payload)
+    end
+    return replyJson(404, "{\"error\":\"not_found\"}")
+  end
+end

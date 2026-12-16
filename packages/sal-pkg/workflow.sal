@@ -1,0 +1,422 @@
+use sal::pkg as pkg
+use sal::pkg::registry as reg
+use sal::pkg::store as st
+use stdlib::crypto as crypto
+use stdlib::encoding as encoding
+
+namespace sal.pkg.cli
+  record SignedBundle
+    entry: pkg::PkgSymbolEntry
+    cert: pkg::PkgCertificate
+    certJson: String
+  end
+
+  must record PendingInstall
+    pending: reg::PendingRegistryRequest
+    dep: pkg::PkgDep
+    signer: pkg::TrustedSigner
+  end
+
+  private function mapStoreErr(e: st::StoreError) returns pkg::PkgError
+  do
+    return match e
+      case st::StoreError::HashMismatch
+        pkg::PkgError::HashMismatch
+      case st::StoreError::InvalidPath
+        pkg::PkgError::InvalidManifest
+      else
+        pkg::PkgError::IoError
+    end
+  end
+
+  private function mapRegErr(e: reg::RegistryError) returns pkg::PkgError
+  do
+    return match e
+      case reg::RegistryError::HashMismatch
+        pkg::PkgError::HashMismatch
+      case reg::RegistryError::PolicyRejected
+        pkg::PkgError::UnsupportedAlgo
+      case reg::RegistryError::BadPayload
+        pkg::PkgError::InvalidCert
+      else
+        pkg::PkgError::IoError
+    end
+  end
+
+  private function ctEq(a: String, b: String) returns Bool effects [alloc]
+  do
+    return crypto::constantTimeEq(bytesFromString(a), bytesFromString(b))
+  end
+
+  private function singleList(item: String) returns List<String> effects [alloc]
+  do
+    var out: List<String> = listNew()
+    listPush(out, item)
+    return out
+  end
+
+  function initManifest(
+    name: String,
+    version: String,
+    sourcePath: String
+  ) returns Result<String, pkg::PkgError>
+    effects [alloc]
+  do
+    if stringLength(name) == 0 or stringLength(version) == 0 or stringLength(sourcePath) == 0
+      return Err(pkg::PkgError::InvalidManifest)
+    end
+    let linkFlags: List<String> = listNew()
+    let deps: List<pkg::PkgDep> = listNew()
+    let manifest = pkg::PkgManifest(
+      schemaVersion: pkg::pkgSchemaVersion(),
+      name: name,
+      version: version,
+      sources: singleList(sourcePath),
+      entries: singleList("main"),
+      targets: singleList("native"),
+      linkFlags: linkFlags,
+      deps: deps,
+    )
+    let _ = try pkg::validateManifest(manifest)
+    return Ok(pkg::manifestToJson(manifest))
+  end
+
+  function packAndSignSymbol(
+    entry: pkg::PkgSymbolEntry,
+    signingKey: Secret<Bytes>,
+    opts: pkg::CertSignOptions
+  ) returns Result<SignedBundle, pkg::PkgError>
+    effects [alloc]
+  do
+    let cert = try pkg::signSymbolCert(entry, signingKey, opts)
+    let certJson = pkg::certToJson(cert)
+    return Ok(SignedBundle(entry: entry, cert: cert, certJson: certJson))
+  end
+
+  function toRegistryBundle(bundle: SignedBundle) returns reg::RegistryBundle
+    effects [alloc]
+  do
+    return reg::RegistryBundle(
+      protocolVersion: pkg::pkgProtocolVersion(),
+      namespaceName: bundle.entry.namespaceName,
+      contentKey: bundle.cert.contentKey,
+      contractHash: bundle.entry.contractHash,
+      refContractHashes: listClone(bundle.entry.refContractHashes),
+      body: bundle.entry.body,
+      certJson: bundle.certJson,
+    )
+  end
+
+  function trustPkgSigner(
+    edit store: st::SalStore,
+    signer: pkg::TrustedSigner
+  ) returns Result<Unit, pkg::PkgError>
+    effects [alloc, io]
+  do
+    if not pkg::isLowerHexString(signer.publicKeyHex)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let pubKey = match encoding::hexDecode(signer.publicKeyHex)
+      case Ok(b)
+        b
+      case Err(_)
+        return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let derivedKeyId = try pkg::deriveSignerKeyId(pubKey)
+    if not ctEq(derivedKeyId, signer.signerKeyId)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let row = st::TrustedSigner(
+      keyId: signer.signerKeyId,
+      sigAlgo: pkg::sigAlgoName(signer.sigAlgo),
+      publicKeyHex: signer.publicKeyHex,
+      revoked: false,
+    )
+    return match st::trustSigner(edit store, row)
+      case Ok(_)
+        Ok()
+      case Err(e)
+        Err(mapStoreErr(e))
+    end
+  end
+
+  function lookupTrustedSigner(
+    edit store: st::SalStore,
+    keyId: String
+  ) returns Result<pkg::TrustedSigner, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let row = match st::getTrustedSigner(edit store, keyId)
+      case Ok(s)
+        s
+      case Err(_)
+        return Err(pkg::PkgError::UntrustedSigner)
+    end
+    if row.revoked
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let sigAlgo = try pkg::parseSigAlgo(row.sigAlgo)
+    return Ok(pkg::TrustedSigner(
+      signerKeyId: row.keyId,
+      sigAlgo: sigAlgo,
+      publicKeyHex: row.publicKeyHex,
+    ))
+  end
+
+  function verifyAndStoreSymbol(
+    edit store: st::SalStore,
+    entry: pkg::PkgSymbolEntry,
+    cert: pkg::PkgCertificate,
+    trustedSigner: pkg::TrustedSigner
+  ) returns Result<Unit, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let storedSigner = try lookupTrustedSigner(edit store, cert.signerKeyId)
+    if not stringEquals(storedSigner.signerKeyId, trustedSigner.signerKeyId) or storedSigner.sigAlgo != trustedSigner.sigAlgo or not ctEq(storedSigner.publicKeyHex, trustedSigner.publicKeyHex)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let _ = try pkg::verifySymbolCert(entry, cert, storedSigner)
+    let stored = st::StoredSymbol(
+      contentKey: cert.contentKey,
+      symbolId: entry.symbolId,
+      namespaceName: entry.namespaceName,
+      contractHash: entry.contractHash,
+      refContractHashes: listClone(entry.refContractHashes),
+      body: entry.body,
+      certJson: pkg::certToJson(cert),
+      signerKeyId: cert.signerKeyId,
+    )
+    return match st::putSymbol(edit store, stored)
+      case Ok(_)
+        Ok()
+      case Err(e)
+        Err(mapStoreErr(e))
+    end
+  end
+
+  function verifyStoredRow(
+    edit store: st::SalStore,
+    sym: st::StoredSymbol
+  ) returns Result<pkg::PkgCertificate, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let trusted = try lookupTrustedSigner(edit store, sym.signerKeyId)
+    let cert = try pkg::certFromJson(sym.certJson)
+    if not ctEq(cert.contentKey, sym.contentKey) or not stringEquals(cert.symbolId, sym.symbolId) or not stringEquals(cert.namespaceName, sym.namespaceName) or not ctEq(cert.contractHash, sym.contractHash)
+      return Err(pkg::PkgError::HashMismatch)
+    end
+    if not stringEquals(cert.signerKeyId, sym.signerKeyId)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: sym.symbolId,
+      namespaceName: sym.namespaceName,
+      contractHash: sym.contractHash,
+      refContractHashes: listClone(sym.refContractHashes),
+      body: sym.body,
+    )
+    let _ = try pkg::verifySymbolCert(entry, cert, trusted)
+    return Ok(cert)
+  end
+
+  function verifyNamespaceRows(
+    edit store: st::SalStore,
+    ns: String,
+    requiredSigner: Option<String>
+  ) returns Result<Unit, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let rows = match st::listSymbolsByNamespace(edit store, ns)
+      case Ok(xs)
+        xs
+      case Err(e)
+        return Err(mapStoreErr(e))
+    end
+    if listLength(rows) == 0
+      return Err(pkg::PkgError::IoError)
+    end
+    for i in 0..listLength(rows)
+      let row = listGet(rows, i)
+      match requiredSigner
+        case Some(reqId)
+          if not stringEquals(row.signerKeyId, reqId)
+            return Err(pkg::PkgError::UntrustedSigner)
+          end
+        case None
+          let _ = 0
+      end
+      let cert = try verifyStoredRow(edit store, row)
+      match requiredSigner
+        case Some(reqId)
+          if not stringEquals(cert.signerKeyId, reqId)
+            return Err(pkg::PkgError::UntrustedSigner)
+          end
+        case None
+          let _ = 0
+      end
+    end
+    return Ok()
+  end
+
+  function installDependencyStart(
+    edit store: st::SalStore,
+    client: reg::RegistryClient,
+    baseUrl: String,
+    dep: pkg::PkgDep
+  ) returns Result<PendingInstall, pkg::PkgError>
+    effects [alloc, io, net]
+  do
+    if not pkg::isValidNamespace(dep.namespaceName) or not pkg::isDigestHex(dep.contentKey) or stringLength(dep.signerKeyId) == 0
+      return Err(pkg::PkgError::InvalidManifest)
+    end
+    let signer = try lookupTrustedSigner(edit store, dep.signerKeyId)
+    let effective = reg::RegistryClient(
+      baseUrl: baseUrl,
+      http: client.http,
+      allowLocalLoopback: client.allowLocalLoopback,
+    )
+    return match reg::fetchBundleStart(effective, dep.contentKey)
+      case Ok(req)
+        Ok(PendingInstall(pending: take req, dep: dep, signer: signer))
+      case Err(e)
+        Err(mapRegErr(e))
+    end
+  end
+
+  function installDependencyFinish(
+    edit store: st::SalStore,
+    take pending: PendingInstall,
+    outDir: String
+  ) returns Result<String, pkg::PkgError>
+    effects [alloc, io, net]
+  do
+    let PendingInstall(pending: req, dep, signer: _) = take pending
+    let bundle = match reg::fetchBundleFinish(take req)
+      case Ok(b)
+        b
+      case Err(e)
+        return Err(mapRegErr(e))
+    end
+    if not stringEquals(bundle.namespaceName, dep.namespaceName) or not ctEq(bundle.contentKey, dep.contentKey)
+      return Err(pkg::PkgError::HashMismatch)
+    end
+    let trusted = try lookupTrustedSigner(edit store, dep.signerKeyId)
+    let cert = try pkg::certFromJson(bundle.certJson)
+    if not ctEq(cert.contentKey, dep.contentKey) or not stringEquals(cert.namespaceName, dep.namespaceName)
+      return Err(pkg::PkgError::HashMismatch)
+    end
+    if not stringEquals(cert.signerKeyId, dep.signerKeyId)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let entry = pkg::PkgSymbolEntry(
+      symbolId: cert.symbolId,
+      namespaceName: bundle.namespaceName,
+      contractHash: bundle.contractHash,
+      refContractHashes: listClone(bundle.refContractHashes),
+      body: bundle.body,
+    )
+    let _ = try verifyAndStoreSymbol(edit store, entry, cert, trusted)
+    let _ = try verifyNamespaceRows(edit store, dep.namespaceName, Some(dep.signerKeyId))
+    match st::pinNamespace(edit store, dep.namespaceName, cert.contentKey)
+      case Ok(_)
+        let _ = 0
+      case Err(e)
+        return Err(mapStoreErr(e))
+    end
+    return match st::materializeNamespace(edit store, dep.namespaceName, outDir)
+      case Ok(path)
+        Ok(path)
+      case Err(e)
+        Err(mapStoreErr(e))
+    end
+  end
+
+  function installDependency(
+    edit store: st::SalStore,
+    client: reg::RegistryClient,
+    baseUrl: String,
+    dep: pkg::PkgDep,
+    outDir: String
+  ) returns Result<String, pkg::PkgError>
+    effects [alloc, io, net]
+  do
+    let pending = try installDependencyStart(edit store, client, baseUrl, dep)
+    return installDependencyFinish(edit store, take pending, outDir)
+  end
+
+  private function verifyDepReady(
+    edit store: st::SalStore,
+    dep: pkg::PkgDep
+  ) returns Result<Unit, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let depSigner = try lookupTrustedSigner(edit store, dep.signerKeyId)
+    let pinOpt = match st::resolvePin(edit store, dep.namespaceName)
+      case Ok(p)
+        p
+      case Err(e)
+        return Err(mapStoreErr(e))
+    end
+    let pinKey = match pinOpt
+      case Some(k)
+        k
+      case None
+        return Err(pkg::PkgError::InvalidManifest)
+    end
+    if not ctEq(pinKey, dep.contentKey)
+      return Err(pkg::PkgError::HashMismatch)
+    end
+    let symOpt = match st::getSymbolByKey(edit store, dep.contentKey)
+      case Ok(s)
+        s
+      case Err(e)
+        return Err(mapStoreErr(e))
+    end
+    let sym = match symOpt
+      case Some(s)
+        s
+      case None
+        return Err(pkg::PkgError::IoError)
+    end
+    if not stringEquals(sym.namespaceName, dep.namespaceName)
+      return Err(pkg::PkgError::HashMismatch)
+    end
+    if not stringEquals(sym.signerKeyId, depSigner.signerKeyId)
+      return Err(pkg::PkgError::UntrustedSigner)
+    end
+    let _ = try verifyStoredRow(edit store, sym)
+    return verifyNamespaceRows(edit store, dep.namespaceName, Some(depSigner.signerKeyId))
+  end
+
+  function resolveWorkspaceDeps(
+    edit store: st::SalStore,
+    manifest: pkg::PkgManifest,
+    outDir: String
+  ) returns Result<List<String>, pkg::PkgError>
+    effects [alloc, io]
+  do
+    let _ = try pkg::validateManifest(manifest)
+    let n = listLength(manifest.deps)
+    for i in 0..n
+      let _ = try verifyDepReady(edit store, listGet(manifest.deps, i))
+    end
+    var paths: List<String> = listNew()
+    for i in 0..n
+      let dep = listGet(manifest.deps, i)
+      match st::materializeNamespace(edit store, dep.namespaceName, outDir)
+        case Ok(path)
+          for j in 0..listLength(paths)
+            if stringEquals(listGet(paths, j), path)
+              let _ = listDrop(paths)
+              return Err(pkg::PkgError::InvalidManifest)
+            end
+          end
+          listPush(paths, path)
+        case Err(e)
+          let _ = listDrop(paths)
+          return Err(mapStoreErr(e))
+      end
+    end
+    return Ok(paths)
+  end
+end

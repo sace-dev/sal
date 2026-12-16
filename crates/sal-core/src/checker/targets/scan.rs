@@ -395,7 +395,7 @@ impl Node {
         before != state(self)
     }
 
-    pub(super) fn finish(mut self) -> SymbolTargetReport {
+        pub(super) fn finish(mut self) -> SymbolTargetReport {
         let targets: BTreeMap<TargetId, TargetCompat> = TargetId::ALL
             .into_iter()
             .map(|target| {
@@ -413,6 +413,6 @@ impl Node {
             .filter(|(_, compat)| **compat == TargetCompat::Compatible)
             .map(|(target, _)| *target)
             .collect();
-        SymbolTargetReport { facts: self.facts, targets }
+        SymbolTargetReport { facts: self.facts, targets, target_facts: BTreeMap::new() }
     }
 }

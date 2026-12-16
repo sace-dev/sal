@@ -1,7 +1,6 @@
 use super::branch_expr::{BranchValues, check_branch_body};
 use super::{FnChecker, LocalBinding, ScopeState};
 use crate::ast::{Expr, MatchArm, Pattern, Span, TypeExpr};
-use crate::numeric::IntWidth;
 use std::collections::BTreeSet;
 
 pub fn check_block_local_must_leaks(
@@ -151,7 +150,7 @@ fn check_int_pattern(
 ) {
     match scr_ty {
         Some(TypeExpr::Named(tname)) => {
-            if let Some(width) = IntWidth::from_type_name(tname) {
+            if let Some(width) = checker.table.alias_base_width(&TypeExpr::Named(tname.clone())) {
                 if n < width.min_val() || n > width.wide_max() {
                     checker.push(
                         arm_span,

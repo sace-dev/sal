@@ -231,10 +231,20 @@ fn scan_let_decl(cur: &mut RenameCursor<'_>, depth: usize) -> Option<PendingLet>
 // @sace-calls at_let_decl
 // @sace-calls scan_let_decl
 pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
-    let mut seen_do = false;
-    let mut block_depth: usize = 0;
-    let mut prev_was_else = false;
-    let mut prev_expr_end = false;
+    fn at_target_hdr(cur: &RenameCursor<'_>) -> bool {
+        let Some(h) = cur.tokens.get(cur.idx) else { return false };
+        let (Some(lp), Some(id), Some(rp), Some(after)) = (
+            cur.tokens.get(cur.idx + 1), cur.tokens.get(cur.idx + 2),
+            cur.tokens.get(cur.idx + 3), cur.tokens.get(cur.idx + 4),
+        ) else { return false };
+        matches!(&h.kind, TokenKind::Ident(w) if w == "target")
+            && lp.span.line == h.span.line && id.span.line == h.span.line && rp.span.line == h.span.line
+            && lp.kind == TokenKind::LParen && rp.kind == TokenKind::RParen
+            && matches!(after.kind, TokenKind::Newline | TokenKind::End | TokenKind::Eof)
+            && matches!(&id.kind, TokenKind::Ident(n) if sal_core::TargetId::parse_keyword(n).is_some())
+    }
+    let (mut seen_do, mut seen_default, mut block_depth) = (false, false, 0usize);
+    let (mut prev_was_else, mut prev_expr_end) = (false, false);
     // A `let` / `var` binder takes effect after its whole initialiser (`settle_let`).
     let mut pending_let: Option<PendingLet> = None;
 
@@ -242,8 +252,7 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
         if *cur_kind(cur) == TokenKind::Newline {
             settle_let(cur, &mut pending_let, block_depth, false);
         }
-        let mut next_else = false;
-        let mut next_expr_end = false;
+        let (mut next_else, mut next_expr_end) = (false, false);
         match cur_kind(cur) {
             TokenKind::Do => {
                 seen_do = true;
@@ -270,8 +279,8 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
                 bump_tok(cur);
             }
             TokenKind::End => {
-                // The body's own `end` sits at depth 1 after `do`, at depth 0 without one.
-                let closes_body = in_fn_body && block_depth == usize::from(seen_do);
+                // The body's own `end` sits at depth 1 after `do` or `default`, at depth 0 without one.
+                let closes_body = in_fn_body && block_depth == usize::from(seen_do || seen_default);
                 bump_tok(cur);
                 block_depth = block_depth.saturating_sub(1);
                 drop_locals(cur, block_depth + 1);
@@ -300,6 +309,22 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
                 bump_tok(cur);
                 consume_ident(cur, false); // field access or method name: never rename
                 next_expr_end = true;
+            }
+            TokenKind::Ident(word)
+                if in_fn_body && !seen_do && !seen_default && block_depth == 0
+                    && word == "default" && matches!(ahead_kind(cur, 1), TokenKind::Newline) =>
+            {
+                settle_let(cur, &mut pending_let, block_depth, true);
+                seen_default = true;
+                block_depth = 1;
+                bump_tok(cur);
+            }
+            TokenKind::Ident(_) if in_fn_body && seen_default && block_depth == 1 && at_target_hdr(cur) => {
+                settle_let(cur, &mut pending_let, block_depth, true);
+                drop_locals(cur, 1);
+                for _ in 0..4 {
+                    bump_tok(cur);
+                }
             }
             TokenKind::Ident(_) => next_expr_end = scan_body_ident(cur, prev_expr_end),
             TokenKind::Int(_) | TokenKind::Float(_, _) | TokenKind::RParen => {

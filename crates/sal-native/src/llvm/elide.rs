@@ -23,7 +23,7 @@
 //! well-definedness is `Certified`, and the facts are current, a call site certifying every
 //! kept clause calls a `requires`-free internal clone instead (see [`super::elide_body`]).
 
-use sal_core::ast::{ContractClause, Expr, Item, Module, Stmt, qualify};
+use sal_core::ast::{ContractClause, Expr, Item, Module, Stmt};
 use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
 use sal_mir::mir::EntryExports;
 use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart, lower_spec_to_fir_partial};
@@ -109,6 +109,8 @@ pub(crate) struct Elided {
 // @sace-calls without_requires
 /// [`elide_proved_contracts`], plus body certificates and `requires`-free clone candidates.
 pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> Elided {
+    let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
+    let module = resolved.as_ref();
     let mut report = ElisionReport::default();
     let spec = match lower_module_to_spec_mir(module, entries) {
         Ok(s) => s,
@@ -120,12 +122,24 @@ pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option
     let (fir, skipped) = lower_spec_to_fir_partial(&spec);
     let mut valid = BTreeMap::new();
     for f in &fir.functions {
-        match facts.functions.get(&f.name) {
-            Some(ff) if ff.fir_hash == fir_fn_hash(&fir, f) => {
+        let direct = facts.functions.get(&f.name);
+        if let Some(ff) = direct
+            && ff.fir_hash == fir_fn_hash(&fir, f)
+        {
+            valid.insert(f.name.clone(), ff);
+            continue;
+        }
+        let native_name = sal_core::target_override_spec_name(&f.name, sal_core::TargetId::Native);
+        if let Some(ff) = facts.functions.get(&native_name) {
+            let mut native_fn = f.clone();
+            native_fn.name.clone_from(&native_name);
+            if ff.fir_hash == fir_fn_hash(&fir, &native_fn) {
                 valid.insert(f.name.clone(), ff);
+                continue;
             }
-            Some(_) => report.notes.push(format!("`{}`: FIR hash mismatch (stale facts), nothing elided", f.name)),
-            None => {}
+        }
+        if direct.is_some() || facts.functions.contains_key(&native_name) {
+            report.notes.push(format!("`{}`: FIR hash mismatch (stale facts), nothing elided", f.name));
         }
     }
     let whole = skipped.is_empty() && fir.functions.iter().all(|f| valid.contains_key(&f.name));
@@ -143,7 +157,7 @@ pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option
         if !decl.sig.type_params.is_empty() {
             continue;
         }
-        let name = qualify(&decl.sig.namespace, &decl.sig.name);
+        let name = sal_core::qualify_idempotent(&decl.sig.namespace, &decl.sig.name);
         let (mut req, mut ens) = (0u32, 0u32);
         let (mut kept_requires, mut kept_ensures) = (Vec::new(), Vec::new());
         decl.contracts.retain(|c| {
@@ -185,7 +199,7 @@ fn without_requires(module: &Module, clones: &BTreeMap<String, BTreeSet<u32>>) -
     let mut out = module.clone();
     for item in &mut out.items {
         if let Item::Fn(decl) = item
-            && clones.contains_key(&qualify(&decl.sig.namespace, &decl.sig.name))
+            && clones.contains_key(&sal_core::qualify_idempotent(&decl.sig.namespace, &decl.sig.name))
         {
             decl.contracts.retain(|c| !matches!(c, ContractClause::Requires(..)));
         }

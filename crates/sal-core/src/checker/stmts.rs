@@ -48,16 +48,19 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                     let _ = self.check_expr_for_sink(value, None);
                     self.push(span, format!("invalid type in `let {name}`: {why}"), None);
                 // @sace-calls type_assignable
-                } else if let Some(actual) = self.check_expr_for_sink(value, Some(declared))
-                    && !self.table.type_assignable(&actual, declared)
-                {
-                    self.push(
-                        span,
-                        format!(
-                            "type mismatch in `let {name}`: declared `{declared}`, got `{actual}`"
-                        ),
-                        None,
-                    );
+                } else if let Some(actual) = self.check_expr_for_sink(value, Some(declared)) {
+                    if !self.table.type_assignable(&actual, declared) {
+                        self.push(
+                            span,
+                            format!(
+                                "type mismatch in `let {name}`: declared `{declared}`, got `{actual}`"
+                            ),
+                            None,
+                        );
+                    } else {
+                        // @sace-calls check_refined_const_expr
+                        super::refined::check_refined_const_expr(self, value, declared, span);
+                    }
                 }
                 declared.clone()
             }
@@ -148,10 +151,13 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
             self.check_own_copy(value, r, span, matches!(value, Expr::Var(v, _) if target.root_var() == Some(v.as_str())));
         }
         // @sace-calls type_assignable
-        if let (Some(l), Some(r)) = (lhs_ty, rhs_ty)
-            && !self.table.type_assignable(&r, &l)
-        {
-            self.push(span, format!("cannot assign `{r}` to target of type `{l}`"), None);
+        if let (Some(l), Some(r)) = (lhs_ty, rhs_ty) {
+            if !self.table.type_assignable(&r, &l) {
+                self.push(span, format!("cannot assign `{r}` to target of type `{l}`"), None);
+            } else {
+                // @sace-calls check_refined_const_expr
+                super::refined::check_refined_const_expr(self, value, &l, span);
+            }
         }
         // `x = f(take x)` moves the old value out, then re-initializes `x` with the new one (a
         // linear `must` value keeps the stricter consume-once tracking).
@@ -259,17 +265,20 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
             self.check_defer_view_invalidation(expr, &expected_ret, false, span, "returned");
         }
         // @sace-calls type_assignable
-        if let Some(actual) = actual
-            && !self.table.type_assignable(&actual, &expected_ret)
-        {
-            self.push(
-                span,
-                format!(
-                    "return type mismatch in `{}`: expected `{expected_ret}`, got `{actual}`",
-                    self.sig.name
-                ),
-                None,
-            );
+        if let Some(actual) = actual {
+            if !self.table.type_assignable(&actual, &expected_ret) {
+                self.push(
+                    span,
+                    format!(
+                        "return type mismatch in `{}`: expected `{expected_ret}`, got `{actual}`",
+                        self.sig.name
+                    ),
+                    None,
+                );
+            } else if let Some(expr) = value {
+                // @sace-calls check_refined_const_expr
+                super::refined::check_refined_const_expr(self, expr, &expected_ret, span);
+            }
         }
         self.check_no_unconsumed_must(span);
     }
