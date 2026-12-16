@@ -75,7 +75,7 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **Hardware, memory-space & AI types:** Add `Char`, `Atomic<T>`, `Mmio<T>`, typed `flags` (`effects [hw]`), `align(N)`, `DeviceSlice`/`WorkgroupSlice`/`PinnedSlice`, `TensorView<T, Rank>`, CPU SIMD (`Vec2f`..`Vec4i`, `Simd<T, N>`), and low-precision AI scalars + `BlockQuant<Elem, Scale, GroupSize>`.
 - **4-backend GPU compute stack:** Lower one verified SAL kernel to LLVM `nvptx64`, LLVM `amdgcn`, Apple Metal (`MSL`), and WGSL/SPIR-V with compile-time tile-bounds, non-aliasing, and warp-uniform barrier proofs plus typed multi-GPU collectives (`NCCL`/`RCCL`/`RDMA`).
 - **Compile-time guarantees:** Enforce decidable `guarantees` contracts (`alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, `deterministic`).
-- **Platform hosts & hot-swap:** Extend Phase 2's `sal-ui` / `sal-web` browser DOM host with WebGPU, iOS Swift, Android Kotlin, embedded C11/RTOS/PLC headers, console static libs, and SACE epoch-pinned dev hot-swap. [Planned UI/HMI design](design/FUTURE_ARCHITECTURE.md)
+- **Platform hosts, PHP backend & hot-swap:** Extend Phase 2's `sal-ui` / `sal-web` browser DOM host with WebGPU, iOS Swift, Android Kotlin, embedded C11/RTOS/PLC headers, console static libs, an optional **PHP 7.4–8.5+ emitter** (`sal emit php`, zero-extension pure-PHP checked math + 128-bit `Decimal` for legacy backend strangler-fig/shared-core adoption), and SACE epoch-pinned dev hot-swap. [Planned UI/HMI design](design/FUTURE_ARCHITECTURE.md)
 
 ## Phase 4+ · Optimization and public v0.1
 
