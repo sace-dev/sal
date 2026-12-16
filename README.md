@@ -6,7 +6,7 @@
 
 <div align="center">
 
-### Rust's safety. C's speed. Swift's readability. Up to 2,070,000 lines/sec.
+### Rust's safety. C's speed. Swift's readability. Up to 2,580,000 lines/sec.
 
 SAL is a compiled systems language with **no garbage collector**, **no lifetime annotations**, **automatic secret wiping**, **built-in post-quantum TLS 1.3** (no OpenSSL), and a **built-in formal prover** — compiling one codebase to native binaries, 1.2 KB WebAssembly, GPU shaders, and bare-metal firmware.
 
@@ -26,7 +26,7 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 
 Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time — usually in **half the code and ceremony**:
 
-- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **up to 2.07M lines/sec** — **0.53–0.59 s** for 1M+ lines, **2.2× faster than Zig 0.17**, **18.4× faster than Rust**, and **4× faster than Go** on dev builds — plus checking the entire 78-file standard library from scratch in **25.9 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
+- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **1M+ lines in 0.41 s on Apple M5 Pro** [**2.58M lines/sec**, **24.1× faster than Rust**, **2.2× faster than Zig 0.17**] and **0.53–0.59 s on Linux x86-64**, building 1M lines to native ARM64 in **1.54 s** — **faster than Go even on a wide DAG** — and checking the entire 78-file standard library from scratch in **20.4 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
 - **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
 - **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs **at or ahead of C `-O3` and overflow-safe Rust** (up to **3.18× faster than C `-O3`** on alias-free workloads) with **no garbage collector** and **deterministic cleanup**.
 - **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
@@ -36,7 +36,7 @@ Every engineering team hits the same expensive production failures over and over
 
 ## Speed & Compile Benchmarks
 
-Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96.0`, `go 1.27.5`, `zig 0.17.1`) with cold caches, identical algorithms, verified symbol counts (`nm`), and verified identical checksums.
+Measured on both **Apple M5 Pro** (15-core, 48 GB, macOS ARM64: `Apple clang 21`, `rustc 1.96.0`, `go 1.26.5`, `zig 0.17.1`) and **Intel Core i9-13900KF** (Ubuntu 24.04 x86-64: `clang 18.1.3`, `rustc 1.96.0`, `go 1.27.5`, `zig 0.17.1`) with cold caches, identical 45,600-function workloads, verified symbol counts (`nm`), and verified identical checksums.
 
 **Inspect every line to verify it's a fair fight:**
 [Benchmark Guide](benchmarks/README.md) · [SAL](benchmarks/bench.sal) · [C](benchmarks/bench.c) · [Rust](benchmarks/bench.rs) · [Go](benchmarks/bench.go) · [Zig](benchmarks/bench.zig) · [Harness](benchmarks/harness.c) · [Runtime Runner (`run.sh`)](benchmarks/run.sh) · [1M-Line 5-Lang Suite (`scale_1m.py`)](benchmarks/scale_1m.py).
@@ -72,6 +72,39 @@ Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `ru
   - `Rust 1.96 (rustc --emit=metadata)`: **10.83 s** (`2,846 MB RAM`, `10.8` CPU-s).
   - `Rust 1.96 (rustc -O release)`: **23.06 s** (`3,696 MB RAM`, `49.4` CPU-s).
   - `Zig 0.17.1 (-OReleaseSafe / -OReleaseFast LLVM)`: **>35 s** (timed out).
+
+</details>
+
+**Apple Silicon (Apple M5 Pro · 15-core ARM64 · 48 GB RAM):**
+
+<div align="center">
+  <a href="assets/charts/compile-speed-m5.svg">
+    <img src="assets/charts/compile-speed-m5.svg" alt="Apple M5 Pro ARM64 1,000,000-line compile benchmark (45,600 functions, cold caches): SAL check 0.41s (2.58M L/s, 748 MB RAM — 2.2x faster than Zig 0.17.1 at 0.89s, 24.1x faster than rustc at 9.90s with 3.7x less RAM); Full 78-file Stdlib v1 checks cold in 20.4ms; SAL WASM build 1.20s (878k L/s); SAL Cranelift ARM64 dev build 1.54s (683k L/s — #1 ARM64, 1.6x faster than Go wide DAG at 2.43s, 5.8x faster than Go same chain at 8.98s, 9.9x faster than Zig -ODebug ARM64 at 15.25s); SAL sharded LLVM -O3 release 5.31s (198k L/s, 2.8 GB RAM — 3.4x faster than rustc -O at 18.03s, 6.6x faster than Zig -OReleaseSafe at 34.91s)." width="100%" />
+  </a>
+  <br />
+  <sub>Click chart to open full-size SVG for zooming.</sub>
+</div>
+
+<details>
+<summary>Screen-reader &amp; plain-text Apple M5 Pro (ARM64) 1M-line benchmark data</summary>
+
+- **Full 78-file Stdlib v1 (`12,056` lines, cold from scratch):** `sal check` **20.45 ms** (min `20.10 ms`, `590k lines/sec` on real production stdlib code).
+- **1,000,000-line benchmark (exact same 285 modules, 45,600 functions, cold caches, 45,600 verified `nm` symbols — 1,053,358 lines of SAL):**
+  - **01 · Type &amp; Safety Check:**
+    - `SAL check`: **0.41 s** (`2,581,904 L/s`, **748 MB RAM**, `3.2` CPU-s — **2.2× faster than Zig 0.17.1**, **24.1× faster than `rustc`** with **3.7× less RAM**).
+    - `Zig 0.17.1 check (-fno-emit-bin)`: **0.89 s** (`509 MB RAM`, `1.7` CPU-s).
+    - `Rust 1.96 (rustc --emit=metadata)`: **9.90 s** (`2,791 MB RAM`, `9.7` CPU-s).
+  - **02 · Dev Binary Builds (ARM64 &amp; WASM):**
+    - `Zig 0.17.1 WASM (-ODebug -fno-llvm)`: **1.06 s** (`739 MB RAM`, `3.0` CPU-s).
+    - `SAL build --target wasm`: **1.20 s** (`878,337 L/s`, `2.5 GB RAM`, `6.9` CPU-s).
+    - `SAL build` (Cranelift ARM64 native): **1.54 s** (`682,597 L/s`, `2.6 GB RAM`, `10.7` CPU-s — **1.6× faster than Go even on a wide DAG**, **5.8× faster than Go on the same chain**, **1.5× faster than 15-core Apple `clang -O3`**, **9.9× faster than Zig `-ODebug` ARM64**).
+    - `C (15-core Apple clang -O3)`: **2.32 s** (`28.1` CPU-s).
+    - `Go 1.26.5 (wide DAG / same 285-pkg chain)`: **2.43 s** wide DAG (`304 MB RAM`) · **8.98 s** same 285-pkg chain (`321 MB RAM`).
+    - `Zig 0.17.1 (-ODebug ARM64)`: **15.25 s** (`3.1 GB RAM`, LLVM fallback).
+  - **03 · Optimized Release Build (LLVM):**
+    - `SAL build --release` (16-way sharded LLVM `-O3`): **5.31 s** (`198,215 L/s`, **2.8 GB RAM**, `50.5` CPU-s — **3.4× faster than `rustc -O`** with `1.1 GB` less RAM, **6.6× faster than Zig `-OReleaseSafe`** with `2.4 GB` less RAM).
+    - `Rust 1.96 (rustc -O)`: **18.03 s** (`3.9 GB RAM`, `41.6` CPU-s).
+    - `Zig 0.17.1 (-OReleaseSafe LLVM)`: **34.91 s** (`5.2 GB RAM`, `35.5` CPU-s).
 
 </details>
 

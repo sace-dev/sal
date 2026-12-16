@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 830" width="900" height="830" role="img" aria-labelledby="m5Title m5Desc">
+  <title id="m5Title">Apple M5 Pro (ARM64) — 1,000,000-Line Compile &amp; Check Benchmark</title>
+  <desc id="m5Desc">Sequential 5-language compile benchmark on Apple M5 Pro (15-core, 48 GB RAM, macOS ARM64) compiling the exact same 285-module, 45,600-function codebase (1,053,358 lines of SAL with structs, 3-variant enums, exhaustive match, loops, cross-module error propagation, cold caches, 45,600 verified symbols via nm). Section 1 Type and Safety Check: SAL 0.41s (2.58M L/s, 748 MB RAM — 2.2x faster than Zig 0.17.1 at 0.89s and 24.1x faster than Rust 1.96 at 9.90s with 3.7x less RAM). Full 78-file Stdlib v1 checks cold in 20.4ms. Section 2 Dev Binary Build: SAL WASM 1.20s (878k L/s), SAL Cranelift ARM64 native 1.54s (683k L/s — 1.6x faster than Go 1.26.5 wide DAG at 2.43s, 5.8x faster than Go same 285-pkg repo at 8.98s, 1.5x faster than 15-core Apple clang -O3 at 2.32s, and 9.9x faster than Zig 0.17.1 -ODebug ARM64 at 15.25s). Section 3 LLVM Release Build: SAL 16-way sharded LLVM -O3 5.31s (198k L/s, 2.8 GB RAM — 3.4x faster than Rust -O at 18.03s with 1.1 GB less RAM, and 6.6x faster than Zig 0.17.1 -OReleaseSafe at 34.91s with 2.4 GB less RAM).</desc>
+  <defs>
+    <radialGradient id="m5GlowL" cx="14%" cy="14%" r="48%">
+      <stop offset="0%" stop-color="#D86036" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="m5GlowR" cx="86%" cy="86%" r="48%">
+      <stop offset="0%" stop-color="#477F91" stop-opacity="0.17"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="m5Grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="rgba(244,235,217,0.036)" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="900" height="830" rx="18" fill="#171B20"/>
+  <rect width="900" height="830" rx="18" fill="url(#m5Grid)"/>
+  <rect width="900" height="830" rx="18" fill="url(#m5GlowL)"/>
+  <rect width="900" height="830" rx="18" fill="url(#m5GlowR)"/>
+  <rect x="12" y="12" width="876" height="806" rx="14" fill="none" stroke="rgba(244,235,217,0.09)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="34" y="48" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">
+    Apple M5 Pro (ARM64) — 1,000,000-Line Compile Benchmark
+  </text>
+  <text x="34" y="72" fill="rgba(244,235,217,0.64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13">
+    15-core Apple Silicon · 48 GB RAM · Same 285 modules, 45,600 fns · Cold caches · Shorter = faster
+  </text>
+
+  <!-- Top 3 KPI Cards -->
+  <rect x="34" y="92" width="266" height="86" rx="12" fill="#1F252C" stroke="rgba(216,96,54,0.48)" stroke-width="1.2"/>
+  <rect x="34" y="92" width="266" height="4.5" rx="2.2" fill="#D86036"/>
+  <text x="50" y="117" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11" font-weight="700">CHECK (#1 · 2.58M L/SEC)</text>
+  <text x="50" y="148" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">0.41 s · 748 MB</text>
+  <text x="50" y="168" fill="rgba(244,235,217,0.64)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">2.2× Zig · 24.1× faster Rust</text>
+
+  <rect x="317" y="92" width="266" height="86" rx="12" fill="#1F252C" stroke="rgba(220,165,74,0.44)" stroke-width="1.2"/>
+  <rect x="317" y="92" width="266" height="4.5" rx="2.2" fill="#DCA54A"/>
+  <text x="333" y="117" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11" font-weight="700">DEV BUILDS (WASM / ARM64)</text>
+  <text x="333" y="148" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">1.20 s / 1.54 s</text>
+  <text x="333" y="168" fill="rgba(244,235,217,0.64)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">878k WASM · 683k ARM64 L/s</text>
+
+  <rect x="600" y="92" width="266" height="86" rx="12" fill="#1F252C" stroke="rgba(71,127,145,0.48)" stroke-width="1.2"/>
+  <rect x="600" y="92" width="266" height="4.5" rx="2.2" fill="#477F91"/>
+  <text x="616" y="117" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11" font-weight="700">FULL 78-FILE STDLIB V1</text>
+  <text x="616" y="148" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">20.4 ms cold</text>
+  <text x="616" y="168" fill="rgba(244,235,217,0.64)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">590k L/s on real stdlib code</text>
+
+  <!-- SECTION 1: TYPE & SAFETY CHECK (scale: 11s = 360px => 32.7 px/s) -->
+  <text x="34" y="212" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+    01 · TYPE &amp; SAFETY CHECK — 45,600 FUNCTIONS (SHORTER = FASTER)
+  </text>
+  <line x1="34" y1="222" x2="866" y2="222" stroke="rgba(244,235,217,0.10)" stroke-width="1"/>
+
+  <!-- SAL check: 0.41s => 13.4px -->
+  <text x="34" y="246" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">SAL check</text>
+  <text x="34" y="263" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">748 MB RAM · 2.58M L/s</text>
+  <rect x="264" y="234" width="14" height="24" rx="5" fill="#D86036"/>
+  <text x="288" y="251" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="700">0.41 s</text>
+  <rect x="688" y="232" width="178" height="28" rx="8" fill="rgba(216,96,54,0.18)" stroke="rgba(216,96,54,0.48)" stroke-width="1"/>
+  <text x="777" y="250" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">2.2× Zig · 24.1× Rust</text>
+
+  <!-- Zig check: 0.89s => 29.1px -->
+  <text x="34" y="290" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Zig 0.17.1 check</text>
+  <text x="34" y="307" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">509 MB RAM · -fno-emit-bin</text>
+  <rect x="264" y="278" width="29.1" height="24" rx="5" fill="rgba(244,235,217,0.28)"/>
+  <text x="303" y="295" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">0.89 s</text>
+
+  <!-- Rust check: 9.90s => 323.7px -->
+  <text x="34" y="334" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Rust 1.96 (rustc check)</text>
+  <text x="34" y="351" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">2,791 MB RAM (3.7× SAL)</text>
+  <rect x="264" y="322" width="323.7" height="24" rx="5" fill="rgba(244,235,217,0.22)"/>
+  <text x="598" y="339" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">9.90 s</text>
+
+  <!-- SECTION 2: NATIVE & WASM DEV BUILDS (scale: 16.5s = 360px => 21.8 px/s) -->
+  <text x="34" y="394" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+    02 · DEV BINARY BUILD — ARM64 &amp; WASM (SHORTER = FASTER)
+  </text>
+  <line x1="34" y1="404" x2="866" y2="404" stroke="rgba(244,235,217,0.10)" stroke-width="1"/>
+
+  <!-- SAL WASM: 1.20s => 26.2px -->
+  <text x="34" y="428" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">SAL build (WASM)</text>
+  <text x="34" y="445" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">878k L/s · 6.9 CPU-s</text>
+  <rect x="264" y="416" width="26.2" height="24" rx="5" fill="#D86036"/>
+  <text x="300" y="433" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="700">1.20 s</text>
+  <rect x="688" y="414" width="178" height="28" rx="8" fill="rgba(220,165,74,0.16)" stroke="rgba(220,165,74,0.44)" stroke-width="1"/>
+  <text x="777" y="432" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">2.0× Go wide · 7.5× Go</text>
+
+  <!-- SAL Cranelift ARM64: 1.54s => 33.6px -->
+  <text x="34" y="472" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">SAL build (Cranelift ARM64)</text>
+  <text x="34" y="489" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">683k L/s · 10.7 CPU-s</text>
+  <rect x="264" y="460" width="33.6" height="24" rx="5" fill="#D86036"/>
+  <text x="308" y="477" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="700">1.54 s</text>
+  <rect x="688" y="458" width="178" height="28" rx="8" fill="rgba(216,96,54,0.18)" stroke="rgba(216,96,54,0.48)" stroke-width="1"/>
+  <text x="777" y="476" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">#1 ARM64 · 1.6× Go</text>
+
+  <!-- Go wide DAG: 2.43s => 53.0px -->
+  <text x="34" y="516" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Go 1.26 (wide DAG / chain)</text>
+  <text x="34" y="533" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">2.43s wide · 8.98s chain</text>
+  <rect x="264" y="504" width="53.0" height="24" rx="5" fill="rgba(244,235,217,0.28)"/>
+  <text x="327" y="521" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">2.43 s (8.98 s chain)</text>
+
+  <!-- Zig ARM64 debug: 15.25s => 332.5px -->
+  <text x="34" y="560" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Zig 0.17.1 (-ODebug ARM64)</text>
+  <text x="34" y="577" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">3.1 GB RAM · LLVM fallback</text>
+  <rect x="264" y="548" width="332.5" height="24" rx="5" fill="rgba(244,235,217,0.22)"/>
+  <text x="606" y="565" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">15.25 s</text>
+
+  <!-- SECTION 3: OPTIMIZED RELEASE BUILD (LLVM) (scale: 38s = 360px => 9.47 px/s) -->
+  <text x="34" y="622" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+    03 · OPTIMIZED RELEASE BUILD — LLVM (SHORTER = FASTER)
+  </text>
+  <line x1="34" y1="632" x2="866" y2="632" stroke="rgba(244,235,217,0.10)" stroke-width="1"/>
+
+  <!-- SAL release: 5.31s => 50.3px -->
+  <text x="34" y="656" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">SAL build --release</text>
+  <text x="34" y="673" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">16-way LLVM -O3 · 2.8 GB</text>
+  <rect x="264" y="644" width="50.3" height="24" rx="5" fill="#477F91"/>
+  <text x="324" y="661" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="700">5.31 s</text>
+  <rect x="688" y="642" width="178" height="28" rx="8" fill="rgba(71,127,145,0.22)" stroke="rgba(71,127,145,0.52)" stroke-width="1"/>
+  <text x="777" y="660" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">3.4× Rust · 6.6× Zig</text>
+
+  <!-- Rust -O: 18.03s => 170.7px -->
+  <text x="34" y="700" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Rust 1.96 (rustc -O)</text>
+  <text x="34" y="717" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">3.9 GB RAM (1.1 GB more)</text>
+  <rect x="264" y="688" width="170.7" height="24" rx="5" fill="rgba(244,235,217,0.24)"/>
+  <text x="445" y="705" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">18.03 s</text>
+
+  <!-- Zig -OReleaseSafe: 34.91s => 330.6px -->
+  <text x="34" y="744" fill="rgba(244,235,217,0.84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Zig 0.17.1 (-OReleaseSafe)</text>
+  <text x="34" y="761" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">5.2 GB RAM (2.4 GB more)</text>
+  <rect x="264" y="732" width="330.6" height="24" rx="5" fill="rgba(244,235,217,0.18)"/>
+  <text x="605" y="749" fill="rgba(244,235,217,0.84)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13">34.91 s</text>
+
+  <!-- Honest Footnote -->
+  <text x="34" y="798" fill="rgba(244,235,217,0.50)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">
+    Unchecked 15-core Apple clang -O3: 2.32s · Zig WASM debug (-fno-llvm): 1.06s · All 45,600 symbols verified via nm
+  </text>
+</svg>
