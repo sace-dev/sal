@@ -6,7 +6,7 @@
 
 <div align="center">
 
-### Rust's safety. C's speed. Swift's readability. 1,000,000 lines checked in 0.59s.
+### Rust's safety. C's speed. Swift's readability. Up to 2,070,000 lines/sec.
 
 SAL is a compiled systems language with **no garbage collector**, **no lifetime annotations**, **automatic secret wiping**, **built-in post-quantum TLS 1.3** (no OpenSSL), and a **built-in formal prover** — compiling one codebase to native binaries, 1.2 KB WebAssembly, GPU shaders, and bare-metal firmware.
 
@@ -26,7 +26,7 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 
 Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time — usually in **half the code and ceremony**:
 
-- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **1,053,358 lines in 0.59 s** — **2.2× faster than Zig 0.17** and **18.4× faster than Rust** — building 1M lines in **1.9–2.4 s**, and checking the entire 78-file standard library from scratch in **25.9 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
+- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **up to 2.07M lines/sec** — **0.53–0.59 s** for 1M+ lines, **2.2× faster than Zig 0.17**, **18.4× faster than Rust**, and **4× faster than Go** on dev builds — plus checking the entire 78-file standard library from scratch in **25.9 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
 - **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
 - **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs **at or ahead of C `-O3` and overflow-safe Rust** (up to **3.18× faster than C `-O3`** on alias-free workloads) with **no garbage collector** and **deterministic cleanup**.
 - **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
@@ -39,7 +39,7 @@ Every engineering team hits the same expensive production failures over and over
 Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96.0`, `go 1.27.5`, `zig 0.17.1`) with cold caches, identical algorithms, verified symbol counts (`nm`), and verified identical checksums.
 
 **Inspect every line to verify it's a fair fight:**
-[SAL (`benchmarks/bench.sal`)](benchmarks/bench.sal) · [C (`benchmarks/bench.c`)](benchmarks/bench.c) · [Rust (`benchmarks/bench.rs`)](benchmarks/bench.rs) · [Harness (`benchmarks/harness.c`)](benchmarks/harness.c) · [Runner (`benchmarks/run.sh`)](benchmarks/run.sh) — reproduce locally with `bash benchmarks/run.sh`.
+[Benchmark Guide](benchmarks/README.md) · [SAL](benchmarks/bench.sal) · [C](benchmarks/bench.c) · [Rust](benchmarks/bench.rs) · [Go](benchmarks/bench.go) · [Zig](benchmarks/bench.zig) · [Harness](benchmarks/harness.c) · [Runtime Runner (`run.sh`)](benchmarks/run.sh) · [1M-Line 5-Lang Suite (`scale_1m.py`)](benchmarks/scale_1m.py).
 
 ### Two compiler backends: instant dev loop + max-speed release
 
