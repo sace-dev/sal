@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 780" width="900" height="780" role="img" aria-labelledby="csTitle csDesc">
   <title id="csTitle">SAL vs Go, Zig, C, and Rust — 1,000,000-Line Compile &amp; Build Speed</title>
-  <desc id="csDesc">Uncontended 5-language benchmark on Intel Core i9-13900KF compiling the exact same 285-module, 45,600-function workload (1,053,358 lines of SAL with structs, 3-variant enums, exhaustive match, loops, cross-module error propagation, and 45,600 verified symbols, cold caches). SAL check: 0.59s (1.77M L/s, 742 MB RAM — 2.2x faster than Zig 0.17.1 at 1.29s and 18.4x faster than rustc at 10.83s with 3.8x less RAM). Zig WASM debug: 1.53s (617 MB). SAL WASM build: 1.90s (554k L/s, 2.4 GB). Go 1.27.5 wide DAG: 2.21s (9.71s on depth-285 chain). Zig x86-64 debug: 2.22s (833 MB). SAL Cranelift dev x86-64: 2.43s (433k L/s, 2.5 GB — 4x faster than Go on same chain, 9.5x faster than rustc -O). 32-core Clang -O3: 3.02s. SAL 16-way sharded LLVM -O3 release: 8.90s (118k L/s, 3.0 GB — 2.6x faster than rustc -O at 23.06s and 4x+ faster than Zig LLVM release >35s). Full 78-file Stdlib v1 checks cold in 22.9ms.</desc>
+  <desc id="csDesc">Uncontended 5-language benchmark on Intel Core i9-13900KF compiling the exact same 285-module, 45,600-function workload (1,053,358 lines of SAL with structs, 3-variant enums, exhaustive match, loops, cross-module error propagation, and 45,600 verified symbols, cold caches). SAL check: 0.59s (1.77M L/s, 742 MB RAM — 2.2x faster than Zig 0.17.1 at 1.29s and 18.4x faster than rustc at 10.83s with 3.8x less RAM). Zig WASM debug: 1.53s (617 MB). SAL WASM build: 1.90s (554k L/s, 2.4 GB). Go 1.27.5 wide DAG: 2.21s (9.71s on depth-285 chain). Zig x86-64 debug: 2.22s (833 MB). SAL Cranelift dev x86-64: 2.43s (433k L/s, 2.5 GB — 4x faster than Go on same chain, 9.5x faster than rustc -O). 32-core Clang -O3: 3.02s. SAL 16-way sharded LLVM -O3 release: 8.90s (118k L/s, 3.0 GB — 2.6x faster than rustc -O at 23.06s and 4x+ faster than Zig LLVM release >35s). Full 78-file Stdlib v1 checks cold in 25.9ms median (24.4ms min); single-file check takes 1.3ms (0.97ms min).</desc>
   <defs>
     <radialGradient id="csGlowL" cx="14%" cy="14%" r="48%">
       <stop offset="0%" stop-color="#D86036" stop-opacity="0.17"/>
@@ -45,8 +45,8 @@
   <rect x="600" y="92" width="266" height="86" rx="12" fill="#1F252C" stroke="rgba(71,127,145,0.48)" stroke-width="1.2"/>
   <rect x="600" y="92" width="266" height="4.5" rx="2.2" fill="#477F91"/>
   <text x="616" y="117" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11" font-weight="700">FULL 78-FILE STDLIB V1</text>
-  <text x="616" y="148" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">22.9 ms cold</text>
-  <text x="616" y="168" fill="rgba(244,235,217,0.64)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">1.0 ms single-file · 2.7 ms AOT</text>
+  <text x="616" y="148" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">25.9 ms cold</text>
+  <text x="616" y="168" fill="rgba(244,235,217,0.64)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">1.3 ms check · 2.8 ms AOT</text>
 
   <!-- Section Title & Legend -->
   <text x="34" y="212" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">

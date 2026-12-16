@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 660" width="900" height="660" role="img" aria-labelledby="rtTitle rtDesc">
   <title id="rtTitle">SAL Runtime Speed vs Overflow-Safe Rust and Unchecked C -O3</title>
-  <desc id="rtDesc">Best of 7 runs on Intel Core i9-13900KF with verified identical checksums. Two-Record Sweep (100M): SAL 42.1ms, Safe Rust 42.2ms, C -O3 133.8ms (SAL 3.18x faster than C). Policy Checks (200M): SAL 139.8ms, C -O3 156.2ms, Safe Rust 165.1ms (SAL 18% faster than safe Rust, 12% faster than C). Financial Ledger (100M): SAL 54.3ms, C -O3 54.3ms, Safe Rust 59.5ms (10% faster than safe Rust). Modulo Histogram (100M): SAL 104.9ms, C 104.4ms, Safe Rust 105.2ms. Checked Division (100M): SAL 104.4ms, C 104.5ms, Safe Rust 106.3ms. Proof-driven check removal reaches 2.3x faster than default rustc -O on x86-64.</desc>
+  <desc id="rtDesc">Best of 7 runs on idle Intel Core i9-13900KF with verified identical checksums. Two-Record Sweep (100M): SAL 42.1ms, Safe Rust 43.8ms, C -O3 133.9ms (SAL 3.18x faster than C). Policy Checks (200M): SAL 138.9ms, C -O3 154.6ms, Safe Rust 167.2ms (SAL 20% faster than safe Rust, 11% faster than C). Financial Ledger (100M): SAL 54.4ms, C -O3 54.2ms, Safe Rust 59.7ms (10% faster than safe Rust). Modulo Histogram (100M): SAL 104.6ms, Safe Rust 104.4ms, C 105.1ms. Checked Division (100M): SAL 104.3ms, Safe Rust 104.4ms, C 104.6ms. SAL also beats Go 1.27.5 on 5/5 kernels (up to 2.4x faster) and Zig 0.17.1 -OReleaseSafe by 14-17% on sweep/authz. Proof-driven check removal reaches 2.3x faster than default rustc -O on x86-64.</desc>
   <defs>
     <radialGradient id="rtGlowL" cx="12%" cy="18%" r="48%">
       <stop offset="0%" stop-color="#D86036" stop-opacity="0.16"/>
@@ -63,11 +63,11 @@
     <rect x="212" y="132" width="84.2" height="17" rx="4" fill="#D86036"/>
     <text x="304" y="145" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">42.1 ms</text>
 
-    <rect x="212" y="153" width="84.4" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
-    <text x="304" y="165" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">42.2 ms</text>
+    <rect x="212" y="153" width="87.6" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
+    <text x="308" y="165" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">43.8 ms</text>
 
-    <rect x="212" y="172" width="267.6" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
-    <text x="488" y="184" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">133.8 ms</text>
+    <rect x="212" y="172" width="267.8" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
+    <text x="488" y="184" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">133.9 ms</text>
 
     <rect x="652" y="140" width="214" height="44" rx="10" fill="rgba(216,96,54,0.16)" stroke="rgba(216,96,54,0.46)" stroke-width="1"/>
     <text x="759" y="159" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">3.18× faster than C -O3</text>
@@ -80,18 +80,18 @@
     <text x="34" y="238" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">Policy Checks</text>
     <text x="34" y="258" fill="rgba(244,235,217,0.56)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">benchAuthz · 200M</text>
 
-    <rect x="212" y="216" width="279.6" height="17" rx="4" fill="#D86036"/>
-    <text x="499" y="229" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">139.8 ms</text>
+    <rect x="212" y="216" width="277.8" height="17" rx="4" fill="#D86036"/>
+    <text x="498" y="229" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">138.9 ms</text>
 
-    <rect x="212" y="237" width="330.2" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
-    <text x="550" y="249" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">165.1 ms</text>
+    <rect x="212" y="237" width="334.4" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
+    <text x="554" y="249" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">167.2 ms</text>
 
-    <rect x="212" y="256" width="312.4" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
-    <text x="532" y="268" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">156.2 ms</text>
+    <rect x="212" y="256" width="309.2" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
+    <text x="529" y="268" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">154.6 ms</text>
 
     <rect x="652" y="224" width="214" height="44" rx="10" fill="rgba(216,96,54,0.16)" stroke="rgba(216,96,54,0.46)" stroke-width="1"/>
-    <text x="759" y="243" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">18% faster than Rust</text>
-    <text x="759" y="260" text-anchor="middle" fill="rgba(244,235,217,0.66)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">12% faster than C -O3</text>
+    <text x="759" y="243" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">20% faster than Rust</text>
+    <text x="759" y="260" text-anchor="middle" fill="rgba(244,235,217,0.66)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">11% faster than C -O3</text>
   </g>
   <line x1="34" y1="286" x2="866" y2="286" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
 
@@ -100,14 +100,14 @@
     <text x="34" y="322" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">Financial Ledger</text>
     <text x="34" y="342" fill="rgba(244,235,217,0.56)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">benchLedger · 100M tx</text>
 
-    <rect x="212" y="300" width="108.6" height="17" rx="4" fill="#D86036"/>
-    <text x="328" y="313" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">54.3 ms</text>
+    <rect x="212" y="300" width="108.8" height="17" rx="4" fill="#D86036"/>
+    <text x="329" y="313" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">54.4 ms</text>
 
-    <rect x="212" y="321" width="119.0" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
-    <text x="339" y="333" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">59.5 ms</text>
+    <rect x="212" y="321" width="119.4" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
+    <text x="339" y="333" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">59.7 ms</text>
 
-    <rect x="212" y="340" width="108.6" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
-    <text x="328" y="352" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">54.3 ms</text>
+    <rect x="212" y="340" width="108.4" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
+    <text x="328" y="352" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">54.2 ms</text>
 
     <rect x="652" y="308" width="214" height="44" rx="10" fill="rgba(244,235,217,0.05)" stroke="rgba(244,235,217,0.16)" stroke-width="1"/>
     <text x="759" y="327" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">10% faster than Rust</text>
@@ -120,14 +120,14 @@
     <text x="34" y="406" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">Modulo Histogram</text>
     <text x="34" y="426" fill="rgba(244,235,217,0.56)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">benchBuckets · 100M</text>
 
-    <rect x="212" y="384" width="209.8" height="17" rx="4" fill="#D86036"/>
-    <text x="430" y="397" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">104.9 ms</text>
+    <rect x="212" y="384" width="209.2" height="17" rx="4" fill="#D86036"/>
+    <text x="429" y="397" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">104.6 ms</text>
 
-    <rect x="212" y="405" width="210.4" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
-    <text x="430" y="417" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">105.2 ms</text>
+    <rect x="212" y="405" width="208.8" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
+    <text x="429" y="417" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">104.4 ms</text>
 
-    <rect x="212" y="424" width="208.8" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
-    <text x="429" y="436" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">104.4 ms</text>
+    <rect x="212" y="424" width="210.2" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
+    <text x="430" y="436" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">105.1 ms</text>
 
     <rect x="652" y="392" width="214" height="44" rx="10" fill="rgba(244,235,217,0.05)" stroke="rgba(244,235,217,0.16)" stroke-width="1"/>
     <text x="759" y="411" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Matches C -O3 &amp; Rust</text>
@@ -140,14 +140,14 @@
     <text x="34" y="490" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">Checked Division</text>
     <text x="34" y="510" fill="rgba(244,235,217,0.56)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">benchDivSum · 100M</text>
 
-    <rect x="212" y="468" width="208.8" height="17" rx="4" fill="#D86036"/>
-    <text x="429" y="481" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">104.4 ms</text>
+    <rect x="212" y="468" width="208.6" height="17" rx="4" fill="#D86036"/>
+    <text x="429" y="481" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">104.3 ms</text>
 
-    <rect x="212" y="489" width="212.6" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
-    <text x="433" y="501" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">106.3 ms</text>
+    <rect x="212" y="489" width="208.8" height="15" rx="3.5" fill="#DCA54A" fill-opacity="0.90"/>
+    <text x="429" y="501" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">104.4 ms</text>
 
-    <rect x="212" y="508" width="209.0" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
-    <text x="429" y="520" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">104.5 ms</text>
+    <rect x="212" y="508" width="209.2" height="15" rx="3.5" fill="#477F91" fill-opacity="0.90"/>
+    <text x="429" y="520" fill="rgba(244,235,217,0.80)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">104.6 ms</text>
 
     <rect x="652" y="476" width="214" height="44" rx="10" fill="rgba(244,235,217,0.05)" stroke="rgba(244,235,217,0.16)" stroke-width="1"/>
     <text x="759" y="495" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Matches C -O3 &amp; Rust</text>

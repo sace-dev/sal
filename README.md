@@ -26,7 +26,7 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 
 Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time — usually in **half the code and ceremony**:
 
-- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **1,053,358 lines in 0.59 s** — **2.2× faster than Zig 0.17** and **18.4× faster than Rust** — building 1M lines in **1.9–2.4 s**, and checking the entire 78-file standard library from scratch in **23 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
+- **Slow compiles, borrow-checker fights, and sluggish AI agent loops:** Waiting minutes for builds or wrestling lifetime annotations slows both humans and AI coding agents to a crawl. SAL uses **two compiler backends by design**: a **parallel Cranelift/WASM dev loop** (checking **1,053,358 lines in 0.59 s** — **2.2× faster than Zig 0.17** and **18.4× faster than Rust** — building 1M lines in **1.9–2.4 s**, and checking the entire 78-file standard library from scratch in **25.9 ms**) and a **16-way sharded LLVM `-O3` release backend** — with **zero lifetime annotations**.
 - **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
 - **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs **at or ahead of C `-O3` and overflow-safe Rust** (up to **3.18× faster than C `-O3`** on alias-free workloads) with **no garbage collector** and **deterministic cleanup**.
 - **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
@@ -43,7 +43,7 @@ Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `ru
 
 ### Two compiler backends: instant dev loop + max-speed release
 
-- **Fast dev loop (`sal check` / `sal run` / `sal build`):** Parallel parser, checker, monomorphizer, MIR, WebAssembly emitter, and Cranelift JIT/AOT deliver instant edit-test-run cycles (**1 ms** single-file checks, **2.7 ms** native AOT, **22.9 ms** for the entire 78-file standard library, and **0.59 s check / 1.90 s WASM / 2.43 s native x86-64** on 1,053,358 lines).
+- **Fast dev loop (`sal check` / `sal run` / `sal build`):** Parallel parser, checker, monomorphizer, MIR, WebAssembly emitter, and Cranelift JIT/AOT deliver instant edit-test-run cycles (**1.3 ms** single-file checks, **2.8 ms** native AOT, **25.9 ms** for the entire 78-file standard library, and **0.59 s check / 1.90 s WASM / 2.43 s native x86-64** on 1,053,358 lines).
 - **Production speed (`sal build --release`):** 16-way sharded LLVM `-O3` codegen units, automatic `noalias` register promotion, and proof-driven check removal (**8.90 s** on 1.05M lines — **2.6× faster than `rustc -O`** with 700 MB less RAM, and **4×+ faster than Zig LLVM release**).
 
 <div align="center">
@@ -57,8 +57,8 @@ Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `ru
 <details>
 <summary>Screen-reader &amp; plain-text 5-language 1M-line compile benchmark data</summary>
 
-- **Single file (`benchmarks/bench.sal`, 111 lines, 5 kernels):** `sal check` **1.0 ms** · `sal build --target wasm` **1.5 ms** (`2.9 KB` `.wasm`) · `sal build` Cranelift AOT **2.7 ms** (vs `clang -O3` `27.7 ms`, `rustc -O` `44.3 ms`).
-- **Full 78-file Stdlib v1 (`12,056` lines, `1,156` symbols, cold from scratch):** `sal check --stdlib=stdlib` **22.9 ms** (`526,506 lines/sec`) · Cranelift compile **68.6 ms**.
+- **Single file (`benchmarks/bench.sal`, 111 lines, 5 kernels):** `sal check` **1.3 ms** (min `0.97 ms`) · `sal build --target wasm` **1.6 ms** (`2.9 KB` `.wasm`) · `sal build` Cranelift AOT **2.8 ms** (vs `clang -O3` `27.7 ms`, `rustc -O` `45.4 ms`).
+- **Full 78-file Stdlib v1 (`12,056` lines, `1,156` symbols, cold from scratch):** `sal check --stdlib=stdlib` **25.9 ms** median (min `24.4 ms`, `466k lines/sec`) · Cranelift compile **68.6 ms**.
 - **Uncontended 5-language 1,000,000-line benchmark (exact same 285 modules, 45,600 functions with structs, 3-variant enums, exhaustive `match`/`switch`, loops, cross-module error propagation, cold caches, and all 45,600 symbols verified via `nm` — 1,053,358 lines of SAL):**
   - `SAL check`: **0.59 s** (`1,772,093 lines/sec`, **742 MB RAM**, `9.2` CPU-s — **2.2× faster than Zig 0.17.1**, **18.4× faster than `rustc`** with **3.8× less RAM**).
   - `Zig 0.17.1 check (-ODebug -fno-emit-bin)`: **1.29 s** (`455 MB RAM`, `3.1` CPU-s).
@@ -81,7 +81,7 @@ Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `ru
 
 <div align="center">
   <a href="assets/charts/runtime-speed.svg">
-    <img src="assets/charts/runtime-speed.svg" alt="SAL Runtime Speed vs Safe Rust, C -O3, Go 1.27.5, and Zig 0.17.1: Two-Record Sweep 42.1ms (3.18x faster than C -O3, 13.6% faster than Zig safe), Policy Checks 139.8ms (18% faster than safe Rust, 17% faster than Zig safe, 12% faster than C), Financial Ledger 54.3ms (2.4x faster than Go, 10% faster than safe Rust, matches C), Modulo Histogram 104.9ms (1.7x faster than Go), Checked Division 104.4ms (1.7x faster than Go). Proof check removal reaches 2.3x faster than default rustc -O." width="100%" />
+    <img src="assets/charts/runtime-speed.svg" alt="SAL Runtime Speed vs Safe Rust, C -O3, Go 1.27.5, and Zig 0.17.1: Two-Record Sweep 42.1ms (3.18x faster than C -O3, 13.6% faster than Zig safe), Policy Checks 138.9ms (20% faster than safe Rust, 18% faster than Zig safe, 11% faster than C), Financial Ledger 54.4ms (2.4x faster than Go, 10% faster than safe Rust, matches C), Modulo Histogram 104.6ms (1.7x faster than Go), Checked Division 104.3ms (1.7x faster than Go). Proof check removal reaches 2.3x faster than default rustc -O." width="100%" />
   </a>
   <br />
   <sub>Click chart to open full-size SVG for zooming.</sub>
@@ -90,13 +90,13 @@ Measured on an idle **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `ru
 <details>
 <summary>Screen-reader &amp; plain-text runtime benchmark data</summary>
 
-- **Two-Record Sweep (`sweepAccounts`, 100M ops):** SAL `--release` **42.1 ms** · Overflow-safe Rust `-O` **42.2 ms** · C `clang -O3` **133.8 ms** — SAL is **3.18× faster than C `-O3`** via automatic safe `noalias`.
-- **Policy Checks (`benchAuthz`, 200M ops):** SAL `--release` **139.8 ms** · C `clang -O3` **156.2 ms** · Overflow-safe Rust `-O` **165.1 ms** — SAL is **18% faster than safe Rust** and **12% faster than C `-O3`**.
-- **Financial Ledger (`benchLedger`, 100M tx):** SAL `--release` **54.3 ms** · C `clang -O3` **54.3 ms** · Overflow-safe Rust `-O` **59.5 ms** — **10% faster than safe Rust**, matches C (`1.84B tx/s`).
-- **Modulo Histogram (`benchBuckets`, 100M ops):** SAL `--release` **104.9 ms** · C `clang -O3` **104.4 ms** · Overflow-safe Rust `-O` **105.2 ms** — matches C & Rust with zero loop bounds checks.
-- **Checked Division (`benchDivSum`, 100M ops):** SAL `--release` **104.4 ms** · C `clang -O3` **104.5 ms** · Overflow-safe Rust `-O` **106.3 ms** — matches C & Rust with zero loop div-by-zero traps.
-- **vs. Go 1.27.5 (native, identical checksums):** SAL beats Go on **5 out of 5** kernels — **2.4× faster** on `benchLedger` (`54.3` vs `130.6 ms`), **1.7× faster** on `benchBuckets` (`104.9` vs `178.2 ms`) and `benchDivSum` (`104.4` vs `175.1 ms`), **1.3× faster** on `benchAuthz` (`139.8` vs `179.9 ms`), and **9% faster** on `sweepAccounts` (`42.1` vs `45.9 ms`).
-- **vs. Zig 0.17.1 `-OReleaseSafe` (overflow + bounds safe, identical checksums):** SAL is **13.6% faster** on `sweepAccounts` (`42.1` vs `47.8 ms`; **3.0× faster** than Zig `-OReleaseFast` without manual `noalias` at `127.8 ms`) and **17.1% faster** on `benchAuthz` (`139.8` vs `163.7 ms`), matching Zig on `buckets` (`104.5 ms`), `divSum` (`104.8 ms`), and `ledger` (`52.7 ms`).
+- **Two-Record Sweep (`sweepAccounts`, 100M ops):** SAL `--release` **42.1 ms** · Overflow-safe Rust `-O` **43.8 ms** · C `clang -O3` **133.9 ms** — SAL is **3.18× faster than C `-O3`** via automatic safe `noalias`.
+- **Policy Checks (`benchAuthz`, 200M ops):** SAL `--release` **138.9 ms** · C `clang -O3` **154.6 ms** · Overflow-safe Rust `-O` **167.2 ms** — SAL is **20% faster than safe Rust** and **11% faster than C `-O3`**.
+- **Financial Ledger (`benchLedger`, 100M tx):** SAL `--release` **54.4 ms** · C `clang -O3` **54.2 ms** · Overflow-safe Rust `-O` **59.7 ms** — **10% faster than safe Rust**, matches C (`1.84B tx/s`).
+- **Modulo Histogram (`benchBuckets`, 100M ops):** SAL `--release` **104.6 ms** · Overflow-safe Rust `-O` **104.4 ms** · C `clang -O3` **105.1 ms** — matches C & Rust with zero loop bounds checks.
+- **Checked Division (`benchDivSum`, 100M ops):** SAL `--release` **104.3 ms** · Overflow-safe Rust `-O` **104.4 ms** · C `clang -O3` **104.6 ms** — matches C & Rust with zero loop div-by-zero traps.
+- **vs. Go 1.27.5 (native, identical checksums):** SAL beats Go on **5 out of 5** kernels — **2.4× faster** on `benchLedger` (`54.4` vs `130.6 ms`), **1.7× faster** on `benchBuckets` (`104.6` vs `178.2 ms`) and `benchDivSum` (`104.3` vs `175.1 ms`), **1.3× faster** on `benchAuthz` (`138.9` vs `179.9 ms`), and **9% faster** on `sweepAccounts` (`42.1` vs `45.9 ms`).
+- **vs. Zig 0.17.1 `-OReleaseSafe` (overflow + bounds safe, identical checksums):** SAL is **13.6% faster** on `sweepAccounts` (`42.1` vs `47.8 ms`; **3.0× faster** than Zig `-OReleaseFast` without manual `noalias` at `127.8 ms`) and **17.9% faster** on `benchAuthz` (`138.9` vs `163.7 ms`), matching Zig on `buckets` (`104.5 ms`), `divSum` (`104.8 ms`), and `ledger` (`52.7 ms`).
 - **Proof-driven check removal (`worth-authz`):** Up to **2.3× faster than default `rustc -O`** on x86-64 (`6.61 ms` vs `15.51 ms` per 10M checks), **2.1× faster on Apple Silicon ARM64**, **44% smaller binaries**, and **82 ns/check in 1.7 KB** on an ESP32-P4 microcontroller.
 
 </details>
@@ -177,7 +177,7 @@ Write your logic once, verify it once, and compile straight to the target you ne
 
 <div align="center">
   <a href="assets/charts/architecture.svg">
-    <img src="assets/charts/architecture.svg" alt="SAL Compiler Pipeline: .sal Source flows through the Parallel Checker (1.85M lines/sec) and Verified MIR Proof Optimizer (0 GC, 0 lifetime annotations) to 5 target groups: Native (Cranelift JIT/AOT and LLVM -O3), Edge and Embedded (1.2 KB WASM and ARM/RISC-V), GPU and Industrial (WebGPU WGSL and IEC 61131 PLC), Drop-In Interop (C23 and TypeScript), and Formal Proofs (SMT and Lean 4.36)." width="100%" />
+    <img src="assets/charts/architecture.svg" alt="SAL Compiler Pipeline: .sal Source flows through the Parallel Checker (0.59s for 1M lines) and Verified MIR Proof Optimizer (0 GC, 0 lifetime annotations) to 5 target groups: Native (Cranelift JIT/AOT and LLVM -O3), Edge and Embedded (1.2 KB WASM and ARM/RISC-V), GPU and Industrial (WebGPU WGSL and IEC 61131 PLC), Drop-In Interop (C23 and TypeScript), and Formal Proofs (SMT and Lean 4.36)." width="100%" />
   </a>
   <br />
   <sub>Click diagram to open full-size SVG for zooming.</sub>
@@ -187,7 +187,7 @@ Write your logic once, verify it once, and compile straight to the target you ne
 <summary>Screen-reader &amp; plain-text pipeline description</summary>
 
 1. **`.sal` Codebase:** Logical namespaces, zero brittle relative file imports.
-2. **Parallel Checker (`1.85M+ lines/sec`):** Verifies types, units, contracts, linear single-use resources, side effects, and secret wiping/leak rules.
+2. **Parallel Checker (`0.59 s` for 1.05M lines / `1.77M+ lines/sec`):** Verifies types, units, contracts, linear single-use resources, side effects, and secret wiping/leak rules.
 3. **Verified MIR Proof Optimizer (`0 GC`, `0 'a` lifetimes):** Deletes proven runtime checks, emits safe automatic `noalias`, and inserts deterministic direct-ownership drops.
 4. **10 Live Targets + Lean 4.36:**
    - **Native Machine Code:** Fast Cranelift JIT/AOT (dev) and 16-way sharded LLVM `-O3` (release).
