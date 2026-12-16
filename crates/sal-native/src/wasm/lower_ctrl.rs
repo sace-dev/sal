@@ -62,12 +62,22 @@ impl WasmEmitter<'_> {
     // @sace-calls reject_heap_value
     // @sace-calls store_value
     // @sace-calls emit_scalar
+        // @sace-calls reject_heap_value
+    // @sace-calls store_value
+    // @sace-calls emit_scalar
     fn emit_let(&mut self, name: &str, ty: &MirType, value: &MirExpr) -> Result<(), WasmError> {
         if !wasm_supports(self.mir, ty) {
             self.reject_heap_value(value)?;
             return self.fail(format!("unsupported local binding type `{}` for `{name}` in WebAssembly 1.0", type_name(ty)));
         }
         if is_mem(ty) {
+            if !self.mutated_locals.contains(name)
+                && let MirExprKind::ArrayLit(elems) = &value.kind
+                && let Some(addr) = self.ctx.rodata.lookup(elems, &value.ty)
+            {
+                self.locals.insert(name.to_string(), Binding::Mem { ty: ty.clone(), loc: MemLoc::Static(addr) });
+                return Ok(());
+            }
             let loc = self.temp_slot(ty)?;
             self.store_value(ty, value, &loc)?;
             self.locals.insert(name.to_string(), Binding::Mem { ty: ty.clone(), loc });
@@ -80,7 +90,7 @@ impl WasmEmitter<'_> {
         Ok(())
     }
 
-    /// Storage of `place` (`x`, `x.a.b`).
+        /// Storage of `place` (`x`, `x.a.b`); fails closed if `place` ever resolves to static `rodata`.
     pub fn place_ref(&self, place: &MirPlace) -> Result<PlaceRef, WasmError> {
         let (mut ty, mut loc) = match self.locals.get(&place.local) {
             Some(Binding::Scalar { idx, scalar }) if place.fields.is_empty() => {
@@ -88,6 +98,9 @@ impl WasmEmitter<'_> {
             }
             Some(Binding::EditScalar { addr_local, .. }) if place.fields.is_empty() => {
                 return Ok(PlaceRef::Mem { ty: place.ty.clone(), loc: MemLoc::PtrLocal { idx: *addr_local, offset: 0 } });
+            }
+            Some(Binding::Mem { loc: MemLoc::Static(_), .. }) => {
+                return self.fail(format!("internal error: cannot mutate static rodata binding `{}`", place.local));
             }
             Some(Binding::Mem { ty, loc }) => (ty.clone(), loc.clone()),
             _ => return self.fail(format!("`{}` is not an assignable place", place.local)),

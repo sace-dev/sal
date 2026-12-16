@@ -174,7 +174,7 @@ fn cli_release_size_entry_builds_and_emit_llvm() {
     let dev_out = String::from_utf8_lossy(&dev.stdout);
     assert!(dev_out.contains("AOT compile") && dev_out.contains("liveMain") && !dev_out.contains("deadHelper"), "{dev_out}");
     let wasm_release = run_sal(&["build", "--target", "wasm", "--release"], &[&reach_sal, std::path::Path::new("-o"), &tmp.0.join("x.wasm")]);
-    assert!(!wasm_release.status.success(), "--release must be rejected for wasm");
+    assert!(wasm_release.status.success(), "--release must be accepted for wasm: {}", String::from_utf8_lossy(&wasm_release.stderr));
 
     if sal_codegen::llvm::find_clang().is_none() {
         eprintln!("skipping clang-backed `sal build --release` checks: no clang found");

@@ -6,7 +6,7 @@
 use crate::load_and_check;
 use sal_codegen::aot::{RuntimeLinkInfo, ensure_runtime_staticlib_for_object};
 use crate::flags::{ArgCursor, require_inputs, shake_entries};
-use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_wasm};
+use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES, WasmBuildOptions, compile_module_llvm_object, compile_module_wasm_with_options};
 use sal_codegen::llvm::elide::elide_proved_contracts;
 use sal_mir::debug_map::DebugSources;
 use sal_mir::facts::ProvedFacts;
@@ -31,14 +31,18 @@ struct BuildRequest {
     entries: Vec<String>,
     /// `--proofs <facts>`: elide the contract checks `sal prove --emit-facts` proved.
     proofs: Option<String>,
+    /// Whether `--elide=...` was explicitly passed on the command line.
+    elide_set: bool,
     /// `--elide=smt`: also elide on two-solver SMT facts.
     elide_smt: bool,
     /// `-g`: DWARF and located traps (LLVM builds); the source files once loaded.
     debug: Option<DebugSources>,
+    /// `--wasm-memory-pages <n>`: initial WebAssembly linear-memory pages (`1..=1024`).
+    wasm_memory_pages: Option<u32>,
 }
 
 const BUILD_USAGE: &str =
-    "usage: sal build [--target native|wasm] [--release] [--size] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib_or_path>]... [--stdlib[=<dir>]] <path>... -o <out_path>";
+    "usage: sal build [--target native|wasm] [--release] [--size] [--wasm-memory-pages <1..=1024>] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib_or_path>]... [--stdlib[=<dir>]] <path>... -o <out_path>";
 
 /// Shared LLVM/build flag handler: `--entry`, `-g`, `--size`, `--proofs`, `--elide=smt|certified`.
 fn apply_llvm_flag<'a>(cur: &mut ArgCursor<'a>, flag: &str, inline: Option<&'a str>, cfg: &mut BuildRequest) -> Result<bool, String> {
@@ -56,6 +60,7 @@ fn apply_llvm_flag<'a>(cur: &mut ArgCursor<'a>, flag: &str, inline: Option<&'a s
             cfg.proofs = Some(val.to_owned());
         }
         "--elide" if matches!(inline, Some("smt" | "certified")) => {
+            cfg.elide_set = true;
             cfg.elide_smt = inline == Some("smt");
         }
         _ => return Ok(false),
@@ -77,8 +82,9 @@ fn parse_target(raw: &str) -> Result<BuildTarget, ExitCode> {
 // @sace-calls apply_llvm_flag
 // @sace-calls parse_target
 // @sace-calls require_inputs
+// @sace-calls format_flag
 fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
-    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: false, size: false, entries: Vec::new(), proofs: None, elide_smt: false, debug: None };
+    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: false, size: false, entries: Vec::new(), proofs: None, elide_set: false, elide_smt: false, debug: None, wasm_memory_pages: None };
     let mut out: Option<String> = None;
     let mut cur = ArgCursor::new(args);
 
@@ -100,6 +106,21 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
                 })?;
                 cfg.target = parse_target(val)?;
             }
+            "--wasm-memory-pages" => {
+                let val = cur.value(flag, inline).map_err(|_| {
+                    eprintln!("error: `--wasm-memory-pages` requires a page count in `{MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}`");
+                    ExitCode::FAILURE
+                })?;
+                let Ok(pages) = val.parse::<u32>() else {
+                    eprintln!("error: `--wasm-memory-pages` must be an integer in `{MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}`, got `{val}`");
+                    return Err(ExitCode::FAILURE);
+                };
+                if !(MIN_WASM_MEMORY_PAGES..=MAX_WASM_MEMORY_PAGES).contains(&pages) {
+                    eprintln!("error: `--wasm-memory-pages` must be in `{MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}`, got `{pages}`");
+                    return Err(ExitCode::FAILURE);
+                }
+                cfg.wasm_memory_pages = Some(pages);
+            }
             "-o" | "--out" => {
                 let val = cur.value(flag, inline).map_err(|_| {
                     eprintln!("error: `{flag}` requires an output path");
@@ -108,7 +129,7 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
                 out = Some(val.to_owned());
             }
             other if other.starts_with('-') => {
-                eprintln!("error: unknown option `{other}` for `sal build`");
+                eprintln!("error: unknown option `{}` for `sal build`", crate::flags::format_flag(other, inline));
                 return Err(ExitCode::FAILURE);
             }
             path => cfg.input.push(path.to_owned()),
@@ -121,16 +142,19 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         return Err(ExitCode::FAILURE);
     };
     cfg.out = out;
-    if cfg.target == BuildTarget::Wasm && cfg.release {
-        eprintln!("error: `--release` and `--size` are only supported for `--target native`");
+    if cfg.wasm_memory_pages.is_some() && cfg.target != BuildTarget::Wasm {
+        eprintln!("error: `--wasm-memory-pages` is only supported for `--target wasm`");
         return Err(ExitCode::FAILURE);
     }
-    if (cfg.proofs.is_some() || cfg.elide_smt) && !(cfg.release && cfg.target == BuildTarget::Native) {
+    if (cfg.proofs.is_some() || cfg.elide_set) && !(cfg.release && cfg.target == BuildTarget::Native) {
         eprintln!("error: `--proofs` and `--elide` need an LLVM `--release` / `--size` native build");
         return Err(ExitCode::FAILURE);
     }
-    if cfg.debug.is_some() && !cfg.release {
-        eprintln!("note: `-g` (DWARF and located traps) applies to LLVM `--release` / `--size` builds; ignored here");
+    if cfg.debug.is_some() && !(cfg.release && cfg.target == BuildTarget::Native) {
+        eprintln!("note: `-g` (DWARF and located traps) applies to LLVM `--release` / `--size` native builds; ignored here");
+    }
+    if cfg.target == BuildTarget::Wasm && (cfg.release || cfg.size) {
+        eprintln!("note: `--release` / `--size` have no separate WASM profile; WASM optimizations are already enabled by default");
     }
     Ok(cfg)
 }
@@ -269,18 +293,24 @@ fn emit_llvm_object(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
     ExitCode::SUCCESS
 }
 
-// @sace-calls compile_module_wasm_for_entries
+// @sace-calls compile_module_wasm_with_options
+// @sace-calls compile_module_wasm_for_entries_with_options
 // @sace-calls shake_entries
-fn emit_wasm_bundle(module: &sal_core::Module, entries: &[String], out: &str, check_us: u128) -> ExitCode {
-    let Ok(shaken) = shake_entries(module, entries, "error") else {
+fn emit_wasm_bundle(module: &sal_core::Module, cfg: &BuildRequest, check_us: u128) -> ExitCode {
+    let Ok(shaken) = shake_entries(module, &cfg.entries, "error") else {
         return ExitCode::FAILURE;
     };
-    let roots: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
     let target_mod = shaken.as_ref().unwrap_or(module);
+    let opts = WasmBuildOptions {
+        initial_memory_pages: cfg.wasm_memory_pages,
+        opt_size: cfg.size,
+        release: cfg.release,
+    };
     let artifact = match if roots.is_empty() {
-        compile_module_wasm(target_mod)
+        compile_module_wasm_with_options(target_mod, opts)
     } else {
-        sal_codegen::wasm::compile_module_wasm_for_entries(target_mod, Some(roots.as_slice()))
+        sal_codegen::wasm::compile_module_wasm_for_entries_with_options(target_mod, Some(roots.as_slice()), opts)
     } {
         Ok(a) => a,
         Err(e) => {
@@ -288,6 +318,7 @@ fn emit_wasm_bundle(module: &sal_core::Module, entries: &[String], out: &str, ch
             return ExitCode::FAILURE;
         }
     };
+    let out = cfg.out.as_str();
     if let Err(e) = fs::write(out, &artifact.bytes) {
         eprintln!("error writing `{out}`: {e}");
         return ExitCode::FAILURE;
@@ -336,7 +367,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
             let entry_slice = (!roots.is_empty()).then_some(roots.as_slice());
             emit_native_object(shaken.as_ref().unwrap_or(&module), entry_slice, &cfg.out, check_us)
         }
-        BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg.entries, &cfg.out, check_us),
+        BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg, check_us),
     };
     if cfg.target == BuildTarget::Native && built == ExitCode::SUCCESS {
         crate::stdlib_resolve::report_link_inputs(&module, &cfg.out, &links);
@@ -350,10 +381,11 @@ const EMIT_LLVM_USAGE: &str = "usage: sal emit llvm [--size] [-g] [--proofs <fac
 // @sace-calls load_proved_facts
 // @sace-calls emit_module_llvm_ir_with
 // @sace-calls require_inputs
+// @sace-calls format_flag
 /// Execute `sal emit llvm [--size] [-g] [--proofs <facts>] [--entry <fn>]... <path>...`: print the
 /// `SAL-MIR` lowered LLVM IR (without the checks valid `--proofs` facts elide; `-g` adds DWARF).
 pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
-    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_smt: false, debug: None };
+    let mut cfg = BuildRequest { target: BuildTarget::Native, input: Vec::new(), out: String::new(), release: true, size: false, entries: Vec::new(), proofs: None, elide_set: false, elide_smt: false, debug: None, wasm_memory_pages: None };
     let mut cur = ArgCursor::new(args);
     while let Some((flag, inline)) = cur.next_arg() {
         match apply_llvm_flag(&mut cur, flag, inline, &mut cfg) {
@@ -365,7 +397,7 @@ pub fn cmd_emit_llvm(args: &[String]) -> ExitCode {
             }
         }
         if flag.starts_with('-') {
-            eprintln!("error: unexpected argument `{flag}`\n{EMIT_LLVM_USAGE}");
+            eprintln!("error: unexpected argument `{}`\n{EMIT_LLVM_USAGE}", crate::flags::format_flag(flag, inline));
             return ExitCode::FAILURE;
         }
         cfg.input.push(flag.to_owned());

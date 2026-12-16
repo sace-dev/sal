@@ -38,7 +38,20 @@ pub fn trap_if_top(code: &mut CodeBuf, exit: TrapExit) {
 }
 
 // @sace-calls trap_exit
+// @sace-calls call_internal
 pub fn emit_sub64_checked_arith(emitter: &mut WasmEmitter<'_>, op: BinOp, w: IntWidth) {
+    if w == IntWidth::Int32
+        && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+        && emitter.dec_mark.is_none()
+    {
+        let helper = match op {
+            BinOp::Add => CHK_I32_ADD,
+            BinOp::Sub => CHK_I32_SUB,
+            _ => CHK_I32_MUL,
+        };
+        emitter.code.call_internal(helper);
+        return;
+    }
     let signed = w.is_signed();
     let (a, b, r) = emitter.scratch_i64_triple();
     let t = emitter.trap_exit();
@@ -342,4 +355,57 @@ pub fn emit_float_to_int_guard(emitter: &mut WasmEmitter<'_>, f64_src: bool, dw:
     c.op(0x45); // i32.eqz
     trap_if_top(c, t);
     c.local_get(x);
+}
+
+pub(super) const CHK_I32_ADD: &str = "__sal_chk_i32_add";
+pub(super) const CHK_I32_SUB: &str = "__sal_chk_i32_sub";
+pub(super) const CHK_I32_MUL: &str = "__sal_chk_i32_mul";
+
+// @sace-calls trap_if_top
+/// Builds the lazily-emitted internal `(i32, i32) -> i32` checked `Int32` arithmetic helpers
+/// requested in `used`, returning `(name, type_idx, body)` triples in deterministic order.
+pub(super) fn checked_i32_helpers(
+    used: &std::collections::BTreeSet<&'static str>,
+    types: &mut Vec<super::encode::FuncType>,
+    wipe_fn: u32,
+) -> Vec<(&'static str, u32, super::encode::RawFuncBody)> {
+    let specs = [
+        (CHK_I32_ADD, 0x7Cu8), // i64.add
+        (CHK_I32_SUB, 0x7Du8), // i64.sub
+        (CHK_I32_MUL, 0x7Eu8), // i64.mul
+    ];
+    if !specs.iter().any(|(name, _)| used.contains(name)) {
+        return Vec::new();
+    }
+    let ty = super::encode::intern_func_type(
+        types,
+        super::encode::FuncType {
+            params: vec![ValType::I32, ValType::I32],
+            results: vec![ValType::I32],
+        },
+    );
+    let exit = TrapExit { dec_mark: None, wipe_fn };
+    let mut out = Vec::new();
+    for (name, op) in specs {
+        if !used.contains(name) {
+            continue;
+        }
+        let mut c = CodeBuf::new();
+        c.local_get(0);
+        c.op(0xAC); // i64.extend_i32_s
+        c.local_get(1);
+        c.op(0xAC); // i64.extend_i32_s
+        c.op(op);
+        c.local_set(2);
+        c.local_get(2);
+        c.op(0xA7); // i32.wrap_i64
+        c.op(0xAC); // i64.extend_i32_s
+        c.local_get(2);
+        c.op(0x52); // i64.ne
+        trap_if_top(&mut c, exit);
+        c.local_get(2);
+        c.op(0xA7); // i32.wrap_i64
+        out.push((name, ty, super::encode::RawFuncBody { locals: vec![(1, ValType::I64)], code: c }));
+    }
+    out
 }

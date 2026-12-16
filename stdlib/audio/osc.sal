@@ -1,0 +1,218 @@
+namespace stdlib.audio
+  function wrapPhase(phase: Int32) returns Int32
+    ensures result >= 0 and result < 1024
+  do
+    let rem = (phase as Int64 % 1024) as Int32
+    if rem < 0
+      return rem + 1024
+    end
+    return rem
+  end
+
+  function audioI32ToU32(v: Int32) returns UInt32
+  do
+    return if v >= 0
+      v as UInt32
+    else
+      ~(-(v + 1)) as UInt32
+    end
+  end
+
+  function audioU32ToI32(v: UInt32) returns Int32
+  do
+    return if v <= 2147483647
+      v as Int32
+    else
+      -(~v) as Int32 - 1
+    end
+  end
+
+  function clampPcm16(v: Int64) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    if v > 32767
+      return 32767
+    end
+    if v < -32767
+      return -32767
+    end
+    return v as Int32
+  end
+
+  function sineQuarter(x: Int32) returns Int32
+    requires x >= 0 and x <= 256
+    ensures result >= 0 and result <= 32767
+  do
+    let u = x as Int64
+    let u2 = u * u
+    let k7: Int64 = 9716367
+    let k5: Int64 = 171133440
+    let k3: Int64 = 1387155136
+    let k1: Int64 = 3373156480
+    let t1 = k5 - u2 * k7 / 65536
+    let t2 = k3 - u2 * t1 / 65536
+    let t3 = k1 - u2 * t2 / 65536
+    let mag = (u * t3 + 8388608) / 16777216
+    if mag > 32767
+      return 32767
+    end
+    if mag < 0
+      return 0
+    end
+    return mag as Int32
+  end
+
+  function sineOsc(phase: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    let p = wrapPhase(phase)
+    if p < 256
+      return sineQuarter(p)
+    end
+    if p < 512
+      return sineQuarter(512 - p)
+    end
+    if p < 768
+      return -sineQuarter(p - 512)
+    end
+    return -sineQuarter(1024 - p)
+  end
+
+  function triOsc(phase: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    let p = wrapPhase(phase)
+    if p < 256
+      return p * 32767 / 256
+    end
+    if p < 768
+      return (512 - p) * 32767 / 256
+    end
+    return (p - 1024) * 32767 / 256
+  end
+
+  function sawOsc(phase: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    let p = wrapPhase(phase)
+    return (2 * p - 1023) * 32767 / 1023
+  end
+
+  function squareOsc(phase: Int32, duty: Int32) returns Int32
+    requires duty >= 1 and duty <= 1023
+    ensures result == 32767 or result == -32767
+  do
+    let p = wrapPhase(phase)
+    if p < duty
+      return 32767
+    end
+    return -32767
+  end
+
+  function fmOsc(carrierPhase: Int32, modPhase: Int32, modIndex: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    let modVal = sineOsc(modPhase) as Int64
+    let offset = modVal * modIndex as Int64 / 32767
+    let shifted = (carrierPhase as Int64 + offset) % 1024
+    let wrapped = if shifted < 0
+      (shifted + 1024) as Int32
+    else
+      shifted as Int32
+    end
+    return sineOsc(wrapped)
+  end
+
+  function noiseNext(seed: Int32) returns Int32
+  do
+    let u = audioI32ToU32(seed)
+    let next = wrappingAdd(wrappingMul(u, 1664525 as UInt32), 1013904223 as UInt32)
+    return audioU32ToI32(next)
+  end
+
+  function noiseSample(seed: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    var u = audioI32ToU32(seed)
+    u = u ^ u >> 16
+    u = wrappingMul(u, 2246822519 as UInt32)
+    u = u ^ u >> 13
+    let raw = (u >> 16) as Int32 - 32768
+    if raw < -32767
+      return -32767
+    end
+    return raw
+  end
+
+  function mixClamp(a: Int32, b: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    return clampPcm16(a as Int64 + b as Int64)
+  end
+
+  function phaseStep(freqHz: Int32, sampleRate: Int32) returns Int32
+    requires sampleRate > 0
+    ensures result >= 0
+  do
+    if freqHz <= 0
+      return 0
+    end
+    let sr = sampleRate as Int64
+    let step = (freqHz as Int64 * 262144 + sr / 2) / sr
+    if step > 2147483647
+      return 2147483647
+    end
+    return step as Int32
+  end
+
+  function midiSemitoneOct8Q8(semi: Int32) returns UInt64
+    requires semi >= 0 and semi <= 11
+  do
+    if semi == 0
+      return 1071618 as UInt64
+    end
+    if semi == 1
+      return 1135340 as UInt64
+    end
+    if semi == 2
+      return 1202851 as UInt64
+    end
+    if semi == 3
+      return 1274376 as UInt64
+    end
+    if semi == 4
+      return 1350154 as UInt64
+    end
+    if semi == 5
+      return 1430439 as UInt64
+    end
+    if semi == 6
+      return 1515497 as UInt64
+    end
+    if semi == 7
+      return 1605613 as UInt64
+    end
+    if semi == 8
+      return 1701088 as UInt64
+    end
+    if semi == 9
+      return 1802240 as UInt64
+    end
+    if semi == 10
+      return 1909407 as UInt64
+    end
+    return 2022946 as UInt64
+  end
+
+  function midiToHz(note: Int32) returns Int32
+    requires note >= 21 and note <= 108
+    ensures result >= 27 and result <= 4186
+  do
+    let octave = note / 12
+    let semi = note % 12
+    let shift = (17 - octave) as UInt64
+    let baseQ8 = midiSemitoneOct8Q8(semi)
+    let half = 1 as UInt64 << shift - 1 as UInt64
+    return (baseQ8 + half >> shift) as Int32
+  end
+end

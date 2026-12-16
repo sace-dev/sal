@@ -1,0 +1,370 @@
+namespace stdlib.math
+  function minInt(a: Int64, b: Int64) returns Int64
+    ensures result <= a and result <= b
+  do
+    if a <= b
+      return a
+    end
+    return b
+  end
+
+  function maxInt(a: Int64, b: Int64) returns Int64
+    ensures result >= a and result >= b
+  do
+    if a >= b
+      return a
+    end
+    return b
+  end
+
+  function clampInt(x: Int64, lo: Int64, hi: Int64) returns Int64
+    requires lo <= hi
+    ensures result >= lo and result <= hi
+  do
+    if x < lo
+      return lo
+    end
+    if x > hi
+      return hi
+    end
+    return x
+  end
+
+  function absInt(x: Int64) returns Int64
+    ensures result >= 0
+  do
+    if x == -9223372036854775807 - 1
+      return 9223372036854775807
+    end
+    if x < 0
+      return -x
+    end
+    return x
+  end
+
+  function signInt(x: Int64) returns Int64
+    ensures result >= -1 and result <= 1
+  do
+    if x < 0
+      return -1
+    end
+    if x > 0
+      return 1
+    end
+    return 0
+  end
+
+  function isqrtInt(n: Int64) returns Int64
+    requires n >= 0
+    ensures result >= 0 and result <= 3037000499 and result * result <= n
+  do
+    var lo: Int64 = 0
+    var hi: Int64 = if n < 3037000499
+      n
+    else
+      3037000499
+    end
+    var ans: Int64 = 0
+    while lo <= hi
+      let mid = lo + (hi - lo) / 2
+      let sq = mid * mid
+      if sq == n
+        return mid
+      end
+      if sq < n
+        ans = mid
+        lo = mid + 1
+      else
+        hi = mid - 1
+      end
+    end
+    return ans
+  end
+
+  private function absToU64(x: Int64) returns UInt64
+  do
+    if x == -9223372036854775807 - 1
+      return 9223372036854775808
+    end
+    if x < 0
+      return (-x) as UInt64
+    end
+    return x as UInt64
+  end
+
+  function gcdInt(a: Int64, b: Int64) returns Int64
+    ensures result >= 0
+  do
+    var x = absToU64(a)
+    var y = absToU64(b)
+    while y != 0
+      let r = x % y
+      x = y
+      y = r
+    end
+    if x > 9223372036854775807
+      return 9223372036854775807
+    end
+    return x as Int64
+  end
+
+  private function satMulInt(a: Int64, b: Int64) returns Int64
+  do
+    if a == 0 or b == 0
+      return 0
+    end
+    let neg = a < 0 and b > 0 or a > 0 and b < 0
+    let ua = absToU64(a)
+    let ub = absToU64(b)
+    let lim: UInt64 = if neg
+      9223372036854775808
+    else
+      9223372036854775807
+    end
+    if ua > lim / ub
+      if neg
+        return -9223372036854775807 - 1
+      end
+      return 9223372036854775807
+    end
+    let prod = ua * ub
+    if neg
+      if prod == 9223372036854775808
+        return -9223372036854775807 - 1
+      end
+      return -prod as Int64
+    end
+    return prod as Int64
+  end
+
+  function powInt(base: Int64, exp: Int64) returns Int64
+    requires exp >= 0
+  do
+    if exp == 0
+      return 1
+    end
+    if base == 0
+      return 0
+    end
+    if base == 1
+      return 1
+    end
+    if base == -1
+      if exp % 2 == 0
+        return 1
+      end
+      return -1
+    end
+    var acc: Int64 = 1
+    var cur = base
+    var e = exp
+    while e > 0
+      if e % 2 == 1
+        acc = satMulInt(acc, cur)
+      end
+      e = e / 2
+      if e > 0
+        cur = satMulInt(cur, cur)
+      end
+    end
+    return acc
+  end
+
+  function minI32(a: Int32, b: Int32) returns Int32
+    ensures result <= a and result <= b
+  do
+    if a <= b
+      return a
+    end
+    return b
+  end
+
+  function maxI32(a: Int32, b: Int32) returns Int32
+    ensures result >= a and result >= b
+  do
+    if a >= b
+      return a
+    end
+    return b
+  end
+
+  function clampI32(x: Int32, lo: Int32, hi: Int32) returns Int32
+    requires lo <= hi
+    ensures result >= lo and result <= hi
+  do
+    if x < lo
+      return lo
+    end
+    if x > hi
+      return hi
+    end
+    return x
+  end
+
+  function absI32(x: Int32) returns Int32
+    ensures result >= 0
+  do
+    if x == -2147483647 - 1
+      return 2147483647
+    end
+    if x < 0
+      return -x
+    end
+    return x
+  end
+
+  function signI32(x: Int32) returns Int32
+    ensures result >= -1 and result <= 1
+  do
+    if x < 0
+      return -1
+    end
+    if x > 0
+      return 1
+    end
+    return 0
+  end
+
+  function lerpI32(a: Int32, b: Int32, tQ8: Int32) returns Int32
+    requires tQ8 >= 0 and tQ8 <= 256
+  do
+    let a64 = a as Int64
+    let b64 = b as Int64
+    let t64 = tQ8 as Int64
+    let diff = b64 - a64
+    let blended = a64 + diff * t64 / 256
+    return blended as Int32
+  end
+
+  function isqrtI32(n: Int32) returns Int32
+    requires n >= 0
+    ensures result >= 0 and result <= 46340 and result * result <= n
+  do
+    var lo: Int32 = 0
+    var hi: Int32 = if n < 46340
+      n
+    else
+      46340
+    end
+    var ans: Int32 = 0
+    while lo <= hi
+      let mid = lo + (hi - lo) / 2
+      let sq = mid * mid
+      if sq == n
+        return mid
+      end
+      if sq < n
+        ans = mid
+        lo = mid + 1
+      else
+        hi = mid - 1
+      end
+    end
+    return ans
+  end
+
+  function minF64(a: Float64, b: Float64) returns Float64
+  do
+    if a != a
+      return a
+    end
+    if b != b
+      return b
+    end
+    if a < b
+      return a
+    end
+    if b < a
+      return b
+    end
+    if a == 0.0
+      return 0.0
+    end
+    return a
+  end
+
+  function maxF64(a: Float64, b: Float64) returns Float64
+  do
+    if a != a
+      return a
+    end
+    if b != b
+      return b
+    end
+    if a > b
+      return a
+    end
+    if b > a
+      return b
+    end
+    if a == 0.0
+      return 0.0
+    end
+    return a
+  end
+
+  function clampF64(x: Float64, lo: Float64, hi: Float64) returns Float64
+    requires lo <= hi
+  do
+    if x < lo
+      return lo
+    end
+    if x > hi
+      return hi
+    end
+    return x
+  end
+
+  function absF64(x: Float64) returns Float64
+  do
+    if x < 0.0
+      return -x
+    end
+    if x == 0.0
+      return 0.0
+    end
+    return x
+  end
+
+  function lerpF64(a: Float64, b: Float64, t: Float64) returns Float64
+  do
+    if t == 0.0
+      return a
+    end
+    if t == 1.0
+      return b
+    end
+    if a <= 0.0 and b >= 0.0 or a >= 0.0 and b <= 0.0
+      return (1.0 - t) * a + t * b
+    end
+    return a + (b - a) * t
+  end
+
+  law clampInBounds(x: Int64, lo: Int64, hi: Int64)
+    requires lo <= hi
+    let c = clampInt(x, lo, hi)
+    ensures c >= lo and c <= hi
+  end
+
+  law minLeMax(a: Int64, b: Int64)
+    ensures minInt(a, b) <= maxInt(a, b)
+  end
+
+  law isqrtBounds(n: Int64)
+    requires n >= 0 and n <= 1000000000000
+    let r = isqrtInt(n)
+    ensures r >= 0 and r * r <= n and (r + 1) * (r + 1) > n
+  end
+
+  law clampI32InBounds(x: Int32, lo: Int32, hi: Int32)
+    requires lo <= hi
+    let c = clampI32(x, lo, hi)
+    ensures c >= lo and c <= hi
+  end
+
+  law isqrtI32Bounds(n: Int32)
+    requires n >= 0 and n <= 2147395599
+    let r = isqrtI32(n)
+    ensures r >= 0 and r * r <= n and (r + 1) * (r + 1) > n
+  end
+end

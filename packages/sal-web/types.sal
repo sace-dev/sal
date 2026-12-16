@@ -1,0 +1,164 @@
+namespace sal.web
+  record WebInput
+    pointerX: Int32
+    pointerY: Int32
+    pointerDown: Int32
+    keysMask: Int32
+    action: Int32
+  end
+
+  record WebAudioTrigger
+    patch: Int32
+    freqHz: Int32
+    gainQ10: Int32
+    durationMs: Int32
+  end
+
+  function keyBitLeft() returns Int32
+    ensures result == 1
+  do
+    return 1
+  end
+
+  function keyBitRight() returns Int32
+    ensures result == 2
+  do
+    return 2
+  end
+
+  function keyBitUp() returns Int32
+    ensures result == 4
+  do
+    return 4
+  end
+
+  function keyBitDown() returns Int32
+    ensures result == 8
+  do
+    return 8
+  end
+
+  function keyBitAction() returns Int32
+    ensures result == 16
+  do
+    return 16
+  end
+
+  function keyLeftPressed(keysMask: Int32) returns Bool
+  do
+    return keysMask & keyBitLeft() != 0
+  end
+
+  function keyRightPressed(keysMask: Int32) returns Bool
+  do
+    return keysMask & keyBitRight() != 0
+  end
+
+  function keyUpPressed(keysMask: Int32) returns Bool
+  do
+    return keysMask & keyBitUp() != 0
+  end
+
+  function keyDownPressed(keysMask: Int32) returns Bool
+  do
+    return keysMask & keyBitDown() != 0
+  end
+
+  function keyActionPressed(keysMask: Int32) returns Bool
+  do
+    return keysMask & keyBitAction() != 0
+  end
+
+  function emptyInput() returns WebInput
+  do
+    return WebInput(pointerX: 0, pointerY: 0, pointerDown: 0, keysMask: 0, action: 0)
+  end
+
+  function pointerIsDown(input: WebInput) returns Bool
+  do
+    return input.pointerDown != 0
+  end
+
+  function silentAudioTrigger() returns WebAudioTrigger
+  do
+    return WebAudioTrigger(patch: 0, freqHz: 0, gainQ10: 0, durationMs: 0)
+  end
+
+  function audioTriggerActive(trigger: WebAudioTrigger) returns Bool
+  do
+    return trigger.durationMs > 0 and trigger.gainQ10 > 0
+  end
+
+  test "key bitmask constants and helpers decode single and combined masks" effects none
+  do
+    assertEq(keyBitLeft(), 1)
+    assertEq(keyBitRight(), 2)
+    assertEq(keyBitUp(), 4)
+    assertEq(keyBitDown(), 8)
+    assertEq(keyBitAction(), 16)
+
+    assert(not keyLeftPressed(0))
+    assert(not keyRightPressed(0))
+    assert(not keyUpPressed(0))
+    assert(not keyDownPressed(0))
+    assert(not keyActionPressed(0))
+
+    assert(keyLeftPressed(keyBitLeft()))
+    assert(not keyRightPressed(keyBitLeft()))
+    assert(keyRightPressed(keyBitRight()))
+    assert(keyUpPressed(keyBitUp()))
+    assert(keyDownPressed(keyBitDown()))
+    assert(keyActionPressed(keyBitAction()))
+
+    let diagAction = keyBitLeft() | keyBitUp() | keyBitAction()
+    assert(keyLeftPressed(diagAction))
+    assert(not keyRightPressed(diagAction))
+    assert(keyUpPressed(diagAction))
+    assert(not keyDownPressed(diagAction))
+    assert(keyActionPressed(diagAction))
+
+    let allMask = keyBitLeft() | keyBitRight() | keyBitUp() | keyBitDown() | keyBitAction()
+    assertEq(allMask, 31)
+    assert(keyLeftPressed(allMask))
+    assert(keyRightPressed(allMask))
+    assert(keyUpPressed(allMask))
+    assert(keyDownPressed(allMask))
+    assert(keyActionPressed(allMask))
+
+    let highOnly: Int32 = 32
+    assert(not keyLeftPressed(highOnly))
+    assert(not keyRightPressed(highOnly))
+    assert(not keyUpPressed(highOnly))
+    assert(not keyDownPressed(highOnly))
+    assert(not keyActionPressed(highOnly))
+  end
+
+  test "WebInput and WebAudioTrigger helpers classify active and idle states" effects none
+  do
+    let idle = emptyInput()
+    assertEq(idle.pointerX, 0)
+    assertEq(idle.pointerY, 0)
+    assertEq(idle.pointerDown, 0)
+    assertEq(idle.keysMask, 0)
+    assertEq(idle.action, 0)
+    assert(not pointerIsDown(idle))
+
+    let active = WebInput(
+      pointerX: 160,
+      pointerY: 96,
+      pointerDown: 1,
+      keysMask: keyBitRight() | keyBitAction(),
+      action: 1,
+    )
+    assert(pointerIsDown(active))
+    assert(keyRightPressed(active.keysMask))
+    assert(keyActionPressed(active.keysMask))
+    assert(not keyLeftPressed(active.keysMask))
+
+    let silent = silentAudioTrigger()
+    assert(not audioTriggerActive(silent))
+    assert(not audioTriggerActive(WebAudioTrigger(patch: 1, freqHz: 440, gainQ10: 0, durationMs: 120)))
+    assert(not audioTriggerActive(WebAudioTrigger(patch: 1, freqHz: 440, gainQ10: 512, durationMs: 0)))
+    assert(audioTriggerActive(WebAudioTrigger(patch: 2, freqHz: 880, gainQ10: 768, durationMs: 90)))
+  end
+end

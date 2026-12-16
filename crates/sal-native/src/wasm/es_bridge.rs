@@ -1,9 +1,10 @@
 //! ES2022 host loader generator for SAL WebAssembly 1.0 binaries, including a
 //! standalone exact `BigInt` `Decimal128` host runtime when `"env"` imports are used.
 
-use super::encode::ValType;
-use sal_core::symbols::js::JS_DANGEROUS_PROPS;
 use std::fmt::Write as _;
+use sal_core::symbols::js::JS_DANGEROUS_PROPS;
+use sal_mir::mir::{MirFunction, MirModule};
+use super::es_views;
 
 /// How the loader hands a result back to JS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,16 +25,27 @@ pub enum ExportRet {
     Sret(u32),
 }
 
-/// One exported function as the loader sees it: name, `(parameter, value type)` pairs (the
+/// How the loader coerces one exported parameter from JS to WebAssembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportParam {
+    /// `Bool` passed by value (WASM `i64`): canonicalized via `p ? 1n : 0n`.
+    Bool,
+    /// Other `i64` scalar: coerced via `BigInt(p)`.
+    I64,
+    /// `i32` / `f32` / `f64` scalar or linear-memory pointer: coerced via `Number(p)`.
+    Num,
+}
+
+/// One exported function as the loader sees it: name, `(parameter, coercion)` pairs (the
 /// loader names them positionally), and how its result comes back.
 pub struct ExportSig<'a> {
     pub name: &'a str,
-    pub params: Vec<(&'a str, ValType)>,
+    pub params: Vec<(&'a str, ExportParam)>,
     pub ret: ExportRet,
 }
 
 /// Loader helpers the resolved object owns.
-const LOADER_KEYS: &[&str] = &["memory", "exports", "liveAllocations", "resetRuntime"];
+const LOADER_KEYS: &[&str] = &["memory", "exports", "views", "liveAllocations", "resetRuntime"];
 
 /// Whether a SAL export named `name` is reachable only as `loaded.exports[name]`: a loader
 /// helper, or a `sal_core::symbols::js` dangerous key, so it can neither make the result
@@ -42,26 +54,38 @@ fn is_loader_reserved(name: &str) -> bool {
     LOADER_KEYS.contains(&name) || JS_DANGEROUS_PROPS.contains(&name)
 }
 
-/// Result buffers: `outPtr` validates a caller-supplied `sret` address, `wideRet` reads a
-/// 128-bit integer result (allocating its buffer on the shadow stack when none is given).
-const JS_RESULT_HELPERS: &str = "  const outPtr = (p, size) => {\n    \
+/// Result buffers: `outPtr` validates a caller-supplied `sret` address (rejecting read-only
+/// `rodata` when present, matching `EntryGuard`), `wideRet` reads a 128-bit integer result
+/// (allocating its buffer on the shadow stack when none is given).
+fn render_result_helpers(rodata_span: Option<(u32, u32)>) -> String {
+    let rodata_check = match rodata_span {
+        Some((r_base, _)) => format!(
+            "    if (at + size > {r_base}) throw new RangeError('SAL result pointer must stay below read-only data at {r_base}, got ' + p);\n"
+        ),
+        None => String::new(),
+    };
+    format!(
+        "  const outPtr = (p, size) => {{\n    \
   const at = Number(p);\n    \
-  if (!Number.isInteger(at) || at <= 0 || exports.memory.buffer.byteLength < at + size) \
-throw new RangeError('SAL result pointer must address ' + size + ' bytes of linear memory above 0, got ' + p);\n    \
+  if (!Number.isSafeInteger(at) || at <= 0 || exports.memory.buffer.byteLength < at + size) \
+throw new RangeError('SAL result pointer must address ' + size + ' bytes of linear memory above 0, got ' + p);\n\
+{rodata_check}    \
   return at;\n  \
-};\n  \
-const wideRet = (p, signed, run) => {\n    \
+}};\n  \
+const wideRet = (p, signed, run) => {{\n    \
   const own = p === undefined, sp = exports.__sal_sp_get();\n    \
   const at = own ? (sp - 16) & ~15 : outPtr(p, 16);\n    \
   if (own && at <= 0) throw new RangeError('SAL shadow stack exhausted');\n    \
   if (own) exports.__sal_sp_set(at);\n    \
-  try {\n      \
+  try {{\n      \
     run(at);\n      \
-    const v = new DataView(exports.memory.buffer);\n      \
+    const v = new globalThis.DataView(exports.memory.buffer);\n      \
     const bits = (v.getBigUint64(at + 8, true) << 64n) | v.getBigUint64(at, true);\n      \
     return signed ? BigInt.asIntN(128, bits) : bits;\n    \
-  } finally { if (own) exports.__sal_sp_set(sp); }\n  \
-};\n";
+  }} finally {{ if (own) exports.__sal_sp_set(sp); }}\n  \
+}};\n"
+    )
+}
 
 /// `sal_rt_dec_hash` over a host `[mantissa, scale]` pair, bit-identical to `runtime::decimal`:
 /// trailing zeros stripped, then `[mantissa_lo, mantissa_hi, scale]` folded with the FNV-1a /
@@ -195,14 +219,24 @@ const JS_DECIMAL_HOST: &str = r#"export function createDecimalHost() {
 }
 "#;
 
+// @sace-calls render_record_views
+// @sace-calls render_result_helpers
 // @sace-calls render_export
 // @sace-calls is_loader_reserved
 /// The ES2022 `instantiateSal(bytes[, imports])` loader: SAL exports live on `loaded.exports`
 /// (a null-prototype object) and, unless [`is_loader_reserved`] holds for their name, also directly on
-/// `loaded`; the resolved object is never thenable.
-pub fn render_es_bridge(exports: &[ExportSig<'_>], has_imports: bool) -> String {
-    let mut out = String::with_capacity(exports.len().saturating_mul(170) + 1024);
+/// `loaded`; typed record view classes are exported at top level and attached to `loaded.views`.
+pub fn render_es_bridge(
+    exports: &[ExportSig<'_>],
+    mir: &MirModule,
+    exported: &[&MirFunction],
+    has_imports: bool,
+    rodata_span: Option<(u32, u32)>,
+) -> String {
+    let views = es_views::render_record_views(mir, exported, rodata_span);
+    let mut out = String::with_capacity(exports.len().saturating_mul(170) + views.code.len() + 1024);
     out.push_str("// Generated by SAL WebAssembly 1.0 backend (ES2022)\n");
+    out.push_str(&views.code);
     let helpers = if has_imports {
         out.push_str(JS_DEC_HASH_HOST);
         out.push_str(JS_DECIMAL_HOST);
@@ -232,13 +266,14 @@ pub fn render_es_bridge(exports: &[ExportSig<'_>], has_imports: bool) -> String 
         );
         ""
     };
-    out.push_str(JS_RESULT_HELPERS);
+    out.push_str(&render_result_helpers(rodata_span));
     out.push_str("  const sal = Object.assign(Object.create(null), {\n");
     for sig in exports {
         render_export(&mut out, sig);
     }
     out.push_str("  });\n");
-    let _ = writeln!(out, "  const loaded = {{ memory: exports.memory, exports: sal{helpers} }};");
+    out.push_str(&views.map_code);
+    let _ = writeln!(out, "  const loaded = {{ memory: exports.memory, exports: sal, views{helpers} }};");
     for sig in exports.iter().filter(|s| !is_loader_reserved(s.name)) {
         let key = format!("{:?}", sig.name);
         let _ = writeln!(out, "  loaded[{key}] = sal[{key}];");
@@ -259,11 +294,12 @@ fn render_export(out: &mut String, sig: &ExportSig<'_>) {
     };
     let mut arg_names = Vec::with_capacity(sig.params.len() + 1);
     let mut call_args = vec![format!("exports[{key}]")];
-    for (i, &(_, vty)) in sig.params.iter().enumerate() {
+    for (i, &(_, pty)) in sig.params.iter().enumerate() {
         let p = format!("p{i}");
-        call_args.push(match vty {
-            ValType::I64 => format!("BigInt({p})"),
-            ValType::I32 | ValType::F32 | ValType::F64 => format!("Number({p})"),
+        call_args.push(match pty {
+            ExportParam::Bool => format!("{p} ? 1n : 0n"),
+            ExportParam::I64 => format!("BigInt({p})"),
+            ExportParam::Num => format!("Number({p})"),
         });
         arg_names.push(p);
     }

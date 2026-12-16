@@ -1,0 +1,375 @@
+namespace stdlib.gfx
+  function foldUpperAscii(ascii: Int32) returns Int32
+  do
+    if ascii >= 97 and ascii <= 122
+      return ascii - 32
+    end
+    return ascii
+  end
+
+  function glyph3x5Digit(c: Int32) returns Int32
+    ensures result >= 0 and result <= 32767
+  do
+    if c == 48
+      return 31599
+    else if c == 49
+      return 11415
+    else if c == 50
+      return 29671
+    else if c == 51
+      return 29647
+    else if c == 52
+      return 23497
+    else if c == 53
+      return 31183
+    else if c == 54
+      return 31215
+    else if c == 55
+      return 29266
+    else if c == 56
+      return 31727
+    else if c == 57
+      return 31695
+    end
+    return 0
+  end
+
+  function glyph3x5LetterAM(c: Int32) returns Int32
+    ensures result >= 0 and result <= 32767
+  do
+    if c == 65
+      return 11245
+    else if c == 66
+      return 27566
+    else if c == 67
+      return 31015
+    else if c == 68
+      return 27502
+    else if c == 69
+      return 31143
+    else if c == 70
+      return 31140
+    else if c == 71
+      return 31087
+    else if c == 72
+      return 23533
+    else if c == 73
+      return 29847
+    else if c == 74
+      return 4719
+    else if c == 75
+      return 23469
+    else if c == 76
+      return 18727
+    else if c == 77
+      return 24557
+    end
+    return 0
+  end
+
+  function glyph3x5LetterNZ(c: Int32) returns Int32
+    ensures result >= 0 and result <= 32767
+  do
+    if c == 78
+      return 31597
+    else if c == 79
+      return 11114
+    else if c == 80
+      return 31716
+    else if c == 81
+      return 31609
+    else if c == 82
+      return 27565
+    else if c == 83
+      return 14478
+    else if c == 84
+      return 29842
+    else if c == 85
+      return 23407
+    else if c == 86
+      return 23402
+    else if c == 87
+      return 23549
+    else if c == 88
+      return 23213
+    else if c == 89
+      return 23186
+    else if c == 90
+      return 29351
+    end
+    return 0
+  end
+
+  function glyph3x5Punct(c: Int32) returns Int32
+    ensures result >= 0 and result <= 32767
+  do
+    if c == 33
+      return 9346
+    else if c == 37
+      return 21157
+    else if c == 43
+      return 1488
+    else if c == 45
+      return 448
+    else if c == 46
+      return 2
+    else if c == 47
+      return 4772
+    else if c == 58
+      return 1040
+    end
+    return 0
+  end
+
+  function glyph3x5(ascii: Int32) returns Int32
+    ensures result >= 0 and result <= 32767
+  do
+    let c = foldUpperAscii(ascii)
+    if c >= 48 and c <= 57
+      return glyph3x5Digit(c)
+    else if c >= 65 and c <= 77
+      return glyph3x5LetterAM(c)
+    else if c >= 78 and c <= 90
+      return glyph3x5LetterNZ(c)
+    end
+    return glyph3x5Punct(c)
+  end
+
+  function glyph3x5Pixel(mask: Int32, row: Int32, col: Int32) returns Bool
+  do
+    if row < 0 or row >= 5 or col < 0 or col >= 3
+      return false
+    end
+    if mask <= 0
+      return false
+    end
+    let shift = (14 - (row * 3 + col)) as UInt32
+    return mask as UInt32 >> shift & 1 != 0
+  end
+
+  function glyph3x5Width(scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if scale <= 0
+      return 0
+    end
+    let w = scale as Int64 * 3
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+
+  function glyph3x5Advance(scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if scale <= 0
+      return 0
+    end
+    let w = scale as Int64 * 4
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+
+  function textWidth3x5(charCount: Int32, scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if charCount <= 0 or scale <= 0
+      return 0
+    end
+    if charCount >= 536870912
+      return 2147483647
+    end
+    let cols = charCount as Int64 * 4 - 1
+    let w = cols * scale as Int64
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+
+  function glyph5x7Digit(c: Int32) returns Int64
+    ensures result >= 0 and result <= 34359738367
+  do
+    if c == 48
+      return 15623448110
+    else if c == 49
+      return 4701950094
+    else if c == 50
+      return 15604064799
+    else if c == 51
+      return 15604057646
+    else if c == 52
+      return 2359917634
+    else if c == 53
+      return 33854359086
+    else if c == 54
+      return 15601288750
+    else if c == 55
+      return 33321787656
+    else if c == 56
+      return 15621113390
+    else if c == 57
+      return 15621129292
+    end
+    return 0
+  end
+
+  function glyph5x7LetterAM(c: Int32) returns Int64
+    ensures result >= 0 and result <= 34359738367
+  do
+    if c == 65
+      return 15621670449
+    else if c == 66
+      return 32801506878
+    else if c == 67
+      return 15620129326
+    else if c == 68
+      return 32801080894
+    else if c == 69
+      return 33840644639
+    else if c == 70
+      return 33840644624
+    else if c == 71
+      return 15620359726
+    else if c == 72
+      return 18842895921
+    else if c == 73
+      return 15170932878
+    else if c == 74
+      return 7585483340
+    else if c == 75
+      return 18879369809
+    else if c == 76
+      return 17734058527
+    else if c == 77
+      return 19182306865
+    end
+    return 0
+  end
+
+  function glyph5x7LetterNZ(c: Int32) returns Int64
+    ensures result >= 0 and result <= 34359738367
+  do
+    if c == 78
+      return 19115132465
+    else if c == 79
+      return 15621211694
+    else if c == 80
+      return 32801505808
+    else if c == 81
+      return 15621215821
+    else if c == 82
+      return 32801509969
+    else if c == 83
+      return 15620048430
+    else if c == 84
+      return 33424543876
+    else if c == 85
+      return 18842437166
+    else if c == 86
+      return 18842436932
+    else if c == 87
+      return 18842572657
+    else if c == 88
+      return 18834663985
+    else if c == 89
+      return 18834657412
+    else if c == 90
+      return 33321787935
+    end
+    return 0
+  end
+
+  function glyph5x7Punct(c: Int32) returns Int64
+    ensures result >= 0 and result <= 34359738367
+  do
+    if c == 33
+      return 4433514500
+    else if c == 37
+      return 27684643443
+    else if c == 43
+      return 139432064
+    else if c == 45
+      return 1015808
+    else if c == 46
+      return 132
+    else if c == 47
+      return 1143087376
+    else if c == 58
+      return 138416256
+    end
+    return 0
+  end
+
+  function glyph5x7(ascii: Int32) returns Int64
+    ensures result >= 0 and result <= 34359738367
+  do
+    let c = foldUpperAscii(ascii)
+    if c >= 48 and c <= 57
+      return glyph5x7Digit(c)
+    else if c >= 65 and c <= 77
+      return glyph5x7LetterAM(c)
+    else if c >= 78 and c <= 90
+      return glyph5x7LetterNZ(c)
+    end
+    return glyph5x7Punct(c)
+  end
+
+  function glyph5x7Pixel(mask: Int64, row: Int32, col: Int32) returns Bool
+  do
+    if row < 0 or row >= 7 or col < 0 or col >= 5
+      return false
+    end
+    if mask <= 0
+      return false
+    end
+    let shift = (34 - (row * 5 + col)) as UInt64
+    return mask as UInt64 >> shift & 1 != 0
+  end
+
+  function glyph5x7Width(scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if scale <= 0
+      return 0
+    end
+    let w = scale as Int64 * 5
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+
+  function glyph5x7Advance(scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if scale <= 0
+      return 0
+    end
+    let w = scale as Int64 * 6
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+
+  function textWidth5x7(charCount: Int32, scale: Int32) returns Int32
+    ensures result >= 0
+  do
+    if charCount <= 0 or scale <= 0
+      return 0
+    end
+    if charCount >= 357913942
+      return 2147483647
+    end
+    let cols = charCount as Int64 * 6 - 1
+    let w = cols * scale as Int64
+    if w > 2147483647
+      return 2147483647
+    end
+    return w as Int32
+  end
+end

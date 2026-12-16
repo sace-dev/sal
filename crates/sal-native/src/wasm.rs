@@ -27,7 +27,7 @@ use es_bridge::{ExportRet, ExportSig};
 pub use host::run_wasm_with_runtime;
 use layout::RetShape;
 use lower::lower_wasm_function;
-use sal_core::ast::Module;
+use sal_core::ast::{Item, Module, Visibility};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use thiserror::Error;
@@ -68,13 +68,17 @@ pub(crate) struct ExternDesc<'m> {
     pub(crate) func_type: FuncType,
 }
 
-/// Module-wide call targets shared by every function lowering.
+/// Module-wide call targets and static `rodata` pool shared by every function lowering.
 pub(crate) struct ModCtx<'m> {
     pub(crate) mir: &'m MirModule,
     pub(crate) fns: BTreeMap<String, FnDesc<'m>>,
     pub(crate) externs: BTreeMap<String, ExternDesc<'m>>,
     /// Defined index of the first frame helper (`entry::SP_GET`), right after the SAL functions.
     pub(crate) helper_base: u32,
+    /// Deduplicated static read-only data pool for constant scalar array literals.
+    pub(crate) rodata: rodata::RodataPool,
+    /// Shadow-stack capacity in bytes (`(total_pages - rodata_pages) * 65_536`).
+    pub(crate) mem_bytes: u32,
 }
 
 // @sace-calls mir_error_parts
@@ -98,10 +102,11 @@ fn reserved(function: &str, message: String) -> WasmError {
 
 // @sace-calls func_type
 // @sace-calls reserved
+// @sace-calls collect_rodata
 /// Call targets plus the interned function type index of every defined function.
-fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
+fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
     let helper_base = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
-    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base };
+    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes };
     for ext in &mir.externs {
         // Externs WebAssembly 1.0 cannot express stay unbound (calling one fails closed).
         if let Ok((func_type, ret)) = layout::func_type(mir, &ext.name, &ext.params, &ext.ret, true) {
@@ -165,7 +170,15 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
     for f in ordered {
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
-            params.push((p.name.as_str(), layout::classify_param(ctx.mir, &f.name, &p.ty, p.mode)?));
+            let vty = layout::classify_param(ctx.mir, &f.name, &p.ty, p.mode)?;
+            let ep = if p.ty == MirType::Bool && p.mode != sal_core::ast::ParamMode::Edit {
+                es_bridge::ExportParam::Bool
+            } else if vty == encode::ValType::I64 {
+                es_bridge::ExportParam::I64
+            } else {
+                es_bridge::ExportParam::Num
+            };
+            params.push((p.name.as_str(), ep));
         }
         let ret = export_ret(ctx.mir, f, ctx.fns.get(&f.name).map(|d| &d.ret));
         sigs.push(ExportSig { name: f.name.as_str(), params, ret });
@@ -178,22 +191,23 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
 // @sace-calls entry_wrapper
 /// Appends the frame helpers and one checked wrapper per hostile-view export (LLVM's
 /// `slice_entry` rule) after the SAL bodies; returns the defined index each export binds to. Only
-/// a [`MirLinkage::Export`] function is exported (never a synthesized helper or non-entry function).
+/// a [`MirLinkage::Export`] function is exported (never a synthesized helper, private, or non-entry function).
 fn add_entry_code(ctx: &ModCtx<'_>, ordered: &[&MirFunction], types: &mut Vec<FuncType>, type_indices: &mut Vec<u32>, raw: &mut Vec<RawFuncBody>) -> Vec<u32> {
     for (type_idx, body) in entry::frame_helpers(types, ctx.helper_base) {
         type_indices.push(type_idx);
         raw.push(body);
     }
+    let has_rodata = !ctx.rodata.bytes.is_empty();
     let mut targets = Vec::with_capacity(ordered.len());
     for (idx, f) in (0u32..).zip(ordered) {
         let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
-        if f.linkage == MirLinkage::Internal || !entry::needs_entry_checks(f, &ret) {
+        if f.linkage == MirLinkage::Internal || !entry::needs_entry_checks(f, &ret, has_rodata) {
             targets.push(idx);
             continue;
         }
         targets.push(u32::try_from(raw.len()).unwrap_or(u32::MAX));
         type_indices.push(type_indices.get(idx as usize).copied().unwrap_or_default());
-        raw.push(entry::entry_wrapper(ctx.mir, f, idx, &ret));
+        raw.push(entry::entry_wrapper(ctx.mir, f, idx, &ret, ctx.mem_bytes));
     }
     targets
 }
@@ -209,40 +223,158 @@ pub fn compile_module_wasm(module: &Module) -> Result<WasmArtifact, WasmError> {
 
 mod wide;
 
-// @sace-calls lower_module_to_mir
-// @sace-calls mir_error
-// @sace-calls validate_layouts
-// @sace-calls build_ctx
-// @sace-calls lower_wasm_function
-// @sace-calls resolve_imports
-// @sace-calls export_sigs
-// @sace-calls render_es_bridge
-// @sace-calls add_entry_code
 /// Compile a type-checked SAL [`Module`] to WebAssembly 1.0, optionally pruning to `entries`.
 ///
 /// # Errors
 /// Returns [`WasmError::Lower`] or [`WasmError::Module`] on lowering or link failure.
 pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>) -> Result<WasmArtifact, WasmError> {
+    compile_module_wasm_for_entries_with_options(module, entries, WasmBuildOptions::default())
+}
+
+mod wide_arith;
+mod es_views;
+mod range;
+
+// @sace-calls checked_i32_helpers
+/// Appends lazily-requested internal helpers (never exported in Section 7) and returns their
+/// defined function indices by name.
+fn add_internal_helpers(
+    used: &BTreeSet<&'static str>,
+    types: &mut Vec<FuncType>,
+    type_indices: &mut Vec<u32>,
+    raw: &mut Vec<RawFuncBody>,
+    wipe_fn: u32,
+) -> BTreeMap<&'static str, u32> {
+    let mut indices = BTreeMap::new();
+    for (name, type_idx, body) in checked::checked_i32_helpers(used, types, wipe_fn) {
+        let idx = u32::try_from(raw.len()).unwrap_or(u32::MAX);
+        type_indices.push(type_idx);
+        raw.push(body);
+        indices.insert(name, idx);
+    }
+    indices
+}
+
+/// Demotes `private function` declarations to [`MirLinkage::Internal`] unless `--entry`
+/// explicitly selected export roots, so private helpers are never exported or ABI-wrapped.
+fn demote_private_fns(mir: &mut MirModule, module: &Module, entries: Option<&[&str]>) {
+    if entries.is_some() {
+        return;
+    }
+    let private_fns: BTreeSet<String> = module
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fn(_)) && item.visibility() == Visibility::Private)
+        .map(Item::qualified_name)
+        .collect();
+    if private_fns.is_empty() {
+        return;
+    }
+    for f in &mut mir.functions {
+        if private_fns.contains(&f.name) {
+            f.linkage = MirLinkage::Internal;
+        }
+    }
+}
+
+mod rodata;
+
+/// Minimum allowed initial linear-memory size in 64 KiB WebAssembly pages.
+pub const MIN_WASM_MEMORY_PAGES: u32 = 1;
+
+/// Maximum allowed initial linear-memory size in 64 KiB WebAssembly pages (64 MiB).
+pub const MAX_WASM_MEMORY_PAGES: u32 = 1024;
+
+/// Size of one WebAssembly linear-memory page in bytes (64 KiB).
+const WASM_PAGE_BYTES: u32 = 65_536;
+
+/// Build options for compiling a SAL [`Module`] to WebAssembly 1.0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WasmBuildOptions {
+    /// Initial linear-memory size in 64 KiB WebAssembly pages (`1..=1024`; defaults to `1` + rodata pages).
+    pub initial_memory_pages: Option<u32>,
+    /// Size-focused build profile (`--size`).
+    pub opt_size: bool,
+    /// Release build profile (`--release`).
+    pub release: bool,
+}
+
+/// Compile a type-checked SAL [`Module`] to a WebAssembly 1.0 binary with explicit [`WasmBuildOptions`].
+///
+/// # Errors
+/// Returns [`WasmError::Lower`] or [`WasmError::Module`] on invalid options, lowering, or link failure.
+pub fn compile_module_wasm_with_options(module: &Module, opts: WasmBuildOptions) -> Result<WasmArtifact, WasmError> {
+    compile_module_wasm_for_entries_with_options(module, None, opts)
+}
+
+/// Compile a type-checked SAL [`Module`] to WebAssembly 1.0 with explicit [`WasmBuildOptions`],
+/// optionally pruning to `entries`.
+///
+/// # Errors
+/// Returns [`WasmError::Lower`] or [`WasmError::Module`] on invalid options, lowering, or link failure.
+pub fn compile_module_wasm_for_entries_with_options(
+    module: &Module,
+    entries: Option<&[&str]>,
+    opts: WasmBuildOptions,
+) -> Result<WasmArtifact, WasmError> {
     let start = Instant::now();
+    let _ = (opts.opt_size, opts.release);
+    if let Some(p) = opts.initial_memory_pages
+        && !(MIN_WASM_MEMORY_PAGES..=MAX_WASM_MEMORY_PAGES).contains(&p)
+    {
+        return Err(WasmError::Module(format!(
+            "invalid WASM initial memory pages `{p}`: expected {MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}"
+        )));
+    }
     // `Secret<T>` lowers to `T`; each scrub `Drop` zeroes its linear-memory bytes or fails closed.
-    let mir = sal_mir::mir::lower_module_to_mir(module, entries).map_err(mir_error)?;
-    layout::validate_layouts(&mir)?;
+    let mut mir = sal_mir::mir::lower_module_to_mir(module, entries).map_err(mir_error)?;
+    demote_private_fns(&mut mir, module, entries);
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut rodata = rodata::collect_rodata(&mir, &ordered);
+    let rodata_len = u32::try_from(rodata.bytes.len()).unwrap_or(u32::MAX);
+    let rodata_pages = rodata_len.div_ceil(WASM_PAGE_BYTES);
+    let min_required_pages = MIN_WASM_MEMORY_PAGES.saturating_add(rodata_pages);
+    let total_pages = match opts.initial_memory_pages {
+        Some(p) if p < min_required_pages => {
+            return Err(WasmError::Module(format!(
+                "WASM initial memory pages `{p}` is less than minimum required `{min_required_pages}` page(s) (1 stack page + {rodata_pages} rodata page(s))"
+            )));
+        }
+        Some(p) => p,
+        None => min_required_pages,
+    };
+    let stack_bytes = (total_pages - rodata_pages).saturating_mul(WASM_PAGE_BYTES);
+    if stack_bytes.checked_add(rodata_len).is_none_or(|end| end > i32::MAX.cast_unsigned()) {
+        return Err(WasmError::Module(format!(
+            "WASM static memory layout ({stack_bytes} stack bytes + {rodata_len} rodata bytes) exceeds signed i32 address space"
+        )));
+    }
+    rodata.base = stack_bytes;
+    layout::validate_layouts(&mir, stack_bytes)?;
     let mut types: Vec<FuncType> = Vec::new();
-    let (ctx, mut func_type_indices) = build_ctx(&mir, &ordered, &mut types)?;
+    let (ctx, mut func_type_indices) = build_ctx(&mir, &ordered, &mut types, rodata, stack_bytes)?;
     let lowered_wasm = sal_core::parallel::par_map(&ordered, 32, |&f| {
         let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
         lower_wasm_function(&ctx, f, ret)
     });
     let mut raw_bodies: Vec<RawFuncBody> = Vec::with_capacity(ordered.len());
     let mut used_imports: BTreeSet<String> = BTreeSet::new();
+    let mut used_internal: BTreeSet<&'static str> = BTreeSet::new();
     for res in lowered_wasm {
         let (raw_body, fn_imports) = res?;
         used_imports.extend(fn_imports);
+        used_internal.extend(raw_body.code.internal_calls());
         raw_bodies.push(raw_body);
     }
     let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies);
+    let internal_indices = add_internal_helpers(
+        &used_internal,
+        &mut types,
+        &mut func_type_indices,
+        &mut raw_bodies,
+        ctx.helper_base + entry::TRAP_WIPE,
+    );
     let (imports, import_indices) = resolve_imports(&ctx, &used_imports, &mut types)?;
     let import_count = u32::try_from(imports.len()).unwrap_or(u32::MAX);
     let resolved_bodies = sal_core::parallel::par_map(&raw_bodies, 32, |raw| {
@@ -252,6 +384,11 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
                 .get(name)
                 .copied()
                 .ok_or_else(|| WasmError::Module(format!("unresolved WASM import `{name}`"))),
+            CallTarget::Internal(name) => internal_indices
+                .get(name)
+                .copied()
+                .map(|d| import_count + d)
+                .ok_or_else(|| WasmError::Module(format!("unresolved WASM internal helper `{name}`"))),
         })?;
         Ok::<FuncBody, WasmError>(FuncBody { locals: raw.locals.clone(), code })
     });
@@ -267,10 +404,12 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
     for (name, helper) in [(SP_GET_EXPORT, entry::SP_GET), (SP_SET_EXPORT, entry::SP_SET)] {
         wasm_exports.push((name, ExportKind::Func, import_count + ctx.helper_base + helper));
     }
-    let bytes = encode_wasm_module(&types, &imports, &func_type_indices, &wasm_exports, &bodies);
-    let js_loader = es_bridge::render_es_bridge(&export_sigs(&ctx, &exported)?, !imports.is_empty());
+    let bytes = encode_wasm_module(&types, &imports, &func_type_indices, &wasm_exports, &bodies, &ctx.rodata.bytes, total_pages, stack_bytes);
+    let rodata_span = (!ctx.rodata.bytes.is_empty()).then(|| {
+        let len = u32::try_from(ctx.rodata.bytes.len()).unwrap_or(u32::MAX);
+        (ctx.rodata.base, ctx.rodata.base.saturating_add(len))
+    });
+    let js_loader = es_bridge::render_es_bridge(&export_sigs(&ctx, &exported)?, ctx.mir, &exported, !imports.is_empty(), rodata_span);
     let exports = exported.iter().map(|f| f.name.clone()).collect();
     Ok(WasmArtifact { bytes, js_loader, compile_micros: start.elapsed().as_micros(), exports })
 }
-
-mod wide_arith;

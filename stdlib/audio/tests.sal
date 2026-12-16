@@ -1,0 +1,187 @@
+namespace stdlib.audio
+  test "sineOsc cardinal points, symmetry and phase wrapping" effects none
+  do
+    assertEq(sineOsc(0), 0)
+    assertEq(sineOsc(128), 23170)
+    assertEq(sineOsc(256), 32767)
+    assertEq(sineOsc(384), 23170)
+    assertEq(sineOsc(512), 0)
+    assertEq(sineOsc(640), -23170)
+    assertEq(sineOsc(768), -32767)
+    assertEq(sineOsc(896), -23170)
+    assertEq(sineOsc(1024), 0)
+    assertEq(sineOsc(-256), -32767)
+    assertEq(sineOsc(2048 + 256), 32767)
+    for p in 0..512
+      let a = sineOsc(p as Int32)
+      let b = sineOsc((p + 512) as Int32)
+      assert(a >= -32767 and a <= 32767)
+      assertEq(b, -a)
+    end
+  end
+
+  test "triOsc and sawOsc endpoints, symmetry and bounds" effects none
+  do
+    assertEq(triOsc(0), 0)
+    assertEq(triOsc(128), 16383)
+    assertEq(triOsc(256), 32767)
+    assertEq(triOsc(512), 0)
+    assertEq(triOsc(768), -32767)
+    assertEq(triOsc(-256), -32767)
+    assertEq(sawOsc(0), -32767)
+    assertEq(sawOsc(1023), 32767)
+    assert(sawOsc(511) < 0)
+    assert(sawOsc(512) > 0)
+    var prevSaw: Int32 = -32768
+    for p in 0..1024
+      let t = triOsc(p as Int32)
+      let s = sawOsc(p as Int32)
+      assert(t >= -32767 and t <= 32767)
+      assert(s >= -32767 and s <= 32767)
+      assert(s > prevSaw)
+      prevSaw = s
+    end
+  end
+
+  test "squareOsc duty cycle and levels" effects none
+  do
+    assertEq(squareOsc(0, 512), 32767)
+    assertEq(squareOsc(511, 512), 32767)
+    assertEq(squareOsc(512, 512), -32767)
+    assertEq(squareOsc(1023, 512), -32767)
+    assertEq(squareOsc(1024, 512), 32767)
+    var highCount: Int32 = 0
+    for p in 0..1024
+      if squareOsc(p as Int32, 256) == 32767
+        highCount = highCount + 1
+      end
+    end
+    assertEq(highCount, 256)
+    assertEq(squareOsc(0, 1), 32767)
+    assertEq(squareOsc(1, 1), -32767)
+    assertEq(squareOsc(1022, 1023), 32767)
+    assertEq(squareOsc(1023, 1023), -32767)
+  end
+
+  test "fmOsc modulation identity and phase deviation" effects none
+  do
+    for p in 0..128
+      let ph = (p * 8) as Int32
+      assertEq(fmOsc(ph, 256, 0), sineOsc(ph))
+    end
+    assertEq(fmOsc(0, 256, 256), 32767)
+    assertEq(fmOsc(0, 768, 256), -32767)
+    assertEq(fmOsc(256, 256, 256), 0)
+    let large = fmOsc(100, 256, 4096)
+    assert(large >= -32767 and large <= 32767)
+  end
+
+  test "noiseNext and noiseSample are deterministic and bipolar" effects none
+  do
+    let s1 = noiseNext(0)
+    assert(s1 != 0)
+    assertEq(noiseNext(0), s1)
+    var seed: Int32 = 12345
+    var posCount: Int32 = 0
+    var negCount: Int32 = 0
+    for i in 0..256
+      let next = noiseNext(seed)
+      assert(next != seed)
+      seed = next
+      let samp = noiseSample(seed)
+      assert(samp >= -32767 and samp <= 32767)
+      if samp > 0
+        posCount = posCount + 1
+      end
+      if samp < 0
+        negCount = negCount + 1
+      end
+    end
+    assert(posCount > 64)
+    assert(negCount > 64)
+  end
+
+  test "mixClamp saturates cleanly at signed 16-bit bounds" effects none
+  do
+    assertEq(mixClamp(0, 0), 0)
+    assertEq(mixClamp(1000, -400), 600)
+    assertEq(mixClamp(32767, 0), 32767)
+    assertEq(mixClamp(-32767, 0), -32767)
+    assertEq(mixClamp(20000, 20000), 32767)
+    assertEq(mixClamp(-20000, -20000), -32767)
+    assertEq(mixClamp(2147483647, 2147483647), 32767)
+    assertEq(mixClamp(-2147483647 - 1, -2147483647 - 1), -32767)
+  end
+
+  test "phaseStep and midiToHz pitch accuracy" effects none
+  do
+    assertEq(phaseStep(0, 44100), 0)
+    assertEq(phaseStep(-100, 44100), 0)
+    assertEq(phaseStep(440, 44100), 2615)
+    assertEq(phaseStep(880, 44100), 5231)
+    assertEq(phaseStep(1000, 44100), 5944)
+    assertEq(midiToHz(69), 440)
+    assertEq(midiToHz(57), 220)
+    assertEq(midiToHz(81), 880)
+    assertEq(midiToHz(45), 110)
+    assertEq(midiToHz(33), 55)
+    assertEq(midiToHz(60), 262)
+    assertEq(midiToHz(72), 523)
+    assertEq(midiToHz(108), 4186)
+    var prevHz: Int32 = 0
+    for n in 21..109
+      let hz = midiToHz(n as Int32)
+      assert(hz >= prevHz)
+      prevHz = hz
+    end
+  end
+
+  test "adsrGainQ10 covers attack, decay, sustain, release and early release" effects none
+  do
+    let env = Adsr(attackSamples: 100, decaySamples: 200, sustainQ10: 512, releaseSamples: 400)
+    assertEq(adsrGainQ10(env, -1, -1), 0)
+    assertEq(adsrGainQ10(env, 0, -1), 0)
+    assertEq(adsrGainQ10(env, 50, -1), 512)
+    assertEq(adsrGainQ10(env, 100, -1), 1024)
+    assertEq(adsrGainQ10(env, 200, -1), 768)
+    assertEq(adsrGainQ10(env, 300, -1), 512)
+    assertEq(adsrGainQ10(env, 1000, -1), 512)
+    assertEq(adsrGainQ10(env, 500, 500), 512)
+    assertEq(adsrGainQ10(env, 700, 500), 256)
+    assertEq(adsrGainQ10(env, 900, 500), 0)
+    assertEq(adsrGainQ10(env, 1200, 500), 0)
+    assertEq(adsrGainQ10(env, 50, 50), 512)
+    assertEq(adsrGainQ10(env, 250, 50), 256)
+    assertEq(adsrGainQ10(env, 450, 50), 0)
+    let instant = Adsr(attackSamples: 0, decaySamples: 0, sustainQ10: 768, releaseSamples: 0)
+    assertEq(adsrGainQ10(instant, 0, -1), 768)
+    assertEq(adsrGainQ10(instant, 0, 0), 0)
+  end
+
+  test "applyGainQ10 and expDecayQ10 scale and converge to zero" effects none
+  do
+    assertEq(applyGainQ10(32767, 1024), 32767)
+    assertEq(applyGainQ10(-32767, 1024), -32767)
+    assertEq(applyGainQ10(16000, 512), 8000)
+    assertEq(applyGainQ10(-16000, 512), -8000)
+    assertEq(applyGainQ10(32767, 0), 0)
+    assertEq(applyGainQ10(32767, 2048), 32767)
+    assertEq(applyGainQ10(-32767, 2048), -32767)
+    assertEq(expDecayQ10(0, 4), 0)
+    assertEq(expDecayQ10(-5, 4), 0)
+    assertEq(expDecayQ10(1024, 0), 0)
+    assertEq(expDecayQ10(1024, 4), 960)
+    assertEq(expDecayQ10(10, 8), 9)
+    var g: Int32 = 1024
+    for i in 0..400
+      let next = expDecayQ10(g, 5)
+      if g > 0
+        assert(next < g)
+      else
+        assertEq(next, 0)
+      end
+      g = next
+    end
+    assertEq(g, 0)
+  end
+end

@@ -18,7 +18,7 @@ const WASM_UNROLL_MAX: usize = 8;
 
 // @sace-calls uniform_fill_slot
 /// The one literal or local every slot of `elems` repeats, if the literal is long enough to loop.
-fn wasm_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
+pub(super) fn wasm_uniform_slot(elems: &[MirExpr]) -> Option<&MirExpr> {
     crate::plan::uniform_fill_slot(elems, WASM_UNROLL_MAX + 1)
 }
 
@@ -26,6 +26,10 @@ impl WasmEmitter<'_> {
     // @sace-calls store_value
     // @sace-calls wasm_uniform_slot
     // @sace-calls emit_array_fill
+        // @sace-calls store_value
+    // @sace-calls wasm_uniform_slot
+    // @sace-calls emit_array_fill
+    // @sace-calls copy_bytes
     /// Writes array literal `elems` (of array type `ty`) into `dst`.
     pub fn emit_array_lit(&mut self, elems: &[MirExpr], ty: &MirType, dst: &MemLoc) -> Result<(), WasmError> {
         let MirType::Array(elem, len) = ty else {
@@ -35,6 +39,11 @@ impl WasmEmitter<'_> {
             return self.fail(format!("array literal has {} element(s), expected {len}", elems.len()));
         }
         let stride = self.mir.size_of(elem);
+        if let Some(addr) = self.ctx.rodata.lookup(elems, ty) {
+            let bytes = stride * u32::try_from(*len).unwrap_or(u32::MAX);
+            self.copy_bytes(&MemLoc::Static(addr), dst, bytes);
+            return Ok(());
+        }
         if let Some(value) = wasm_uniform_slot(elems) {
             return self.emit_array_fill(elem, value, stride * u32::try_from(*len).unwrap_or(u32::MAX), dst);
         }

@@ -4,7 +4,7 @@
 //! needs the SAL heap runtime (`Own` boxes, typed containers, `StrSlice`, `List`-backed slices,
 //! `String`, `Bytes`), which WebAssembly 1.0 builds do not link.
 
-use super::encode::{FuncType, STACK_INIT_BYTES, ValType};
+use super::encode::{FuncType, ValType};
 use super::numeric::{WasmScalar, scalar_of, wasm_val_type};
 use super::WasmError;
 use sal_core::ast::ParamMode;
@@ -119,10 +119,10 @@ pub(super) fn func_type(
 
 // @sace-calls check_stack_types
 // @sace-calls local_types
-/// Every record / choice must hold WebAssembly-representable fields and fit the 64 KiB stack, and
-/// so must every by-address value a function or extern passes, returns or declares as a local.
-pub(super) fn validate_layouts(mir: &MirModule) -> Result<(), WasmError> {
-    let limit = STACK_INIT_BYTES.unsigned_abs();
+/// Every record / choice must hold WebAssembly-representable fields and fit the configured
+/// shadow stack (`limit` bytes), and so must every by-address value a function or extern passes,
+/// returns or declares as a local.
+pub(super) fn validate_layouts(mir: &MirModule, limit: u32) -> Result<(), WasmError> {
     for (name, rec) in &mir.records {
         if let Some(f) = rec.fields.iter().find(|f| !wasm_supports(mir, &f.ty)) {
             return Err(lower_err(name, format!("unsupported field `{name}.{}` of type `{}`", f.name, type_name(&f.ty))));
@@ -144,11 +144,11 @@ pub(super) fn validate_layouts(mir: &MirModule) -> Result<(), WasmError> {
     for f in &mir.functions {
         let mut tys: Vec<&MirType> = f.params.iter().map(|p| &p.ty).chain([&f.ret]).collect();
         local_types(&f.body, &mut tys);
-        check_stack_types(mir, &f.name, &tys)?;
+        check_stack_types(mir, &f.name, &tys, limit)?;
     }
     for ext in &mir.externs {
         let tys: Vec<&MirType> = ext.params.iter().map(|p| &p.ty).chain([&ext.ret]).collect();
-        check_stack_types(mir, &ext.name, &tys)?;
+        check_stack_types(mir, &ext.name, &tys, limit)?;
     }
     Ok(())
 }
@@ -158,14 +158,14 @@ pub(super) fn validate_layouts(mir: &MirModule) -> Result<(), WasmError> {
 // @sace-calls is_mem
 // @sace-calls checked_type_size
 /// Every by-address value in `tys` (borrowed or `take` parameters, `sret` results, locals) must
-/// fit the 64 KiB shadow stack: callers and the host loader allocate it there, so an oversized
-/// borrowed `Array<T, N>` would otherwise wrap `$sp` below address 0.
-fn check_stack_types(mir: &MirModule, owner: &str, tys: &[&MirType]) -> Result<(), WasmError> {
-    let limit = STACK_INIT_BYTES.unsigned_abs();
+/// fit the configured shadow stack (`limit` bytes): callers and the host loader allocate it there,
+/// so an oversized borrowed `Array<T, N>` would otherwise wrap `$sp` below address 0.
+fn check_stack_types(mir: &MirModule, owner: &str, tys: &[&MirType], limit: u32) -> Result<(), WasmError> {
+    let kib = limit / 1024;
     for &ty in tys {
         let size = checked_type_size(mir, ty, owner).map_err(|e| lower_err(owner, e.to_string()))?;
         if is_mem(ty) && limit < size {
-            return Err(lower_err(owner, format!("`{}` ({size} bytes) exceeds the 64 KiB WebAssembly shadow stack", type_name(ty))));
+            return Err(lower_err(owner, format!("`{}` ({size} bytes) exceeds the {kib} KiB WebAssembly shadow stack", type_name(ty))));
         }
     }
     Ok(())

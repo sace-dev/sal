@@ -1,0 +1,132 @@
+namespace stdlib.gfx
+  private function clampByte(v: Int32) returns Int32
+    ensures result >= 0 and result <= 255
+  do
+    if v < 0
+      return 0
+    end
+    if v > 255
+      return 255
+    end
+    return v
+  end
+
+  private function clampQ8Scale(v: Int32) returns Int32
+    ensures result >= 0 and result <= 512
+  do
+    if v < 0
+      return 0
+    end
+    if v > 512
+      return 512
+    end
+    return v
+  end
+
+  function rgba(r: Int32, g: Int32, b: Int32, a: Int32) returns UInt32
+  do
+    let cr = clampByte(r) as UInt32
+    let cg = clampByte(g) as UInt32
+    let cb = clampByte(b) as UInt32
+    let ca = clampByte(a) as UInt32
+    return cr | cg << 8 | cb << 16 | ca << 24
+  end
+
+  function rgb(r: Int32, g: Int32, b: Int32) returns UInt32
+  do
+    return rgba(r, g, b, 255)
+  end
+
+  function rgbaR(c: UInt32) returns Int32
+    ensures result >= 0 and result <= 255
+  do
+    return (c & 255) as Int32
+  end
+
+  function rgbaG(c: UInt32) returns Int32
+    ensures result >= 0 and result <= 255
+  do
+    return (c >> 8 & 255) as Int32
+  end
+
+  function rgbaB(c: UInt32) returns Int32
+    ensures result >= 0 and result <= 255
+  do
+    return (c >> 16 & 255) as Int32
+  end
+
+  function rgbaA(c: UInt32) returns Int32
+    ensures result >= 0 and result <= 255
+  do
+    return (c >> 24 & 255) as Int32
+  end
+
+  function lerpColor(c0: UInt32, c1: UInt32, t: Int32) returns UInt32
+  do
+    let ct = clampByte(t)
+    if ct == 0
+      return c0
+    end
+    if ct == 255
+      return c1
+    end
+    let inv = 255 - ct
+    let r = (rgbaR(c0) * inv + rgbaR(c1) * ct + 127) / 255
+    let g = (rgbaG(c0) * inv + rgbaG(c1) * ct + 127) / 255
+    let b = (rgbaB(c0) * inv + rgbaB(c1) * ct + 127) / 255
+    let a = (rgbaA(c0) * inv + rgbaA(c1) * ct + 127) / 255
+    return rgba(r, g, b, a)
+  end
+
+  function blendOver(dst: UInt32, src: UInt32) returns UInt32
+  do
+    let sa = rgbaA(src)
+    if sa == 0
+      return dst
+    end
+    if sa == 255
+      return src
+    end
+    let da = rgbaA(dst)
+    if da == 0
+      return src
+    end
+    let invSa = 255 - sa
+    if da == 255
+      let r = (rgbaR(src) * sa + rgbaR(dst) * invSa + 127) / 255
+      let g = (rgbaG(src) * sa + rgbaG(dst) * invSa + 127) / 255
+      let b = (rgbaB(src) * sa + rgbaB(dst) * invSa + 127) / 255
+      return rgba(r, g, b, 255)
+    end
+    let sa255 = sa * 255
+    let daScaled = da * invSa
+    let outA255 = sa255 + daScaled
+    let half = outA255 / 2
+    let outA = (outA255 + 127) / 255
+    let r = (rgbaR(src) * sa255 + rgbaR(dst) * daScaled + half) / outA255
+    let g = (rgbaG(src) * sa255 + rgbaG(dst) * daScaled + half) / outA255
+    let b = (rgbaB(src) * sa255 + rgbaB(dst) * daScaled + half) / outA255
+    return rgba(r, g, b, outA)
+  end
+
+  function scaleColor(c: UInt32, factorQ8: Int32) returns UInt32
+  do
+    let f = clampQ8Scale(factorQ8)
+    let r = (rgbaR(c) * f + 128) / 256
+    let g = (rgbaG(c) * f + 128) / 256
+    let b = (rgbaB(c) * f + 128) / 256
+    return rgba(r, g, b, rgbaA(c))
+  end
+
+  law rgbaPackUnpackRoundTrip(c: UInt32)
+    ensures rgba(rgbaR(c), rgbaG(c), rgbaB(c), rgbaA(c)) == c
+  end
+
+  law scaleColorIdentity(c: UInt32)
+    ensures scaleColor(c, 256) == c
+  end
+
+  law lerpColorEndpoints(c0: UInt32, c1: UInt32)
+    ensures lerpColor(c0, c1, 0) == c0 and lerpColor(c0, c1, 255) == c1
+  end
+end

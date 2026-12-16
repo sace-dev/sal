@@ -1,0 +1,288 @@
+namespace stdlib.gfx
+  function countPixels3x5(mask: Int32) returns Int32
+  do
+    var n: Int32 = 0
+    for r in 0..5
+      for c in 0..3
+        if glyph3x5Pixel(mask, r as Int32, c as Int32)
+          n = n + 1
+        end
+      end
+    end
+    return n
+  end
+
+  function countPixels5x7(mask: Int64) returns Int32
+  do
+    var n: Int32 = 0
+    for r in 0..7
+      for c in 0..5
+        if glyph5x7Pixel(mask, r as Int32, c as Int32)
+          n = n + 1
+        end
+      end
+    end
+    return n
+  end
+
+  law glyph3x5FoldsLowercase(c: Int32)
+    requires c >= 65 and c <= 90
+    ensures glyph3x5(c + 32) == glyph3x5(c)
+  end
+
+  law glyph5x7FoldsLowercase(c: Int32)
+    requires c >= 65 and c <= 90
+    ensures glyph5x7(c + 32) == glyph5x7(c)
+  end
+
+  law glyph3x5OutOfBoundsIsFalse(mask: Int32, row: Int32, col: Int32)
+    requires row < 0 or row >= 5 or col < 0 or col >= 3
+    ensures not glyph3x5Pixel(mask, row, col)
+  end
+
+  law glyph5x7OutOfBoundsIsFalse(mask: Int64, row: Int32, col: Int32)
+    requires row < 0 or row >= 7 or col < 0 or col >= 5
+    ensures not glyph5x7Pixel(mask, row, col)
+  end
+
+  test "3x5 and 5x7 digits 0..9 are non-zero and distinct" effects none
+  do
+    for a in 48..58
+      let m3a = glyph3x5(a as Int32)
+      let m5a = glyph5x7(a as Int32)
+      assert(m3a > 0)
+      assert(m5a > 0)
+      assert(countPixels3x5(m3a) >= 7)
+      assert(countPixels5x7(m5a) >= 10)
+      for b in a + 1..58
+        assert(m3a != glyph3x5(b as Int32))
+        assert(m5a != glyph5x7(b as Int32))
+      end
+    end
+  end
+
+  test "3x5 and 5x7 letters A..Z are non-zero, distinct and fold lowercase" effects none
+  do
+    for a in 65..91
+      let ca = a as Int32
+      let m3a = glyph3x5(ca)
+      let m5a = glyph5x7(ca)
+      assert(m3a > 0)
+      assert(m5a > 0)
+      assertEq(glyph3x5(ca + 32), m3a)
+      assertEq(glyph5x7(ca + 32), m5a)
+      assert(countPixels3x5(m3a) >= 7)
+      assert(countPixels5x7(m5a) >= 10)
+      for b in a + 1..91
+        assert(m3a != glyph3x5(b as Int32))
+        assert(m5a != glyph5x7(b as Int32))
+      end
+    end
+  end
+
+  test "punctuation, space and unknown ASCII codes" effects none
+  do
+    assertEq(glyph3x5(32), 0)
+    assertEq(glyph5x7(32), 0)
+    assertEq(glyph3x5(0), 0)
+    assertEq(glyph5x7(0), 0)
+    assertEq(glyph3x5(-1), 0)
+    assertEq(glyph5x7(-1), 0)
+    assertEq(glyph3x5(64), 0)
+    assertEq(glyph5x7(64), 0)
+    assertEq(glyph3x5(91), 0)
+    assertEq(glyph5x7(91), 0)
+    assertEq(glyph3x5(96), 0)
+    assertEq(glyph5x7(96), 0)
+    assertEq(glyph3x5(123), 0)
+    assertEq(glyph5x7(123), 0)
+    assertEq(glyph3x5(255), 0)
+    assertEq(glyph5x7(255), 0)
+
+    assert(glyph3x5(58) > 0)
+    assert(glyph3x5(45) > 0)
+    assert(glyph3x5(46) > 0)
+    assert(glyph3x5(47) > 0)
+    assert(glyph3x5(33) > 0)
+    assert(glyph3x5(43) > 0)
+    assert(glyph3x5(37) > 0)
+
+    assert(glyph5x7(58) > 0)
+    assert(glyph5x7(45) > 0)
+    assert(glyph5x7(46) > 0)
+    assert(glyph5x7(47) > 0)
+    assert(glyph5x7(33) > 0)
+    assert(glyph5x7(43) > 0)
+    assert(glyph5x7(37) > 0)
+
+    assertEq(countPixels3x5(glyph3x5(46)), 1)
+    assert(glyph3x5Pixel(glyph3x5(46), 4, 1))
+    assertEq(countPixels3x5(glyph3x5(58)), 2)
+    assert(glyph3x5Pixel(glyph3x5(58), 1, 1))
+    assert(glyph3x5Pixel(glyph3x5(58), 3, 1))
+    assertEq(countPixels3x5(glyph3x5(45)), 3)
+    assert(glyph3x5Pixel(glyph3x5(45), 2, 0))
+    assert(glyph3x5Pixel(glyph3x5(45), 2, 1))
+    assert(glyph3x5Pixel(glyph3x5(45), 2, 2))
+    assertEq(countPixels3x5(glyph3x5(43)), 5)
+    assert(glyph3x5Pixel(glyph3x5(43), 1, 1))
+    assert(glyph3x5Pixel(glyph3x5(43), 2, 1))
+    assert(glyph3x5Pixel(glyph3x5(43), 3, 1))
+    assertEq(countPixels3x5(glyph3x5(33)), 4)
+    assert(not glyph3x5Pixel(glyph3x5(33), 3, 1))
+    assert(glyph3x5Pixel(glyph3x5(33), 4, 1))
+    assert(glyph3x5Pixel(glyph3x5(47), 0, 2))
+    assert(glyph3x5Pixel(glyph3x5(47), 2, 1))
+    assert(glyph3x5Pixel(glyph3x5(47), 4, 0))
+    assert(glyph3x5Pixel(glyph3x5(37), 0, 0))
+    assert(glyph3x5Pixel(glyph3x5(37), 2, 1))
+    assert(glyph3x5Pixel(glyph3x5(37), 4, 2))
+  end
+
+  test "out-of-bounds and non-positive masks return false" effects none
+  do
+    let full3: Int32 = 32767
+    assert(not glyph3x5Pixel(full3, -1, 0))
+    assert(not glyph3x5Pixel(full3, 5, 0))
+    assert(not glyph3x5Pixel(full3, 0, -1))
+    assert(not glyph3x5Pixel(full3, 0, 3))
+    assert(not glyph3x5Pixel(full3, 100, 100))
+    assert(not glyph3x5Pixel(0, 0, 0))
+    assert(not glyph3x5Pixel(-1, 2, 1))
+    assert(glyph3x5Pixel(full3, 0, 0))
+    assert(glyph3x5Pixel(full3, 4, 2))
+
+    let full5: Int64 = 34359738367
+    assert(not glyph5x7Pixel(full5, -1, 0))
+    assert(not glyph5x7Pixel(full5, 7, 0))
+    assert(not glyph5x7Pixel(full5, 0, -1))
+    assert(not glyph5x7Pixel(full5, 0, 5))
+    assert(not glyph5x7Pixel(full5, -50, 99))
+    assert(not glyph5x7Pixel(0, 0, 0))
+    assert(not glyph5x7Pixel(-1, 3, 2))
+    assert(glyph5x7Pixel(full5, 0, 0))
+    assert(glyph5x7Pixel(full5, 6, 4))
+  end
+
+  test "3x5 pixel geometry sanity for I, O, 0, 8, L" effects none
+  do
+    let mI = glyph3x5(73)
+    assert(glyph3x5Pixel(mI, 0, 0) and glyph3x5Pixel(mI, 0, 1) and glyph3x5Pixel(mI, 0, 2))
+    assert(not glyph3x5Pixel(mI, 2, 0) and glyph3x5Pixel(mI, 2, 1) and not glyph3x5Pixel(mI, 2, 2))
+    assert(glyph3x5Pixel(mI, 4, 0) and glyph3x5Pixel(mI, 4, 1) and glyph3x5Pixel(mI, 4, 2))
+    assertEq(countPixels3x5(mI), 9)
+
+    let mO = glyph3x5(79)
+    assert(not glyph3x5Pixel(mO, 0, 0) and glyph3x5Pixel(mO, 0, 1) and not glyph3x5Pixel(mO, 0, 2))
+    assert(glyph3x5Pixel(mO, 2, 0) and not glyph3x5Pixel(mO, 2, 1) and glyph3x5Pixel(mO, 2, 2))
+    assert(not glyph3x5Pixel(mO, 4, 0) and glyph3x5Pixel(mO, 4, 1) and not glyph3x5Pixel(mO, 4, 2))
+    assertEq(countPixels3x5(mO), 8)
+
+    let m0 = glyph3x5(48)
+    assert(glyph3x5Pixel(m0, 0, 0) and glyph3x5Pixel(m0, 0, 2))
+    assert(glyph3x5Pixel(m0, 2, 0) and not glyph3x5Pixel(m0, 2, 1) and glyph3x5Pixel(m0, 2, 2))
+    assert(glyph3x5Pixel(m0, 4, 0) and glyph3x5Pixel(m0, 4, 2))
+    assertEq(countPixels3x5(m0), 12)
+    assert(m0 != mO)
+
+    let m8 = glyph3x5(56)
+    assert(glyph3x5Pixel(m8, 2, 1))
+    assert(not glyph3x5Pixel(m8, 1, 1) and not glyph3x5Pixel(m8, 3, 1))
+    assertEq(countPixels3x5(m8), 13)
+
+    let mL = glyph3x5(76)
+    for r in 0..5
+      assert(glyph3x5Pixel(mL, r as Int32, 0))
+    end
+    assert(glyph3x5Pixel(mL, 4, 1) and glyph3x5Pixel(mL, 4, 2))
+    assert(not glyph3x5Pixel(mL, 0, 1) and not glyph3x5Pixel(mL, 0, 2))
+    assertEq(countPixels3x5(mL), 7)
+  end
+
+  test "5x7 pixel geometry sanity for I, O, 0, 8, L and punctuation" effects none
+  do
+    let mI = glyph5x7(73)
+    assert(not glyph5x7Pixel(mI, 0, 0) and glyph5x7Pixel(mI, 0, 1) and glyph5x7Pixel(mI, 0, 2) and glyph5x7Pixel(mI, 0, 3) and not glyph5x7Pixel(mI, 0, 4))
+    for r in 1..6
+      assert(glyph5x7Pixel(mI, r as Int32, 2))
+      assert(not glyph5x7Pixel(mI, r as Int32, 1))
+      assert(not glyph5x7Pixel(mI, r as Int32, 3))
+    end
+    assert(glyph5x7Pixel(mI, 6, 1) and glyph5x7Pixel(mI, 6, 2) and glyph5x7Pixel(mI, 6, 3))
+    assertEq(countPixels5x7(mI), 11)
+
+    let mO = glyph5x7(79)
+    assert(not glyph5x7Pixel(mO, 0, 0) and glyph5x7Pixel(mO, 0, 2) and not glyph5x7Pixel(mO, 0, 4))
+    assert(glyph5x7Pixel(mO, 3, 0) and not glyph5x7Pixel(mO, 3, 2) and glyph5x7Pixel(mO, 3, 4))
+    assert(not glyph5x7Pixel(mO, 6, 0) and glyph5x7Pixel(mO, 6, 2) and not glyph5x7Pixel(mO, 6, 4))
+    assertEq(countPixels5x7(mO), 16)
+
+    let m0 = glyph5x7(48)
+    assert(glyph5x7Pixel(m0, 3, 2))
+    assert(glyph5x7Pixel(m0, 2, 3) and glyph5x7Pixel(m0, 4, 1))
+    assert(not glyph5x7Pixel(m0, 0, 0) and not glyph5x7Pixel(m0, 6, 4))
+    assertEq(countPixels5x7(m0), 19)
+    assert(m0 != mO)
+
+    let m8 = glyph5x7(56)
+    assert(glyph5x7Pixel(m8, 3, 1) and glyph5x7Pixel(m8, 3, 2) and glyph5x7Pixel(m8, 3, 3))
+    assert(not glyph5x7Pixel(m8, 1, 2) and not glyph5x7Pixel(m8, 5, 2))
+    assertEq(countPixels5x7(m8), 17)
+
+    let mL = glyph5x7(76)
+    for r in 0..7
+      assert(glyph5x7Pixel(mL, r as Int32, 0))
+    end
+    for c in 0..5
+      assert(glyph5x7Pixel(mL, 6, c as Int32))
+    end
+    assert(not glyph5x7Pixel(mL, 0, 1) and not glyph5x7Pixel(mL, 3, 4))
+    assertEq(countPixels5x7(mL), 11)
+
+    assert(glyph5x7Pixel(glyph5x7(45), 3, 0) and glyph5x7Pixel(glyph5x7(45), 3, 4))
+    assert(glyph5x7Pixel(glyph5x7(58), 1, 2) and not glyph5x7Pixel(glyph5x7(58), 3, 2) and glyph5x7Pixel(glyph5x7(58), 5, 2))
+    assert(glyph5x7Pixel(glyph5x7(33), 0, 2) and not glyph5x7Pixel(glyph5x7(33), 5, 2) and glyph5x7Pixel(glyph5x7(33), 6, 2))
+    assert(glyph5x7Pixel(glyph5x7(47), 0, 4) and glyph5x7Pixel(glyph5x7(47), 3, 2) and glyph5x7Pixel(glyph5x7(47), 6, 0))
+  end
+
+  test "width, advance and textWidth metrics" effects none
+  do
+    assertEq(glyph3x5Width(0), 0)
+    assertEq(glyph3x5Width(-3), 0)
+    assertEq(glyph3x5Width(1), 3)
+    assertEq(glyph3x5Width(4), 12)
+    assertEq(glyph3x5Advance(0), 0)
+    assertEq(glyph3x5Advance(-2), 0)
+    assertEq(glyph3x5Advance(1), 4)
+    assertEq(glyph3x5Advance(4), 16)
+
+    assertEq(glyph5x7Width(0), 0)
+    assertEq(glyph5x7Width(-1), 0)
+    assertEq(glyph5x7Width(1), 5)
+    assertEq(glyph5x7Width(3), 15)
+    assertEq(glyph5x7Advance(0), 0)
+    assertEq(glyph5x7Advance(-1), 0)
+    assertEq(glyph5x7Advance(1), 6)
+    assertEq(glyph5x7Advance(3), 18)
+
+    assertEq(textWidth3x5(0, 1), 0)
+    assertEq(textWidth3x5(-5, 2), 0)
+    assertEq(textWidth3x5(5, 0), 0)
+    assertEq(textWidth3x5(5, -2), 0)
+    assertEq(textWidth3x5(1, 1), 3)
+    assertEq(textWidth3x5(1, 3), 9)
+    assertEq(textWidth3x5(2, 1), 7)
+    assertEq(textWidth3x5(5, 2), 38)
+    assertEq(textWidth3x5(2147483647, 2147483647), 2147483647)
+
+    assertEq(textWidth5x7(0, 1), 0)
+    assertEq(textWidth5x7(-5, 2), 0)
+    assertEq(textWidth5x7(5, 0), 0)
+    assertEq(textWidth5x7(5, -2), 0)
+    assertEq(textWidth5x7(1, 1), 5)
+    assertEq(textWidth5x7(1, 3), 15)
+    assertEq(textWidth5x7(2, 1), 11)
+    assertEq(textWidth5x7(5, 2), 58)
+    assertEq(textWidth5x7(2147483647, 2147483647), 2147483647)
+  end
+end

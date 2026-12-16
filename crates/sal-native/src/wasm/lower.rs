@@ -2,7 +2,7 @@
 //! linear-memory stack-frame slots for aggregates, `edit` / aggregate parameters behind `i32`
 //! addresses, the shadow-stack prologue / restore, and the frame-scoped `Decimal128` mark.
 
-use super::encode::{CodeBuf, RawFuncBody, SP_GLOBAL_IDX, STACK_INIT_BYTES, ValType};
+use super::encode::{CodeBuf, RawFuncBody, SP_GLOBAL_IDX, ValType};
 use super::layout::{RetShape, is_mem};
 use super::checked::TrapExit;
 use super::lower_ctrl::PlaceRef;
@@ -12,18 +12,21 @@ use sal_mir::mir::{MirDecFrame, MirFunction, MirModule, MirPlace, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Linear-memory location: a stack-frame offset, or an address held in a wasm local plus offset.
+/// Linear-memory location: a stack-frame offset, an address held in a wasm local plus offset,
+/// or an immutable static `rodata` address (always `>= 65_536`).
 #[derive(Debug, Clone)]
 pub(super) enum MemLoc {
     Frame(u32),
     PtrLocal { idx: u32, offset: u32 },
+    Static(u32),
 }
 
 impl MemLoc {
-    pub fn add_offset(&self, delta: u32) -> Self {
+        pub fn add_offset(&self, delta: u32) -> Self {
         match *self {
             Self::Frame(off) => Self::Frame(off + delta),
             Self::PtrLocal { idx, offset } => Self::PtrLocal { idx, offset: offset + delta },
+            Self::Static(addr) => Self::Static(addr + delta),
         }
     }
 }
@@ -46,6 +49,7 @@ pub(super) struct WasmEmitter<'a> {
     pub(super) next_local: u32,
     pub(super) extra_locals: Vec<ValType>,
     pub(super) locals: BTreeMap<String, Binding>,
+    pub(super) mutated_locals: BTreeSet<String>,
     pub(super) sret_local: Option<u32>,
     pub(super) frame_ptr: u32,
     pub(super) saved_sp: u32,
@@ -110,10 +114,12 @@ impl WasmEmitter<'_> {
     /// Reserves `bytes` of this function's stack frame at an 8-aligned offset (bounded by the
     /// 64 KiB shadow stack).
     pub fn reserve_frame(&mut self, bytes: u32) -> Result<u32, WasmError> {
+        let limit = self.ctx.mem_bytes;
         let offset = self.frame_used.checked_next_multiple_of(8);
-        let next = offset.and_then(|o| o.checked_add(bytes)).filter(|n| *n <= STACK_INIT_BYTES.unsigned_abs());
+        let next = offset.and_then(|o| o.checked_add(bytes)).filter(|n| *n <= limit);
         let (Some(offset), Some(next)) = (offset, next) else {
-            return self.fail("stack frame exceeds 64 KiB WebAssembly stack capacity");
+            let kib = limit / 1024;
+            return self.fail(format!("stack frame exceeds {kib} KiB WebAssembly stack capacity"));
         };
         self.frame_used = next;
         Ok(offset)
@@ -145,7 +151,7 @@ impl WasmEmitter<'_> {
         TrapExit { dec_mark: self.dec_mark, wipe_fn: self.ctx.helper_base + entry::TRAP_WIPE }
     }
 
-    /// Pushes the base address of `loc` and returns the static offset to add to it.
+        /// Pushes the base address of `loc` and returns the static offset to add to it.
     pub fn push_loc_base(&mut self, loc: &MemLoc, slot_off: u32) -> u32 {
         match *loc {
             MemLoc::PtrLocal { idx, offset } => {
@@ -156,11 +162,19 @@ impl WasmEmitter<'_> {
                 self.code.local_get(self.frame_ptr);
                 base_off + slot_off
             }
+            MemLoc::Static(addr) => {
+                self.code.i32_const(0);
+                addr + slot_off
+            }
         }
     }
 
-    /// Pushes the full `i32` address of `loc`.
+        /// Pushes the full `i32` address of `loc`.
     pub fn push_mem_addr(&mut self, loc: &MemLoc) {
+        if let MemLoc::Static(addr) = *loc {
+            self.code.i32_const(addr.cast_signed());
+            return;
+        }
         let off = self.push_loc_base(loc, 0);
         if 0 < off {
             self.code.i32_const(off.cast_signed());
@@ -171,11 +185,50 @@ impl WasmEmitter<'_> {
     // @sace-calls wasm_span_widths
     // @sace-calls wasm_load_mem
     // @sace-calls wasm_store_mem
-    /// Copies exactly `byte_len` bytes (8-byte words, then 4 / 2 / 1-byte tails).
+        /// Copies exactly `byte_len` bytes (counted 8-byte loop past 64 bytes, then 8/4/2/1-byte spans).
     pub fn copy_bytes(&mut self, src: &MemLoc, dst: &MemLoc, byte_len: u32) {
-        for (off, width) in wasm_span_widths(byte_len) {
-            let dst_off = self.push_loc_base(dst, off);
-            let src_off = self.push_loc_base(src, off);
+        let tail_start = if byte_len > 64 {
+            let bulk = byte_len & !7;
+            let s = self.fresh_local(ValType::I32);
+            let d = self.fresh_local(ValType::I32);
+            let end = self.fresh_local(ValType::I32);
+            self.push_mem_addr(src);
+            self.code.local_set(s);
+            self.push_mem_addr(dst);
+            self.code.local_set(d);
+            self.code.local_get(d);
+            self.code.i32_const(bulk.cast_signed());
+            self.code.op(0x6A);
+            self.code.local_set(end);
+            self.code.block_void();
+            self.code.loop_void();
+            self.code.local_get(d);
+            self.code.local_get(end);
+            self.code.op(0x4F); // i32.ge_u
+            self.code.br_if(1);
+            self.code.local_get(d);
+            self.code.local_get(s);
+            self.code.load_val(ValType::I64, 0);
+            self.code.store_val(ValType::I64, 0);
+            self.code.local_get(s);
+            self.code.i32_const(8);
+            self.code.op(0x6A);
+            self.code.local_set(s);
+            self.code.local_get(d);
+            self.code.i32_const(8);
+            self.code.op(0x6A);
+            self.code.local_set(d);
+            self.code.br(0);
+            self.code.end();
+            self.code.end();
+            bulk
+        } else {
+            0
+        };
+        for (off, width) in wasm_span_widths(byte_len - tail_start) {
+            let at = tail_start + off;
+            let dst_off = self.push_loc_base(dst, at);
+            let src_off = self.push_loc_base(src, at);
             self.code.wasm_load_mem(ValType::I64, width, src_off);
             self.code.wasm_store_mem(ValType::I64, width, dst_off);
         }
@@ -225,8 +278,9 @@ impl WasmEmitter<'_> {
 
     // @sace-calls temp_slot
     // @sace-calls copy_bytes
-    /// Binds every parameter: scalars stay in their wasm local (narrow integers re-canonicalised),
-    /// `edit` scalars and aggregates are addresses, and owned (`take`) aggregates get a frame copy.
+    /// Binds every parameter: scalars stay in their wasm local (narrow integers and booleans
+    /// re-canonicalised), `edit` scalars and aggregates are addresses, and owned (`take`)
+    /// aggregates get a frame copy.
     fn bind_params(&mut self) -> Result<(), WasmError> {
         let f = self.f;
         for (idx, p) in (0u32..).zip(&f.params) {
@@ -247,12 +301,20 @@ impl WasmEmitter<'_> {
                 if p.mode == ParamMode::Edit {
                     Binding::EditScalar { addr_local: idx, scalar }
                 } else {
-                    if let WasmScalar::Int(w) = scalar
-                        && w.bit_width() < 32
-                    {
-                        self.code.local_get(idx);
-                        emit_narrow_mask(&mut self.code, w);
-                        self.code.local_set(idx);
+                    match scalar {
+                        WasmScalar::Int(w) if w.bit_width() < 32 => {
+                            self.code.local_get(idx);
+                            emit_narrow_mask(&mut self.code, w);
+                            self.code.local_set(idx);
+                        }
+                        WasmScalar::Bool => {
+                            self.code.local_get(idx);
+                            self.code.i64_const(0);
+                            self.code.op(0x52); // i64.ne
+                            self.code.op(0xAD); // i64.extend_i32_u
+                            self.code.local_set(idx);
+                        }
+                        _ => {}
                     }
                     Binding::Scalar { idx, scalar }
                 }
@@ -267,8 +329,9 @@ impl WasmEmitter<'_> {
         let mut prologue = CodeBuf::new();
         if 0 < self.frame_used {
             let frame_size = (self.frame_used + 15) & !15;
-            if STACK_INIT_BYTES.unsigned_abs() < frame_size {
-                return self.fail("stack frame exceeds 64 KiB WebAssembly stack capacity");
+            if self.ctx.mem_bytes < frame_size {
+                let kib = self.ctx.mem_bytes / 1024;
+                return self.fail(format!("stack frame exceeds {kib} KiB WebAssembly stack capacity"));
             }
             prologue.global_get(SP_GLOBAL_IDX);
             prologue.local_set(self.saved_sp);
@@ -314,6 +377,7 @@ impl WasmEmitter<'_> {
 // @sace-calls emit_block
 // @sace-calls emit_fallthrough
 // @sace-calls finish
+// @sace-calls mutated_locals
 /// Lower one `SAL-MIR` function into an unresolved WebAssembly 1.0 [`RawFuncBody`].
 pub fn lower_wasm_function<'a>(
     ctx: &'a ModCtx<'a>,
@@ -331,6 +395,7 @@ pub fn lower_wasm_function<'a>(
         next_local: param_count + u32::from(has_sret),
         extra_locals: Vec::new(),
         locals: BTreeMap::new(),
+        mutated_locals: super::rodata::mutated_locals(&f.body),
         sret_local: has_sret.then_some(param_count),
         frame_ptr: 0,
         saved_sp: 0,

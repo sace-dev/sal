@@ -1,0 +1,203 @@
+namespace stdlib.math
+  private function trigWrapPhase(phase: Int32) returns Int32
+    ensures result >= 0 and result < 1024
+  do
+    let rem = (phase as Int64 % 1024) as Int32
+    if rem < 0
+      return rem + 1024
+    end
+    return rem
+  end
+
+  private function trigSinQuarter(x: Int32) returns Int32
+    requires x >= 0 and x <= 256
+    ensures result >= 0 and result <= 32767
+  do
+    let u = x as Int64
+    let u2 = u * u
+    let k7: Int64 = 9716367
+    let k5: Int64 = 171133440
+    let k3: Int64 = 1387155136
+    let k1: Int64 = 3373156480
+    let t1 = k5 - u2 * k7 / 65536
+    let t2 = k3 - u2 * t1 / 65536
+    let t3 = k1 - u2 * t2 / 65536
+    let mag = (u * t3 + 8388608) / 16777216
+    if mag > 32767
+      return 32767
+    end
+    if mag < 0
+      return 0
+    end
+    return mag as Int32
+  end
+
+  function sinQ15(phase: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    let p = trigWrapPhase(phase)
+    if p < 256
+      return trigSinQuarter(p)
+    end
+    if p < 512
+      return trigSinQuarter(512 - p)
+    end
+    if p < 768
+      return -trigSinQuarter(p - 512)
+    end
+    return -trigSinQuarter(1024 - p)
+  end
+
+  function cosQ15(phase: Int32) returns Int32
+    ensures result >= -32767 and result <= 32767
+  do
+    return sinQ15(wrappingAdd(phase, 256 as Int32))
+  end
+
+  private function trigAtanOctant(mn: Int64, mx: Int64) returns Int32
+    requires mn >= 0 and mx > 0 and mn <= mx and mx <= 2147483648
+    ensures result >= 0 and result <= 128
+  do
+    let r = (mn * 65536 + mx / 2) / mx
+    let t2 = r * 1492298 / 65536
+    let slope = 2166472 - t2
+    let g = 2320189 + r * slope / 65536
+    let prod = r * (65536 - r) * g
+    let q16 = 128 * r + prod / 4294967296
+    let ans = (q16 + 32768) / 65536
+    if ans > 128
+      return 128
+    end
+    if ans < 0
+      return 0
+    end
+    return ans as Int32
+  end
+
+  function atan2Phase(dy: Int32, dx: Int32) returns Int32
+    ensures result >= 0 and result < 1024
+  do
+    if dy == 0 and dx == 0
+      return 0
+    end
+    let y = dy as Int64
+    let x = dx as Int64
+    let ay = if y < 0
+      -y
+    else
+      y
+    end
+    let ax = if x < 0
+      -x
+    else
+      x
+    end
+    let mn = if ay <= ax
+      ay
+    else
+      ax
+    end
+    let mx = if ay <= ax
+      ax
+    else
+      ay
+    end
+    let oct = trigAtanOctant(mn, mx)
+    var angle: Int32 = 0
+    if x >= 0 and y >= 0
+      if ax >= ay
+        angle = oct
+      else
+        angle = 256 - oct
+      end
+    else if x < 0 and y >= 0
+      if ay > ax
+        angle = 256 + oct
+      else
+        angle = 512 - oct
+      end
+    else if x < 0 and y < 0
+      if ax >= ay
+        angle = 512 + oct
+      else
+        angle = 768 - oct
+      end
+    else if ay > ax
+      angle = 768 + oct
+    else
+      angle = 1024 - oct
+    end
+
+    if angle >= 1024
+      return 0
+    end
+    return angle
+  end
+
+  function hypotI32(dx: Int32, dy: Int32) returns Int32
+    ensures result >= 0
+  do
+    let x = dx as Int64
+    let y = dy as Int64
+    let ax = if x < 0
+      -x
+    else
+      x
+    end
+    let ay = if y < 0
+      -y
+    else
+      y
+    end
+    if ax == 0 and ay == 0
+      return 0
+    end
+    if ax >= 2147483647 or ay >= 2147483647
+      return 2147483647
+    end
+    let sum = ax * ax + ay * ay
+    let root = isqrtInt(sum)
+    if root > 2147483647
+      return 2147483647
+    end
+    return root as Int32
+  end
+
+  function dist2I32(x0: Int32, y0: Int32, x1: Int32, y1: Int32) returns Int64
+    ensures result >= 0
+  do
+    let dx = x1 as Int64 - x0 as Int64
+    let dy = y1 as Int64 - y0 as Int64
+    let adx = if dx < 0
+      -dx
+    else
+      dx
+    end
+    let ady = if dy < 0
+      -dy
+    else
+      dy
+    end
+    if adx > 3037000499 or ady > 3037000499
+      return 9223372036854775807
+    end
+    let dx2 = adx * adx
+    let dy2 = ady * ady
+    if dx2 > 9223372036854775807 - dy2
+      return 9223372036854775807
+    end
+    return dx2 + dy2
+  end
+
+  law sinQ15InRange(phase: Int32)
+    ensures sinQ15(phase) >= -32767 and sinQ15(phase) <= 32767
+  end
+
+  law cosQ15InRange(phase: Int32)
+    ensures cosQ15(phase) >= -32767 and cosQ15(phase) <= 32767
+  end
+
+  law hypotNonNegative(dx: Int32, dy: Int32)
+    ensures hypotI32(dx, dy) >= 0
+  end
+end

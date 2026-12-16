@@ -18,4 +18,4 @@ pub use llvm::{
 pub use mir::{MirError, MirModule, lower_module_to_mir};
 pub use mono::{MonoError, monomorphize_module};
 pub use targets::{TARGET_SPECS, TargetCapabilities, TargetId, TargetSpec, TargetTier, target_spec};
-pub use wasm::{WasmArtifact, WasmError, compile_module_wasm};
+pub use wasm::{MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES, WasmArtifact, WasmBuildOptions, WasmError, compile_module_wasm, compile_module_wasm_with_options};

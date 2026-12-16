@@ -9,7 +9,7 @@
 //! `$sp`. Host buffers above `$top` are never touched. A host import that re-enters SAL and
 //! swallows the inner trap finds the outer frames zeroed (fail-secure, not fail-open).
 
-use super::encode::{CodeBuf, FuncType, RawFuncBody, SP_GLOBAL_IDX, STACK_INIT_BYTES, TOP_GLOBAL_IDX, ValType, intern_func_type};
+use super::encode::{CodeBuf, FuncType, RawFuncBody, SP_GLOBAL_IDX, TOP_GLOBAL_IDX, ValType, intern_func_type};
 use super::layout::RetShape;
 use crate::plan::entry::{EntryAddr, EntrySpan, EntryTarget, entry_guard_plan, entry_needs_checks};
 use sal_mir::mir::{MirFunction, MirModule};
@@ -26,9 +26,6 @@ pub(crate) const TRAP_WIPE: u32 = 4;
 /// whole 16-byte multiples), then `$leave(saved)`. Functions of modules that hold a `Secret`
 /// return through it, so no unnamed stack temporary outlives its frame (V2 App 3 B1).
 pub(crate) const WIPE_LEAVE: u32 = 5;
-
-/// Bytes of the single linear-memory page (memory is declared `min = max = 1`).
-const MEM_BYTES: i64 = STACK_INIT_BYTES as i64;
 
 /// Zero `[$sp, $top)` byte by byte while `$top != 0`, optionally rewind `$sp = $top`, and clear
 /// `$top = 0`. Shared by `__sal_sp_set` and the `$fail` exit of checked export wrappers.
@@ -137,9 +134,15 @@ fn wipe_leave_body(base: u32) -> CodeBuf {
 }
 
 // @sace-calls entry_needs_checks
-/// LLVM's `checked` rule: a writable by-address argument among two or more spans, or any slice.
-pub(crate) fn needs_entry_checks(f: &MirFunction, ret: &RetShape) -> bool {
-    entry_needs_checks(f, EntryTarget::Wasm { sret: *ret == RetShape::Sret })
+/// LLVM's `checked` rule: a writable by-address argument among two or more spans, or any slice;
+/// when static `rodata` is present, any export with a writable span (`edit` parameter or `sret`)
+/// also needs a wrapper so `EntryGuard` enforces `addr + size <= stack_bytes`.
+pub(crate) fn needs_entry_checks(f: &MirFunction, ret: &RetShape, has_rodata: bool) -> bool {
+    let sret = *ret == RetShape::Sret;
+    if entry_needs_checks(f, EntryTarget::Wasm { sret }) {
+        return true;
+    }
+    has_rodata && (sret || f.params.iter().any(|p| p.mode == sal_core::ast::ParamMode::Edit))
 }
 
 /// One host-supplied byte range: `i64` locals `[start, end)` and an optional `i32` non-empty
@@ -156,6 +159,8 @@ struct EntryGuard {
     locals: Vec<(u32, ValType)>,
     /// `code.depth()` inside the `$fail` block every rejected check branches to.
     fail_depth: u32,
+    /// Linear-memory bytes available below `rodata` (`stack_bytes`).
+    mem_bytes: i64,
 }
 
 impl EntryGuard {
@@ -185,7 +190,7 @@ impl EntryGuard {
         self.code.op(0xAD); // i64.extend_i32_u
         self.code.local_set(start);
         self.code.local_get(start);
-        self.code.i64_const(MEM_BYTES - i64::from(size));
+        self.code.i64_const(self.mem_bytes - i64::from(size));
         self.code.op(0x56); // i64.gt_u
         self.trap_if();
         self.code.local_get(start);
@@ -213,7 +218,7 @@ impl EntryGuard {
             self.code.local_set(local);
         }
         self.code.local_get(len);
-        self.code.i64_const(MEM_BYTES / i64::from(stride.max(1)));
+        self.code.i64_const(self.mem_bytes / i64::from(stride.max(1)));
         self.code.op(0x56);
         self.trap_if();
         self.code.local_get(len);
@@ -230,7 +235,7 @@ impl EntryGuard {
         self.code.op(0x7E);
         self.code.local_set(bytes);
         self.code.local_get(base);
-        self.code.i64_const(MEM_BYTES);
+        self.code.i64_const(self.mem_bytes);
         self.code.local_get(bytes);
         self.code.op(0x7D);
         self.code.op(0x56);
@@ -267,11 +272,11 @@ impl EntryGuard {
 // @sace-calls emit_wipe_live_frames
 /// The exported twin of `f` (defined index `body`): validate every host view, reject any
 /// overlap involving a writable span, then tail into the MVS body with the same arguments.
-pub(crate) fn entry_wrapper(mir: &MirModule, f: &MirFunction, body: u32, ret: &RetShape) -> RawFuncBody {
+pub(crate) fn entry_wrapper(mir: &MirModule, f: &MirFunction, body: u32, ret: &RetShape, mem_bytes: u32) -> RawFuncBody {
     let sret = *ret == RetShape::Sret;
     let arg_count = u32::try_from(f.params.len()).unwrap_or(u32::MAX) + u32::from(sret);
     let plan = entry_guard_plan(mir, f, EntryTarget::Wasm { sret });
-    let mut g = EntryGuard { code: CodeBuf::new(), next_local: arg_count, locals: Vec::new(), fail_depth: 0 };
+    let mut g = EntryGuard { code: CodeBuf::new(), next_local: arg_count, locals: Vec::new(), fail_depth: 0, mem_bytes: i64::from(mem_bytes) };
     g.code.block_void();
     g.code.block_void();
     g.fail_depth = g.code.depth();

@@ -14,4 +14,7 @@ pub use llvm::{
     LlvmArtifact, LlvmBuildOptions, LlvmError, LlvmOptLevel, compile_module_llvm_object,
     emit_module_llvm_ir,
 };
-pub use wasm::{WasmArtifact, WasmError, compile_module_wasm};
+pub use wasm::{
+    MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES, WasmArtifact, WasmBuildOptions, WasmError,
+    compile_module_wasm, compile_module_wasm_with_options,
+};

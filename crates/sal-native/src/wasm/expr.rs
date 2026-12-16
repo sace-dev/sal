@@ -146,6 +146,7 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_bitwise_op
     // @sace-calls emit_logical
     // @sace-calls wasm_wide_cmp
+    // @sace-calls int32_binop_provably_safe
     fn emit_binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
         if matches!(lhs.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) {
             return super::wide::wasm_wide_cmp(self, op, lhs, rhs);
@@ -163,6 +164,17 @@ impl WasmEmitter<'_> {
         }
         let res = match lt {
             WasmScalar::Decimal => emit_dec_binop(self, op),
+            WasmScalar::Int(IntWidth::Int32)
+                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && super::range::int32_binop_provably_safe(op, lhs, rhs) =>
+            {
+                self.code.op(match op {
+                    BinOp::Add => 0x6A,
+                    BinOp::Sub => 0x6B,
+                    _ => 0x6C,
+                });
+                Ok(WasmScalar::Int(IntWidth::Int32))
+            }
             WasmScalar::Int(w) => emit_checked_wasm_int_binop(self, op, w),
             WasmScalar::Bool => emit_checked_wasm_int_binop(self, op, IntWidth::Int64),
             WasmScalar::F32 => emit_float_binop(&mut self.code, op, true),

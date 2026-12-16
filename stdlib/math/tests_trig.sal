@@ -1,0 +1,163 @@
+namespace stdlib.math
+  test "sinQ15 and cosQ15 cardinal points, quadrants and phase wrapping" effects none
+  do
+    assertEq(sinQ15(0), 0)
+    assertEq(sinQ15(128), 23170)
+    assertEq(sinQ15(256), 32767)
+    assertEq(sinQ15(384), 23170)
+    assertEq(sinQ15(512), 0)
+    assertEq(sinQ15(640), -23170)
+    assertEq(sinQ15(768), -32767)
+    assertEq(sinQ15(896), -23170)
+    assertEq(sinQ15(1024), 0)
+
+    assertEq(cosQ15(0), 32767)
+    assertEq(cosQ15(128), 23170)
+    assertEq(cosQ15(256), 0)
+    assertEq(cosQ15(384), -23170)
+    assertEq(cosQ15(512), -32767)
+    assertEq(cosQ15(640), -23170)
+    assertEq(cosQ15(768), 0)
+    assertEq(cosQ15(896), 23170)
+    assertEq(cosQ15(1024), 32767)
+
+    assertEq(sinQ15(-256), -32767)
+    assertEq(sinQ15(-768), 32767)
+    assertEq(sinQ15(2048 + 256), 32767)
+    assertEq(sinQ15(-2048 + 128), 23170)
+    assertEq(cosQ15(-256), 0)
+    assertEq(cosQ15(-512), -32767)
+
+    let i32Min: Int32 = -2147483647 - 1
+    let i32Max: Int32 = 2147483647
+    assertEq(sinQ15(i32Min), 0)
+    assertEq(cosQ15(i32Min), 32767)
+    assertEq(sinQ15(i32Max), sinQ15(1023))
+    assertEq(cosQ15(i32Max), cosQ15(1023))
+
+    for p in 1..256
+      let ph = p as Int32
+      assert(sinQ15(ph) > 0 and cosQ15(ph) > 0)
+      assert(sinQ15(ph + 256) > 0 and cosQ15(ph + 256) < 0)
+      assert(sinQ15(ph + 512) < 0 and cosQ15(ph + 512) < 0)
+      assert(sinQ15(ph + 768) < 0 and cosQ15(ph + 768) > 0)
+    end
+  end
+
+  test "sinQ15 and cosQ15 symmetry and Pythagorean identity" effects none
+  do
+    let target: Int64 = 32767 * 32767
+    for p in 0..1024
+      let ph = p as Int32
+      let s = sinQ15(ph)
+      let c = cosQ15(ph)
+      assert(s >= -32767 and s <= 32767)
+      assert(c >= -32767 and c <= 32767)
+      assertEq(sinQ15(-ph), -s)
+      assertEq(cosQ15(-ph), c)
+      assertEq(sinQ15(ph + 512), -s)
+      assertEq(cosQ15(ph + 512), -c)
+      assertEq(cosQ15(ph), sinQ15(wrappingAdd(ph, 256 as Int32)))
+      let s64 = s as Int64
+      let c64 = c as Int64
+      let r2 = s64 * s64 + c64 * c64
+      let diff = if r2 >= target
+        r2 - target
+      else
+        target - r2
+      end
+      assert(diff < 100000)
+    end
+  end
+
+  test "atan2Phase cardinal, diagonal, octant, extreme and round-trip angles" effects none
+  do
+    assertEq(atan2Phase(0, 0), 0)
+    assertEq(atan2Phase(0, 100), 0)
+    assertEq(atan2Phase(100, 0), 256)
+    assertEq(atan2Phase(0, -100), 512)
+    assertEq(atan2Phase(-100, 0), 768)
+
+    assertEq(atan2Phase(100, 100), 128)
+    assertEq(atan2Phase(100, -100), 384)
+    assertEq(atan2Phase(-100, -100), 640)
+    assertEq(atan2Phase(-100, 100), 896)
+
+    assertEq(atan2Phase(100, 200), 76)
+    assertEq(atan2Phase(200, 100), 180)
+    assertEq(atan2Phase(-1, 1000000), 0)
+
+    let i32Min: Int32 = -2147483647 - 1
+    let i32Max: Int32 = 2147483647
+    assertEq(atan2Phase(0, i32Max), 0)
+    assertEq(atan2Phase(i32Max, 0), 256)
+    assertEq(atan2Phase(0, i32Min), 512)
+    assertEq(atan2Phase(i32Min, 0), 768)
+    assertEq(atan2Phase(i32Min, i32Min), 640)
+    assertEq(atan2Phase(i32Max, i32Max), 128)
+    assertEq(atan2Phase(i32Max, i32Min), 384)
+    assertEq(atan2Phase(i32Min, i32Max), 896)
+
+    for p in 0..1024
+      let ph = p as Int32
+      let s = sinQ15(ph)
+      let c = cosQ15(ph)
+      let got = atan2Phase(s, c)
+      assert(got >= 0 and got < 1024)
+      assertEq(got, ph)
+    end
+  end
+
+  test "hypotI32 exactness, large inputs and overflow safety" effects none
+  do
+    assertEq(hypotI32(0, 0), 0)
+    assertEq(hypotI32(3, 4), 5)
+    assertEq(hypotI32(-3, 4), 5)
+    assertEq(hypotI32(3, -4), 5)
+    assertEq(hypotI32(-3, -4), 5)
+    assertEq(hypotI32(5, 12), 13)
+    assertEq(hypotI32(8, 15), 17)
+    assertEq(hypotI32(30000, 40000), 50000)
+    assertEq(hypotI32(-30000, 40000), 50000)
+    assertEq(hypotI32(300000000, 400000000), 500000000)
+    assertEq(hypotI32(0, 123456), 123456)
+    assertEq(hypotI32(-123456, 0), 123456)
+
+    let i32Min: Int32 = -2147483647 - 1
+    let i32Max: Int32 = 2147483647
+    assertEq(hypotI32(i32Max, 0), i32Max)
+    assertEq(hypotI32(0, i32Max), i32Max)
+    assertEq(hypotI32(i32Min, 0), i32Max)
+    assertEq(hypotI32(0, i32Min), i32Max)
+    assertEq(hypotI32(i32Min, i32Min), i32Max)
+    assertEq(hypotI32(2000000000, 2000000000), i32Max)
+
+    for a in 0..32
+      for b in 0..32
+        let r = hypotI32(a as Int32, b as Int32) as Int64
+        let sum = a * a + b * b
+        assert(r * r <= sum)
+        assert((r + 1) * (r + 1) > sum)
+      end
+    end
+  end
+
+  test "dist2I32 exactness, symmetry and overflow safety" effects none
+  do
+    assertEq(dist2I32(0, 0, 0, 0), 0)
+    assertEq(dist2I32(7, -9, 7, -9), 0)
+    assertEq(dist2I32(0, 0, 3, 4), 25)
+    assertEq(dist2I32(10, 20, 13, 24), 25)
+    assertEq(dist2I32(13, 24, 10, 20), 25)
+    assertEq(dist2I32(-10, -20, 20, 20), 2500)
+    assertEq(dist2I32(0, 0, 30000, 40000), 2500000000)
+    assertEq(dist2I32(0, 0, 1000000000, 1000000000), 2000000000000000000)
+
+    let i32Min: Int32 = -2147483647 - 1
+    let i32Max: Int32 = 2147483647
+    let i64Max: Int64 = 9223372036854775807
+    assertEq(dist2I32(i32Min, i32Min, i32Max, i32Max), i64Max)
+    assertEq(dist2I32(i32Max, 0, i32Min, 0), i64Max)
+    assertEq(dist2I32(0, 0, i32Max, i32Max), 9223372028264841218)
+  end
+end

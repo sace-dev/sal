@@ -63,6 +63,7 @@ pub struct ImportFunc {
 pub enum CallTarget {
     Defined(u32),
     Import(String),
+    Internal(&'static str),
 }
 
 /// Export descriptor kind byte.
@@ -265,6 +266,15 @@ impl CodeBuf {
         self.bytes.push(0x44);
         self.bytes.extend_from_slice(&val.to_le_bytes());
     }
+    pub fn call_internal(&mut self, name: &'static str) {
+        self.calls.push((self.bytes.len(), CallTarget::Internal(name)));
+    }
+    pub fn internal_calls(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.calls.iter().filter_map(|(_, target)| match *target {
+            CallTarget::Internal(name) => Some(name),
+            CallTarget::Defined(_) | CallTarget::Import(_) => None,
+        })
+    }
 }
 
 fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
@@ -318,18 +328,21 @@ fn push_sleb64(out: &mut Vec<u8>, mut val: i64) {
 }
 
 /// Assemble a complete WebAssembly 1.0 module binary.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_wasm_module(
     types: &[FuncType],
     imports: &[ImportFunc],
     func_type_indices: &[u32],
     exports: &[(&str, ExportKind, u32)],
     bodies: &[FuncBody],
+    rodata: &[u8],
+    mem_pages: u32,
+    stack_bytes: u32,
 ) -> Vec<u8> {
     let code_est: usize = bodies.iter().map(|b| b.code.len() + b.locals.len() * 3 + 8).sum();
     let export_est: usize = exports.iter().map(|(n, _, _)| n.len() + 6).sum();
-    let mut out = Vec::with_capacity(256 + code_est + export_est + func_type_indices.len() * 2);
+    let mut out = Vec::with_capacity(256 + code_est + export_est + rodata.len() + func_type_indices.len() * 2);
     out.extend_from_slice(&WASM_HEADER);
-
     // Section 1: Type section
     let mut sec = Vec::new();
     push_uleb32(&mut sec, types.len() as u32);
@@ -345,7 +358,6 @@ pub fn encode_wasm_module(
         }
     }
     push_section(&mut out, 1, &sec);
-
     // Section 2: Import section (only emitted when needed)
     if !imports.is_empty() {
         sec.clear();
@@ -358,7 +370,6 @@ pub fn encode_wasm_module(
         }
         push_section(&mut out, 2, &sec);
     }
-
     // Section 3: Function section
     sec.clear();
     push_uleb32(&mut sec, func_type_indices.len() as u32);
@@ -366,18 +377,17 @@ pub fn encode_wasm_module(
         push_uleb32(&mut sec, idx);
     }
     push_section(&mut out, 3, &sec);
-
-    // Section 5: Memory section (1 page = 64 KiB)
+    // Section 5: Memory section (`mem_pages` * 64 KiB: shadow stack + static `rodata`)
     sec.clear();
     push_uleb32(&mut sec, 1);
     sec.push(0x00);
-    push_uleb32(&mut sec, 1);
+    push_uleb32(&mut sec, mem_pages);
     push_section(&mut out, 5, &sec);
-
-    // Section 6: Global section (mutable i32 $sp = 65536, mutable i32 $top = 0)
+    // Section 6: Global section (mutable i32 $sp = stack_bytes, mutable i32 $top = 0)
+    let stack_init = stack_bytes.cast_signed();
     sec.clear();
     push_uleb32(&mut sec, 2);
-    for init in [STACK_INIT_BYTES, 0] {
+    for init in [stack_init, 0] {
         sec.push(ValType::I32.byte());
         sec.push(0x01);
         sec.push(0x41);
@@ -385,7 +395,6 @@ pub fn encode_wasm_module(
         sec.push(0x0B);
     }
     push_section(&mut out, 6, &sec);
-
     // Section 7: Export section
     sec.clear();
     push_uleb32(&mut sec, exports.len() as u32);
@@ -395,7 +404,6 @@ pub fn encode_wasm_module(
         push_uleb32(&mut sec, idx);
     }
     push_section(&mut out, 7, &sec);
-
     // Section 10: Code section
     sec.clear();
     push_uleb32(&mut sec, bodies.len() as u32);
@@ -413,6 +421,17 @@ pub fn encode_wasm_module(
         sec.extend_from_slice(&body_buf);
     }
     push_section(&mut out, 10, &sec);
-
+    // Section 11: Active data segment at `stack_bytes` (only emitted when non-empty)
+    if !rodata.is_empty() {
+        sec.clear();
+        push_uleb32(&mut sec, 1);
+        push_uleb32(&mut sec, 0);
+        sec.push(0x41);
+        push_sleb32(&mut sec, stack_init);
+        sec.push(0x0B);
+        push_uleb32(&mut sec, u32::try_from(rodata.len()).unwrap_or(u32::MAX));
+        sec.extend_from_slice(rodata);
+        push_section(&mut out, 11, &sec);
+    }
     out
 }

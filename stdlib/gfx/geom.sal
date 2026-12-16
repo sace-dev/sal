@@ -1,0 +1,401 @@
+namespace stdlib.gfx
+  record Point2
+    x: Int32
+    y: Int32
+  end
+
+  record Rect
+    x: Int32
+    y: Int32
+    w: Int32
+    h: Int32
+  end
+
+  private function minInt(a: Int, b: Int) returns Int
+  do
+    return if a < b
+      a
+    else
+      b
+    end
+  end
+
+  private function maxInt(a: Int, b: Int) returns Int
+  do
+    return if a > b
+      a
+    else
+      b
+    end
+  end
+
+  private function minI32(a: Int32, b: Int32) returns Int32
+  do
+    return if a < b
+      a
+    else
+      b
+    end
+  end
+
+  function rectRight(r: Rect) returns Int32
+  do
+    if r.w <= 0
+      return r.x
+    end
+    let sum = r.x as Int + r.w as Int
+    if sum > 2147483647
+      return 2147483647
+    end
+    return sum as Int32
+  end
+
+  function rectBottom(r: Rect) returns Int32
+  do
+    if r.h <= 0
+      return r.y
+    end
+    let sum = r.y as Int + r.h as Int
+    if sum > 2147483647
+      return 2147483647
+    end
+    return sum as Int32
+  end
+
+  function rectContains(r: Rect, p: Point2) returns Bool
+  do
+    if r.w <= 0 or r.h <= 0
+      return false
+    end
+    let px = p.x as Int
+    let py = p.y as Int
+    let rx = r.x as Int
+    let ry = r.y as Int
+    return px >= rx and px < rx + r.w as Int and py >= ry and py < ry + r.h as Int
+  end
+
+  function rectIntersects(a: Rect, b: Rect) returns Bool
+  do
+    if a.w <= 0 or a.h <= 0 or b.w <= 0 or b.h <= 0
+      return false
+    end
+    let ax0 = a.x as Int
+    let ay0 = a.y as Int
+    let ax1 = ax0 + a.w as Int
+    let ay1 = ay0 + a.h as Int
+    let bx0 = b.x as Int
+    let by0 = b.y as Int
+    let bx1 = bx0 + b.w as Int
+    let by1 = by0 + b.h as Int
+    return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+  end
+
+  function rectClip(r: Rect, bounds: Rect) returns Rect
+  do
+    if r.w <= 0 or r.h <= 0 or bounds.w <= 0 or bounds.h <= 0
+      return Rect(x: bounds.x, y: bounds.y, w: 0, h: 0)
+    end
+    let x0 = maxInt(r.x as Int, bounds.x as Int)
+    let y0 = maxInt(r.y as Int, bounds.y as Int)
+    let x1 = minInt(r.x as Int + r.w as Int, bounds.x as Int + bounds.w as Int)
+    let y1 = minInt(r.y as Int + r.h as Int, bounds.y as Int + bounds.h as Int)
+    if x1 <= x0 or y1 <= y0
+      return Rect(x: x0 as Int32, y: y0 as Int32, w: 0, h: 0)
+    end
+    return Rect(x: x0 as Int32, y: y0 as Int32, w: (x1 - x0) as Int32, h: (y1 - y0) as Int32)
+  end
+
+  function pointInCircle(p: Point2, cx: Int32, cy: Int32, radius: Int32) returns Bool
+  do
+    if radius < 0
+      return false
+    end
+    let dx = p.x as Int - cx as Int
+    let dy = p.y as Int - cy as Int
+    let adx = if dx < 0
+      -dx
+    else
+      dx
+    end
+    let ady = if dy < 0
+      -dy
+    else
+      dy
+    end
+    let rad = radius as Int
+    if adx > rad or ady > rad
+      return false
+    end
+    return adx * adx + ady * ady <= rad * rad
+  end
+
+  function pointInRoundedRect(p: Point2, r: Rect, radius: Int32) returns Bool
+  do
+    if not rectContains(r, p)
+      return false
+    end
+    if radius <= 0
+      return true
+    end
+    let rad = minI32(radius, minI32(r.w / 2, r.h / 2))
+    if rad <= 0
+      return true
+    end
+    let lx = p.x as Int - r.x as Int
+    let ly = p.y as Int - r.y as Int
+    let rw = r.w as Int
+    let rh = r.h as Int
+    let radI = rad as Int
+    var dx2 = 0
+    if lx < radI
+      dx2 = 2 * radI - (2 * lx + 1)
+    else if lx >= rw - radI
+      dx2 = 2 * lx + 1 - 2 * (rw - radI)
+    end
+
+    var dy2 = 0
+    if ly < radI
+      dy2 = 2 * radI - (2 * ly + 1)
+    else if ly >= rh - radI
+      dy2 = 2 * ly + 1 - 2 * (rh - radI)
+    end
+
+    if dx2 == 0 or dy2 == 0
+      return true
+    end
+    return dx2 * dx2 + dy2 * dy2 <= 4 * radI * radI
+  end
+
+  function clearPixels(edit pixels: Slice<UInt32>, color: UInt32)
+  do
+    for i in 0..sliceLength(pixels)
+      sliceSet(edit pixels, i, color)
+    end
+  end
+
+  function getPixel(
+    pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    x: Int32,
+    y: Int32
+  ) returns UInt32
+  do
+    if width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height
+      return 0
+    end
+    let idx = y as Int * width as Int + x as Int
+    if idx < 0 or idx >= sliceLength(pixels)
+      return 0
+    end
+    return sliceGet(pixels, idx)
+  end
+
+  function setPixel(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    x: Int32,
+    y: Int32,
+    color: UInt32
+  )
+  do
+    if width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height
+      return
+    end
+    let idx = y as Int * width as Int + x as Int
+    if idx >= 0 and idx < sliceLength(pixels)
+      sliceSet(edit pixels, idx, color)
+    end
+  end
+
+  function blendPixel(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    x: Int32,
+    y: Int32,
+    color: UInt32
+  )
+  do
+    if width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height
+      return
+    end
+    let idx = y as Int * width as Int + x as Int
+    if idx >= 0 and idx < sliceLength(pixels)
+      let dst = sliceGet(pixels, idx)
+      sliceSet(edit pixels, idx, blendOver(dst, color))
+    end
+  end
+
+  private function fillSpan(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    x0: Int,
+    y0: Int,
+    x1: Int,
+    y1: Int,
+    color: UInt32
+  )
+  do
+    if width <= 0 or height <= 0
+      return
+    end
+    let w = width as Int
+    let h = height as Int
+    let cx0 = maxInt(0, x0)
+    let cy0 = maxInt(0, y0)
+    let cx1 = minInt(w, x1)
+    let cy1 = minInt(h, y1)
+    if cx0 >= cx1 or cy0 >= cy1
+      return
+    end
+    let len = sliceLength(pixels)
+    for y in cy0..cy1
+      let rowOff = y * w
+      for x in cx0..cx1
+        let idx = rowOff + x
+        if idx >= 0 and idx < len
+          sliceSet(edit pixels, idx, color)
+        end
+      end
+    end
+  end
+
+  function fillRect(edit pixels: Slice<UInt32>, width: Int32, height: Int32, r: Rect, color: UInt32)
+  do
+    if r.w <= 0 or r.h <= 0
+      return
+    end
+    let x0 = r.x as Int
+    let y0 = r.y as Int
+    fillSpan(edit pixels, width, height, x0, y0, x0 + r.w as Int, y0 + r.h as Int, color)
+  end
+
+  function strokeRect(edit pixels: Slice<UInt32>, width: Int32, height: Int32, r: Rect, color: UInt32)
+  do
+    if r.w <= 0 or r.h <= 0 or width <= 0 or height <= 0
+      return
+    end
+    let x0 = r.x as Int
+    let y0 = r.y as Int
+    let x1 = x0 + r.w as Int
+    let y1 = y0 + r.h as Int
+    fillSpan(edit pixels, width, height, x0, y0, x1, y0 + 1, color)
+    if r.h > 1
+      fillSpan(edit pixels, width, height, x0, y1 - 1, x1, y1, color)
+    end
+    if r.h > 2
+      fillSpan(edit pixels, width, height, x0, y0 + 1, x0 + 1, y1 - 1, color)
+      if r.w > 1
+        fillSpan(edit pixels, width, height, x1 - 1, y0 + 1, x1, y1 - 1, color)
+      end
+    end
+  end
+
+  function strokeRectThick(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    r: Rect,
+    thickness: Int32,
+    color: UInt32
+  )
+  do
+    if r.w <= 0 or r.h <= 0 or thickness <= 0 or width <= 0 or height <= 0
+      return
+    end
+    let x0 = r.x as Int
+    let y0 = r.y as Int
+    let x1 = x0 + r.w as Int
+    let y1 = y0 + r.h as Int
+    let t = thickness as Int
+    if t * 2 >= r.w as Int or t * 2 >= r.h as Int
+      fillSpan(edit pixels, width, height, x0, y0, x1, y1, color)
+      return
+    end
+    fillSpan(edit pixels, width, height, x0, y0, x1, y0 + t, color)
+    fillSpan(edit pixels, width, height, x0, y1 - t, x1, y1, color)
+    fillSpan(edit pixels, width, height, x0, y0 + t, x0 + t, y1 - t, color)
+    fillSpan(edit pixels, width, height, x1 - t, y0 + t, x1, y1 - t, color)
+  end
+
+  function fillCircle(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    cx: Int32,
+    cy: Int32,
+    radius: Int32,
+    color: UInt32
+  )
+  do
+    if radius < 0 or width <= 0 or height <= 0
+      return
+    end
+    let w = width as Int
+    let h = height as Int
+    let rad = radius as Int
+    let cxi = cx as Int
+    let cyi = cy as Int
+    let x0 = maxInt(0, cxi - rad)
+    let x1 = minInt(w, cxi + rad + 1)
+    let y0 = maxInt(0, cyi - rad)
+    let y1 = minInt(h, cyi + rad + 1)
+    if x0 >= x1 or y0 >= y1
+      return
+    end
+    let len = sliceLength(pixels)
+    let r2 = rad * rad
+    for y in y0..y1
+      let dy = y - cyi
+      let dy2 = dy * dy
+      let rowOff = y * w
+      for x in x0..x1
+        let dx = x - cxi
+        if dx * dx + dy2 <= r2
+          let idx = rowOff + x
+          if idx >= 0 and idx < len
+            sliceSet(edit pixels, idx, color)
+          end
+        end
+      end
+    end
+  end
+
+  function fillRoundedRect(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    r: Rect,
+    radius: Int32,
+    color: UInt32
+  )
+  do
+    if width <= 0 or height <= 0 or r.w <= 0 or r.h <= 0
+      return
+    end
+    let clipped = rectClip(r, Rect(x: 0, y: 0, w: width, h: height))
+    if clipped.w <= 0 or clipped.h <= 0
+      return
+    end
+    let len = sliceLength(pixels)
+    let w = width as Int
+    let x0 = clipped.x as Int
+    let x1 = x0 + clipped.w as Int
+    let y0 = clipped.y as Int
+    let y1 = y0 + clipped.h as Int
+    for y in y0..y1
+      let rowOff = y * w
+      for x in x0..x1
+        if pointInRoundedRect(Point2(x: x as Int32, y: y as Int32), r, radius)
+          let idx = rowOff + x
+          if idx >= 0 and idx < len
+            sliceSet(edit pixels, idx, color)
+          end
+        end
+      end
+    end
+  end
+end

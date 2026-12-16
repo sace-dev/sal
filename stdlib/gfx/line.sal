@@ -1,0 +1,190 @@
+namespace stdlib.gfx
+  private record ClippedLine
+    visible: Bool
+    x0: Int
+    y0: Int
+    x1: Int
+    y1: Int
+  end
+
+  private function lineOutCode(x: Int, y: Int, maxX: Int, maxY: Int) returns UInt32
+  do
+    var code: UInt32 = 0
+    if x < 0
+      code = code | 1
+    else if x > maxX
+      code = code | 2
+    end
+    if y < 0
+      code = code | 4
+    else if y > maxY
+      code = code | 8
+    end
+    return code
+  end
+
+  private function clipMulDiv(a: Int, b: Int, den: Int) returns Int
+  do
+    if a == 0 or b == 0
+      return 0
+    end
+    var neg = false
+    if a < 0
+      neg = not neg
+    end
+    if b < 0
+      neg = not neg
+    end
+    if den < 0
+      neg = not neg
+    end
+    let ua = if a < 0
+      (-a) as UInt64
+    else
+      a as UInt64
+    end
+    let ub = if b < 0
+      (-b) as UInt64
+    else
+      b as UInt64
+    end
+    let ud = if den < 0
+      (-den) as UInt64
+    else
+      den as UInt64
+    end
+    let q = ((ua * ub + ud / 2) / ud) as Int
+    return if neg
+      -q
+    else
+      q
+    end
+  end
+
+  private function clipLineToRect(
+    x0: Int,
+    y0: Int,
+    x1: Int,
+    y1: Int,
+    maxX: Int,
+    maxY: Int
+  ) returns ClippedLine
+  do
+    var ax0 = x0
+    var ay0 = y0
+    var ax1 = x1
+    var ay1 = y1
+    var code0 = lineOutCode(ax0, ay0, maxX, maxY)
+    var code1 = lineOutCode(ax1, ay1, maxX, maxY)
+    var steps = 0
+    while steps < 8
+      if code0 == 0 and code1 == 0
+        return ClippedLine(visible: true, x0: ax0, y0: ay0, x1: ax1, y1: ay1)
+      end
+      if code0 & code1 != 0
+        return ClippedLine(visible: false, x0: 0, y0: 0, x1: 0, y1: 0)
+      end
+      let out = if code0 != 0
+        code0
+      else
+        code1
+      end
+      var nx = 0
+      var ny = 0
+      if out & 8 != 0
+        nx = ax0 + clipMulDiv(ax1 - ax0, maxY - ay0, ay1 - ay0)
+        ny = maxY
+      else if out & 4 != 0
+        nx = ax0 + clipMulDiv(ax1 - ax0, -ay0, ay1 - ay0)
+        ny = 0
+      else if out & 2 != 0
+        ny = ay0 + clipMulDiv(ay1 - ay0, maxX - ax0, ax1 - ax0)
+        nx = maxX
+      else
+        ny = ay0 + clipMulDiv(ay1 - ay0, -ax0, ax1 - ax0)
+        nx = 0
+      end
+      if out == code0
+        ax0 = nx
+        ay0 = ny
+        code0 = lineOutCode(ax0, ay0, maxX, maxY)
+      else
+        ax1 = nx
+        ay1 = ny
+        code1 = lineOutCode(ax1, ay1, maxX, maxY)
+      end
+      steps = steps + 1
+    end
+    return ClippedLine(visible: false, x0: 0, y0: 0, x1: 0, y1: 0)
+  end
+
+  function drawLine(
+    edit pixels: Slice<UInt32>,
+    width: Int32,
+    height: Int32,
+    x0: Int32,
+    y0: Int32,
+    x1: Int32,
+    y1: Int32,
+    color: UInt32
+  )
+  do
+    if width <= 0 or height <= 0
+      return
+    end
+    let w = width as Int
+    let h = height as Int
+    let clipped = clipLineToRect(x0 as Int, y0 as Int, x1 as Int, y1 as Int, w - 1, h - 1)
+    if not clipped.visible
+      return
+    end
+    let len = sliceLength(pixels)
+    var cx = clipped.x0
+    var cy = clipped.y0
+    let tx = clipped.x1
+    let ty = clipped.y1
+    let dx = if tx >= cx
+      tx - cx
+    else
+      cx - tx
+    end
+    let dy = if ty >= cy
+      ty - cy
+    else
+      cy - ty
+    end
+    let sx = if cx < tx
+      1
+    else
+      -1
+    end
+    let sy = if cy < ty
+      1
+    else
+      -1
+    end
+    var err = dx - dy
+    var done = false
+    while not done
+      if cx >= 0 and cx < w and cy >= 0 and cy < h
+        let idx = cy * w + cx
+        if idx >= 0 and idx < len
+          sliceSet(edit pixels, idx, color)
+        end
+      end
+      if cx == tx and cy == ty
+        done = true
+      else
+        let e2 = 2 * err
+        if e2 > -dy
+          err = err - dy
+          cx = cx + sx
+        end
+        if e2 < dx
+          err = err + dx
+          cy = cy + sy
+        end
+      end
+    end
+  end
+end

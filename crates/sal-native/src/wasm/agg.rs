@@ -69,7 +69,9 @@ impl WasmEmitter<'_> {
     }
 
     // @sace-calls emit_array_get
-    /// Location of an aggregate value: its existing place when it is one, else a fresh temporary.
+        // @sace-calls emit_array_get
+    /// Location of an aggregate value: its existing place (or static `rodata`) when it is one,
+    /// else a fresh temporary.
     pub fn agg_loc(&mut self, e: &MirExpr) -> Result<MemLoc, WasmError> {
         match &e.kind {
             MirExprKind::Local(name) => match self.locals.get(name) {
@@ -84,6 +86,14 @@ impl WasmEmitter<'_> {
                 }
             }
             MirExprKind::ArrayGet { array, index } => self.emit_array_get(array, index),
+            MirExprKind::ArrayLit(elems) => {
+                if let Some(addr) = self.ctx.rodata.lookup(elems, &e.ty) {
+                    return Ok(MemLoc::Static(addr));
+                }
+                let tmp = self.temp_slot(&e.ty)?;
+                self.agg_into(e, &tmp)?;
+                Ok(tmp)
+            }
             _ => {
                 let tmp = self.temp_slot(&e.ty)?;
                 self.agg_into(e, &tmp)?;
