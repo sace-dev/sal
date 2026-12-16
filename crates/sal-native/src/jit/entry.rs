@@ -61,8 +61,9 @@ mod tests {
             assert!(state.jit_module.isa().flags().is_pic(), "x86_64 JIT must enable PIC");
         }
         let declared = declare_mir(&mut state.jit_module, &state.mir, state.ptr_ty, |_| true).map_err(|e| e.to_string())?;
+        let callables = crate::plan::linkage::CallableIndex::new(&state.mir);
         let env = LowerEnv {
-            mir: &state.mir, func_ids: &declared.func_ids, ptr_ty: state.ptr_ty,
+            mir: &state.mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty: state.ptr_ty,
             frontend_config: state.frontend_config, mode: ClifTargetMode::Jit,
             recursive: &std::collections::BTreeSet::new(),
         };

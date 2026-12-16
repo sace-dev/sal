@@ -55,19 +55,23 @@ Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96
 </div>
 
 <details>
-<summary>Screen-reader &amp; plain-text compile benchmark data</summary>
+<summary>Screen-reader &amp; plain-text 5-language 1M-line compile benchmark data</summary>
 
 - **Single file (`benchmarks/bench.sal`, 111 lines, 5 kernels):** `sal check` **1.0 ms** · `sal build --target wasm` **1.5 ms** (`2.9 KB` `.wasm`) · `sal build` Cranelift AOT **2.7 ms** (vs `clang -O3` `27.7 ms`, `rustc -O` `44.3 ms`).
-- **Full 78-file Stdlib v1 (`12,056` lines, `1,156` symbols, cold from scratch):** `sal check --stdlib=stdlib` **22.9 ms** (`526,506 lines/sec`).
-- **100-module repo (`96,498` lines, `8,000` functions):** `sal check` **60.5 ms** (`1.59M lines/sec`) · `sal build --target wasm` **218 ms** (`443k lines/sec`) · `sal build --release` sharded LLVM `-O3` **1.34 s** (`10.6×` faster than single-threaded).
-- **Realistic 250-module repo (`882,748` lines, `40,000` functions with `choice`/`match`, `for` loops, cross-module `try`/`Result`, and contracts):**
-  - `sal check`: **0.48 s** (`1,853,923 lines/sec` — **18× faster than `rustc`** at `8.54 s`).
-  - `sal build --target wasm`: **2.21 s** (`399,650 lines/sec` — **3.1× faster than 32-core `clang -O3`** at `6.89 s`, **8.1× faster than `rustc -O`** at `17.84 s`).
-  - `sal build` (Cranelift dev AOT): **4.14 s** (`213,306 lines/sec` — **4.3× faster than `rustc -O`**).
-  - `sal build --release` (16-way sharded LLVM `-O3` + `ld -r`): **8.15 s** (`108,269 lines/sec` — **2.2× faster than `rustc -O`**).
-  - `C (32-core clang -O3)`: **6.89 s** (`128,119 lines/sec`).
-  - `Rust (rustc --emit=metadata)`: **8.54 s** (`103,165 lines/sec`).
-  - `Rust (rustc -O)`: **17.84 s** (`49,385 lines/sec`).
+- **Full 78-file Stdlib v1 (`12,056` lines, `1,156` symbols, cold from scratch):** `sal check --stdlib=stdlib` **22.9 ms** (`526,506 lines/sec`) · Cranelift compile **68.6 ms**.
+- **Uncontended 5-language 1,000,000-line benchmark (exact same 285 modules, 45,600 functions with structs, 3-variant enums, exhaustive `match`/`switch`, loops, cross-module error propagation, cold caches, and all 45,600 symbols verified via `nm` — 1,053,358 lines of SAL):**
+  - `SAL check`: **0.59 s** (`1,772,093 lines/sec`, **742 MB RAM**, `9.2` CPU-s — **2.2× faster than Zig 0.17.1**, **18.4× faster than `rustc`** with **3.8× less RAM**).
+  - `Zig 0.17.1 check (-ODebug -fno-emit-bin)`: **1.29 s** (`455 MB RAM`, `3.1` CPU-s).
+  - `Zig 0.17.1 WASM (-ODebug -fno-llvm)`: **1.53 s** (`617 MB RAM`, `5.1` CPU-s, debug `.o`).
+  - `SAL build --target wasm`: **1.90 s** (`554,064 lines/sec`, `2,426 MB RAM`, `26.8` CPU-s — faster than Go even on a wide 32-core DAG).
+  - `Go 1.27.5 (285 pkgs, wide 32-core DAG)`: **2.21 s** (`280 MB RAM`, `42.3` CPU-s) · **9.71 s** on the exact same depth-285 import chain.
+  - `Zig 0.17.1 x86-64 (-ODebug self-hosted)`: **2.22 s** (`833 MB RAM`, `8.7` CPU-s, `313 MB` debug `.o`).
+  - `SAL build` (Cranelift dev x86-64): **2.43 s** (`433,356 lines/sec`, `2,560 MB RAM`, `36.5` CPU-s, `29 MB` `.o` — **4.0× faster than Go on the same import chain**, **4.5× faster than `rustc` check**, **9.5× faster than `rustc -O`**).
+  - `C (32-core clang -O3, 285 .c+.h pairs)`: **3.02 s** (`91.6` CPU-s).
+  - `SAL build --release` (16-way sharded LLVM `-O3` + `ld -r`): **8.90 s** (`118,314 lines/sec`, `3,004 MB RAM`, `122.0` CPU-s — **2.6× faster than `rustc -O`** with `700 MB` less RAM, **4×+ faster than Zig LLVM release**).
+  - `Rust 1.96 (rustc --emit=metadata)`: **10.83 s** (`2,846 MB RAM`, `10.8` CPU-s).
+  - `Rust 1.96 (rustc -O release)`: **23.06 s** (`3,696 MB RAM`, `49.4` CPU-s).
+  - `Zig 0.17.1 (-OReleaseSafe / -OReleaseFast LLVM)`: **>35 s** (timed out).
 
 </details>
 
@@ -91,6 +95,8 @@ Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96
 - **Financial Ledger (`benchLedger`, 100M tx):** SAL `--release` **54.3 ms** · C `clang -O3` **54.3 ms** · Overflow-safe Rust `-O` **59.5 ms** — **10% faster than safe Rust**, matches C (`1.84B tx/s`).
 - **Modulo Histogram (`benchBuckets`, 100M ops):** SAL `--release` **104.9 ms** · C `clang -O3` **104.4 ms** · Overflow-safe Rust `-O` **105.2 ms** — matches C & Rust with zero loop bounds checks.
 - **Checked Division (`benchDivSum`, 100M ops):** SAL `--release` **104.4 ms** · C `clang -O3` **104.5 ms** · Overflow-safe Rust `-O` **106.3 ms** — matches C & Rust with zero loop div-by-zero traps.
+- **vs. Go 1.27.5 (native, identical checksums):** SAL beats Go on **5 out of 5** kernels — **2.4× faster** on `benchLedger` (`54.3` vs `130.6 ms`), **1.7× faster** on `benchBuckets` (`104.9` vs `178.2 ms`) and `benchDivSum` (`104.4` vs `175.1 ms`), **1.3× faster** on `benchAuthz` (`139.8` vs `179.9 ms`), and **9% faster** on `sweepAccounts` (`42.1` vs `45.9 ms`).
+- **vs. Zig 0.17.1 `-OReleaseSafe` (overflow + bounds safe, identical checksums):** SAL is **13.6% faster** on `sweepAccounts` (`42.1` vs `47.8 ms`; **3.0× faster** than Zig `-OReleaseFast` without manual `noalias` at `127.8 ms`) and **17.1% faster** on `benchAuthz` (`139.8` vs `163.7 ms`), matching Zig on `buckets` (`104.5 ms`), `divSum` (`104.8 ms`), and `ledger` (`52.7 ms`).
 - **Proof-driven check removal (`worth-authz`):** Up to **2.3× faster than default `rustc -O`** on x86-64 (`6.61 ms` vs `15.51 ms` per 10M checks), **2.1× faster on Apple Silicon ARM64**, **44% smaller binaries**, and **82 ns/check in 1.7 KB** on an ESP32-P4 microcontroller.
 
 </details>

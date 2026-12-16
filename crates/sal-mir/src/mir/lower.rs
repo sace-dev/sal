@@ -212,16 +212,24 @@ fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mu
         .map_err(|e| MirError::Lower { function: "<monomorphize>".to_string(), message: e.to_string() })?;
     let module = &mono;
     let ctx = ModuleCtx::collect(module)?;
-    let (mut lowered, mut secrets, mut refs) = (BTreeMap::new(), BTreeMap::new(), TypeRefs::default());
+    let mut out = ctx.tys.clone();
     if entries.is_none() && spans.is_none() {
-        let decls: Vec<(&str, &FnDecl)> = ctx.fns.iter().map(|(&k, &v)| (k, v)).collect();
-        for res in sal_core::parallel::par_map(&decls, 32, |&(n, d)| FnLower::new(&ctx, d).lower_fn().map(|p| (n, p))) {
-            let (name, (func, fn_secrets)) = res?;
+        let decls: Vec<&FnDecl> = module.items.iter().filter_map(|i| match i { Item::Fn(f) => Some(f), _ => None }).collect();
+        out.functions.reserve(decls.len());
+        let mut secrets = BTreeMap::new();
+        for res in sal_core::parallel::par_map(&decls, 32, |&d| FnLower::new(&ctx, d).lower_fn()) {
+            let (func, fn_secrets) = res?;
             if fn_secrets != FnSecrets::default() { secrets.insert(func.name.clone(), fn_secrets); }
-            refs.visit_function(&func);
-            lowered.insert(name, func);
+            out.functions.push(func);
+        }
+        out.scrubs.fns = secrets;
+        for item in &module.items {
+            if let Item::ExternFn(sig) = item {
+                out.externs.push(MirExtern { name: sig.name.clone(), params: ctx.mir_params(sig), ret: ctx.resolve(&sig.ret) });
+            }
         }
     } else {
+        let (mut lowered, mut secrets, mut refs) = (BTreeMap::new(), BTreeMap::new(), TypeRefs::default());
         let mut work: Vec<&str> = match entries {
             Some(list) => list.iter().rev().map(|&e| super::reach::resolve_entry(e, ctx.fns.keys().copied())).collect::<Result<_, _>>()?,
             None => ctx.fns.keys().rev().copied().collect(),
@@ -242,21 +250,20 @@ fn lower_module(module: &Module, entries: Option<&[&str]>, mut spans: Option<&mu
             refs.visit_function(&func);
             lowered.insert(name, func);
         }
-    }
-    let mut out = ctx.tys.clone();
-    out.scrubs.fns = secrets;
-    for item in &module.items {
-        match item {
-            Item::Fn(f) => out.functions.extend(lowered.remove(f.sig.name.as_str())),
-            Item::ExternFn(sig) if entries.is_none() || refs.calls.contains(&sig.name) => {
-                let ext = MirExtern { name: sig.name.clone(), params: ctx.mir_params(sig), ret: ctx.resolve(&sig.ret) };
-                refs.visit_extern(&ext);
-                out.externs.push(ext);
+        out.scrubs.fns = secrets;
+        for item in &module.items {
+            match item {
+                Item::Fn(f) => out.functions.extend(lowered.remove(f.sig.name.as_str())),
+                Item::ExternFn(sig) if entries.is_none() || refs.calls.contains(&sig.name) => {
+                    let ext = MirExtern { name: sig.name.clone(), params: ctx.mir_params(sig), ret: ctx.resolve(&sig.ret) };
+                    refs.visit_extern(&ext);
+                    out.externs.push(ext);
+                }
+                _ => {}
             }
-            _ => {}
         }
+        super::reach::shake_aggregates(&mut out, &refs, entries);
     }
-    super::reach::shake_aggregates(&mut out, &refs, entries);
     super::origin::assign_origins(&mut out, &resolved, entries);
     carry(&mut out, spans.map(LoweredSpans::stmts_mut), |m| { super::secret_scrub::scrub_temps(m); Ok::<(), MirError>(()) })?;
     Ok(out)

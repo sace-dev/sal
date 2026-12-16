@@ -20,6 +20,9 @@
 //! [`MutAction::InPlaceReuse`]: super::own_state::MutAction::InPlaceReuse
 //! [`DropAction::DirectFree`]: super::own_state::DropAction::DirectFree
 
+use sal_core::builtins::{ContainerFamily, HandleRole, lookup_builtin_by_rt};
+use super::{MirError, MirFunction, MirModule, MirType};
+
 mod links;
 mod release;
 mod walk;
@@ -27,8 +30,8 @@ mod walk;
 pub use release::{RELEASE_SYMBOL, insert_scope_releases};
 
 use super::container_layout::{SlotStorage, elem_slot_layout};
-use super::{MirError, MirModule, MirType};
-use sal_core::builtins::{ContainerFamily, HandleRole, lookup_builtin_by_rt};
+use std::collections::BTreeMap;
+use sal_core::ast::ParamMode;
 
 /// Every copy-on-write / dec-ref container symbol and its `rc == 1` twin (design §3 table),
 /// derived from the `direct_symbol` column of `BUILTIN_SPECS` (the length pins the locked design).
@@ -75,6 +78,7 @@ pub struct OwnPassStats {
     pub kept_cow: usize,
 }
 
+// @sace-calls fn_has_cow_op
 // @sace-calls run_function
 /// Rewrite provably exclusive container mutations / drops of every function to their direct
 /// twins. Run it after `verify_mir` (which only accepts `BUILTIN_SPECS` symbols), in native
@@ -84,8 +88,29 @@ pub struct OwnPassStats {
 /// [`MirError::Verify`] when a container is mutated after being moved out on every path, or when
 /// a loop head fails to converge (never expected: the lattice is finite and heads only grow).
 pub fn apply_direct_ownership(module: &mut MirModule) -> Result<OwnPassStats, MirError> {
-    let mut functions = module.functions.clone();
-    let results = sal_core::parallel::par_map_mut(&mut functions, 32, |func| walk::run_function(module, func));
+    let flags = sal_core::parallel::par_map(&module.functions, 64, walk::fn_has_cow_op);
+    if !flags.iter().any(|&has| has) {
+        return Ok(OwnPassStats::default());
+    }
+    let callee_modes: BTreeMap<&str, Vec<ParamMode>> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), &f.params))
+        .chain(module.externs.iter().map(|x| (x.name.as_str(), &x.params)))
+        .filter(|(_, ps)| ps.iter().any(|p| p.mode == ParamMode::Take))
+        .map(|(name, ps)| (name, ps.iter().map(|p| p.mode).collect()))
+        .collect();
+    let mut active: Vec<(usize, MirFunction)> = module
+        .functions
+        .iter()
+        .enumerate()
+        .zip(flags)
+        .filter(|&(_, has)| has)
+        .map(|((i, f), _)| (i, f.clone()))
+        .collect();
+    let results = sal_core::parallel::par_map_mut(&mut active, 32, |(_, func)| {
+        walk::run_function(module, &callee_modes, func)
+    });
     let mut stats = OwnPassStats::default();
     for res in results {
         let one = res?;
@@ -93,7 +118,11 @@ pub fn apply_direct_ownership(module: &mut MirModule) -> Result<OwnPassStats, Mi
         stats.direct_frees += one.direct_frees;
         stats.kept_cow += one.kept_cow;
     }
-    module.functions = functions;
+    for (idx, func) in active {
+        if let Some(slot) = module.functions.get_mut(idx) {
+            *slot = func;
+        }
+    }
     Ok(stats)
 }
 

@@ -213,9 +213,13 @@ impl WasmEmitter<'_> {
         })
     }
 
-    fn callee_ret(&self, callee: &str) -> MirType {
-        let mir = self.mir;
-        mir.function(callee).map(|f| f.ret.clone()).or_else(|| mir.extern_fn(callee).map(|x| x.ret.clone())).unwrap_or(MirType::Unit)
+        fn callee_ret(&self, callee: &str) -> MirType {
+        self.ctx
+            .fns
+            .get(callee)
+            .map(|d| d.ret_ty.clone())
+            .or_else(|| self.ctx.externs.get(callee).map(|d| d.ret_ty.clone()))
+            .unwrap_or(MirType::Unit)
     }
 
     // @sace-calls place_ref

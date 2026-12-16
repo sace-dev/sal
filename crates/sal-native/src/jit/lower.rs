@@ -11,6 +11,7 @@ use super::builtins::{BuiltinCache, clif_rt_sig};
 use super::driver::{ClifTargetMode, abi_type, scalar_type};
 use super::JitError;
 use super::arrays::clif_mem_bytes;
+use crate::plan::linkage::CallableIndex;
 use sal_mir::mir::{MirDecFrame, MirExpr, MirFunction, MirModule, MirPlace, MirStmt, MirType};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{Block, Function, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind, TrapCode, Type, Value, types};
@@ -23,11 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Module-wide lowering inputs.
 pub(crate) struct LowerEnv<'a> {
     pub mir: &'a MirModule,
+    pub callables: &'a CallableIndex<'a>,
     pub func_ids: &'a BTreeMap<String, FuncId>,
     pub ptr_ty: Type,
     pub frontend_config: TargetFrontendConfig,
     pub mode: ClifTargetMode,
-    /// Functions that can reach themselves through calls: each gets a stack guard on entry.
     pub recursive: &'a BTreeSet<String>,
 }
 

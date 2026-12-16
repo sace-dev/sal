@@ -14,6 +14,7 @@ use super::{
 };
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
+type VerifiedDecls<'a> = (BTreeMap<&'a str, &'a MirFunction>, BTreeMap<&'a str, &'a MirExtern>);
 
 mod secret_exits;
 
@@ -41,7 +42,7 @@ pub(super) fn verify_type(module: &MirModule, ty: &MirType, scope: &str) -> Resu
 // @sace-calls verr
 // @sace-calls verify_type
 // @sace-calls verify_native_symbols
-fn verify_decls(module: &MirModule) -> Result<(), MirError> {
+fn verify_decls(module: &MirModule) -> Result<VerifiedDecls<'_>, MirError> {
     for (key, rec) in &module.records {
         if key != &rec.name || module.choices.contains_key(key) {
             return Err(verr("<module>", format!("invalid or duplicate record `{key}`")));
@@ -72,14 +73,14 @@ fn verify_decls(module: &MirModule) -> Result<(), MirError> {
             }
         }
     }
-    let (mut fns, mut exts) = (BTreeSet::new(), BTreeSet::new());
+    let (mut fns, mut exts) = (BTreeMap::new(), BTreeMap::new());
     for f in &module.functions {
-        if !fns.insert(f.name.as_str()) {
+        if fns.insert(f.name.as_str(), f).is_some() {
             return Err(verr("<module>", format!("duplicate function `{}`", f.name)));
         }
     }
     for ext in &module.externs {
-        if !exts.insert(ext.name.as_str()) || fns.contains(ext.name.as_str()) {
+        if exts.insert(ext.name.as_str(), ext).is_some() || fns.contains_key(ext.name.as_str()) {
             return Err(verr("<module>", format!("duplicate callable `{}`", ext.name)));
         }
         let mut params = BTreeSet::new();
@@ -91,7 +92,8 @@ fn verify_decls(module: &MirModule) -> Result<(), MirError> {
         }
         verify_type(module, &ext.ret, &ext.name)?;
     }
-    verify_native_symbols(module)
+    verify_native_symbols(module)?;
+    Ok((fns, exts))
 }
 
 // @sace-calls verr
@@ -101,6 +103,9 @@ fn verify_decls(module: &MirModule) -> Result<(), MirError> {
 /// `ffi::puts` is `puts`) never shadows a SAL function, and two externs sharing one C symbol
 /// must declare the same signature.
 fn verify_native_symbols(module: &MirModule) -> Result<(), MirError> {
+    if module.externs.is_empty() {
+        return Ok(());
+    }
     let fns: BTreeMap<String, &str> = module.functions.iter().map(|f| (mangle_symbol(&f.name), f.name.as_str())).collect();
     let mut exts: BTreeMap<&str, &MirExtern> = BTreeMap::new();
     for ext in &module.externs {
@@ -162,8 +167,8 @@ pub fn verify_mir_native(module: &MirModule) -> Result<(), MirError> {
 // @sace-calls verify_decls
 // @sace-calls verify_function
 pub fn verify_mir_at(module: &MirModule, stage: MirVerifyStage) -> Result<(), MirError> {
-    verify_decls(module)?;
-    for res in sal_core::parallel::par_map(&module.functions, 32, |func| verify_function(module, func, stage)) {
+    let (fns, externs) = verify_decls(module)?;
+    for res in sal_core::parallel::par_map(&module.functions, 32, |func| verify_function(module, func, &fns, &externs, stage)) {
         res?;
     }
     Ok(())
@@ -190,6 +195,8 @@ pub fn mir_match_exhaustive(module: &MirModule, ty: &MirType, arms: &[MirArm]) -
 pub(super) struct FnCtx<'a> {
     pub module: &'a MirModule,
     pub func: &'a MirFunction,
+    pub fns: &'a BTreeMap<&'a str, &'a MirFunction>,
+    pub externs: &'a BTreeMap<&'a str, &'a MirExtern>,
     pub scopes: Vec<BTreeMap<String, MirType>>,
     pub stage: MirVerifyStage,
     /// Enclosing `While` / `ForRange` depth (`Break` / `Continue` need one).
@@ -204,7 +211,13 @@ pub(super) struct FnCtx<'a> {
 // @sace-calls verify_block
 // @sace-calls block_returns_or_traps
 // @sace-calls verify_secret_exits
-fn verify_function(module: &MirModule, func: &MirFunction, stage: MirVerifyStage) -> Result<(), MirError> {
+fn verify_function(
+    module: &MirModule,
+    func: &MirFunction,
+    fns: &BTreeMap<&str, &MirFunction>,
+    externs: &BTreeMap<&str, &MirExtern>,
+    stage: MirVerifyStage,
+) -> Result<(), MirError> {
     verify_type(module, &func.ret, &func.name)?;
     let (mut root, mut modes) = (BTreeMap::new(), BTreeMap::new());
     for p in &func.params {
@@ -219,7 +232,7 @@ fn verify_function(module: &MirModule, func: &MirFunction, stage: MirVerifyStage
             return Err(verr(&func.name, format!("`keep_decimals` `{kept}` is not an `edit` param")));
         }
     }
-    let mut ctx = FnCtx { module, func, scopes: vec![root], stage, loops: 0, inductions: Vec::new() };
+    let mut ctx = FnCtx { module, func, fns, externs, scopes: vec![root], stage, loops: 0, inductions: Vec::new() };
     verify_block(&mut ctx, &func.body)?;
     if func.ret != MirType::Unit && !block_returns_or_traps(&func.body, module) {
         return Err(verr(&func.name, format!("non-Unit function ({:?}) may fall through", func.ret)));

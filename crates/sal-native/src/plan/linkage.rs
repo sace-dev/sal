@@ -1,13 +1,30 @@
 #![forbid(unsafe_code)]
-//! Native symbol policy, recursion-guard budget, and MIR recursion analysis shared across
-//! Cranelift (JIT/AOT) and LLVM object backends.
+//! Native symbol policy, recursion-guard budget, callable index, and MIR recursion analysis
+//! shared across Cranelift (JIT/AOT) and LLVM object backends.
 
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirStmt};
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, MirStmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Stack bytes AOT/LLVM recursion may use below the first guarded frame of a thread (half of an
 /// 8 MiB main-thread stack, so 10k-deep `Own` list recursion still fits).
 pub(crate) const SAL_NATIVE_STACK_BUDGET: i64 = 4 << 20;
+
+/// O(log N) lookup table of a `SAL-MIR` module's functions and externs, shared across
+/// Cranelift, LLVM, and range-analysis passes to avoid repeated O(N) scans.
+pub(crate) struct CallableIndex<'a> {
+    pub(crate) fns: BTreeMap<&'a str, &'a MirFunction>,
+    pub(crate) externs: BTreeMap<&'a str, &'a MirExtern>,
+}
+
+impl<'a> CallableIndex<'a> {
+    #[must_use]
+    pub(crate) fn new(mir: &'a MirModule) -> Self {
+        Self {
+            fns: mir.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
+            externs: mir.externs.iter().map(|x| (x.name.as_str(), x)).collect(),
+        }
+    }
+}
 
 /// `true` if defining `symbol` as a global would capture or clash with a libc / libm /
 /// loader / compiler-runtime / `sal_rt_*` symbol (SAL's own `__sal_*` helpers excepted): the
@@ -115,28 +132,91 @@ fn collect_stmt_callees<'m>(stmts: &'m [MirStmt], out: &mut BTreeSet<&'m str>) {
 
 // @sace-calls collect_stmt_callees
 /// Functions that can call themselves through some chain of calls: Cranelift JIT and AOT give
-/// each one a stack guard (`jit/stack_guard.rs`).
+/// each one a stack guard (`jit/stack_guard.rs`). Computed in O(V + E) via iterative Tarjan SCC.
 #[must_use]
 pub(crate) fn mir_recursive_fns(mir: &MirModule) -> BTreeSet<String> {
-    let mut edges: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for f in &mir.functions {
-        let mut callees = BTreeSet::new();
-        collect_stmt_callees(&f.body, &mut callees);
-        edges.insert(f.name.as_str(), callees);
-    }
-    let mut recursive = BTreeSet::new();
-    for f in &mir.functions {
-        let root = f.name.as_str();
-        let (mut seen, mut stack) = (BTreeSet::new(), vec![root]);
-        while let Some(at) = stack.pop() {
-            for &next in edges.get(at).into_iter().flatten() {
-                if next == root {
-                    recursive.insert(root.to_string());
-                    stack.clear();
-                    break;
+    let n = mir.functions.len();
+    let id_of: BTreeMap<&str, usize> =
+        mir.functions.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
+    let adj_and_self: Vec<(Vec<usize>, bool)> =
+        sal_core::parallel::par_map(&mir.functions, 64, |f| {
+            let mut callees = BTreeSet::new();
+            collect_stmt_callees(&f.body, &mut callees);
+            let self_id = id_of.get(f.name.as_str()).copied();
+            let mut self_loop = false;
+            let mut edges = Vec::with_capacity(callees.len());
+            for callee in callees {
+                if let Some(&target) = id_of.get(callee) {
+                    if self_id == Some(target) {
+                        self_loop = true;
+                    }
+                    edges.push(target);
                 }
-                if seen.insert(next) {
-                    stack.push(next);
+            }
+            (edges, self_loop)
+        });
+    let mut index = vec![0u32; n];
+    let mut lowlink = vec![0u32; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack = Vec::with_capacity(n.min(256));
+    let mut call_stack: Vec<(usize, usize)> = Vec::with_capacity(n.min(256));
+    let mut next_idx = 0u32;
+    let mut recursive = BTreeSet::new();
+    for start in 0..n {
+        if index.get(start).copied().unwrap_or(1) != 0 {
+            continue;
+        }
+        next_idx = next_idx.saturating_add(1);
+        if let Some(slot) = index.get_mut(start) { *slot = next_idx; }
+        if let Some(slot) = lowlink.get_mut(start) { *slot = next_idx; }
+        if let Some(slot) = on_stack.get_mut(start) { *slot = true; }
+        tarjan_stack.push(start);
+        call_stack.push((start, 0));
+        while let Some(&(v, edge_idx)) = call_stack.last() {
+            let next_target = adj_and_self.get(v).and_then(|(e, _)| e.get(edge_idx)).copied();
+            if let Some(w) = next_target {
+                if let Some(top) = call_stack.last_mut() {
+                    top.1 += 1;
+                }
+                if index.get(w).copied().unwrap_or(1) == 0 {
+                    next_idx = next_idx.saturating_add(1);
+                    if let Some(slot) = index.get_mut(w) { *slot = next_idx; }
+                    if let Some(slot) = lowlink.get_mut(w) { *slot = next_idx; }
+                    if let Some(slot) = on_stack.get_mut(w) { *slot = true; }
+                    tarjan_stack.push(w);
+                    call_stack.push((w, 0));
+                } else if on_stack.get(w).copied().unwrap_or(false) {
+                    let w_idx = index.get(w).copied().unwrap_or(u32::MAX);
+                    if let Some(v_low) = lowlink.get_mut(v) {
+                        *v_low = (*v_low).min(w_idx);
+                    }
+                }
+            } else {
+                call_stack.pop();
+                let v_low = lowlink.get(v).copied().unwrap_or(u32::MAX);
+                if let Some(&(parent, _)) = call_stack.last()
+                    && let Some(p_low) = lowlink.get_mut(parent)
+                {
+                    *p_low = (*p_low).min(v_low);
+                }
+                if v_low == index.get(v).copied().unwrap_or(0) {
+                    let mut scc = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        if let Some(slot) = on_stack.get_mut(w) { *slot = false; }
+                        scc.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    let is_rec = scc.len() > 1
+                        || adj_and_self.get(v).is_some_and(|&(_, self_loop)| self_loop);
+                    if is_rec {
+                        for member in scc {
+                            if let Some(f) = mir.functions.get(member) {
+                                recursive.insert(f.name.clone());
+                            }
+                        }
+                    }
                 }
             }
         }

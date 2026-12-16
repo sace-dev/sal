@@ -228,10 +228,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls is_foreign_extern
     /// Call a SAL function or extern; aggregate results are written to `sret` (or a temporary).
     pub fn call(&mut self, callee: &str, args: &[MirArg], sret: Option<Value>) -> Result<Value, JitError> {
-        let mir = self.mir();
-        let (params, ret, is_extern) = if let Some(f) = mir.function(callee) {
+        let (params, ret, is_extern) = if let Some(&f) = self.env.callables.fns.get(callee) {
             (&f.params, &f.ret, false)
-        } else if let Some(x) = mir.extern_fn(callee) {
+        } else if let Some(&x) = self.env.callables.externs.get(callee) {
             if sal_mir::mir::ffi_abi::is_foreign_extern(callee) {
                 return self.clif_ffi_call(callee, x, args, sret);
             }

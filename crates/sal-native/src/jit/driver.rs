@@ -7,6 +7,8 @@
 //! `sret` pointer and the call returns `i64 0`; an `extern` returning `Unit` returns nothing.
 //! SAL functions are defined under [`mangle_symbol`] names, externs import their bare C name.
 
+mod parallel;
+
 use super::JitError;
 use super::builtins::BuiltinCache;
 use super::lower::{LowerEnv, lower_function};
@@ -233,6 +235,7 @@ pub(crate) fn compile_and_define_functions<M: ClifModule>(
 }
 
 // @sace-calls data_linkage
+// @sace-calls define_mir_aot_parallel
 // @sace-calls mir_signature
 // @sace-calls lower_function
 // @sace-calls mir_recursive_fns
@@ -246,8 +249,14 @@ pub(crate) fn define_mir<M: ClifModule>(
     frontend_config: TargetFrontendConfig,
     mode: ClifTargetMode,
 ) -> Result<(), JitError> {
+    let callables = crate::plan::linkage::CallableIndex::new(mir);
     let recursive = crate::plan::linkage::mir_recursive_fns(mir);
-    let env = LowerEnv { mir, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive };
+    let env = LowerEnv { mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive };
+    if mode == ClifTargetMode::Aot
+        && parallel::define_mir_aot_parallel(module, mir, declared, &env, ptr_ty)?
+    {
+        return Ok(());
+    }
     let mut cache = BuiltinCache::new(mode.data_linkage());
     let mut fn_ctx = FunctionBuilderContext::new();
     let mut lowered = Vec::with_capacity(mir.functions.len());

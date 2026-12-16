@@ -185,9 +185,9 @@ fn verify_ops(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirError> {
 // @sace-calls verify_place
 fn verify_call(ctx: &FnCtx<'_>, callee: &str, args: &[MirArg], ret_ty: &MirType) -> Result<(), MirError> {
     let scope = &ctx.func.name;
-    let (params, expected_ret) = if let Some(f) = ctx.module.function(callee) {
+    let (params, expected_ret) = if let Some(f) = ctx.fns.get(callee) {
         (&f.params, &f.ret)
-    } else if let Some(ext) = ctx.module.extern_fn(callee) {
+    } else if let Some(ext) = ctx.externs.get(callee) {
         (&ext.params, &ext.ret)
     } else {
         return Err(verr(scope, format!("call to unknown function or extern `{callee}`")));

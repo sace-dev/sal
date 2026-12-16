@@ -57,12 +57,14 @@ pub(crate) struct FnDesc<'m> {
     pub(crate) idx: u32,
     pub(crate) params: &'m [MirParam],
     pub(crate) ret: RetShape,
+    pub(crate) ret_ty: &'m MirType,
 }
 
 /// An `extern` imported from `"env"` under its bare symbol.
 pub(crate) struct ExternDesc<'m> {
     pub(crate) params: &'m [MirParam],
     pub(crate) ret: RetShape,
+    pub(crate) ret_ty: &'m MirType,
     pub(crate) func_type: FuncType,
 }
 
@@ -103,7 +105,7 @@ fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Ve
     for ext in &mir.externs {
         // Externs WebAssembly 1.0 cannot express stay unbound (calling one fails closed).
         if let Ok((func_type, ret)) = layout::func_type(mir, &ext.name, &ext.params, &ext.ret, true) {
-            ctx.externs.insert(ext.name.clone(), ExternDesc { params: &ext.params, ret, func_type });
+            ctx.externs.insert(ext.name.clone(), ExternDesc { params: &ext.params, ret, ret_ty: &ext.ret, func_type });
         }
     }
     let mut type_indices = Vec::with_capacity(ordered.len());
@@ -119,7 +121,7 @@ fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Ve
         }
         let (ft, ret) = layout::func_type(mir, name, &f.params, &f.ret, false)?;
         type_indices.push(intern_func_type(types, ft));
-        ctx.fns.insert(f.name.clone(), FnDesc { idx, params: &f.params, ret });
+        ctx.fns.insert(f.name.clone(), FnDesc { idx, params: &f.params, ret, ret_ty: &f.ret });
     }
     Ok((ctx, type_indices))
 }

@@ -135,6 +135,10 @@ fn release_function(module: &MirModule, f: &mut MirFunction) -> (usize, Vec<Stri
     let mut body = std::mem::take(&mut f.body);
     hoist::hoist_block(module, &mut names, module.scrubs.fns.contains_key(&f.name), &mut body);
     let plan = groups::plan(module, f, &body);
+    if plan.releasable.is_empty() && plan.reassign.is_empty() {
+        f.body = body;
+        return (0, Vec::new(), Vec::new());
+    }
     let mut ins = Inserter { module, func: f.name.clone(), plan, names, scopes: Vec::new(), count: 0, parked: Vec::new(), quals: Vec::new() };
     ins.block(&mut body, false);
     f.body = body;

@@ -325,7 +325,9 @@ pub fn encode_wasm_module(
     exports: &[(&str, ExportKind, u32)],
     bodies: &[FuncBody],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256);
+    let code_est: usize = bodies.iter().map(|b| b.code.len() + b.locals.len() * 3 + 8).sum();
+    let export_est: usize = exports.iter().map(|(n, _, _)| n.len() + 6).sum();
+    let mut out = Vec::with_capacity(256 + code_est + export_est + func_type_indices.len() * 2);
     out.extend_from_slice(&WASM_HEADER);
 
     // Section 1: Type section

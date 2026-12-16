@@ -35,6 +35,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+use thiserror::Error;
+
 mod build;
 mod calls;
 mod captures;
@@ -53,6 +56,7 @@ mod scope;
 mod stmt;
 mod types;
 
+mod parallel;
 use expr::FnCx;
 use mangle::canon;
 use sal_core::ast::{
@@ -60,7 +64,6 @@ use sal_core::ast::{
 };
 use sal_core::checker::{SymbolTable, resolve_module};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use thiserror::Error;
 
 /// Upper bound on synthesized declarations (instances and helpers) for one module.
 pub const MAX_INSTANCES: usize = 4096;
@@ -109,13 +112,13 @@ pub(crate) enum Work {
 
 /// Whole-module monomorphization state.
 pub(crate) struct Mono {
-    pub(crate) table: SymbolTable,
+    pub(crate) table: Arc<SymbolTable>,
     /// Generic and higher-order (`closures::is_template`) function declarations by name.
-    fns: BTreeMap<String, FnDecl>,
+    fns: Arc<BTreeMap<String, FnDecl>>,
     /// Every synthesized declaration name (the cycle-safe memo).
     names: BTreeSet<String>,
     /// User item / variant names spelled like synthesized ones (`__sal_*`): see `hygienic`.
-    reserved: BTreeSet<String>,
+    reserved: Arc<BTreeSet<String>>,
     queue: VecDeque<Work>,
     generated: Vec<Item>,
     closures: closures::Closures,
@@ -127,17 +130,26 @@ pub(crate) struct Mono {
 /// Every user item and choice-variant name in the synthesized `__sal_` namespace.
 fn reserved_names(items: &[Item]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    let mut check = |n: &str| {
+        if n.starts_with("__sal_") {
+            out.insert(n.to_string());
+        }
+    };
     for item in items {
-        let names: Vec<&str> = match item {
-            Item::Record(r) => vec![&r.name],
-            Item::Choice(c) => std::iter::once(c.name.as_str()).chain(c.variants.iter().map(|v| v.name.as_str())).collect(),
-            Item::Fn(f) => vec![&f.sig.name],
-            Item::ExternFn(sig) => vec![&sig.name],
-            Item::Interface(i) => vec![&i.name],
-            Item::Unit(u) => vec![&u.name],
-            Item::Test(_) | Item::Law(_) | Item::Use(_) => Vec::new(),
-        };
-        out.extend(names.into_iter().filter(|n| n.starts_with("__sal_")).map(str::to_string));
+        match item {
+            Item::Record(r) => check(&r.name),
+            Item::Choice(c) => {
+                check(&c.name);
+                for v in &c.variants {
+                    check(&v.name);
+                }
+            }
+            Item::Fn(f) => check(&f.sig.name),
+            Item::ExternFn(sig) => check(&sig.name),
+            Item::Interface(i) => check(&i.name),
+            Item::Unit(u) => check(&u.name),
+            Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
+        }
     }
     out
 }
@@ -163,17 +175,29 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, MonoError> {
 }
 
 /// [`monomorphize_module`] when `resolved` has already been namespace-resolved.
+// @sace-calls concrete_items
+// @sace-calls drain
+// @sace-calls finalize_closures
+// @sace-calls hash_externs
+// @sace-calls is_template
+// @sace-calls reserved_names
 pub(crate) fn monomorphize_resolved(resolved: &Module) -> Result<Module, MonoError> {
-    let table = SymbolTable::from_items(resolved.items.iter()).map_err(|e| MonoError::Module(e.to_string()))?;
-    let fns = resolved
+    let table = Arc::new(
+        SymbolTable::from_items(resolved.items.iter()).map_err(|e| MonoError::Module(e.to_string()))?,
+    );
+    let fns: BTreeMap<String, FnDecl> = resolved
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Fn(f) if !f.sig.type_params.is_empty() || closures::is_template(f) => Some((f.sig.name.clone(), f.clone())),
+            Item::Fn(f) if !f.sig.type_params.is_empty() || closures::is_template(f) => {
+                Some((f.sig.name.clone(), f.clone()))
+            }
             _ => None,
         })
         .collect();
-    let reserved = reserved_names(&resolved.items);
+    let has_templates = fns.values().any(closures::is_template);
+    let fns = Arc::new(fns);
+    let reserved = Arc::new(reserved_names(&resolved.items));
     let mut mono = Mono {
         table,
         fns,
@@ -185,12 +209,7 @@ pub(crate) fn monomorphize_resolved(resolved: &Module) -> Result<Module, MonoErr
         uses_hash: false,
         uses_dec_hash: false,
     };
-    let mut items = Vec::with_capacity(resolved.items.len());
-    for item in &resolved.items {
-        if let Some(out) = mono.concrete_item(item)? {
-            items.push(out);
-        }
-    }
+    let mut items = parallel::concrete_items(&mut mono, &resolved.items, has_templates)?;
     mono.drain()?;
     while mono.finalize_closures()? {
         mono.drain()?;

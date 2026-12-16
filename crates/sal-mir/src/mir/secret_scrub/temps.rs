@@ -193,6 +193,9 @@ impl Rewrite<'_> {
 // @sace-calls from_fn
 // @sace-calls register_ret_temps
 pub(in crate::mir) fn scrub_temps(mir: &mut MirModule) {
+    if mir.scrubs.fields.is_empty() && mir.scrubs.fns.is_empty() {
+        return;
+    }
     let mut updates = Vec::new();
     for (i, f) in mir.functions.iter().enumerate() {
         let cands = candidates(mir, f);

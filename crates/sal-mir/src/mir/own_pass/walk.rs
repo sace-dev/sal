@@ -12,7 +12,7 @@ use crate::mir::own_state::{
     DropAction, MutAction, OwnState, after_mutation, entry_state, join_branch, on_borrow_slice, on_copy, on_end_borrow,
     on_move, plan_drop, plan_mutation,
 };
-use crate::mir::refs::expr_children_mut;
+use crate::mir::refs::{expr_children, expr_children_mut, stmt_parts};
 use crate::mir::{MirArg, MirError, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
 use sal_core::ast::ParamMode;
 
@@ -28,6 +28,7 @@ struct Borrow {
 
 struct Walk<'m> {
     module: &'m MirModule,
+    callee_modes: &'m BTreeMap<&'m str, Vec<ParamMode>>,
     scope: String,
     links: Links,
     /// `false` while a loop head is still iterating: analyze without rewriting.
@@ -43,10 +44,14 @@ struct Walk<'m> {
 // @sace-calls collect
 // @sace-calls block
 /// Analyze and rewrite `func` (parameters enter with [`entry_state`]).
-pub(super) fn run_function(module: &MirModule, func: &mut MirFunction) -> Result<OwnPassStats, MirError> {
+pub(super) fn run_function(
+    module: &MirModule,
+    callee_modes: &BTreeMap<&str, Vec<ParamMode>>,
+    func: &mut MirFunction,
+) -> Result<OwnPassStats, MirError> {
     let env: Env = func.params.iter().filter(|p| tracked(&p.ty)).map(|p| (p.name.clone(), entry_state(p.mode))).collect();
     let links = Links::collect(func);
-    let mut walk = Walk { module, scope: func.name.clone(), links, rewrite: true, stats: OwnPassStats::default(), borrows: Vec::new(), loops: Vec::new(), depth: 0 };
+    let mut walk = Walk { module, callee_modes, scope: func.name.clone(), links, rewrite: true, stats: OwnPassStats::default(), borrows: Vec::new(), loops: Vec::new(), depth: 0 };
     walk.block(&mut func.body, Some(env))?;
     Ok(walk.stats)
 }
@@ -263,10 +268,15 @@ impl Walk<'_> {
     // @sace-calls on_move
     // @sace-calls expr
     // @sace-calls degrade
+        // @sace-calls tracked
+    // @sace-calls state
+    // @sace-calls on_move
+    // @sace-calls expr
+    // @sace-calls degrade
     /// R5: a `take` of a local moves it (`on_move`); every other handle argument may be stored or
     /// copied by the callee (`read` containers are mutable at runtime), so its group degrades.
     fn call(&mut self, env: &mut Env, callee: &str, args: &mut [MirArg]) -> Result<(), MirError> {
-        let modes = callee_modes(self.module, callee);
+        let modes = self.callee_modes.get(callee).map_or(&[][..], Vec::as_slice);
         for (i, arg) in args.iter_mut().enumerate() {
             match arg {
                 MirArg::Value(MirExpr { ty, kind: MirExprKind::Local(name) }) if tracked(ty) && modes.get(i) == Some(&ParamMode::Take) => {
@@ -376,9 +386,28 @@ impl Walk<'_> {
     }
 }
 
-/// Parameter modes of a function or `extern` (empty when unknown: nothing is a `take`).
-fn callee_modes(module: &MirModule, callee: &str) -> Vec<ParamMode> {
-    let params = module.functions.iter().find(|f| f.name == callee).map(|f| &f.params);
-    let params = params.or_else(|| module.externs.iter().find(|x| x.name == callee).map(|x| &x.params));
-    params.map(|ps| ps.iter().map(|p| p.mode).collect()).unwrap_or_default()
+// @sace-calls classify
+// @sace-calls expr_children
+// @sace-calls stmt_parts
+/// `true` iff `func` contains any copy-on-write container mutation or drop that
+/// [`super::apply_direct_ownership`] can rewrite or reject.
+pub(super) fn fn_has_cow_op(func: &MirFunction) -> bool {
+    let mut stmts_stack: Vec<&[MirStmt]> = vec![&func.body];
+    let mut expr_stack: Vec<&MirExpr> = Vec::new();
+    while let Some(stmts) = stmts_stack.pop() {
+        for stmt in stmts {
+            let (exprs, bodies) = stmt_parts(stmt);
+            expr_stack.extend(exprs);
+            while let Some(e) = expr_stack.pop() {
+                if let MirExprKind::Runtime { symbol, .. } = &e.kind
+                    && matches!(classify(symbol), Some(Op::Mutate | Op::Drop))
+                {
+                    return true;
+                }
+                expr_stack.extend(expr_children(e));
+            }
+            stmts_stack.extend(bodies);
+        }
+    }
+    false
 }

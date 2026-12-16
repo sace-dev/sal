@@ -154,16 +154,16 @@
     <text x="759" y="512" text-anchor="middle" fill="rgba(244,235,217,0.66)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">0 div-by-zero traps</text>
   </g>
 
-  <!-- Bottom Proof-Elision Callout -->
-  <rect x="34" y="574" width="832" height="54" rx="12" fill="rgba(220,165,74,0.11)" stroke="rgba(220,165,74,0.36)" stroke-width="1"/>
-  <rect x="34" y="574" width="6" height="54" rx="3" fill="#DCA54A"/>
-  <text x="54" y="597" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700">
-    PROOF CHECK REMOVAL:
+  <!-- Bottom Proof-Elision + Go/Zig Callout -->
+  <rect x="34" y="572" width="832" height="58" rx="12" fill="rgba(220,165,74,0.11)" stroke="rgba(220,165,74,0.36)" stroke-width="1"/>
+  <rect x="34" y="572" width="6" height="58" rx="3" fill="#DCA54A"/>
+  <text x="54" y="596" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.8" font-weight="700">
+    VS GO 1.27 &amp; ZIG 0.17 SAFE:
   </text>
-  <text x="216" y="597" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">
-    Up to 2.3× faster than default rustc -O on x86-64 (6.61 vs 15.51 ms)
+  <text x="256" y="596" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.2" font-weight="700">
+    SAL beats Go 5/5 (up to 2.4× faster) &amp; Zig -OReleaseSafe by 14–17% on sweep/authz
   </text>
-  <text x="54" y="617" fill="rgba(244,235,217,0.66)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5">
-    2.1× faster on Apple Silicon · 44% smaller binaries · 82 ns/check in 1.7 KB on ESP32-P4 MCU
+  <text x="54" y="617" fill="rgba(244,235,217,0.68)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.2">
+    Proof check removal: up to 2.3× faster than default rustc -O (6.61 vs 15.51 ms) · 44% smaller · 82 ns on ESP32-P4
   </text>
 </svg>
