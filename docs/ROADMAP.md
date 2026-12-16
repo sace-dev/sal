@@ -14,7 +14,7 @@ SAL compiles one typed, symbol-addressed core to 10 execution targets plus kerne
 | 1.0 · `SAL-MIR`, tiers & models | Complete | Structured typed `SAL-MIR`, LLVM IR `--release`/`--size`, capability profiles, `SalStore v1` additive fields, and Quint/Lean closure/region/crypto models. |
 | Verification · Phases 0–4B | Complete | `FIR` v2.5, standalone `sal prove` (Tier 0 + Z3/Bitwuzla + HMAC cache), `sal emit lean --prove`, `sal test`/`law`, and `--proofs` certified check elision. |
 | 1.1 · Real programs & Stdlib v1 | Complete | Language ergonomics, views, generics, closures, proofs, direct ownership, `SAL-7` multi-word containers, `Secret<T>` zeroization, `sal fmt`, `-g`, CI budgets, and Stdlib v1 (15 `stdlib::*` namespaces with PQ-first TLS 1.3 and SQLite, 1.1.5). |
-| 2 · Daily-driver tooling, SACE & bootstrap | Planned | Integrated SACE LSP/manifest, refined bounded integers (`UInt24`/`Int24`), `target(...)` overrides, symbol packages, SACE Core in SAL, and **self-hosted SAL compiler bootstrap immediately after Phase 2.1**. |
+| 2 · Daily-driver tooling, Web SPA, SACE & bootstrap | Planned | Integrated SACE LSP/manifest, refined bounded integers (`UInt24`/`Int24`), `target(...)` overrides, symbol packages, **SAL Web & SPA stack** (lazy WASM heap, `sal-ui`/`sal-web`, `--target web`, `sal-lang.pages.dev`), SACE Core in SAL, and **self-hosted SAL compiler bootstrap immediately after Phase 2.1**. |
 | 3 · Concurrency & platform hosts | Planned | Lightweight fibers + DST, `Char`, hardware/memory-space/SIMD/AI types, 4-backend GPU compute, `guarantees`, hot-swap, and packaged hosts. |
 | 4+ · Optimization & public v0.1 | Planned | Matrix-unit lowering, async HBM→SRAM pipelining, static GPU graphs, certified kernel fusion, `sal build --inspect`, and v0.1 packages. |
 
@@ -64,7 +64,8 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **Refined bounded integers:** Named domain aliases (`UInt24`, `Int24`, `UInt48`, `Port`) propagating into checker, SMT, and Lean while lowering to native widths with exact `ByteBuf` wire packing.
 - **Zero-`#ifdef` target overrides:** One checked symbol contract with a portable `default` body plus optional `target(...)` overrides verified against the same contract.
 - **Symbol-addressed packages:** Reproducible cross-package resolution by logical `namespace`, BLAKE3/SHA3 `ContentKey`s, and ML-DSA/SLH-DSA signatures over [SalStore v1](reference/SYMBOL_STORE_CONTRACT.md).
-- **Flagship application:** Build the HTTP/database service and dogfood a pure, single-path **SACE Core** in SAL on Stdlib v1 with `--release` performance and DB-size gates.
+- **SAL Web & SPA stack (before SACE Core):** Complete the browser web stack right before SACE Core dogfooding — lazy WASM heap (`String`, `Bytes`, `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, `Pool<T>`, `Own<T>` emitted only when used so zero-alloc WASM stays `< 10 KB`), declarative `packages/sal-ui` + ~250-line `packages/sal-web/dom.mjs` DOM patcher/SPA router/island host, one-command `sal build --target web` static bundler, and the dynamic zero-server `sal-lang.pages.dev` SPA in `sal-demos`. [Phase 2 web & SPA plan](design/PHASE_2_WEB_SPA.md)
+- **Flagship application (SACE Core):** Build the HTTP/database service and dogfood a pure, single-path **SACE Core** in SAL on Stdlib v1 with `--release` performance and DB-size gates.
 - **Self-hosted SAL compiler bootstrap (after Phase 2.1):** Bootstrap the symbol-addressed SAL compiler in SAL itself immediately after Phase 2.1 (leveraging SAL's `< 1 s` / 10k-symbol compile speed, Lean 4 kernel proofs, and SAL-only `compiler_sal` dev/test suites that skip Cargo during `.sal` iteration), comparing successive bootstrap stages for a fixed point.
 
 ## Phase 3 · Structured concurrency and platform bridges
@@ -73,7 +74,7 @@ See [Verification evidence](explanation/FORMAL_VERIFICATION.md), [Safety drives 
 - **Hardware, memory-space & AI types:** Add `Char`, `Atomic<T>`, `Mmio<T>`, typed `flags` (`effects [hw]`), `align(N)`, `DeviceSlice`/`WorkgroupSlice`/`PinnedSlice`, `TensorView<T, Rank>`, CPU SIMD (`Vec2f`..`Vec4i`, `Simd<T, N>`), and low-precision AI scalars + `BlockQuant<Elem, Scale, GroupSize>`.
 - **4-backend GPU compute stack:** Lower one verified SAL kernel to LLVM `nvptx64`, LLVM `amdgcn`, Apple Metal (`MSL`), and WGSL/SPIR-V with compile-time tile-bounds, non-aliasing, and warp-uniform barrier proofs plus typed multi-GPU collectives (`NCCL`/`RCCL`/`RDMA`).
 - **Compile-time guarantees:** Enforce decidable `guarantees` contracts (`alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, `deterministic`).
-- **Platform hosts & hot-swap:** Package browser WASM/WebGPU/JS, iOS Swift, Android Kotlin, embedded C11/RTOS/PLC headers, console static libs, and SACE epoch-pinned dev hot-swap. [Planned UI/HMI design](design/FUTURE_ARCHITECTURE.md)
+- **Platform hosts & hot-swap:** Extend Phase 2's `sal-ui` / `sal-web` browser DOM host with WebGPU, iOS Swift, Android Kotlin, embedded C11/RTOS/PLC headers, console static libs, and SACE epoch-pinned dev hot-swap. [Planned UI/HMI design](design/FUTURE_ARCHITECTURE.md)
 
 ## Phase 4+ · Optimization and public v0.1
 

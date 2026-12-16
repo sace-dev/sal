@@ -5,7 +5,7 @@
 
 # Future architecture: cryptography, UI, and industrial HMI
 
-> **Design notes: Part 1 shipped, Part 2 planned.** Part 1 (`stdlib::crypto`, `stdlib::crypto::compat` and PQ-first TLS 1.3 in `stdlib::http`) **shipped in SAL 1.1.5**; signed symbol packages remain Phase 2. Part 2 (UI and industrial HMI host integration) is **planned for Phase 3** and none of its APIs exist yet. See the **Live today** notes in each part and the [Roadmap](../ROADMAP.md).
+> **Design notes: Part 1 shipped, Part 2 planned.** Part 1 (`stdlib::crypto`, `stdlib::crypto::compat` and PQ-first TLS 1.3 in `stdlib::http`) **shipped in SAL 1.1.5**; signed symbol packages remain Phase 2. The browser DOM/SPA web stack (`packages/sal-ui`, `packages/sal-web/dom.mjs`, lazy WASM heap, and `sal build --target web`) is **planned for Phase 2** ([Phase 2 web & SPA plan](PHASE_2_WEB_SPA.md)); Part 2's WebGPU, mobile/desktop, and industrial HMI host integrations remain **planned for Phase 3**. See the **Live today** notes in each part and the [Roadmap](../ROADMAP.md).
 
 ---
 
