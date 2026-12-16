@@ -1,5 +1,7 @@
 <div align="center">
-  <img src="assets/logo/sal-apollo-banner-dark.svg" alt="SAL — Fast, Safe Systems Language with Built-In Proofs" width="720" />
+  <a href="assets/logo/sal-apollo-banner-dark.svg">
+    <img src="assets/logo/sal-apollo-banner-dark.svg" alt="SAL — Fast, Safe Systems Language with Built-In Proofs" width="760" />
+  </a>
 </div>
 
 <div align="center">
@@ -45,16 +47,53 @@ Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96
 - **Production speed (`sal build --release`):** 16-way sharded LLVM `-O3` codegen units, automatic `noalias` register promotion, and proof-driven check removal (**2.2× faster to build than `rustc -O`** on 882K lines).
 
 <div align="center">
-  <img src="assets/charts/compile-speed.svg" alt="SAL Compile and Binary Build Speed Benchmarks" width="100%" />
+  <a href="assets/charts/compile-speed.svg">
+    <img src="assets/charts/compile-speed.svg" alt="SAL Compile and Binary Build Speed Benchmarks: 1.85M lines/sec check (0.48s for 882K lines, 18x faster than rustc), 22.9ms full 78-file Stdlib v1, 2.21s WebAssembly build, 4.14s Cranelift dev build, and 8.15s sharded LLVM -O3 release build." width="100%" />
+  </a>
+  <br />
+  <sub>Click chart to open full-size SVG for zooming.</sub>
 </div>
+
+<details>
+<summary>Screen-reader &amp; plain-text compile benchmark data</summary>
+
+- **Single file (`benchmarks/bench.sal`, 111 lines, 5 kernels):** `sal check` **1.0 ms** · `sal build --target wasm` **1.5 ms** (`2.9 KB` `.wasm`) · `sal build` Cranelift AOT **2.7 ms** (vs `clang -O3` `27.7 ms`, `rustc -O` `44.3 ms`).
+- **Full 78-file Stdlib v1 (`12,056` lines, `1,156` symbols, cold from scratch):** `sal check --stdlib=stdlib` **22.9 ms** (`526,506 lines/sec`).
+- **100-module repo (`96,498` lines, `8,000` functions):** `sal check` **60.5 ms** (`1.59M lines/sec`) · `sal build --target wasm` **218 ms** (`443k lines/sec`) · `sal build --release` sharded LLVM `-O3` **1.34 s** (`10.6×` faster than single-threaded).
+- **Realistic 250-module repo (`882,748` lines, `40,000` functions with `choice`/`match`, `for` loops, cross-module `try`/`Result`, and contracts):**
+  - `sal check`: **0.48 s** (`1,853,923 lines/sec` — **18× faster than `rustc`** at `8.54 s`).
+  - `sal build --target wasm`: **2.21 s** (`399,650 lines/sec` — **3.1× faster than 32-core `clang -O3`** at `6.89 s`, **8.1× faster than `rustc -O`** at `17.84 s`).
+  - `sal build` (Cranelift dev AOT): **4.14 s** (`213,306 lines/sec` — **4.3× faster than `rustc -O`**).
+  - `sal build --release` (16-way sharded LLVM `-O3` + `ld -r`): **8.15 s** (`108,269 lines/sec` — **2.2× faster than `rustc -O`**).
+  - `C (32-core clang -O3)`: **6.89 s** (`128,119 lines/sec`).
+  - `Rust (rustc --emit=metadata)`: **8.54 s** (`103,165 lines/sec`).
+  - `Rust (rustc -O)`: **17.84 s** (`49,385 lines/sec`).
+
+</details>
 
 ### Runtime speed (`--release` LLVM `-O3`, best of 7 runs, identical checksums)
 
 *SAL keeps integer overflow and bounds safety enabled even in `--release`, so Rust is compiled with `-O -C overflow-checks=on` for apples-to-apples safety alongside unchecked `clang -O3` C. Full proof-elision ledger in [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md).*
 
 <div align="center">
-  <img src="assets/charts/runtime-speed.svg" alt="SAL Runtime Speed vs Overflow-Safe Rust and Unchecked C -O3" width="100%" />
+  <a href="assets/charts/runtime-speed.svg">
+    <img src="assets/charts/runtime-speed.svg" alt="SAL Runtime Speed vs Overflow-Safe Rust and Unchecked C -O3: Two-Record Sweep 42.1ms (3.18x faster than C -O3), Policy Checks 139.8ms (18% faster than safe Rust, 12% faster than C), Financial Ledger 54.3ms (10% faster than safe Rust, matches C), Modulo Histogram 104.9ms, Checked Division 104.4ms. Proof check removal reaches 2.3x faster than default rustc -O." width="100%" />
+  </a>
+  <br />
+  <sub>Click chart to open full-size SVG for zooming.</sub>
 </div>
+
+<details>
+<summary>Screen-reader &amp; plain-text runtime benchmark data</summary>
+
+- **Two-Record Sweep (`sweepAccounts`, 100M ops):** SAL `--release` **42.1 ms** · Overflow-safe Rust `-O` **42.2 ms** · C `clang -O3` **133.8 ms** — SAL is **3.18× faster than C `-O3`** via automatic safe `noalias`.
+- **Policy Checks (`benchAuthz`, 200M ops):** SAL `--release` **139.8 ms** · C `clang -O3` **156.2 ms** · Overflow-safe Rust `-O` **165.1 ms** — SAL is **18% faster than safe Rust** and **12% faster than C `-O3`**.
+- **Financial Ledger (`benchLedger`, 100M tx):** SAL `--release` **54.3 ms** · C `clang -O3` **54.3 ms** · Overflow-safe Rust `-O` **59.5 ms** — **10% faster than safe Rust**, matches C (`1.84B tx/s`).
+- **Modulo Histogram (`benchBuckets`, 100M ops):** SAL `--release` **104.9 ms** · C `clang -O3` **104.4 ms** · Overflow-safe Rust `-O` **105.2 ms** — matches C & Rust with zero loop bounds checks.
+- **Checked Division (`benchDivSum`, 100M ops):** SAL `--release` **104.4 ms** · C `clang -O3` **104.5 ms** · Overflow-safe Rust `-O` **106.3 ms** — matches C & Rust with zero loop div-by-zero traps.
+- **Proof-driven check removal (`worth-authz`):** Up to **2.3× faster than default `rustc -O`** on x86-64 (`6.61 ms` vs `15.51 ms` per 10M checks), **2.1× faster on Apple Silicon ARM64**, **44% smaller binaries**, and **82 ns/check in 1.7 KB** on an ESP32-P4 microcontroller.
+
+</details>
 
 ---
 
@@ -131,8 +170,27 @@ See the full ML-KEM-768 key exchange + canonical JSON vault test in [`examples/p
 Write your logic once, verify it once, and compile straight to the target you need — from instant dev runs and optimized native binaries to tiny WebAssembly modules, GPU shaders, bare-metal microcontrollers, and machine-checked mathematical proofs:
 
 <div align="center">
-  <img src="assets/charts/architecture.svg" alt="SAL Compiler Pipeline: One Language, 10 Targets" width="100%" />
+  <a href="assets/charts/architecture.svg">
+    <img src="assets/charts/architecture.svg" alt="SAL Compiler Pipeline: .sal Source flows through the Parallel Checker (1.85M lines/sec) and Verified MIR Proof Optimizer (0 GC, 0 lifetime annotations) to 5 target groups: Native (Cranelift JIT/AOT and LLVM -O3), Edge and Embedded (1.2 KB WASM and ARM/RISC-V), GPU and Industrial (WebGPU WGSL and IEC 61131 PLC), Drop-In Interop (C23 and TypeScript), and Formal Proofs (SMT and Lean 4.36)." width="100%" />
+  </a>
+  <br />
+  <sub>Click diagram to open full-size SVG for zooming.</sub>
 </div>
+
+<details>
+<summary>Screen-reader &amp; plain-text pipeline description</summary>
+
+1. **`.sal` Codebase:** Logical namespaces, zero brittle relative file imports.
+2. **Parallel Checker (`1.85M+ lines/sec`):** Verifies types, units, contracts, linear single-use resources, side effects, and secret wiping/leak rules.
+3. **Verified MIR Proof Optimizer (`0 GC`, `0 'a` lifetimes):** Deletes proven runtime checks, emits safe automatic `noalias`, and inserts deterministic direct-ownership drops.
+4. **10 Live Targets + Lean 4.36:**
+   - **Native Machine Code:** Fast Cranelift JIT/AOT (dev) and 16-way sharded LLVM `-O3` (release).
+   - **Edge &amp; Embedded:** 1.2 KB WebAssembly (`wasm`) and ARM / RISC-V microcontrollers.
+   - **GPU &amp; Industrial Control:** WebGPU compute shaders (`WGSL`) and IEC 61131 PLC.
+   - **Drop-In Interop:** C23 source/headers and TypeScript.
+   - **Formal Proofs:** SMT solver (Bitwuzla/Z3) and machine-checked Lean 4.36 (`0 sorry`, `0 axioms`).
+
+</details>
 
 - **Zero runtime bloat:** SAL doesn't ship a heavy runtime or garbage collector — `examples/bank.sal` compiles to a **1.2 KB** WebAssembly module (your own apps can scale to any size, with near-zero baseline overhead).
 - **No brittle relative file imports:** `use stdlib::crypto` resolves by logical namespace, never by `../../../crypto.sal`, so moving or reorganizing files never breaks callers.
@@ -144,26 +202,48 @@ Write your logic once, verify it once, and compile straight to the target you ne
 
 SAL ships a **15-namespace standard library** ready for real systems work out of the box — with zero OpenSSL, zero AWS-LC, zero BoringSSL, and zero `ring`:
 
-| Layer | Namespaces | Highlights |
-|---|---|---|
-| **Verified Pure Core** | `bytes`, `utf8`, `text`, `encoding`, `hash`, `json`, `time` | **352 machine-checked Lean 4.36 proofs**, canonical JSON, hex/base64, SHA-256/BLAKE3/XXHash |
-| **System & OS** | `log`, `os`, `fs`, `ipc`, `proc` | Atomic file writes, environment & process control, structured logging, Unix IPC, deterministic cleanup |
-| **Post-Quantum Crypto & HTTP** | `crypto`, `crypto::compat`, `http` | **ML-KEM-768**, **ML-DSA-65**, **SLH-DSA**, **PQ-first TLS 1.3 (`X25519MLKEM768`)**, AEAD keyrings with single-use nonces, zero C crypto libs |
-| **Embedded Database** | `sqlite` | Bundled SQLite with compiler-checked transactions and typed query bindings |
+<div align="center">
+  <a href="assets/charts/stdlib-v1.svg">
+    <img src="assets/charts/stdlib-v1.svg" alt="SAL Stdlib v1 across 4 layers and 15 namespaces: Verified Pure Core (bytes, utf8, text, encoding, hash, json, time — 352 Lean 4.36 proofs), Post-Quantum Crypto and HTTP (crypto, crypto::compat, http — ML-KEM-768, ML-DSA-65, SLH-DSA, PQ-first TLS 1.3 with zero OpenSSL), System and OS (log, os, fs, ipc, proc), and Embedded Database (sqlite with linear transactions)." width="100%" />
+  </a>
+  <br />
+  <sub>Click graphic to open full-size SVG for zooming.</sub>
+</div>
+
+<details>
+<summary>Screen-reader &amp; plain-text Stdlib v1 catalog</summary>
+
+- **Verified Pure Core (`bytes`, `utf8`, `text`, `encoding`, `hash`, `json`, `time`):** 352 machine-checked Lean 4.36 proofs, canonical JSON, hex/base64, SHA-256, BLAKE3, and XXHash.
+- **Post-Quantum Crypto &amp; HTTP (`crypto`, `crypto::compat`, `http`):** ML-KEM-768, ML-DSA-65, SLH-DSA, PQ-first TLS 1.3 (`X25519MLKEM768`), AEAD keyrings with single-use nonces, zero C crypto libraries.
+- **System &amp; OS (`log`, `os`, `fs`, `ipc`, `proc`):** Atomic file writes, environment and process control, secret-safe structured logging, Unix IPC, and compiler-checked deterministic cleanup.
+- **Embedded Database (`sqlite`):** Bundled SQLite with linear transactions (cannot forget commit or rollback) and typed, SQL-injection-safe query bindings.
+
+</details>
 
 ---
 
 ## How SAL Compares
 
-| Feature | **SAL** | Rust | Go | C / C++ |
-|---|---|---|---|---|
-| Memory safety without GC | **Yes** (value semantics + direct ownership) | Yes (borrow checker) | No (GC) | No |
-| Lifetime annotations | **None** | Required for refs | None | None |
-| Single-use resource checking | **Built-in** | No | No | No |
-| Automatic secret wiping & leak blocking | **Built-in** | Crate-level | No | Manual |
-| Checked side effects | **Built-in** (pure by default) | No | No | No |
-| Built-in formal prover + check removal | **Built-in** (SMT + Lean 4.36) | External tools | No | External tools |
-| Native post-quantum TLS 1.3 in stdlib | **Built-in** (0 OpenSSL) | Crates | Partial | External libs |
+<div align="center">
+  <a href="assets/charts/comparison.svg">
+    <img src="assets/charts/comparison.svg" alt="Feature comparison of SAL vs Rust, Go, and C/C++: SAL provides memory safety without GC, zero lifetime annotations, built-in single-use resource checks, built-in secret wiping and leak blocking, checked side effects (pure by default), built-in SMT and Lean 4.36 formal proving with check removal, and built-in post-quantum TLS 1.3 with zero OpenSSL." width="100%" />
+  </a>
+  <br />
+  <sub>Click chart to open full-size SVG for zooming.</sub>
+</div>
+
+<details>
+<summary>Screen-reader &amp; plain-text language comparison</summary>
+
+- **Memory safety without GC:** SAL — Yes (value semantics + direct ownership) · Rust — Yes (borrow checker) · Go — No (GC) · C/C++ — No.
+- **Zero lifetime annotations:** SAL — None · Rust — Required (`'a`) · Go — None · C/C++ — None.
+- **Single-use resource checks:** SAL — Built-in (linear) · Rust — No · Go — No · C/C++ — No.
+- **Automatic secret wiping &amp; leak blocking:** SAL — Built-in · Rust — Crates only · Go — No · C/C++ — Manual.
+- **Checked side effects:** SAL — Built-in (pure by default) · Rust — No · Go — No · C/C++ — No.
+- **Built-in formal prover + check removal:** SAL — Built-in (SMT + Lean 4.36) · Rust — External tools · Go — No · C/C++ — External tools.
+- **Post-quantum TLS 1.3 in stdlib:** SAL — Built-in (0 OpenSSL) · Rust — Crates · Go — Partial · C/C++ — External libs.
+
+</details>
 
 ---
 
@@ -171,12 +251,23 @@ SAL ships a **15-namespace standard library** ready for real systems work out of
 
 SAL's compiler, safety rules, check removal, and standard library are backed by machine-checked proofs and adversarial burn-in:
 
-| Pillar | Verified Result |
-|---|---|
-| **Lean 4.36 formal proofs** | **173 audited modules** (8,137 declarations) + **352 standard library proofs** — **zero unproven placeholders or custom axioms** |
-| **Protocol model checking (Quint)** | **12 formal models** · 74 invariants · **29 / 29 planted bugs caught** |
-| **AWS Run 4 burn-in** (`c8id.24xlarge`) | **`0` bugs** across **10 live targets**, 687M+ concurrent ops, 20M+ fuzz inputs, 1.63M `Decimal128` oracle ops, 142k JIT + 92k WASM + 5k native runs |
-| **Standard library test suite** | **249 tests** + **70 property checks** + **99 FFI tests**, zero memory or secret leaks under sanitizer audits |
+<div align="center">
+  <a href="assets/charts/verification.svg">
+    <img src="assets/charts/verification.svg" alt="SAL Verification Scorecard: 173 Lean 4.36 modules (8,137 declarations) plus 352 stdlib proofs with zero sorry or axioms; AWS Run 4 burn-in with 0 bugs across 687M+ ops and 10 live targets; Quint model checking catching 29 of 29 planted bugs across 12 models; 418 stdlib and FFI tests with zero memory or secret leaks." width="100%" />
+  </a>
+  <br />
+  <sub>Click graphic to open full-size SVG for zooming.</sub>
+</div>
+
+<details>
+<summary>Screen-reader &amp; plain-text verification evidence</summary>
+
+- **Lean 4.36 formal proofs:** 173 audited modules (8,137 declarations) + 352 standard library proofs — zero `sorry` placeholders and zero custom axioms.
+- **AWS Run 4 burn-in (`c8id.24xlarge`):** `0` bugs across 10 live targets, 687M+ concurrent ops, 20M+ fuzz inputs, 1.63M `Decimal128` oracle ops, 142k JIT + 92k WASM + 5k native runs.
+- **Protocol model checking (Quint):** 12 formal models · 74 invariants · 29 / 29 planted bugs caught.
+- **Standard library &amp; sanitizer audits:** 249 unit tests + 70 property laws + 99 FFI tests (418 total), zero memory or secret leaks.
+
+</details>
 
 Full audit logs and methodology live in [`docs/explanation/FORMAL_VERIFICATION.md`](docs/explanation/FORMAL_VERIFICATION.md).
 
@@ -215,16 +306,10 @@ cargo run -q -p sal-cli -- prove --lean --entry xxhLanesFold stdlib/hash/pure.sa
 
 ## Documentation & Roadmap
 
-| Topic | Where to Read |
-|---|---|
-| First program walkthrough | [`docs/tutorials/FIRST_PROGRAM.md`](docs/tutorials/FIRST_PROGRAM.md) |
-| Language cheatsheet & full spec | [`docs/reference/CHEATSHEET.md`](docs/reference/CHEATSHEET.md) · [`docs/reference/SPEC.md`](docs/reference/SPEC.md) |
-| AI agent reference | [`llms.txt`](llms.txt) · [`docs/reference/AGENT_GUIDE.md`](docs/reference/AGENT_GUIDE.md) |
-| Speed & proof-elision ledger | [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md) · [`benchmarks/run.sh`](benchmarks/run.sh) |
-| Formal verification & burn-in report | [`docs/explanation/FORMAL_VERIFICATION.md`](docs/explanation/FORMAL_VERIFICATION.md) |
-| Multi-target compilation guide | [`docs/guides/MULTI_TARGET.md`](docs/guides/MULTI_TARGET.md) |
-| Proving & testing guide | [`docs/guides/PROVING_AND_TESTING.md`](docs/guides/PROVING_AND_TESTING.md) |
-| **Roadmap (Phase 1.1 complete → Phase 2)** | [`docs/ROADMAP.md`](docs/ROADMAP.md) |
+- **Start here:** [First program walkthrough](docs/tutorials/FIRST_PROGRAM.md) · [Language cheatsheet](docs/reference/CHEATSHEET.md) · [Full language spec](docs/reference/SPEC.md)
+- **AI agents:** [`llms.txt`](llms.txt) · [Agent reference guide](docs/reference/AGENT_GUIDE.md)
+- **Performance & proofs:** [Speed & proof-elision ledger](docs/explanation/SAFETY_DRIVES_SPEED.md) · [Benchmark suite (`benchmarks/run.sh`)](benchmarks/run.sh) · [Formal verification & burn-in report](docs/explanation/FORMAL_VERIFICATION.md)
+- **Guides & roadmap:** [Multi-target compilation guide](docs/guides/MULTI_TARGET.md) · [Proving & testing guide](docs/guides/PROVING_AND_TESTING.md) · [**Roadmap (Phase 1.1 complete → Phase 2)**](docs/ROADMAP.md)
 
 ---
 

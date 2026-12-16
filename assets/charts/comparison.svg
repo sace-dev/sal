@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 512" width="900" height="512" role="img" aria-labelledby="cmpTitle cmpDesc">
+  <title id="cmpTitle">How SAL Compares to Rust, Go, and C/C++</title>
+  <desc id="cmpDesc">Feature comparison across SAL, Rust, Go, and C/C++. Memory safety without GC: SAL yes via value semantics and direct ownership; Rust yes via borrow checker; Go no (GC); C/C++ no. Zero lifetime annotations: SAL yes; Rust requires lifetimes; Go and C/C++ none. Single-use linear resource checks: SAL built-in; Rust, Go, C/C++ no. Secret wiping and leak blocking: SAL built-in; Rust crates only; Go no; C/C++ manual. Checked side effects: SAL pure by default; Rust, Go, C/C++ no. Formal prover and check removal: SAL built-in SMT and Lean 4.36; Rust and C/C++ external tools; Go no. Post-quantum TLS 1.3 in stdlib: SAL built-in with zero OpenSSL; Rust crates; Go partial; C/C++ external.</desc>
+  <defs>
+    <radialGradient id="cmpGlowL" cx="15%" cy="15%" r="48%">
+      <stop offset="0%" stop-color="#D86036" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cmpGlowR" cx="85%" cy="85%" r="48%">
+      <stop offset="0%" stop-color="#477F91" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="cmpGrid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="rgba(244,235,217,0.036)" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="900" height="512" rx="18" fill="#171B20"/>
+  <rect width="900" height="512" rx="18" fill="url(#cmpGrid)"/>
+  <rect width="900" height="512" rx="18" fill="url(#cmpGlowL)"/>
+  <rect width="900" height="512" rx="18" fill="url(#cmpGlowR)"/>
+  <rect x="12" y="12" width="876" height="488" rx="14" fill="none" stroke="rgba(244,235,217,0.09)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="34" y="48" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">
+    How SAL Compares
+  </text>
+  <text x="34" y="72" fill="rgba(244,235,217,0.62)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+    Built-in compile-time guarantees vs. Rust, Go, and C / C++
+  </text>
+
+  <!-- Highlight column for SAL (x=318..516) -->
+  <rect x="318" y="92" width="198" height="388" rx="12" fill="rgba(216,96,54,0.11)" stroke="rgba(216,96,54,0.42)" stroke-width="1.2"/>
+
+  <!-- Column headers -->
+  <g font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13" font-weight="700">
+    <text x="36" y="122" fill="rgba(244,235,217,0.58)">CAPABILITY</text>
+    <text x="417" y="122" text-anchor="middle" fill="#D86036" font-size="15">SAL</text>
+    <text x="582" y="122" text-anchor="middle" fill="#F4EBD9">Rust</text>
+    <text x="700" y="122" text-anchor="middle" fill="#F4EBD9">Go</text>
+    <text x="814" y="122" text-anchor="middle" fill="#F4EBD9">C / C++</text>
+  </g>
+  <line x1="34" y1="138" x2="866" y2="138" stroke="rgba(244,235,217,0.12)" stroke-width="1"/>
+
+  <!-- Rows: 7 rows, 48px height each starting at y=138 -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14">
+    <!-- Row 1 -->
+    <text x="36" y="168" fill="#F4EBD9" font-weight="600">Memory safety without GC</text>
+    <text x="417" y="168" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ Value + Direct Own</text>
+    <text x="582" y="168" text-anchor="middle" fill="#DCA54A" font-weight="600">✓ Borrow checker</text>
+    <text x="700" y="168" text-anchor="middle" fill="rgba(244,235,217,0.45)">No (GC)</text>
+    <text x="814" y="168" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <line x1="34" y1="186" x2="866" y2="186" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 2 -->
+    <text x="36" y="216" fill="#F4EBD9" font-weight="600">Zero lifetime annotations</text>
+    <text x="417" y="216" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ None</text>
+    <text x="582" y="216" text-anchor="middle" fill="rgba(244,235,217,0.52)">Required ('a)</text>
+    <text x="700" y="216" text-anchor="middle" fill="rgba(244,235,217,0.75)">None</text>
+    <text x="814" y="216" text-anchor="middle" fill="rgba(244,235,217,0.75)">None</text>
+    <line x1="34" y1="234" x2="866" y2="234" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 3 -->
+    <text x="36" y="264" fill="#F4EBD9" font-weight="600">Single-use resource checks</text>
+    <text x="417" y="264" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ Built-in (linear)</text>
+    <text x="582" y="264" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="700" y="264" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="814" y="264" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <line x1="34" y1="282" x2="866" y2="282" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 4 -->
+    <text x="36" y="312" fill="#F4EBD9" font-weight="600">Secret wiping &amp; leak blocking</text>
+    <text x="417" y="312" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ Built-in</text>
+    <text x="582" y="312" text-anchor="middle" fill="rgba(244,235,217,0.58)">Crates only</text>
+    <text x="700" y="312" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="814" y="312" text-anchor="middle" fill="rgba(244,235,217,0.45)">Manual</text>
+    <line x1="34" y1="330" x2="866" y2="330" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 5 -->
+    <text x="36" y="360" fill="#F4EBD9" font-weight="600">Checked side effects</text>
+    <text x="417" y="360" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ Pure by default</text>
+    <text x="582" y="360" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="700" y="360" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="814" y="360" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <line x1="34" y1="378" x2="866" y2="378" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 6 -->
+    <text x="36" y="408" fill="#F4EBD9" font-weight="600">Formal prover + check removal</text>
+    <text x="417" y="408" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ SMT + Lean 4.36</text>
+    <text x="582" y="408" text-anchor="middle" fill="rgba(244,235,217,0.58)">External tools</text>
+    <text x="700" y="408" text-anchor="middle" fill="rgba(244,235,217,0.45)">No</text>
+    <text x="814" y="408" text-anchor="middle" fill="rgba(244,235,217,0.58)">External</text>
+    <line x1="34" y1="426" x2="866" y2="426" stroke="rgba(244,235,217,0.06)" stroke-width="1"/>
+
+    <!-- Row 7 -->
+    <text x="36" y="456" fill="#F4EBD9" font-weight="600">Post-quantum TLS 1.3 in stdlib</text>
+    <text x="417" y="456" text-anchor="middle" fill="#F4EBD9" font-weight="700">✓ Built-in (0 OpenSSL)</text>
+    <text x="582" y="456" text-anchor="middle" fill="rgba(244,235,217,0.58)">Crates</text>
+    <text x="700" y="456" text-anchor="middle" fill="#DCA54A">Partial</text>
+    <text x="814" y="456" text-anchor="middle" fill="rgba(244,235,217,0.58)">External</text>
+  </g>
+</svg>

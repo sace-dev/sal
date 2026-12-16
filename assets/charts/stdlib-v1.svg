@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 456" width="900" height="456" role="img" aria-labelledby="stdTitle stdDesc">
+  <title id="stdTitle">SAL Stdlib v1 — 15 Namespaces Built In</title>
+  <desc id="stdDesc">Stdlib v1 includes 15 namespaces with zero OpenSSL, AWS-LC, or BoringSSL, checking cold in 22.9ms. Verified Pure Core: bytes, utf8, text, encoding, hash, json, time with 352 Lean 4.36 proofs. Post-Quantum Crypto and HTTP: crypto, crypto::compat, http with ML-KEM-768, ML-DSA-65, SLH-DSA, PQ-first TLS 1.3 (X25519MLKEM768), and single-use AEAD nonces. System and OS: log, os, fs, ipc, proc with atomic file writes and secret-safe logging. Embedded Database: sqlite with linear transactions and typed query bindings.</desc>
+  <defs>
+    <radialGradient id="stdGlowL" cx="12%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#D86036" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="stdGlowR" cx="88%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#477F91" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="stdGrid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="rgba(244,235,217,0.036)" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="900" height="456" rx="18" fill="#171B20"/>
+  <rect width="900" height="456" rx="18" fill="url(#stdGrid)"/>
+  <rect width="900" height="456" rx="18" fill="url(#stdGlowL)"/>
+  <rect width="900" height="456" rx="18" fill="url(#stdGlowR)"/>
+  <rect x="12" y="12" width="876" height="432" rx="14" fill="none" stroke="rgba(244,235,217,0.09)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="34" y="48" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">
+    Stdlib v1 — 15 Namespaces Built In
+  </text>
+  <text x="34" y="72" fill="rgba(244,235,217,0.64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500">
+    Zero OpenSSL · Zero AWS-LC · Zero BoringSSL · Checks cold in 22.9 ms
+  </text>
+  <rect x="708" y="30" width="158" height="30" rx="15" fill="rgba(220,165,74,0.14)" stroke="rgba(220,165,74,0.45)" stroke-width="1"/>
+  <text x="787" y="49.5" text-anchor="middle" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700">
+    352 LEAN PROOFS
+  </text>
+
+  <!-- Card 1: Verified Pure Core -->
+  <g>
+    <rect x="34" y="96" width="406" height="156" rx="14" fill="#1F252C" stroke="rgba(220,165,74,0.36)" stroke-width="1.2"/>
+    <rect x="34" y="96" width="406" height="5" rx="2.5" fill="#DCA54A"/>
+    <text x="54" y="128" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+      VERIFIED PURE CORE
+    </text>
+    <text x="54" y="156" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="600">
+      bytes · utf8 · text · encoding
+    </text>
+    <text x="54" y="177" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="600">
+      hash · json · time
+    </text>
+    <text x="54" y="208" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      352 machine-checked Lean 4.36 proofs,
+    </text>
+    <text x="54" y="229" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      canonical JSON, hex/base64, SHA-256 &amp; BLAKE3.
+    </text>
+  </g>
+
+  <!-- Card 2: Post-Quantum Crypto & HTTP -->
+  <g>
+    <rect x="460" y="96" width="406" height="156" rx="14" fill="#1F252C" stroke="rgba(216,96,54,0.44)" stroke-width="1.2"/>
+    <rect x="460" y="96" width="406" height="5" rx="2.5" fill="#D86036"/>
+    <text x="480" y="128" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+      POST-QUANTUM CRYPTO &amp; HTTP
+    </text>
+    <text x="480" y="156" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="600">
+      crypto · crypto::compat · http
+    </text>
+    <text x="480" y="187" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      ML-KEM-768, ML-DSA-65, SLH-DSA &amp; PQ-first
+    </text>
+    <text x="480" y="208" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      TLS 1.3 (X25519MLKEM768) with single-use
+    </text>
+    <text x="480" y="229" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      AEAD nonces and zero C crypto libraries.
+    </text>
+  </g>
+
+  <!-- Card 3: System & OS -->
+  <g>
+    <rect x="34" y="272" width="406" height="150" rx="14" fill="#1F252C" stroke="rgba(71,127,145,0.44)" stroke-width="1.2"/>
+    <rect x="34" y="272" width="406" height="5" rx="2.5" fill="#477F91"/>
+    <text x="54" y="304" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+      SYSTEM &amp; OS
+    </text>
+    <text x="54" y="332" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="600">
+      log · os · fs · ipc · proc
+    </text>
+    <text x="54" y="363" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      Atomic file writes, env &amp; process control,
+    </text>
+    <text x="54" y="384" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      structured secret-safe logging, Unix IPC,
+    </text>
+    <text x="54" y="405" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      and compiler-checked deterministic cleanup.
+    </text>
+  </g>
+
+  <!-- Card 4: Embedded Database -->
+  <g>
+    <rect x="460" y="272" width="406" height="150" rx="14" fill="#1F252C" stroke="rgba(244,235,217,0.18)" stroke-width="1.2"/>
+    <rect x="460" y="272" width="406" height="5" rx="2.5" fill="rgba(244,235,217,0.62)"/>
+    <text x="480" y="304" fill="rgba(244,235,217,0.78)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">
+      EMBEDDED DATABASE
+    </text>
+    <text x="480" y="332" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13.5" font-weight="600">
+      sqlite
+    </text>
+    <text x="480" y="363" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      Bundled SQLite with linear transactions
+    </text>
+    <text x="480" y="384" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      (cannot forget commit or rollback) and
+    </text>
+    <text x="480" y="405" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      typed, SQL-injection-safe query bindings.
+    </text>
+  </g>
+</svg>

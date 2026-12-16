@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 436" width="900" height="436" role="img" aria-labelledby="verTitle verDesc">
+  <title id="verTitle">SAL Verification and Burn-In Scorecard</title>
+  <desc id="verDesc">Four verification pillars. Lean 4.36 formal proofs: 173 audited modules (8,137 declarations) plus 352 stdlib proofs with zero sorry placeholders and zero custom axioms. AWS Run 4 burn-in on c8id.24xlarge: 0 bugs across 687M+ ops, 10 live targets, 20M+ fuzz inputs, 1.63M Decimal128 checks, 142k JIT and 92k WASM runs. Quint protocol model checking: 12 formal models, 74 invariants, 29 of 29 planted bugs caught. Stdlib and sanitizer audits: 418 tests (249 unit, 70 property laws, 99 FFI) with zero memory or secret leaks.</desc>
+  <defs>
+    <radialGradient id="verGlowL" cx="14%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#DCA54A" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="verGlowR" cx="86%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#D86036" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="verGrid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="rgba(244,235,217,0.036)" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="900" height="436" rx="18" fill="#171B20"/>
+  <rect width="900" height="436" rx="18" fill="url(#verGrid)"/>
+  <rect width="900" height="436" rx="18" fill="url(#verGlowL)"/>
+  <rect width="900" height="436" rx="18" fill="url(#verGlowR)"/>
+  <rect x="12" y="12" width="876" height="412" rx="14" fill="none" stroke="rgba(244,235,217,0.09)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="34" y="48" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">
+    Verified, Not Just Tested
+  </text>
+  <text x="34" y="72" fill="rgba(244,235,217,0.62)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+    Machine-checked proofs, formal protocol models, and 687M+ ops of adversarial burn-in
+  </text>
+
+  <!-- Card 1: Lean 4.36 -->
+  <g>
+    <rect x="34" y="96" width="406" height="146" rx="14" fill="#1F252C" stroke="rgba(220,165,74,0.40)" stroke-width="1.2"/>
+    <rect x="34" y="96" width="406" height="5" rx="2.5" fill="#DCA54A"/>
+    <text x="54" y="126" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.8">
+      LEAN 4.36 FORMAL PROOFS
+    </text>
+    <text x="54" y="164" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" font-weight="800">
+      173 modules · 352 stdlib
+    </text>
+    <text x="54" y="196" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      8,137 audited declarations — zero sorry
+    </text>
+    <text x="54" y="218" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      placeholders and zero custom axioms.
+    </text>
+  </g>
+
+  <!-- Card 2: AWS Run 4 Burn-In -->
+  <g>
+    <rect x="460" y="96" width="406" height="146" rx="14" fill="#1F252C" stroke="rgba(216,96,54,0.46)" stroke-width="1.2"/>
+    <rect x="460" y="96" width="406" height="5" rx="2.5" fill="#D86036"/>
+    <text x="480" y="126" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.8">
+      AWS RUN 4 BURN-IN (C8ID.24XLARGE)
+    </text>
+    <text x="480" y="164" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" font-weight="800">
+      0 bugs · 687M+ ops
+    </text>
+    <text x="480" y="196" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      10 live targets, 20M+ fuzz inputs, 1.63M
+    </text>
+    <text x="480" y="218" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      Decimal128 checks, 142k JIT + 92k WASM runs.
+    </text>
+  </g>
+
+  <!-- Card 3: Quint Protocol Models -->
+  <g>
+    <rect x="34" y="260" width="406" height="142" rx="14" fill="#1F252C" stroke="rgba(71,127,145,0.46)" stroke-width="1.2"/>
+    <rect x="34" y="260" width="406" height="5" rx="2.5" fill="#477F91"/>
+    <text x="54" y="290" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.8">
+      PROTOCOL MODEL CHECKING (QUINT)
+    </text>
+    <text x="54" y="328" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" font-weight="800">
+      29 / 29 bugs caught
+    </text>
+    <text x="54" y="360" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      12 formal models · 74 invariants · every
+    </text>
+    <text x="54" y="382" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      planted negative bug caught automatically.
+    </text>
+  </g>
+
+  <!-- Card 4: Stdlib & Sanitizer Suite -->
+  <g>
+    <rect x="460" y="260" width="406" height="142" rx="14" fill="#1F252C" stroke="rgba(244,235,217,0.18)" stroke-width="1.2"/>
+    <rect x="460" y="260" width="406" height="5" rx="2.5" fill="rgba(244,235,217,0.62)"/>
+    <text x="480" y="290" fill="rgba(244,235,217,0.78)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.8">
+      STDLIB &amp; SANITIZER AUDITS
+    </text>
+    <text x="480" y="328" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="26" font-weight="800">
+      418 tests · 0 leaks
+    </text>
+    <text x="480" y="360" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      249 unit tests + 70 property laws + 99 FFI
+    </text>
+    <text x="480" y="382" fill="rgba(244,235,217,0.74)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
+      tests; zero memory or secret leaks.
+    </text>
+  </g>
+</svg>
