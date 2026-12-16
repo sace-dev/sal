@@ -78,6 +78,25 @@ pub fn check_module_native(module: &Module) -> Result<(), CheckError> {
     check_module_with(module, true)
 }
 
+/// Owned, zero-clone variant of [`check_module_native`]: resolves and checks every item in place.
+// @sace-calls expand_uses_in_module
+// @sace-calls resolve_item_in_place
+// @sace-calls check_resolved_symbol
+pub fn check_module_native_owned(mut module: Module) -> Result<Module, CheckError> {
+    if module.items.iter().any(|i| matches!(i, Item::Use(_))) {
+        module = uses::expand_uses_in_module(&module)?;
+    }
+    let mut table = SymbolTable::from_items(module.items.iter())?;
+    table.native_words = true;
+    let per_item = crate::parallel::par_map_mut(&mut module.items, 32, |item| {
+        let mut diags = resolve::resolve_item_in_place(item, &table.index);
+        check_resolved_symbol(item, &table, &mut diags);
+        diags
+    });
+    let diags: Vec<Diagnostic> = per_item.into_iter().flatten().collect();
+    if diags.is_empty() { Ok(module) } else { Err(CheckError { diagnostics: diags }) }
+}
+
 // @sace-calls expand_uses_in_module
 fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckError> {
     let owned_expanded;
@@ -100,61 +119,53 @@ fn check_module_with(module: &Module, native_words: bool) -> Result<(), CheckErr
 
 /// Check a single symbol strictly locally against the declared contracts in `table`.
 // @sace-calls resolve_item
-// @sace-calls reject_builtin_type_name
+// @sace-calls check_resolved_symbol
 pub fn check_symbol_against(item: &Item, table: &SymbolTable) -> Result<(), CheckError> {
     let (resolved, mut diags) = resolve::resolve_item(item, &table.index);
-    let item: &Item = &resolved;
-    decls::reject_builtin_type_name(item, &mut diags);
+    check_resolved_symbol(&resolved, table, &mut diags);
+    if diags.is_empty() { Ok(()) } else { Err(CheckError { diagnostics: diags }) }
+}
+
+// @sace-calls reject_builtin_type_name
+fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
+    decls::reject_builtin_type_name(item, diags);
     match item {
         Item::Unit(u) => {
             if !table.is_valid_type(&u.base) {
                 diags.push(table::unknown_type_diag(
-                    &u.name,
-                    u.span,
-                    format!("unknown base type `{}` for unit `{}`", u.base, u.name),
-                    &u.base,
+                    &u.name, u.span, format!("unknown base type `{}` for unit `{}`", u.base, u.name), &u.base,
                 ));
             } else if !table::is_primitive_numeric_type(&u.base) {
                 diags.push(diag(
-                    &u.name,
-                    u.span,
-                    format!("unit `{}` requires a numeric base type, got `{}`", u.name, u.base),
+                    &u.name, u.span, format!("unit `{}` requires a numeric base type, got `{}`", u.name, u.base),
                     Some("use a numeric base type (`Int`, `Int8`..`UInt64`, `Float32`, `Float64`, `Decimal`)".to_string()),
                 ));
             }
         }
         // @sace-calls check_record_decl
-        Item::Record(r) => decls::check_record_decl(r, table, &mut diags),
+        Item::Record(r) => decls::check_record_decl(r, table, diags),
         // @sace-calls check_choice_decl
-        Item::Choice(c) => decls::check_choice_decl(c, table, &mut diags),
+        Item::Choice(c) => decls::check_choice_decl(c, table, diags),
         Item::Interface(i) => {
             for m in &i.methods {
-                reject_generic_sig(&i.name, m, "interface methods", &mut diags);
-                check_sig(&i.name, m, table, &mut diags);
+                reject_generic_sig(&i.name, m, "interface methods", diags);
+                check_sig(&i.name, m, table, diags);
             }
         }
-        Item::Fn(f) => {
-            check_fn(false, f, table, &mut diags);
-        }
+        Item::Fn(f) => check_fn(false, f, table, diags),
         // @sace-calls reject_generic_sig
         // @sace-calls check_extern_ffi
         Item::ExternFn(sig) => {
-            reject_generic_sig(&sig.name, sig, "`extern` functions", &mut diags);
-            check_sig(&sig.name, sig, table, &mut diags);
-            ffi::check_extern_ffi(sig, table, &mut diags);
+            reject_generic_sig(&sig.name, sig, "`extern` functions", diags);
+            check_sig(&sig.name, sig, table, diags);
+            ffi::check_extern_ffi(sig, table, diags);
         }
         // A test is checked as a parameterless function returning `Unit`.
         // @sace-calls as_fn
-        Item::Test(t) => check_fn(false, &t.as_fn(), table, &mut diags),
+        Item::Test(t) => check_fn(false, &t.as_fn(), table, diags),
         // @sace-calls check_law
-        Item::Law(l) => check_law(l, table, &mut diags),
+        Item::Law(l) => check_law(l, table, diags),
         Item::Use(_) => {},
-    }
-
-    if diags.is_empty() {
-        Ok(())
-    } else {
-        Err(CheckError { diagnostics: diags })
     }
 }
 

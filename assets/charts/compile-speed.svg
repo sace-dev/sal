@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 618" width="1120" height="618" role="img" aria-label="SAL Compile and Build Speed Benchmarks">
+  <title>SAL — Compile &amp; Build Throughput Benchmarks</title>
+  <defs>
+    <radialGradient id="csGlowL" cx="14%" cy="16%" r="48%">
+      <stop offset="0%" stop-color="#D86036" stop-opacity="0.17"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="csGlowR" cx="86%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#477F91" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#171B20" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="csGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(244,235,217,0.036)" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1120" height="618" rx="20" fill="#171B20"/>
+  <rect width="1120" height="618" rx="20" fill="url(#csGrid)"/>
+  <rect width="1120" height="618" rx="20" fill="url(#csGlowL)"/>
+  <rect width="1120" height="618" rx="20" fill="url(#csGlowR)"/>
+  <rect x="14" y="14" width="1092" height="590" rx="16" fill="none" stroke="rgba(244,235,217,0.09)" stroke-width="1.25"/>
+
+  <!-- Header -->
+  <text x="42" y="50" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="700" letter-spacing="0.2">
+    Compile &amp; Binary Build Speed — Realistic 882K-Line Codebase
+  </text>
+  <text x="42" y="72" fill="rgba(244,235,217,0.58)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500">
+    250 modules · 40,000 functions · choice/match, for loops, cross-module try/Result &amp; contracts · Intel i9-13900KF
+  </text>
+
+  <!-- Top 3 Instant-Loop KPI Cards -->
+  <!-- Card 1 -->
+  <rect x="42" y="92" width="330" height="82" rx="12" fill="#1F252C" stroke="rgba(216,96,54,0.42)" stroke-width="1.2"/>
+  <rect x="42" y="92" width="330" height="4" rx="2" fill="#D86036"/>
+  <text x="60" y="116" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1.1">
+    PARALLEL CHECKER (882K LINES)
+  </text>
+  <text x="60" y="146" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">
+    1.85M lines/sec
+  </text>
+  <text x="60" y="164" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">
+    0.48 s total · 18× faster than rustc
+  </text>
+
+  <!-- Card 2 -->
+  <rect x="395" y="92" width="330" height="82" rx="12" fill="#1F252C" stroke="rgba(220,165,74,0.38)" stroke-width="1.2"/>
+  <rect x="395" y="92" width="330" height="4" rx="2" fill="#DCA54A"/>
+  <text x="413" y="116" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1.1">
+    FULL 78-FILE STDLIB V1 (12,056L)
+  </text>
+  <text x="413" y="146" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">
+    22.9 ms cold
+  </text>
+  <text x="413" y="164" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">
+    1,156 symbols from scratch (526k L/s)
+  </text>
+
+  <!-- Card 3 -->
+  <rect x="748" y="92" width="330" height="82" rx="12" fill="#1F252C" stroke="rgba(71,127,145,0.45)" stroke-width="1.2"/>
+  <rect x="748" y="92" width="330" height="4" rx="2" fill="#477F91"/>
+  <text x="766" y="116" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1.1">
+    SINGLE FILE (benchmarks/bench.sal)
+  </text>
+  <text x="766" y="146" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="800">
+    1.0 ms / 2.7 ms
+  </text>
+  <text x="766" y="164" fill="rgba(244,235,217,0.58)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8">
+    check / Cranelift AOT · 1.5 ms WASM
+  </text>
+
+  <!-- Section Title for Bar Chart -->
+  <text x="42" y="210" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">
+    Wall-Clock Time on 882,748 Lines (shorter bar = faster)
+  </text>
+
+  <!-- Legend pills right-aligned -->
+  <g font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.8" font-weight="600">
+    <rect x="746" y="198" width="10" height="10" rx="2.5" fill="#D86036"/>
+    <text x="762" y="207" fill="#F4EBD9">SAL Dev</text>
+    <rect x="832" y="198" width="10" height="10" rx="2.5" fill="#477F91"/>
+    <text x="848" y="207" fill="#F4EBD9">SAL Release</text>
+    <rect x="944" y="198" width="10" height="10" rx="2.5" fill="rgba(244,235,217,0.34)"/>
+    <text x="960" y="207" fill="rgba(244,235,217,0.72)">C / Rust</text>
+  </g>
+
+  <!-- Bars start at x=298, max width=500 for 20.0s => 25.0 px/s -->
+  <g stroke="rgba(244,235,217,0.08)" stroke-width="1" stroke-dasharray="3 4">
+    <line x1="298" y1="226" x2="298" y2="544"/>
+    <line x1="423" y1="226" x2="423" y2="544"/>
+    <line x1="548" y1="226" x2="548" y2="544"/>
+    <line x1="673" y1="226" x2="673" y2="544"/>
+    <line x1="798" y1="226" x2="798" y2="544"/>
+  </g>
+  <g fill="rgba(244,235,217,0.42)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5" text-anchor="middle">
+    <text x="298" y="562">0s</text>
+    <text x="423" y="562">5s</text>
+    <text x="548" y="562">10s</text>
+    <text x="673" y="562">15s</text>
+    <text x="798" y="562">20s</text>
+  </g>
+
+  <!-- Row 1: sal check (0.48 s => 12.0 px) -->
+  <g>
+    <text x="42" y="248" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">SAL check</text>
+    <text x="42" y="264" fill="rgba(244,235,217,0.52)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">Full types, safety, effects</text>
+    <rect x="298" y="236" width="12" height="24" rx="5" fill="#D86036"/>
+    <text x="320" y="252.5" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">0.48 s</text>
+    <text x="380" y="252.5" fill="#D86036" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700">1,853,923 L/s</text>
+    <rect x="854" y="234" width="224" height="28" rx="8" fill="rgba(216,96,54,0.16)" stroke="rgba(216,96,54,0.45)" stroke-width="1"/>
+    <text x="966" y="252" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">18× faster than rustc</text>
+  </g>
+
+  <!-- Row 2: sal build target wasm (2.21 s => 55.2 px) -->
+  <g>
+    <text x="42" y="294" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">SAL build --target wasm</text>
+    <text x="42" y="310" fill="rgba(244,235,217,0.52)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">Parallel WebAssembly binary</text>
+    <rect x="298" y="282" width="55.2" height="24" rx="5" fill="#D86036"/>
+    <text x="363" y="298.5" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">2.21 s</text>
+    <text x="423" y="298.5" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700">399,650 L/s</text>
+    <rect x="854" y="280" width="224" height="28" rx="8" fill="rgba(220,165,74,0.14)" stroke="rgba(220,165,74,0.40)" stroke-width="1"/>
+    <text x="966" y="298" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">3.1× faster than 32-core clang</text>
+  </g>
+
+  <!-- Row 3: sal build Cranelift dev (4.14 s => 103.5 px) -->
+  <g>
+    <text x="42" y="340" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">SAL build (Cranelift dev)</text>
+    <text x="42" y="356" fill="rgba(244,235,217,0.52)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">Parallel native x86-64 AOT</text>
+    <rect x="298" y="328" width="103.5" height="24" rx="5" fill="#D86036"/>
+    <text x="411" y="344.5" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">4.14 s</text>
+    <text x="471" y="344.5" fill="#DCA54A" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700">213,306 L/s</text>
+    <rect x="854" y="326" width="224" height="28" rx="8" fill="rgba(216,96,54,0.14)" stroke="rgba(216,96,54,0.40)" stroke-width="1"/>
+    <text x="966" y="344" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">4.3× faster than rustc -O</text>
+  </g>
+
+  <!-- Row 4: 32-core clang -O3 (6.89 s => 172.2 px) -->
+  <g>
+    <text x="42" y="386" fill="rgba(244,235,217,0.78)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">C (32-core clang -O3)</text>
+    <text x="42" y="402" fill="rgba(244,235,217,0.46)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">250 parallel .c units, unchecked</text>
+    <rect x="298" y="374" width="172.2" height="24" rx="5" fill="rgba(244,235,217,0.28)"/>
+    <text x="480" y="390.5" fill="rgba(244,235,217,0.82)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">6.89 s</text>
+    <text x="540" y="390.5" fill="rgba(244,235,217,0.52)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">128,119 L/s</text>
+  </g>
+
+  <!-- Row 5: sal build release LLVM O3 (8.15 s => 203.8 px) -->
+  <g>
+    <text x="42" y="432" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">SAL build --release</text>
+    <text x="42" y="448" fill="rgba(244,235,217,0.52)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">16-way sharded LLVM -O3 + ld -r</text>
+    <rect x="298" y="420" width="203.8" height="24" rx="5" fill="#477F91"/>
+    <text x="512" y="436.5" fill="#F4EBD9" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700">8.15 s</text>
+    <text x="572" y="436.5" fill="#77B8CC" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11.5" font-weight="700">108,269 L/s</text>
+    <rect x="854" y="418" width="224" height="28" rx="8" fill="rgba(71,127,145,0.18)" stroke="rgba(71,127,145,0.48)" stroke-width="1"/>
+    <text x="966" y="436" text-anchor="middle" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">2.2× faster than rustc -O</text>
+  </g>
+
+  <!-- Row 6: rustc check (8.54 s => 213.5 px) -->
+  <g>
+    <text x="42" y="478" fill="rgba(244,235,217,0.78)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Rust (rustc --emit=metadata)</text>
+    <text x="42" y="494" fill="rgba(244,235,217,0.46)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">Type &amp; borrow check only</text>
+    <rect x="298" y="466" width="213.5" height="24" rx="5" fill="rgba(244,235,217,0.24)"/>
+    <text x="522" y="482.5" fill="rgba(244,235,217,0.78)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">8.54 s</text>
+    <text x="582" y="482.5" fill="rgba(244,235,217,0.48)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">103,165 L/s</text>
+  </g>
+
+  <!-- Row 7: rustc -O (17.84 s => 446.0 px) -->
+  <g>
+    <text x="42" y="524" fill="rgba(244,235,217,0.78)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Rust (rustc -O release)</text>
+    <text x="42" y="540" fill="rgba(244,235,217,0.46)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.5">Optimized native release build</text>
+    <rect x="298" y="512" width="446.0" height="24" rx="5" fill="rgba(244,235,217,0.20)"/>
+    <text x="754" y="528.5" fill="rgba(244,235,217,0.78)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12">17.84 s</text>
+    <text x="820" y="528.5" fill="rgba(244,235,217,0.48)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="11">49,385 L/s</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="42" y="588" fill="rgba(244,235,217,0.44)" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="10.6">
+    100-module repo (96K lines): sal check 60.5 ms (1.59M L/s) · WASM 218 ms (443k L/s) · sharded LLVM -O3 1.34 s (10.6× faster than single-threaded)
+  </text>
+</svg>

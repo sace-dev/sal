@@ -50,7 +50,7 @@ fn usage() {
 pub(crate) fn load_and_check(inputs: &[String]) -> Result<source::Loaded, ExitCode> {
     let loaded = source::load_projection(inputs)?;
     let prefix = sal_core::symbols::STD_EXTERN_PREFIX;
-    if loaded.module.items.iter().any(|item| matches!(item, sal_core::ast::Item::ExternFn(sig) if sig.name.starts_with(prefix))) {
+    if loaded.module.items.iter().any(|item| matches!(item, sal_core::ast::Item::ExternFn(sig) if sal_mir::mir::extern_symbol(&sig.name).starts_with(prefix))) {
         sal_codegen::jit::register_extra_jit_symbols(sal_stdlib_ffi::stdlib_jit_symbols());
     }
     Ok(loaded)
@@ -69,7 +69,7 @@ type RunSignature = (Vec<Option<sal_core::numeric::IntWidth>>, Option<sal_core::
 /// Unsigned parameter / return widths of `fn_name` from its checked signature (empty if unknown).
 fn run_signature(module: &sal_core::Module, fn_name: &str) -> RunSignature {
     let found = module.items.iter().find_map(|item| match item {
-        sal_core::ast::Item::Fn(f) if sal_core::ast::qualify(&f.sig.namespace, &f.sig.name) == fn_name => Some(f),
+        sal_core::ast::Item::Fn(f) if f.sig.name == fn_name || sal_core::ast::qualify(&f.sig.namespace, &f.sig.name) == fn_name => Some(f),
         _ => None,
     });
     found.map_or_else(Default::default, |f| (f.sig.params.iter().map(|p| run_unsigned_width(&p.ty)).collect(), run_unsigned_width(&f.sig.ret)))

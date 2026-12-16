@@ -23,7 +23,7 @@ pub use checker::targets::{
     TargetIncompatibilityReason, analyze_module_targets,
 };
 pub use checker::{
-    CheckError, Diagnostic, check_module, check_module_native, check_symbol_against,
+    CheckError, Diagnostic, check_module, check_module_native, check_module_native_owned, check_symbol_against,
     collect_use_ref_candidates, expand_item_uses, expand_uses_in_files, expand_uses_in_files_owned, expand_uses_in_module,
 };
 pub use contract::{

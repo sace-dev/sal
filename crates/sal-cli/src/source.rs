@@ -1,6 +1,6 @@
 //! File boundaries only affect diagnostics. All downstream passes see one module.
 
-use sal_core::{Module, check_module_native, parse_module};
+use sal_core::{Module, check_module_native_owned, parse_module};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -146,7 +146,7 @@ fn localize_bound_lines(starts: &BTreeMap<u32, &str>, file: &str, message: &str)
 }
 
 /// Parse and check `inputs` for compiled targets (see [`check_module_native`]).
-// @sace-calls check_module_native
+// @sace-calls check_module_native_owned
 // @sace-calls localize_bound_lines
 fn load(inputs: &[String]) -> Result<Loaded, String> {
     let files = collect_files(inputs)?;
@@ -154,7 +154,7 @@ fn load(inputs: &[String]) -> Result<Loaded, String> {
     let start = Instant::now();
     let module = parse_sources(&files, &mut starts)?;
     let anchor = starts.get(&1).ok_or("missing source path")?.to_string();
-    if let Err(err) = check_module_native(&module) {
+    let module = check_module_native_owned(module).map_err(|err| {
         let mut messages = Vec::new();
         for d in err.diagnostics {
             let (file, line) = origin(&starts, d.line);
@@ -163,8 +163,8 @@ fn load(inputs: &[String]) -> Result<Loaded, String> {
                 messages.push(format!("  hint: {s}"));
             }
         }
-        return Err(messages.join("\n"));
-    }
+        messages.join("\n")
+    })?;
     let sources = sal_mir::debug_map::DebugSources { starts: starts.into_iter().map(|(line, file)| (line, file.to_string())).collect() };
     Ok(Loaded { module, check_us: start.elapsed().as_micros(), anchor, sources })
 }

@@ -216,7 +216,8 @@ fn mir_object_for_isa(
     entries: Option<&[&str]>,
 ) -> Result<AotArtifact, AotError> {
     let mut flag_builder = settings::builder();
-    flag_builder.set("opt_level", "speed").map_err(|e| AotError::Isa(e.to_string()))?;
+    let opt = if mir.functions.len() >= 64 { "none" } else { "speed" };
+    flag_builder.set("opt_level", opt).map_err(|e| AotError::Isa(e.to_string()))?;
     if cfg!(not(debug_assertions)) {
         flag_builder.set("enable_verifier", "false").map_err(|e| AotError::Isa(e.to_string()))?;
     }

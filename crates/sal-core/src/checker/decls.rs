@@ -116,7 +116,13 @@ fn check_field_type(owner: &str, field: &Field, label: &str, table: &SymbolTable
 // @sace-calls check_cycle
 // @sace-calls scoped_for_decl
 pub(super) fn check_record_decl(r: &RecordDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
-    let table = &table.scoped_for_decl(&r.type_params);
+    let scoped;
+    let table = if r.type_params.is_empty() && table.scope_params.is_empty() && table.linear_params.is_empty() {
+        table
+    } else {
+        scoped = table.scoped_for_decl(&r.type_params);
+        &scoped
+    };
     let mut seen = BTreeSet::new();
     for f in &r.fields {
         if !seen.insert(&f.name) {
@@ -139,7 +145,13 @@ pub(super) fn check_record_decl(r: &RecordDecl, table: &SymbolTable, diags: &mut
 // @sace-calls check_cycle
 // @sace-calls scoped_for_decl
 pub(super) fn check_choice_decl(c: &ChoiceDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
-    let table = &table.scoped_for_decl(&c.type_params);
+    let scoped;
+    let table = if c.type_params.is_empty() && table.scope_params.is_empty() && table.linear_params.is_empty() {
+        table
+    } else {
+        scoped = table.scoped_for_decl(&c.type_params);
+        &scoped
+    };
     let mut seen = BTreeSet::new();
     for v in &c.variants {
         if !seen.insert(&v.name) {

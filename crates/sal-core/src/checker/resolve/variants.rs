@@ -6,30 +6,34 @@ impl NameIndex {
         for item in items.into_iter().filter(|item| !matches!(item, Item::Test(_) | Item::Law(_) | Item::Use(_))) {
             let namespace = item.namespace_path();
             let scope = Scope { namespace: namespace.to_vec(), visibility: item.visibility() };
-            let mut names = vec![item.name()];
-            if let Item::Choice(choice) = item {
-                names.extend(choice.variants.iter().map(|variant| variant.name.as_str()));
+            let head = item.name();
+            let qualified = own_name(namespace, head);
+            if !namespace.is_empty() {
+                index.short.entry(head.to_string()).or_insert_with(|| qualified.clone());
             }
-            for (i, name) in names.into_iter().enumerate() {
-                let qualified = own_name(namespace, name);
-                if i > 0 && !name.contains("::") {
-                    let owner = item.qualified_name();
-                    let full = format!("{owner}::{name}");
-                    index.owners.entry(qualified.clone()).or_default().insert(owner);
-                    index.aliases.insert(full.clone(), qualified.clone());
-                    index.variants.insert(full, scope.clone());
-                }
-                if !namespace.is_empty() {
-                    index.short.entry(name.to_string()).or_insert_with(|| qualified.clone());
-                }
-                let map = match (i, item.namespace()) {
-                    (0, "type") => &mut index.types,
-                    (0, _) => &mut index.values,
-                    _ => &mut index.variants,
-                };
-                map.insert(qualified.clone(), scope.clone());
-                if i == 0 && matches!(item, Item::Record(_)) {
-                    index.records.insert(qualified);
+            if matches!(item, Item::Record(_)) {
+                index.records.insert(qualified.clone());
+            }
+            if item.namespace() == "type" {
+                index.types.insert(qualified, scope.clone());
+            } else {
+                index.values.insert(qualified, scope.clone());
+            }
+            if let Item::Choice(choice) = item {
+                let owner = item.qualified_name();
+                for variant in &choice.variants {
+                    let vname = variant.name.as_str();
+                    let vq = own_name(namespace, vname);
+                    if !vname.contains("::") {
+                        let full = format!("{owner}::{vname}");
+                        index.owners.entry(vq.clone()).or_default().insert(owner.clone());
+                        index.aliases.insert(full.clone(), vq.clone());
+                        index.variants.insert(full, scope.clone());
+                    }
+                    if !namespace.is_empty() {
+                        index.short.entry(vname.to_string()).or_insert_with(|| vq.clone());
+                    }
+                    index.variants.insert(vq, scope.clone());
                 }
             }
         }

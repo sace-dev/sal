@@ -1,13 +1,10 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/sal-apollo-banner-dark.svg" />
-    <img src="assets/logo/sal-apollo-banner-light.svg" alt="SAL — Fast, Safe Systems Language with Built-In Proofs" width="720" />
-  </picture>
+  <img src="assets/logo/sal-apollo-banner-dark.svg" alt="SAL — Fast, Safe Systems Language with Built-In Proofs" width="720" />
 </div>
 
 <div align="center">
 
-### Rust's safety. C's speed. Swift's readability. Over 1,000,000 lines/sec compile checks.
+### Rust's safety. C's speed. Swift's readability. 1.85M lines/sec compile checks.
 
 SAL is a compiled systems language with **no garbage collector**, **no lifetime annotations**, **automatic secret wiping**, **built-in post-quantum TLS 1.3** (no OpenSSL), and a **built-in formal prover** — compiling one codebase to native binaries, 1.2 KB WebAssembly, GPU shaders, and bare-metal firmware.
 
@@ -27,9 +24,9 @@ SAL is a compiled systems language with **no garbage collector**, **no lifetime 
 
 Every engineering team hits the same expensive production failures over and over. SAL eliminates them at compile time — usually in **half the code and ceremony**:
 
-- **Slow compiles and endless borrow-checker fights:** Waiting minutes for builds or wrestling lifetime annotations just to refactor a helper slows teams down. SAL uses **two compiler backends by design**: a **parallel Cranelift dev loop** (checking over **1,000,000 lines/sec** and building the entire 78-file standard library from scratch in **~50 ms**) and an **LLVM `-O3` release backend** for peak production speed — with **zero lifetime annotations**.
+- **Slow compiles and endless borrow-checker fights:** Waiting minutes for builds or wrestling lifetime annotations just to refactor a helper slows teams down. SAL uses **two compiler backends by design**: a **parallel Cranelift dev loop** (checking **1.85 million lines/sec** and checking the entire 78-file standard library from scratch in **23 ms**) and a **parallel LLVM `-O3` release backend** for peak production speed — with **zero lifetime annotations**.
 - **API keys leaked into logs, forgotten `.close()` calls, and OpenSSL CVEs:** Printing a struct containing a token into logs, leaking a database transaction on an early-return error path, or getting paged for another OpenSSL vulnerability shouldn't happen in 2026. SAL blocks secrets from ever reaching logs or network sinks at compile time, wipes their memory automatically, refuses to compile unclosed resources on *any* error path, and ships built-in post-quantum TLS 1.3 with **zero OpenSSL**.
-- **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs **at or ahead of C `-O3` and overflow-safe Rust** (up to **3.15× faster than C `-O3`** on alias-free workloads) with **no garbage collector** and **deterministic cleanup**.
+- **Choosing between GC latency spikes and C memory bugs:** Garbage-collected languages stall under load; C and C++ ship buffer overflows and use-after-free bugs. SAL runs **at or ahead of C `-O3` and overflow-safe Rust** (up to **3.18× faster than C `-O3`** on alias-free workloads) with **no garbage collector** and **deterministic cleanup**.
 - **Silent bugs in everyday math and refactors:** Mixing cents with dollars, silent integer overflow in release builds, or a "pure" helper secretly opening a socket or writing to disk. SAL catches unit mix-ups, hidden side effects, and broken invariants before code ships — and strips proven runtime checks out of the final binary for extra speed.
 - **Rewriting the same logic for backend, browser, and edge:** Stop maintaining separate copies in Rust/Go, TypeScript, and C. Compile the exact same SAL codebase to native binaries, tiny WebAssembly modules, GPU shaders, C23, TypeScript, and microcontrollers.
 
@@ -44,33 +41,20 @@ Measured on **Intel Core i9-13900KF** (Ubuntu 24.04, `clang 18.1.3`, `rustc 1.96
 
 ### Two compiler backends: instant dev loop + max-speed release
 
-- **Fast dev loop (`sal check` / `sal run` / `sal build`):** Parallel parser, checker, MIR, and Cranelift JIT/AOT give instant edit-test-run cycles (**1 ms** single-file checks, **2.7 ms** native AOT, **~50 ms** for the entire 78-file standard library).
-- **Production speed (`sal build --release`):** Full LLVM `-O3` optimization, automatic `noalias` register promotion, and proof-driven check removal.
+- **Fast dev loop (`sal check` / `sal run` / `sal build`):** Parallel parser, checker, MIR, WebAssembly emitter, and Cranelift JIT/AOT deliver instant edit-test-run cycles (**1 ms** single-file checks, **2.7 ms** native AOT, **22.9 ms** for the entire 78-file standard library, **1.85M lines/sec** at scale).
+- **Production speed (`sal build --release`):** 16-way sharded LLVM `-O3` codegen units, automatic `noalias` register promotion, and proof-driven check removal (**2.2× faster to build than `rustc -O`** on 882K lines).
 
-| Workload | Command | Time | Throughput / Notes |
-|---|---|---:|---|
-| **111 lines** (`benchmarks/bench.sal`, 5 kernels) | `sal check` / `sal build` (Cranelift) | **1.1 ms / 2.7 ms** | **17× faster than `rustc`** (`46.2 ms`), **10× faster than `clang -O3`** (`27.8 ms`) |
-| **111 lines** (`benchmarks/bench.sal`) | `sal build --target wasm` | **1.6 ms** | **2.9 KB** `.wasm` |
-| **12,056 lines** (full 78-file Stdlib v1, 1,156 symbols) | `sal check --stdlib=stdlib` | **49.6 ms** | cold from scratch (~243k lines/sec) |
-| **881,026 lines** (250 modules, 40,000 realistic fns*) | `sal check` | **0.84 s** | **1,053,713 lines/sec** (**10× faster than `rustc`** at `8.54 s`) |
-| **881,026 lines** (250 modules, 40,000 realistic fns*) | `sal build --target wasm` | **3.71 s** | **237,519 lines/sec** (**4.8× faster than `rustc -O`**, **1.9× faster than 32-core `clang -O3`**) |
-| **881,026 lines** (250 modules, 40,000 realistic fns*) | `sal build` (Parallel Cranelift AOT) | **8.72 s** | **101,001 lines/sec** (**2.0× faster than `rustc -O`** at `17.84 s`) |
-
-*\*Realistic multi-module stress test with `choice` enums, `match`, `for` loops, cross-module helper calls, `try`/`Result` error propagation, and contracts against identical Rust (`rustc` `8.54 s` check / `17.84 s` `-O`) and 32-core parallel `clang -O3` (`6.89 s`).*
+<div align="center">
+  <img src="assets/charts/compile-speed.svg" alt="SAL Compile and Binary Build Speed Benchmarks" width="100%" />
+</div>
 
 ### Runtime speed (`--release` LLVM `-O3`, best of 7 runs, identical checksums)
 
-*SAL keeps integer overflow and bounds safety enabled even in `--release`, so Rust is compiled with `-O -C overflow-checks=on` for apples-to-apples safety alongside unchecked `clang -O3` C.*
+*SAL keeps integer overflow and bounds safety enabled even in `--release`, so Rust is compiled with `-O -C overflow-checks=on` for apples-to-apples safety alongside unchecked `clang -O3` C. Full proof-elision ledger in [`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md).*
 
-| Benchmark | **SAL (`--release`)** | Rust (`-O`, overflow-safe) | C (`clang -O3`, unchecked) | Takeaway |
-|---|---:|---:|---:|---|
-| **100M Two-Record Sweep** (`sweepAccounts`) | **42.2 ms** | 42.0 ms | 132.9 ms | **3.15× faster than C `-O3`** (safe automatic `noalias`, zero unsafe `restrict`) |
-| **200M Policy Checks** (`benchAuthz`) | **139.8 ms** | 165.9 ms | 155.6 ms | **19% faster than safe Rust, 11% faster than C `-O3`** |
-| **100M Financial Ledger** (`benchLedger`) | **54.6 ms** | 59.1 ms | 54.2 ms | **8% faster than safe Rust**, matches C `-O3` (1.83B tx/s; ~62× faster than Python) |
-| **100M Modulo Histogram** (`benchBuckets`) | **105.1 ms** | 105.2 ms | 104.4 ms | **Matches C `-O3` & Rust** with zero loop bounds checks |
-| **100M Checked Division** (`benchDivSum`) | **105.3 ms** | 104.5 ms | 104.6 ms | **Matches C `-O3` & Rust** with zero loop div-by-zero traps |
-
-> **Where formal proofs beat default `rustc -O`:** On multi-export production kernels ([`docs/explanation/SAFETY_DRIVES_SPEED.md`](docs/explanation/SAFETY_DRIVES_SPEED.md)), proven contracts let SAL delete runtime checks that even default `rustc -O` has to keep — measuring **up to 2.3× faster than `rustc -O` on x86-64** (`6.61 ms` vs `15.51 ms` per 10M auth checks), **2.1× faster on Apple Silicon ARM64**, **44% smaller binaries** with zero heap allocations, and **82 ns/check in 1.7 KB** on an ESP32-P4 microcontroller.
+<div align="center">
+  <img src="assets/charts/runtime-speed.svg" alt="SAL Runtime Speed vs Overflow-Safe Rust and Unchecked C -O3" width="100%" />
+</div>
 
 ---
 
@@ -146,16 +130,9 @@ See the full ML-KEM-768 key exchange + canonical JSON vault test in [`examples/p
 
 Write your logic once, verify it once, and compile straight to the target you need — from instant dev runs and optimized native binaries to tiny WebAssembly modules, GPU shaders, bare-metal microcontrollers, and machine-checked mathematical proofs:
 
-```mermaid
-flowchart LR
-  SRC[".sal Source"] --> CHECK["Type, Safety, Secret & Effect Checker"]
-  CHECK --> OPT["Verified Optimizer (removes proven checks)"]
-  OPT --> NATIVE["Native: Fast Cranelift JIT/AOT · LLVM -O3"]
-  OPT --> EDGE["Edge & Embedded: WebAssembly · ARM/RISC-V MCU"]
-  OPT --> ACCEL["Specialized: WebGPU Shaders (WGSL) · Industrial PLC"]
-  OPT --> INTEROP["Interop: C23 · TypeScript"]
-  OPT --> PROVE["Formal Verification: SMT + Lean 4.36 Proofs"]
-```
+<div align="center">
+  <img src="assets/charts/architecture.svg" alt="SAL Compiler Pipeline: One Language, 10 Targets" width="100%" />
+</div>
 
 - **Zero runtime bloat:** SAL doesn't ship a heavy runtime or garbage collector — `examples/bank.sal` compiles to a **1.2 KB** WebAssembly module (your own apps can scale to any size, with near-zero baseline overhead).
 - **No brittle relative file imports:** `use stdlib::crypto` resolves by logical namespace, never by `../../../crypto.sal`, so moving or reorganizing files never breaks callers.

@@ -229,19 +229,21 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut types: Vec<FuncType> = Vec::new();
     let (ctx, mut func_type_indices) = build_ctx(&mir, &ordered, &mut types)?;
+    let lowered_wasm = sal_core::parallel::par_map(&ordered, 32, |&f| {
+        let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
+        lower_wasm_function(&ctx, f, ret)
+    });
     let mut raw_bodies: Vec<RawFuncBody> = Vec::with_capacity(ordered.len());
     let mut used_imports: BTreeSet<String> = BTreeSet::new();
-    for f in &ordered {
-        let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
-        let (raw_body, fn_imports) = lower_wasm_function(&ctx, f, ret)?;
+    for res in lowered_wasm {
+        let (raw_body, fn_imports) = res?;
         used_imports.extend(fn_imports);
         raw_bodies.push(raw_body);
     }
     let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies);
     let (imports, import_indices) = resolve_imports(&ctx, &used_imports, &mut types)?;
     let import_count = u32::try_from(imports.len()).unwrap_or(u32::MAX);
-    let mut bodies: Vec<FuncBody> = Vec::with_capacity(raw_bodies.len());
-    for raw in raw_bodies {
+    let resolved_bodies = sal_core::parallel::par_map(&raw_bodies, 32, |raw| {
         let code = raw.code.resolve_calls(|target| match target {
             CallTarget::Defined(d) => Ok(import_count + d),
             CallTarget::Import(name) => import_indices
@@ -249,7 +251,11 @@ pub fn compile_module_wasm_for_entries(module: &Module, entries: Option<&[&str]>
                 .copied()
                 .ok_or_else(|| WasmError::Module(format!("unresolved WASM import `{name}`"))),
         })?;
-        bodies.push(FuncBody { locals: raw.locals, code });
+        Ok::<FuncBody, WasmError>(FuncBody { locals: raw.locals.clone(), code })
+    });
+    let mut bodies: Vec<FuncBody> = Vec::with_capacity(resolved_bodies.len());
+    for res in resolved_bodies {
+        bodies.push(res?);
     }
     let mut wasm_exports: Vec<(&str, ExportKind, u32)> = vec![("memory", ExportKind::Memory, 0)];
     let exported: Vec<&MirFunction> = ordered.iter().copied().filter(|f| f.linkage == MirLinkage::Export).collect();

@@ -395,22 +395,25 @@ impl Resolver<'_> {
 // @sace-calls item
 // @sace-calls check_exposure
 // @sace-calls is_flat
+/// Resolves one item in place against `index`, returning namespace/visibility diagnostics.
+// @sace-calls item
+// @sace-calls check_exposure
+// @sace-calls is_flat
+pub(super) fn resolve_item_in_place(item: &mut Item, index: &NameIndex) -> Vec<Diagnostic> {
+    if index.is_flat() && item.namespace_path().is_empty() { return Vec::new(); }
+    let mut resolver = Resolver { index, namespace: item.namespace_path().to_vec(), locals: BTreeSet::new(), symbol: item.qualified_name(), span: item.span(), diags: Vec::new() };
+    resolver.item(item);
+    resolver.check_exposure(item);
+    resolver.diags
+}
+
+// @sace-calls resolve_item_in_place
+// @sace-calls is_flat
 pub(super) fn resolve_item<'i>(item: &'i Item, index: &NameIndex) -> (Cow<'i, Item>, Vec<Diagnostic>) {
-    if index.is_flat() && item.namespace_path().is_empty() {
-        return (Cow::Borrowed(item), Vec::new());
-    }
-    let mut resolver = Resolver {
-        index,
-        namespace: item.namespace_path().to_vec(),
-        locals: BTreeSet::new(),
-        symbol: item.qualified_name(),
-        span: item.span(),
-        diags: Vec::new(),
-    };
+    if index.is_flat() && item.namespace_path().is_empty() { return (Cow::Borrowed(item), Vec::new()); }
     let mut resolved = item.clone();
-    resolver.item(&mut resolved);
-    resolver.check_exposure(&resolved);
-    (Cow::Owned(resolved), resolver.diags)
+    let diags = resolve_item_in_place(&mut resolved, index);
+    (Cow::Owned(resolved), diags)
 }
 
 /// Resolves only a function signature (skipping body and contract resolution) for `SymbolTable`.

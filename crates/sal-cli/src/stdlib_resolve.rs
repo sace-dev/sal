@@ -226,7 +226,7 @@ pub(crate) fn split_link_flags(args: &[String]) -> Result<(Vec<String>, Vec<Stri
 /// The `sal_std_*` externs `module` declares, sorted and deduplicated.
 fn stdlib_externs(module: &sal_core::Module) -> BTreeSet<&str> {
     module.items.iter().filter_map(|item| match item {
-        sal_core::ast::Item::ExternFn(sig) if sig.name.starts_with("sal_std_") => Some(sig.name.as_str()),
+        sal_core::ast::Item::ExternFn(sig) if sal_mir::mir::extern_symbol(&sig.name).starts_with("sal_std_") => Some(sal_mir::mir::extern_symbol(&sig.name)),
         _ => None,
     }).collect()
 }
