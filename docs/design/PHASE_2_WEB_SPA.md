@@ -5,17 +5,18 @@
 
 # Phase 2 · SAL Web & SPA Stack Plan
 
-> **Status: Planned · Phase 2 (before SACE Core dogfood).** None of the lazy WASM heap, `packages/sal-ui`, or `sal build --target web` APIs are implemented yet. This document records the implementation plan scheduled as the final Phase 2 tooling/platform milestone **after** the SACE LSP, manifest, refined integers, `target(...)` overrides, and symbol-addressed packages, and **directly in front of** the SACE Core flagship dogfood and self-hosted compiler bootstrap. See the [Roadmap](../ROADMAP.md) and [Future architecture](FUTURE_ARCHITECTURE.md).
+> **Status: Planned · Phase 2 (before LSP & SACE Core dogfood).** None of the lazy WASM heap, `packages/sal-ui`, or `sal build --target web` APIs are implemented yet. This document records the implementation plan scheduled **after** the integrated CLI/manifest, refined integers, `target(...)` overrides, and symbol-addressed packages, and **in front of** the SAL LSP, SACE Core flagship dogfood, and self-hosted compiler bootstrap. See the [Roadmap](../ROADMAP.md) and [Future architecture](FUTURE_ARCHITECTURE.md).
 
 ## Execution order inside Phase 2
 
-1. Integrated CLI, workspace manifest & SACE LSP.
+1. Integrated CLI & workspace manifest.
 2. Refined bounded integers (`UInt24`, `Int24`, `UInt48`, `Port`).
 3. Zero-`#ifdef` `target(...)` overrides.
 4. Symbol-addressed packages (`SalStore v1` + ML-DSA/SLH-DSA certificates).
 5. **SAL Web & SPA stack (this plan)** — dogfoods the Phase 2 manifest and symbol package manager to ship `sal.ui` and `sal.web` as real packages and deploy a dynamic, zero-server SAL website.
-6. Flagship SACE Core dogfood in SAL.
-7. Self-hosted SAL compiler bootstrap (after Phase 2.1).
+6. SAL LSP (editor diagnostics, hover, go-to-definition, rename, completions).
+7. Flagship SACE Core dogfood in SAL.
+8. Self-hosted SAL compiler bootstrap (after Phase 2.1).
 
 ## Design goals
 
