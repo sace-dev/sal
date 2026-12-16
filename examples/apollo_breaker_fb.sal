@@ -12,35 +12,20 @@ record FbState
   sfx: Int32
   shake: Int32
   frame: Int32
-  flags: Int32
   spInfo: Int32
-  spCol: UInt32
+  spCol: UInt8
   bricks: Int64
-  trail: Array<Int32, 4>
-end
-
-private function fbBrickCol(row: Int32, tone: Int32) returns UInt32
-do
-  let pal: Array<UInt32, 5> = [4281753816 as UInt32, 4282221797 as UInt32, 4283082204 as UInt32, 4291606647 as UInt32, 4287725383 as UInt32]
-  let b: UInt32 = arrayGet(pal, row as Int)
-  if tone == 0
-    return b
-  end
-  let h: UInt32 = (b & 4294901502 as UInt32) >> 1
-  if tone > 0
-    return h | 4286611584 as UInt32
-  end
-  return h | 4278190080 as UInt32
+  trail: Array<Int32, 6>
 end
 
 function fbInit() returns FbState
 do
   return FbState(
-    paddleX: 16384 as Int32,
-    ballX: 16384 as Int32,
-    ballY: 17152 as Int32,
-    velX: 120 as Int32,
-    velY: -152 as Int32,
+    paddleX: 32768 as Int32,
+    ballX: 32768 as Int32,
+    ballY: 35328 as Int32,
+    velX: 288 as Int32,
+    velY: -360 as Int32,
     score: 0 as Int32,
     combo: 0 as Int32,
     lives: 3 as Int32,
@@ -49,23 +34,22 @@ do
     sfx: 0 as Int32,
     shake: 0 as Int32,
     frame: 0 as Int32,
-    flags: 3 as Int32,
     spInfo: 0 as Int32,
-    spCol: 4292471796 as UInt32,
+    spCol: 14 as UInt8,
     bricks: 1125899906842623,
-    trail: [17216 as Int32; 4],
+    trail: [35456 as Int32; 6],
   )
 end
 
 private function fbHitBrick(edit s: FbState, boost: Int32)
 do
-  let bx: Int32 = (s.ballX >> 8) - 4
-  let by: Int32 = (s.ballY >> 8) - 12
-  if bx < 0 or bx >= 120 or by < 0 or by >= 25
+  let bx: Int32 = (s.ballX >> 8) - 8
+  let by: Int32 = (s.ballY >> 8) - 22
+  if bx < 0 or bx >= 240 or by < 0 or by >= 45
     return
   end
-  let col: Int32 = bx / 12
-  let row: Int32 = by / 5
+  let col: Int32 = bx / 24
+  let row: Int32 = by / 9
   let mask: Int64 = 1 << (row * 10 + col) as Int64
   if s.bricks & mask == 0
     return
@@ -78,19 +62,25 @@ do
   s.score = s.score + (5 - row) * 20 * s.combo
   s.sfx = 65536 | 260 + (4 - row) * 75 + (s.combo << 5)
   s.shake = 2 as Int32
-  s.spInfo = 786432 | 14 + row * 5 << 8 | 9 + col * 12
-  s.spCol = fbBrickCol(row, 1 as Int32)
+  s.spInfo = 917504 | 25 + row * 9 << 8 | 19 + col * 24
+  s.spCol = (15 - (row >> 1)) as UInt8
   if s.bricks == 0
     s.level = s.level + 1
     s.score = s.score + 500
     s.bricks = 1125899906842623 - (s.level & 1) as Int64 * 375299968947541
-    s.velX = (120 + (boost >> 1)) as Int32
-    s.velY = (-152 - boost) as Int32
+    s.velX = (288 + (boost >> 1)) as Int32
+    s.velY = (-360 - boost) as Int32
     s.combo = 0 as Int32
     s.status = 0 as Int32
     s.sfx = 262667 as Int32
     s.shake = 3 as Int32
   end
+end
+
+function fbPal(idx: Int32) returns UInt32
+do
+  let p: Array<UInt32, 16> = [4279504395 as UInt32, 4280424209 as UInt32, 4281344535 as UInt32, 4282528033 as UInt32, 4280818990 as UInt32, 4280559170 as UInt32, 4281753816 as UInt32, 4282221797 as UInt32, 4283082204 as UInt32, 4291606647 as UInt32, 4287725383 as UInt32, 4292471796 as UInt32, 4294967295 as UInt32, 4280293396 as UInt32, 4286236661 as UInt32, 4284910320 as UInt32]
+  return arrayGet(p, (idx & 15) as Int)
 end
 
 function fbStep(edit s: FbState, targetX: Int32, action: Int32)
@@ -104,62 +94,64 @@ do
     s.spInfo = s.spInfo - 65536
   end
   var tx: Int32 = targetX
-  if tx < 12
-    tx = 12 as Int32
+  if tx < 22
+    tx = 22 as Int32
   end
-  if tx > 116
-    tx = 116 as Int32
+  if tx > 234
+    tx = 234 as Int32
   end
-  s.paddleX = s.paddleX + ((tx << 8) - s.paddleX >> 2)
+  s.paddleX = s.paddleX + ((tx << 8) - s.paddleX >> 1)
   if s.status != 1
-    if action != 0
-      fbTap(edit s, 64 as Int32, 50 as Int32)
+    if s.status == 2 and action != 0
+      s = fbInit()
     end
     s.ballX = s.paddleX
-    s.ballY = 17152 as Int32
-    for i in 0..4
-      arraySet(edit s.trail, i, 17152 | s.ballX >> 8)
+    s.ballY = 35328 as Int32
+    for i in 0..6
+      arraySet(edit s.trail, i, 35328 | s.ballX >> 8)
+    end
+    if action != 0
+      s.status = 1 as Int32
+      s.sfx = 131402 as Int32
     end
     return
   end
-  if s.frame & 1 == 0
-    for k in 0..3
-      arraySet(edit s.trail, 3 - k, arrayGet(s.trail, 2 - k))
-    end
-    arraySet(edit s.trail, 0, s.ballY & 65280 | s.ballX >> 8)
+  for k in 0..5
+    arraySet(edit s.trail, 5 - k, arrayGet(s.trail, 4 - k))
   end
+  arraySet(edit s.trail, 0, s.ballY & 65280 | s.ballX >> 8)
   s.ballX = s.ballX + s.velX
   s.ballY = s.ballY + s.velY
-  if s.ballX < 512
-    s.ballX = 512 as Int32
+  if s.ballX < 1024
+    s.ballX = 1024 as Int32
     s.velX = -s.velX
     s.sfx = 196828 as Int32
   end
-  if s.ballX > 32256
-    s.ballX = 32256 as Int32
+  if s.ballX > 64512
+    s.ballX = 64512 as Int32
     s.velX = -s.velX
     s.sfx = 196828 as Int32
   end
-  if s.ballY < 2560
-    s.ballY = 2560 as Int32
+  if s.ballY < 4608
+    s.ballY = 4608 as Int32
     s.velY = -s.velY
     s.sfx = 196888 as Int32
   end
-  var boost: Int32 = s.level - 1 << 3
-  if boost > 64
-    boost = 64 as Int32
+  var boost: Int32 = s.level - 1 << 4
+  if boost > 128
+    boost = 128 as Int32
   end
-  if s.velY > 0 and s.ballY >= 17408 and s.ballY <= 18688
+  if s.velY > 0 and s.ballY >= 35584 and s.ballY <= 37888
     let dx: Int32 = s.ballX - s.paddleX
-    if dx >= -2816 and dx <= 2816
-      s.ballY = 17408 as Int32
-      s.velY = (-164 - boost) as Int32
-      var vx0: Int32 = dx * 9 >> 7
-      if vx0 < -176
-        vx0 = -176 as Int32
+    if dx >= -5376 and dx <= 5376
+      s.ballY = 35584 as Int32
+      s.velY = (-384 - boost) as Int32
+      var vx0: Int32 = dx * 11 >> 7
+      if vx0 < -420
+        vx0 = -420 as Int32
       end
-      if vx0 > 176
-        vx0 = 176 as Int32
+      if vx0 > 420
+        vx0 = 420 as Int32
       end
       s.velX = vx0
       s.combo = 0 as Int32
@@ -167,64 +159,37 @@ do
     end
   end
   fbHitBrick(edit s, boost)
-  if s.ballY > 20224
+  if s.ballY > 41472
     s.lives = s.lives - 1
     s.sfx = 327790 as Int32
-    s.shake = 3 as Int32
+    s.shake = 4 as Int32
     if s.lives <= 0
       s.status = 2 as Int32
     else
-      s.velX = (120 + (boost >> 1)) as Int32
-      s.velY = (-152 - boost) as Int32
+      s.velX = (288 + (boost >> 1)) as Int32
+      s.velY = (-360 - boost) as Int32
       s.combo = 0 as Int32
       s.status = 0 as Int32
     end
   end
 end
 
-function fbTap(edit s: FbState, tx: Int32, ty: Int32)
-do
-  let fl: Int32 = s.flags
-  if ty >= 98
-    if tx < 36
-      s.flags = fl ^ 1
-      s.sfx = 196888 as Int32
-    else if tx < 70
-      s.flags = fl ^ 2
-      s.sfx = 196888 as Int32
-    else if tx < 102
-      s = fbInit()
-      s.flags = fl
-      s.sfx = 131402 as Int32
-    end
-    return
-  end
-  if s.status == 2
-    s = fbInit()
-    s.flags = fl
-  end
-  if s.status != 1
-    s.status = 1 as Int32
-    s.sfx = 131402 as Int32
-  end
-end
-
-private function fbRect(edit fb: Array<UInt32, 14336>, x: Int32, y: Int32, w: Int32, h: Int32, c: UInt32)
+private function fbRect(edit fb: Array<UInt8, 40960>, x: Int32, y: Int32, w: Int32, h: Int32, c: UInt8)
 do
   for dy in 0..h
     let py: Int32 = y + dy as Int32
-    if py >= 0 and py < 112
+    if py >= 0 and py < 160
       for dx in 0..w
         let px: Int32 = x + dx as Int32
-        if px >= 0 and px < 128
-          arraySet(edit fb, (py << 7 | px) as Int, c)
+        if px >= 0 and px < 256
+          arraySet(edit fb, (py << 8 | px) as Int, c)
         end
       end
     end
   end
 end
 
-private function fbGlyph(edit fb: Array<UInt32, 14336>, id: Int32, ox: Int32, oy: Int32, c: UInt32)
+private function fbGlyph(edit fb: Array<UInt8, 40960>, id: Int32, ox: Int32, oy: Int32, sc: Int32, c: UInt8)
 do
   if id < 0 or id >= 27
     return
@@ -234,150 +199,202 @@ do
   for r in 0..5
     for k in 0..3
       if mask >> 14 - (r as Int32 * 3 + k as Int32) & 1 != 0
-        fbRect(edit fb, ox + k as Int32, oy + r as Int32, 1 as Int32, 1 as Int32, c)
+        fbRect(edit fb, ox + k as Int32 * sc, oy + r as Int32 * sc, sc, sc, c)
       end
     end
   end
 end
 
 private function fbWord(
-  edit fb: Array<UInt32, 14336>,
+  edit fb: Array<UInt8, 40960>,
   packed: Int64,
   len: Int32,
   ox: Int32,
   oy: Int32,
-  c: UInt32
+  sc: Int32,
+  c: UInt8
 )
 do
   for i in 0..len
-    fbGlyph(edit fb, (packed >> (i as Int32 * 5) as Int64 & 31) as Int32, ox + i as Int32 * 4, oy, c)
+    fbGlyph(edit fb, (packed >> (i as Int32 * 5) as Int64 & 31) as Int32, ox + i as Int32 * (sc << 2), oy, sc, c)
   end
 end
 
-private function fbChrome(s: FbState, edit fb: Array<UInt32, 14336>)
+-- Pure-SAL demoscene shader: plasma nebula, sliced outrun sun, 3D rushing grid, 24 3D vortex particles.
+private function fbBackdrop(s: FbState, edit fb: Array<UInt8, 40960>)
 do
-  if s.status != 1
-    fbRect(edit fb, 14 as Int32, 40 as Int32, 100 as Int32, 23 as Int32, 4279899409 as UInt32)
-    fbRect(edit fb, 14 as Int32, 40 as Int32, 100 as Int32, 1 as Int32, 4281753816 as UInt32)
-    fbRect(edit fb, 14 as Int32, 62 as Int32, 100 as Int32, 1 as Int32, 4287725383 as UInt32)
-    if s.status == 0
-      fbWord(edit fb, 621300330, 6 as Int32, 36 as Int32, 44 as Int32, 4292471796 as UInt32)
-      fbWord(edit fb, 21893558923, 7 as Int32, 64 as Int32, 44 as Int32, 4281753816 as UInt32)
+  let t: Int32 = s.frame << 2
+  let beat: Bool = s.frame & 15 < 3
+  for y in 0..160
+    let y32: Int32 = y as Int32
+    let yOff: Int32 = y32 << 8
+    if y32 < 14
+      for x in 0..256
+        arraySet(edit fb, (yOff | x as Int32) as Int, 13 as UInt8)
+      end
+    else if y32 < 86
+      let sy: Int32 = fbSin(y32 * 9 - (t << 1))
+      let dy2: Int32 = (y32 - 84) * (y32 - 84)
+      let gap: Bool = y32 > 60 and y32 + (s.frame >> 2) & 3 == 0
+      let sunCol: UInt8 = (8 - (y32 - 54 >> 4)) as UInt8
+      for x in 0..256
+        let x32: Int32 = x as Int32
+        let w: Int32 = fbSin(x32 * 5 + t) + sy + fbSin((x32 + y32) * 3 - t)
+        let idx: Int32 = w + 49152 >> 14
+        var px: UInt8 = (if idx < 0
+          0 as Int32
+        else if idx > 5
+          5 as Int32
+        else
+          idx
+        end) as UInt8
+        let dx: Int32 = x32 - 128
+        if dx * dx + dy2 < 960 and not gap
+          px = sunCol
+        end
+        arraySet(edit fb, (yOff | x32) as Int, px)
+      end
+    else if y32 == 86
+      let hc: UInt8 = if beat or s.combo > 2
+        14 as UInt8
+      else
+        6 as UInt8
+      end
+      for x in 0..256
+        arraySet(edit fb, (yOff | x as Int32) as Int, hc)
+      end
     else
-      fbWord(edit fb, 22428951921998, 9 as Int32, 46 as Int32, 44 as Int32, 4281753816 as UInt32)
-    end
-    if s.frame >> 4 & 1 == 0
-      fbWord(edit fb, 29643515938852182, 11 as Int32, 42 as Int32, 53 as Int32, 4283082204 as UInt32)
+      let z: Int32 = 2400 / (y32 - 82)
+      let isH: Bool = z + (s.frame << 1) & 31 < 3
+      let lc: UInt8 = if y32 > 130
+        9 as UInt8
+      else if beat
+        10 as UInt8
+      else
+        3 as UInt8
+      end
+      let fc: UInt8 = (if y32 < 98
+        5 as Int32
+      else if y32 < 118
+        4 as Int32
+      else
+        1 as Int32
+      end) as UInt8
+      for x in 0..256
+        let x32: Int32 = x as Int32
+        let isV: Bool = (x32 - 128) * z >> 6 & 31 < 2
+        arraySet(edit fb, (yOff | x32) as Int, if isH or isV
+          lc
+        else
+          fc
+        end)
+      end
     end
   end
-  fbRect(edit fb, 0 as Int32, 8 as Int32, 128 as Int32, 1 as Int32, 4281543203 as UInt32)
+  for p in 0..24
+    let p32: Int32 = p as Int32
+    let age: Int32 = s.frame + p32 * 11 & 63
+    let d: Int32 = 66 - age
+    let ang: Int32 = p32 * 43 + (s.frame >> 1)
+    let py: Int32 = 84 + (fbSin(ang + 256) / d >> 5)
+    if py >= 16
+      fbRect(edit fb, 128 + (fbSin(ang) / d >> 4), py, 1 + (age >> 5), 1 + (age >> 5), (14 - (p32 & 1) * 5) as UInt8)
+    end
+  end
+end
+
+private function fbHudAndBanner(s: FbState, edit fb: Array<UInt8, 40960>)
+do
+  fbRect(edit fb, 0 as Int32, 14 as Int32, 256 as Int32, 1 as Int32, 3 as UInt8)
   var sc: Int32 = s.score
   for i in 0..6
-    fbGlyph(edit fb, sc % 10, 24 - i as Int32 * 4, 2 as Int32, 4292471796 as UInt32)
+    fbGlyph(edit fb, sc % 10, 48 - i as Int32 * 8, 3 as Int32, 2 as Int32, 11 as UInt8)
     sc = sc / 10
   end
   if s.combo > 0
-    fbRect(edit fb, 44 as Int32, 3 as Int32, s.combo << 1, 3 as Int32, 4283082204 as UInt32)
+    fbRect(edit fb, 84 as Int32, 5 as Int32, s.combo << 2, 5 as Int32, 8 as UInt8)
+    fbRect(edit fb, 84 as Int32, 5 as Int32, s.combo << 2, 1 as Int32, 14 as UInt8)
   else
-    fbWord(edit fb, 16725, 3 as Int32, 58 as Int32, 2 as Int32, 4281753816 as UInt32)
+    fbWord(edit fb, 16725, 3 as Int32, 116 as Int32, 3 as Int32, 2 as Int32, 6 as UInt8)
   end
-  fbGlyph(edit fb, 16 as Int32, 95 as Int32, 2 as Int32, 4286410338 as UInt32)
-  fbGlyph(edit fb, s.level % 10, 100 as Int32, 2 as Int32, 4291606647 as UInt32)
+  fbGlyph(edit fb, 16 as Int32, 184 as Int32, 3 as Int32, 2 as Int32, 9 as UInt8)
+  fbGlyph(edit fb, s.level % 10, 194 as Int32, 3 as Int32, 2 as Int32, 11 as UInt8)
   for i in 0..3
-    let live: Int32 = if (i as Int32) < s.lives
-      1 as Int32
+    fbRect(edit fb, 218 + i as Int32 * 10, 5 as Int32, 6 as Int32, 5 as Int32, (if (i as Int32) < s.lives
+      6 as Int32
     else
-      0 as Int32
-    end
-    fbRect(edit fb, 111 + i as Int32 * 5, 3 as Int32, 2 as Int32, 2 as Int32, (4281148704 as UInt32) + (live as UInt32) * (605368 as UInt32))
+      3 as Int32
+    end) as UInt8)
   end
-  fbRect(edit fb, 0 as Int32, 80 as Int32, 128 as Int32, 18 as Int32, 4280096788 as UInt32)
-  fbRect(edit fb, 0 as Int32, 80 as Int32, 128 as Int32, 1 as Int32, 4281543203 as UInt32)
-  fbRect(edit fb, 8 as Int32, 89 as Int32, 112 as Int32, 1 as Int32, 4281872168 as UInt32)
-  let tx0: Int32 = (s.paddleX >> 8) - 8
-  fbRect(edit fb, tx0, 86 as Int32, 16 as Int32, 6 as Int32, 4281753816 as UInt32)
-  fbRect(edit fb, tx0 + 3, 87 as Int32, 10 as Int32, 4 as Int32, 4292471796 as UInt32)
-  fbRect(edit fb, 0 as Int32, 98 as Int32, 128 as Int32, 14 as Int32, 4279636495 as UInt32)
-  fbRect(edit fb, 4 as Int32, 100 as Int32, 30 as Int32, 9 as Int32, (4280425753 as UInt32) + ((s.flags & 1) as UInt32) * (532037 as UInt32))
-  fbRect(edit fb, 38 as Int32, 100 as Int32, 30 as Int32, 9 as Int32, (4280425753 as UInt32) + ((s.flags >> 1 & 1) as UInt32) * (535865 as UInt32))
-  fbRect(edit fb, 72 as Int32, 100 as Int32, 28 as Int32, 9 as Int32, 4280688667 as UInt32)
-  fbWord(edit fb, 22257, 3 as Int32, 13 as Int32, 102 as Int32, 4292471796 as UInt32)
-  fbWord(edit fb, 26037, 3 as Int32, 47 as Int32, 102 as Int32, 4283082204 as UInt32)
-  fbWord(edit fb, 23220, 3 as Int32, 80 as Int32, 102 as Int32, 4291606647 as UInt32)
-  for b in 0..5
-    let h: Int32 = 1 + (s.flags & 1) * (if s.status == 1
-      1 + ((s.frame + b as Int32 * 5) * 7 & 6)
+  if s.status != 1
+    fbRect(edit fb, 28 as Int32, 80 as Int32, 200 as Int32, 40 as Int32, 13 as UInt8)
+    fbRect(edit fb, 28 as Int32, 80 as Int32, 200 as Int32, 2 as Int32, 6 as UInt8)
+    fbRect(edit fb, 28 as Int32, 118 as Int32, 200 as Int32, 2 as Int32, 10 as UInt8)
+    if s.status == 0
+      fbWord(edit fb, 621300330, 6 as Int32, 72 as Int32, 87 as Int32, 2 as Int32, 11 as UInt8)
+      fbWord(edit fb, 21893558923, 7 as Int32, 128 as Int32, 87 as Int32, 2 as Int32, 6 as UInt8)
     else
-      0 as Int32
-    end)
-    fbRect(edit fb, 105 + b as Int32 * 4, 109 - h, 2 as Int32, h, 4283082204 as UInt32)
+      fbWord(edit fb, 22428951921998, 9 as Int32, 92 as Int32, 87 as Int32, 2 as Int32, 6 as UInt8)
+    end
+    if s.frame >> 4 & 1 == 0
+      fbWord(edit fb, 29643515938852182, 11 as Int32, 106 as Int32, 105 as Int32, 1 as Int32, 14 as UInt8)
+    end
   end
 end
 
--- Renders the ENTIRE 128x112 full-screen RGBA8888 frame inside SAL WASM.
-function fbRender(s: FbState, edit fb: Array<UInt32, 14336>)
+function fbRender(s: FbState, edit fb: Array<UInt8, 40960>)
 do
+  fbBackdrop(s, edit fb)
   let shx: Int32 = if s.shake > 0
     ((s.frame & 1) << 1) - 1
   else
     0 as Int32
   end
-  for y in 0..80
-    let yOff: Int32 = y as Int32 << 7
-    let gY: Bool = y as Int32 & 15 == 0
-    for x in 0..128
-      var px: UInt32 = 4279767824 as UInt32
-      if (y as Int32) < 8
-        px = 4280162581 as UInt32
-      else if gY or x as Int32 & 15 == 0
-        px = 4280359445 as UInt32
-      else if (x as Int32 * 73 ^ y as Int32 * 151) & 511 == 7
-        px = 4282266411 as UInt32
-      end
-      arraySet(edit fb, (yOff | x as Int32) as Int, px)
-    end
-  end
   for row in 0..5
     let r32: Int32 = row as Int32
-    let hi: UInt32 = fbBrickCol(r32, 1 as Int32)
-    let mid: UInt32 = fbBrickCol(r32, 0 as Int32)
-    let lo: UInt32 = fbBrickCol(r32, -1 as Int32)
+    let mid: UInt8 = (6 + r32) as UInt8
     for col in 0..10
       if s.bricks & 1 << (r32 * 10 + col as Int32) as Int64 != 0
-        let bx: Int32 = 4 + col as Int32 * 12 + shx
-        let by: Int32 = 12 + r32 * 5
-        fbRect(edit fb, bx, by, 11 as Int32, 1 as Int32, hi)
-        fbRect(edit fb, bx, by + 1, 11 as Int32, 2 as Int32, mid)
-        fbRect(edit fb, bx, by + 3, 11 as Int32, 1 as Int32, lo)
+        let bx: Int32 = 8 + col as Int32 * 24 + shx
+        let by: Int32 = 22 + r32 * 9
+        fbRect(edit fb, bx + 1, by + 7, 22 as Int32, 1 as Int32, 0 as UInt8)
+        fbRect(edit fb, bx, by, 22 as Int32, 1 as Int32, 11 as UInt8)
+        fbRect(edit fb, bx, by + 1, 22 as Int32, 5 as Int32, mid)
+        fbRect(edit fb, bx, by + 6, 22 as Int32, 1 as Int32, 13 as UInt8)
       end
     end
   end
-  let px0: Int32 = (s.paddleX >> 8) - 10
-  fbRect(edit fb, px0, 70 as Int32, 20 as Int32, 1 as Int32, 4293654010 as UInt32)
-  fbRect(edit fb, px0, 71 as Int32, 5 as Int32, 2 as Int32, 4281753816 as UInt32)
-  fbRect(edit fb, px0 + 5, 71 as Int32, 10 as Int32, 2 as Int32, 4292471796 as UInt32)
-  fbRect(edit fb, px0 + 15, 71 as Int32, 5 as Int32, 2 as Int32, 4287725383 as UInt32)
-  fbRect(edit fb, px0 + 3, 73 as Int32, 14 as Int32, 1 as Int32, 4280434316 as UInt32)
-  for i in 0..4
+  let px0: Int32 = (s.paddleX >> 8) - 19
+  fbRect(edit fb, px0 + 1, 142 as Int32, 36 as Int32, 1 as Int32, 12 as UInt8)
+  fbRect(edit fb, px0, 143 as Int32, 10 as Int32, 3 as Int32, 6 as UInt8)
+  fbRect(edit fb, px0 + 10, 143 as Int32, 18 as Int32, 3 as Int32, 11 as UInt8)
+  fbRect(edit fb, px0 + 28, 143 as Int32, 10 as Int32, 3 as Int32, 10 as UInt8)
+  fbRect(edit fb, px0 + 6, 146 as Int32, 26 as Int32, 1 as Int32, 7 as UInt8)
+  for i in 0..6
     let pt: Int32 = arrayGet(s.trail, i)
-    fbRect(edit fb, pt & 255, pt >> 8, 1 as Int32, 1 as Int32, 4280966786 as UInt32)
+    fbRect(edit fb, (pt & 255) - 1, (pt >> 8) - 1, 2 as Int32, 2 as Int32, (if i < 2
+      14 as Int32
+    else
+      8 as Int32
+    end) as UInt8)
   end
   let cx: Int32 = s.ballX >> 8
   let cy: Int32 = s.ballY >> 8
-  fbRect(edit fb, cx - 1, cy, 3 as Int32, 1 as Int32, 4283082204 as UInt32)
-  fbRect(edit fb, cx, cy - 1, 1 as Int32, 3 as Int32, 4283082204 as UInt32)
-  fbRect(edit fb, cx, cy, 1 as Int32, 1 as Int32, 4294114047 as UInt32)
+  fbRect(edit fb, cx - 2, cy - 1, 5 as Int32, 3 as Int32, 8 as UInt8)
+  fbRect(edit fb, cx - 1, cy - 2, 3 as Int32, 5 as Int32, 8 as UInt8)
+  fbRect(edit fb, cx - 1, cy - 1, 3 as Int32, 3 as Int32, 11 as UInt8)
+  fbRect(edit fb, cx, cy, 1 as Int32, 1 as Int32, 12 as UInt8)
   let spTick: Int32 = s.spInfo >> 16
   if spTick > 0
-    let t: Int32 = 12 - spTick
+    let t: Int32 = 14 - spTick
     let sx: Int32 = s.spInfo & 255
-    let sy: Int32 = (s.spInfo >> 8 & 255) + (t * t >> 4) - (t >> 1)
-    fbRect(edit fb, sx - t, sy, 1 as Int32, 1 as Int32, s.spCol)
-    fbRect(edit fb, sx + t, sy, 1 as Int32, 1 as Int32, s.spCol)
-    fbRect(edit fb, sx - (t >> 1), sy - 2, 1 as Int32, 1 as Int32, s.spCol)
-    fbRect(edit fb, sx + (t >> 1), sy - 2, 1 as Int32, 1 as Int32, s.spCol)
+    let sy: Int32 = (s.spInfo >> 8 & 255) + (t * t >> 3) - t
+    fbRect(edit fb, sx - (t << 1), sy, 2 as Int32, 2 as Int32, s.spCol)
+    fbRect(edit fb, sx + (t << 1), sy, 2 as Int32, 2 as Int32, s.spCol)
+    fbRect(edit fb, sx - t, sy - 4, 2 as Int32, 2 as Int32, 14 as UInt8)
+    fbRect(edit fb, sx + t, sy - 4, 2 as Int32, 2 as Int32, 14 as UInt8)
   end
-  fbChrome(s, edit fb)
+  fbHudAndBanner(s, edit fb)
 end
 
 private function fbSin(phase: Int32) returns Int32
@@ -412,7 +429,6 @@ do
   return body * env >> 10
 end
 
--- Warm synthwave bass + arpeggio loop at 44100 Hz (seamless 65536-sample 16-step bar).
 function fbMusic(sampleIdx: Int32, level: Int32) returns Int32
 do
   let step: Int32 = sampleIdx >> 12 & 15
@@ -431,18 +447,15 @@ do
   return (bass * 3 + arp * 2) * env >> 11
 end
 
-test "apollo breaker renders full 128x112 screen, handles button taps, and synthesizes FM audio" effects none
+test "apollo breaker 256x160 demoscene shader renders plasma, outrun sun, 3D vortex, and FM synth" effects none
 do
   var g = fbInit()
-  var fb: Array<UInt32, 14336> = [0 as UInt32; 14336]
-  fbTap(edit g, 16 as Int32, 104 as Int32)
-  assertEq(g.flags, 2 as Int32)
-  fbTap(edit g, 64 as Int32, 50 as Int32)
-  assertEq(g.status, 1 as Int32)
-  fbStep(edit g, 64 as Int32, 0 as Int32)
+  var fb: Array<UInt8, 40960> = [0 as UInt8; 40960]
+  fbStep(edit g, 128 as Int32, 1 as Int32)
   fbRender(g, edit fb)
-  assert(arrayGet(fb, 15 * 128 + 6) != 0 as UInt32)
-  assert(arrayGet(fb, 104 * 128 + 16) != 0 as UInt32)
+  assertEq(g.status, 1 as Int32)
+  assert(arrayGet(fb, 25 * 256 + 12) == 6 as UInt8)
+  assert(fbPal(6 as Int32) == 4281753816 as UInt32)
   let m = fbMusic(1200 as Int32, 1 as Int32)
   assert(m >= -32768 and m <= 32768)
 end
