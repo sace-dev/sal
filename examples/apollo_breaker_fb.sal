@@ -106,13 +106,10 @@ do
   if i < 48
     return fbRgb(wrappingAdd(96 as Int32, wrappingMul(wrappingSub(i, 36), 14)), wrappingAdd(100 as Int32, wrappingMul(wrappingSub(i, 36), 14)), wrappingAdd(112 as Int32, wrappingMul(wrappingSub(i, 36), 13)))
   end
-  if i < 96
-    let k: Int32 = i & 15
-    let sh: Int32 = wrappingSub(wrappingMul(wrappingSub(i, 48) >> 4, 54), 66)
-    if k < 8
-      return fbRgb(wrappingAdd(wrappingAdd(216 as Int32, wrappingMul(k, 4)), sh), wrappingAdd(wrappingAdd(96 as Int32, wrappingMul(k, 20)), sh), wrappingAdd(wrappingAdd(54 as Int32, wrappingMul(k, 23)), sh))
-    end
-    return fbRgb(wrappingAdd(wrappingSub(244 as Int32, wrappingMul(wrappingSub(k, 8), 26)), sh), wrappingAdd(wrappingSub(235 as Int32, wrappingMul(wrappingSub(k, 8), 16)), sh), wrappingAdd(wrappingSub(217 as Int32, wrappingMul(wrappingSub(k, 8), 11)), sh))
+  if i < 64
+    let k: Int32 = wrappingSub(i, 48)
+    let a: Int32 = fbClamp(wrappingMul(wrappingSub(k, 11), 16), 0 as Int32, 64 as Int32)
+    return fbRgb(wrappingAdd(wrappingAdd(24 as Int32, wrappingMul(k, 12)), a), wrappingAdd(wrappingAdd(28 as Int32, wrappingMul(k, 12)), a), wrappingAdd(wrappingAdd(36 as Int32, wrappingMul(k, 12)), a))
   end
   if i >= 128 and i < 208
     let st: Int32 = i & 15
@@ -389,32 +386,38 @@ end
 
 private function fbPaddleB(s: FbState, edit fb: Array<UInt8, 28800>, bandY: Int32, vpX: Int32)
 do
-  if 836 < bandY or 792 >= wrappingAdd(bandY, 20)
+  if 828 < bandY or 796 >= wrappingAdd(bandY, 20)
     return
   end
   let cx: Int32 = s.paddleX >> 8
-  fbRectB(edit fb, bandY, wrappingAdd(wrappingSub(cx, 90), fbClamp(wrappingSub(vpX, cx) >> 6, -9 as Int32, 9 as Int32)), 825 as Int32, 16564 as Int32, 124 as UInt8)
-  fbRectB(edit fb, bandY, wrappingSub(wrappingSub(cx, 66), wrappingMul(s.frame & 3, 2)), 821 as Int32, wrappingAdd(8324 as Int32, wrappingMul(s.frame & 3, 4)), 119 as UInt8)
-  fbRectB(edit fb, bandY, wrappingSub(cx, 48), 821 as Int32, 6240 as Int32, 121 as UInt8)
-  for py in fbClamp(wrappingSub(794 as Int32, bandY), 0 as Int32, 20 as Int32)..fbClamp(wrappingSub(822 as Int32, bandY), 0 as Int32, 20 as Int32)
-    let dy: Int32 = wrappingSub(wrappingAdd(bandY, py as Int32), 807)
-    let inset: Int32 = wrappingMul(wrappingMul(dy, dy), 11) >> 6
-    let x0: Int32 = fbClamp(wrappingAdd(wrappingSub(cx, 111), inset), 0 as Int32, 1440 as Int32)
-    let x1: Int32 = fbClamp(wrappingSub(wrappingAdd(cx, 111), inset), 0 as Int32, 1440 as Int32)
-    let tier: Int32 = wrappingAdd(wrappingMul(wrappingSub(2 as Int32, fbClamp(wrappingMul(wrappingAdd(dy, 13), 29) >> 8, 0 as Int32, 2 as Int32)), 16), 48)
+  fbRectB(edit fb, bandY, wrappingAdd(wrappingSub(cx, 88), fbClamp(wrappingSub(vpX, cx) >> 6, -6 as Int32, 6 as Int32)), 820 as Int32, 12464 as Int32, 124 as UInt8)
+  for py in fbClamp(wrappingSub(797 as Int32, bandY), 0 as Int32, 20 as Int32)..fbClamp(wrappingSub(819 as Int32, bandY), 0 as Int32, 20 as Int32)
+    let ly: Int32 = wrappingSub(wrappingAdd(bandY, py as Int32), 797)
+    let dy: Int32 = wrappingSub(ly, 11)
+    let inset: Int32 = wrappingMul(wrappingMul(dy, dy), 13) >> 6
+    let x0: Int32 = fbClamp(wrappingAdd(wrappingSub(cx, 112), inset), 0 as Int32, 1440 as Int32)
+    let x1: Int32 = fbClamp(wrappingSub(wrappingAdd(cx, 112), inset), 0 as Int32, 1440 as Int32)
     let rowOff: Int32 = wrappingMul(py as Int32, 1440)
+    var vSh: Int32 = fbClamp(wrappingSub(15 as Int32, wrappingMul(ly, 5) >> 3), 1 as Int32, 14 as Int32)
+    if ly == 1 or ly == 2
+      vSh = 15 as Int32
+    else if ly == 0 or ly >= 19
+      vSh = wrappingSub(22 as Int32, ly)
+    end
     for x in x0..x1
       let x32: Int32 = x as Int32
-      let g: Int32 = fbClamp(wrappingMul(wrappingAdd(wrappingSub(x32, cx), 111), 19) >> 8, 0 as Int32, 15 as Int32)
-      var c: UInt8 = wrappingAdd(tier, g) as UInt8
-      if (dy == -12 or dy == -11) and x32 > wrappingSub(cx, 78) and x32 < wrappingAdd(cx, 78)
-        c = 118 as UInt8
-      else if dy >= -2 and dy <= 2 and x32 < wrappingSub(cx, 94)
-        c = 122 as UInt8
-      else if dy >= -2 and dy <= 2 and x32 > wrappingAdd(cx, 94)
-        c = 119 as UInt8
-      else if x32 <= wrappingAdd(x0, 1) or x32 >= wrappingSub(x1, 2) or dy == -13 or dy >= -4 and dy <= 5 and (x32 == wrappingSub(cx, 18) or x32 == wrappingAdd(cx, 18) or x32 == cx)
-        c = wrappingAdd(48 as Int32, g) as UInt8
+      var sh: Int32 = vSh
+      if x32 < wrappingAdd(x0, 9)
+        sh = wrappingSub(sh, wrappingSub(wrappingAdd(x0, 9), x32) >> 1)
+      else if x32 > wrappingSub(x1, 10)
+        sh = wrappingSub(sh, wrappingSub(x32, wrappingSub(x1, 10)) >> 1)
+      end
+      var c: UInt8 = wrappingAdd(48 as Int32, fbClamp(sh, 0 as Int32, 15 as Int32)) as UInt8
+      if (dy == 0 or dy == 1) and x32 > wrappingSub(cx, 38) and x32 < wrappingAdd(cx, 38)
+        c = 121 as UInt8
+        if x32 > wrappingSub(cx, 16) and x32 < wrappingAdd(cx, 16)
+          c = 117 as UInt8
+        end
       end
       arraySet(edit fb, wrappingAdd(rowOff, x32) as Int, c)
     end
