@@ -25,8 +25,8 @@
   <text x="34" y="48" fill="#F4EBD9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">
     1,000,000-Line Compile Benchmark — SAL vs. Go, Zig, C &amp; Rust
   </text>
-  <text x="34" y="72" fill="rgba(244,235,217,0.64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">
-    Exact same 285 modules · 45,600 fns · structs, enums, match, loops, error propagation · Cold caches · Intel i9-13900KF
+  <text x="34" y="72" fill="rgba(244,235,217,0.64)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13">
+    285 modules · 45,600 fns · structs, enums, match, loops, error propagation · Cold caches · i9-13900KF
   </text>
 
   <!-- Top 3 KPI Cards -->
