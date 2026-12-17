@@ -95,7 +95,7 @@ fn audited_contradictions_resolve_in_the_checker() {
         let ok = compat(probe(name));
         assert!(!ok.contains(&TargetId::Swift) && !ok.contains(&TargetId::Kotlin), "{name}");
     }
-    assert_eq!(compat(probe("Own")), [TargetId::Native]);
+    assert_eq!(compat(probe("Own")), [TargetId::Native, TargetId::Wasm]);
     for name in ["min/max", "bit counts"] {
         assert!(compat(probe(name)).contains(&TargetId::Native), "{name}");
     }

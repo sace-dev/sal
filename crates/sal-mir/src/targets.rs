@@ -90,7 +90,7 @@ impl TargetId {
 /// `sal_core::analyze_module_targets` rejects by), never declared separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetCapabilities {
-    /// `Own<T>`, typed containers and the other heap-runtime types (only Native links it).
+    /// `Own<T>`, typed containers and the other heap-runtime types (Native and WASM link it).
     pub supports_heap: bool,
     pub supports_decimal: bool,
     pub supports_f64: bool,
@@ -204,11 +204,11 @@ mod tests {
     }
 
     #[test]
-    fn only_native_objects_link_the_heap_runtime() {
+    fn only_native_and_wasm_objects_link_the_heap_runtime() {
         let with = |f: fn(&TargetCapabilities) -> bool| -> Vec<TargetId> {
             TARGET_SPECS.iter().filter(|s| f(&s.caps)).map(|s| s.id).collect()
         };
-        assert_eq!(with(|c| c.supports_heap), [TargetId::Jit, TargetId::Aot]);
+        assert_eq!(with(|c| c.supports_heap), [TargetId::Jit, TargetId::Aot, TargetId::Wasm]);
         assert_eq!(with(|c| !c.supports_ffi), [TargetId::Rust, TargetId::St, TargetId::Wgsl]);
         assert_eq!(with(|c| !c.supports_decimal), [TargetId::St, TargetId::Wgsl]);
         assert_eq!(with(|c| !c.supports_f64), [TargetId::Wgsl]);

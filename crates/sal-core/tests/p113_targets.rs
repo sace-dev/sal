@@ -108,7 +108,7 @@ fn closure_body_features_are_attributed_to_the_enclosing_function() {
 
     let own = TypeExpr::Generic { name: "Own".to_string(), args: vec![ast::ty("Int32")] };
     let (user, _) = analyze_user(vec![let_("b", own, var("y", S), S), ret(var("y", S), S)]);
-    assert_eq!(user.facts.compatible_targets, vec![TargetId::Native], "{user}");
+    assert_eq!(user.facts.compatible_targets, vec![TargetId::Native, TargetId::Wasm], "{user}");
 
     let effectful = closure(vec![], ast::ty("Unit"), &["io"], vec![], S);
     let (user, _) = analyze_user(vec![Stmt::Expr { expr: call("run", vec![effectful], S), span: S }, ret(var("y", S), S)]);

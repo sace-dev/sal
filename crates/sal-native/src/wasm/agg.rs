@@ -105,12 +105,16 @@ impl WasmEmitter<'_> {
     // @sace-calls store_value
     // @sace-calls emit_array_lit
     // @sace-calls emit_view_into
+    // @sace-calls emit_str_view_into
     // @sace-calls reject_heap_value
     // @sace-calls zero_bytes
     // @sace-calls wasm_tag_bytes
     // @sace-calls wasm_store_mem
     /// Materializes aggregate expression `e` into the memory at `dst`.
     // @sace-calls wasm_wide_into
+    // @sace-calls own_agg_into
+    // @sace-calls words_plan
+    // @sace-calls emit_words_into
     pub fn agg_into(&mut self, e: &MirExpr, dst: &MemLoc) -> Result<(), WasmError> {
         let mir = self.mir;
         match &e.kind {
@@ -148,8 +152,13 @@ impl WasmEmitter<'_> {
                 self.copy_bytes(&src, dst, mir.size_of(&e.ty));
                 Ok(())
             }
+            MirExprKind::Runtime { symbol, args, .. } if self.words_plan(symbol, args, &e.ty).is_some() => self.emit_words_into(symbol, args, &e.ty, dst),
+            MirExprKind::Runtime { symbol, args, .. } if symbol.starts_with("sal_rt_list_") => self.emit_list_get_into(symbol, args, &e.ty, dst),
             MirExprKind::View { op: ViewOp::SliceGet, args } => {
                 let [s, i] = args.as_slice() else { return self.fail("sliceGet expects two arguments") };
+                if self.slice_get_may_be_list(&e.ty) {
+                    return self.emit_list_view_get(s, i, &e.ty, Some(dst)).map(drop);
+                }
                 let base = self.agg_loc(s)?;
                 let idx = self.emit_index(i)?;
                 let src = self.checked_elem_loc(&base, &e.ty, None, idx);
@@ -157,6 +166,8 @@ impl WasmEmitter<'_> {
                 Ok(())
             }
             MirExprKind::View { op: op @ (ViewOp::AsSlice | ViewOp::SubSlice), args } => self.emit_view_into(*op, args, dst),
+            MirExprKind::View { op: op @ (ViewOp::AsStrSlice | ViewOp::StrSubSlice), args } => self.emit_str_view_into(*op, args, dst),
+            MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_agg_into(e, dst),
             _ if matches!(e.ty, MirType::Int(IntWidth::Int128 | IntWidth::UInt128)) => super::wide::wasm_wide_into(self, e, dst),
             _ => {
                 self.reject_heap_value(e)?;
@@ -201,6 +212,7 @@ impl WasmEmitter<'_> {
             (None, Some(desc)) => self.code.call_defined(desc.idx),
             _ => self.call_rt(callee),
         }
+        self.add_heap_live_allocations(callee);
         if target.is_some() && *ret == RetShape::Scalar(WasmScalar::Bool) {
             self.code.i32_const(0);
             self.code.op(0x47);

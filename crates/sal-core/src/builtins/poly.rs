@@ -43,6 +43,8 @@ pub enum PolyTargetCap {
     Hash,
     Slice,
     Heap,
+    /// `Own<T>` boxes ([`crate::targets::TargetProfile::own`]).
+    Own,
 }
 
 /// Declarative metadata for one polymorphic built-in (including the `unwrapOrResult` overload).
@@ -71,8 +73,8 @@ use PolyTargetCap::{Hash, Heap, PayloadChoice, Secret, Slice};
 /// Single table of every polymorphic built-in and its checker/target semantics.
 pub const POLY_SPECS: &[PolyBuiltinSpec] = &[
     p("secret", true, false, &[], Secret),
-    p("own", true, true, &[], Heap),
-    p("unbox", true, false, &[], Heap),
+    p("own", true, true, &[], PolyTargetCap::Own),
+    p("unbox", true, false, &[], PolyTargetCap::Own),
     p("isSome", false, false, &[], PayloadChoice),
     p("isNone", false, false, &[], PayloadChoice),
     p("isOk", false, false, &[], PayloadChoice),

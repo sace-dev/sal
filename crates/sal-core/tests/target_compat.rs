@@ -165,7 +165,7 @@ end
     let alloc = Why::UsesEffect("alloc".to_string());
     assert!(build.reasons(TargetId::Wgsl).contains(&alloc));
     assert!(build.reasons(TargetId::St).contains(&alloc));
-    assert_eq!(build.facts.compatible_targets, [TargetId::Native]);
+    assert_eq!(build.facts.compatible_targets, [TargetId::Native, TargetId::Wasm]);
 
     let greeting = function(&report, "greeting");
     assert_eq!(greeting.facts.capability_tier, CapabilityTier::Alloc);
@@ -176,7 +176,8 @@ end
 
     let caller = function(&report, "useList");
     assert_eq!(caller.facts.capability_tier, CapabilityTier::Alloc);
-    assert!(caller.reasons(TargetId::Wasm).contains(&Why::TransitiveCallee("buildList".into())));
+    assert!(caller.is_compatible(TargetId::Wasm), "WASM lowers the callee's heap runtime too");
+    assert!(caller.reasons(TargetId::Rust).contains(&Why::TransitiveCallee("buildList".into())));
 }
 
 #[test]

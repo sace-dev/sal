@@ -40,10 +40,11 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_expr_stmt
     // @sace-calls heap_fail
     // @sace-calls wasm_scrub
+    // @sace-calls heap_mark_secrets
     fn emit_stmt(&mut self, stmt: &MirStmt) -> Result<(), WasmError> {
         match stmt {
-            MirStmt::Let { name, ty, value } => self.emit_let(name, ty, value),
-            MirStmt::Assign { place, value } => self.emit_assign(place, value),
+            MirStmt::Let { name, ty, value } => self.emit_let(name, ty, value).and_then(|()| self.heap_mark_secrets(&MirPlace { local: name.clone(), fields: Vec::new(), ty: ty.clone() })),
+            MirStmt::Assign { place, value } => self.emit_assign(place, value).and_then(|()| self.heap_mark_secrets(place)),
             MirStmt::If { cond, then_body, else_body } => self.emit_if(cond, then_body, else_body),
             MirStmt::While { cond, body } => self.emit_while(cond, body),
             MirStmt::ForRange { var, ty, start, end, body } => self.emit_for_range(var, ty, start, end, body),
@@ -54,7 +55,7 @@ impl WasmEmitter<'_> {
             MirStmt::TrapIf { cond, .. } => self.emit_trap_if(cond),
             MirStmt::Return(value) => self.emit_return(value.as_ref()),
             MirStmt::Expr(e) => self.emit_expr_stmt(e),
-            MirStmt::Drop(place) if self.mir.needs_drop(&place.ty) => self.heap_fail("Own"),
+            MirStmt::Drop(place) if self.mir.needs_drop(&place.ty) => self.wasm_drop_own(place),
             MirStmt::Drop(place) => self.wasm_scrub(place),
         }
     }

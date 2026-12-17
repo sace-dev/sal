@@ -31,6 +31,9 @@ pub(crate) struct RodataPool {
     pub(crate) bytes: Vec<u8>,
     /// `(align, packed_bytes) -> relative byte offset from `base``.
     interned: BTreeMap<(u32, Vec<u8>), u32>,
+    /// UTF-8 string literal bytes -> relative offset of its 8-byte handle cache word (the bytes
+    /// follow it). Kept apart from `interned`: the cache word is written at run time.
+    strings: BTreeMap<Vec<u8>, u32>,
 }
 
 impl RodataPool {
@@ -61,6 +64,28 @@ impl RodataPool {
         }
         let key = pack_const_scalar_array(elems, ty)?;
         self.interned.get(&key).copied().and_then(|off| self.base.checked_add(off))
+    }
+
+    /// Appends string literal `text` behind a zeroed 8-byte handle cache word (8-aligned), once
+    /// per distinct content; `None` when it would overflow the address space.
+    fn intern_str(&mut self, text: &[u8]) -> Option<()> {
+        if self.strings.contains_key(text) {
+            return Some(());
+        }
+        let offset = u32::try_from(self.bytes.len()).ok()?.checked_next_multiple_of(8)?;
+        let len = u32::try_from(text.len()).ok()?.checked_add(8)?;
+        if MAX_RODATA_END < RODATA_BASE.checked_add(offset)?.checked_add(len)? {
+            return None;
+        }
+        self.bytes.resize(offset as usize + 8, 0);
+        self.bytes.extend_from_slice(text);
+        self.strings.insert(text.to_vec(), offset);
+        Some(())
+    }
+
+    /// Absolute address of the handle cache word of string literal `text` (its bytes follow).
+    pub(crate) fn str_lit(&self, text: &[u8]) -> Option<u32> {
+        self.strings.get(text).and_then(|off| self.base.checked_add(*off))
     }
 }
 
@@ -171,9 +196,13 @@ fn collect_stmts(stmts: &[MirStmt], pool: &mut RodataPool) {
 
 // @sace-calls pack_const_scalar_array
 // @sace-calls intern
+// @sace-calls intern_str
 // @sace-calls collect_expr
 fn collect_expr(expr: &MirExpr, pool: &mut RodataPool) {
     match &expr.kind {
+        MirExprKind::Str(text) => {
+            let _ = pool.intern_str(text.as_bytes());
+        }
         MirExprKind::ArrayLit(elems) => {
             if let Some((align, bytes)) = pack_const_scalar_array(elems, &expr.ty) {
                 let _ = pool.intern(align, bytes);
@@ -217,7 +246,6 @@ fn collect_expr(expr: &MirExpr, pool: &mut RodataPool) {
         MirExprKind::Int(_)
         | MirExprKind::Float(_)
         | MirExprKind::Bool(_)
-        | MirExprKind::Str(_)
         | MirExprKind::DecLit(_)
         | MirExprKind::Zero
         | MirExprKind::Local(_) => {}

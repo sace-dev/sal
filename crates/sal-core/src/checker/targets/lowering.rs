@@ -26,6 +26,7 @@ fn poly_builtin_support(callee: &str) -> fn(&TargetProfile) -> bool {
         PolyTargetCap::Hash => |p| p.hash,
         PolyTargetCap::Slice => |p| p.slice,
         PolyTargetCap::Heap => |p| p.heap,
+        PolyTargetCap::Own => |p| p.own,
     }
 }
 

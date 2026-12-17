@@ -19,6 +19,7 @@ mod lower;
 mod lower_ctrl;
 mod numeric;
 mod p112;
+mod str_lower;
 
 use sal_mir::mir::{MirError, MirFunction, MirLinkage, MirModule, MirParam, MirType};
 use decimal::rt_import_signature;
@@ -79,6 +80,8 @@ pub(crate) struct ModCtx<'m> {
     pub(crate) rodata: rodata::RodataPool,
     /// Shadow-stack capacity in bytes (`(total_pages - rodata_pages) * 65_536`).
     pub(crate) mem_bytes: u32,
+    /// First dynamic-heap byte (`align8(mem_bytes + rodata_len)`), used once a body calls a heap helper.
+    pub(crate) heap_base: u32,
 }
 
 // @sace-calls mir_error_parts
@@ -100,13 +103,15 @@ fn reserved(function: &str, message: String) -> WasmError {
     WasmError::Lower { function: function.to_string(), message }
 }
 
+// @sace-calls heap_base
 // @sace-calls func_type
 // @sace-calls reserved
 // @sace-calls collect_rodata
 /// Call targets plus the interned function type index of every defined function.
 fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
     let helper_base = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
-    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes };
+    let heap_base = heap::heap_base(mem_bytes, u32::try_from(rodata.bytes.len()).unwrap_or(u32::MAX));
+    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes, heap_base };
     for ext in &mir.externs {
         // Externs WebAssembly 1.0 cannot express stay unbound (calling one fails closed).
         if let Ok((func_type, ret)) = layout::func_type(mir, &ext.name, &ext.params, &ext.ret, true) {
@@ -192,12 +197,13 @@ fn export_sigs<'m>(ctx: &ModCtx<'m>, ordered: &[&'m MirFunction]) -> Result<Vec<
 /// Appends the frame helpers and one checked wrapper per hostile-view export (LLVM's
 /// `slice_entry` rule) after the SAL bodies; returns the defined index each export binds to. Only
 /// a [`MirLinkage::Export`] function is exported (never a synthesized helper, private, or non-entry function).
-fn add_entry_code(ctx: &ModCtx<'_>, ordered: &[&MirFunction], types: &mut Vec<FuncType>, type_indices: &mut Vec<u32>, raw: &mut Vec<RawFuncBody>) -> Vec<u32> {
-    for (type_idx, body) in entry::frame_helpers(types, ctx.helper_base) {
+/// With `rodata` or a heap above the stack, writable host spans are confined below `stack_bytes`.
+fn add_entry_code(ctx: &ModCtx<'_>, ordered: &[&MirFunction], types: &mut Vec<FuncType>, type_indices: &mut Vec<u32>, raw: &mut Vec<RawFuncBody>, heap_used: bool, scrub_heap: bool) -> Vec<u32> {
+    for (type_idx, body) in entry::frame_helpers(types, ctx.helper_base, scrub_heap) {
         type_indices.push(type_idx);
         raw.push(body);
     }
-    let has_rodata = !ctx.rodata.bytes.is_empty();
+    let has_rodata = !ctx.rodata.bytes.is_empty() || heap_used;
     let mut targets = Vec::with_capacity(ordered.len());
     for (idx, f) in (0u32..).zip(ordered) {
         let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
@@ -277,7 +283,19 @@ fn demote_private_fns(mir: &mut MirModule, module: &Module, entries: Option<&[&s
     }
 }
 
+// @sace-calls demote_private_fns
+// @sace-calls insert_scope_releases
+/// Backend `SAL-MIR` passes: private demotion, then the native scope-exit releases of heap
+/// handles (`String`, ...), which leave heap-free modules unchanged.
+fn prepare_mir(mir: &mut MirModule, module: &Module, entries: Option<&[&str]>) {
+    demote_private_fns(mir, module, entries);
+    sal_mir::mir::own_pass::insert_scope_releases(mir);
+}
+
 mod rodata;
+mod heap;
+
+pub use heap::compile_heap_probe_module;
 
 /// Minimum allowed initial linear-memory size in 64 KiB WebAssembly pages.
 pub const MIN_WASM_MEMORY_PAGES: u32 = 1;
@@ -307,6 +325,12 @@ pub fn compile_module_wasm_with_options(module: &Module, opts: WasmBuildOptions)
     compile_module_wasm_for_entries_with_options(module, None, opts)
 }
 
+// @sace-calls prepare_mir
+// @sace-calls resolve_heap
+// @sace-calls is_used
+// @sace-calls globals
+// @sace-calls memory_pages
+// @sace-calls append
 /// Compile a type-checked SAL [`Module`] to WebAssembly 1.0 with explicit [`WasmBuildOptions`],
 /// optionally pruning to `entries`.
 ///
@@ -329,7 +353,7 @@ pub fn compile_module_wasm_for_entries_with_options(
     let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
     // `Secret<T>` lowers to `T`; each scrub `Drop` zeroes its linear-memory bytes or fails closed.
     let mut mir = sal_mir::mir::lower_module_to_mir(&module, entries).map_err(mir_error)?;
-    demote_private_fns(&mut mir, &module, entries);
+    prepare_mir(&mut mir, &module, entries);
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut rodata = rodata::collect_rodata(&mir, &ordered);
@@ -368,14 +392,18 @@ pub fn compile_module_wasm_for_entries_with_options(
         used_internal.extend(raw_body.code.internal_calls());
         raw_bodies.push(raw_body);
     }
-    let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies);
-    let internal_indices = add_internal_helpers(
+    let heap_env = heap::HeapEnv { heap_base: ctx.heap_base, max_pages: MAX_WASM_MEMORY_PAGES, wipe_fn: ctx.helper_base + entry::TRAP_WIPE, live_tags: 0 };
+    let (heap_reg, str_exports) = heap::heap_str::resolve_heap(ctx.mir, &ordered, &mut used_internal, heap_env);
+    let (heap_used, heap_globals, mem_pages) = (heap_reg.is_used(), heap_reg.globals(), heap_reg.memory_pages(total_pages)?);
+    let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies, heap_used, heap_reg.scrubs_secrets());
+    let mut internal_indices = add_internal_helpers(
         &used_internal,
         &mut types,
         &mut func_type_indices,
         &mut raw_bodies,
         ctx.helper_base + entry::TRAP_WIPE,
     );
+    heap_reg.append(&mut types, &mut func_type_indices, &mut raw_bodies, &mut internal_indices);
     let (imports, import_indices) = resolve_imports(&ctx, &used_imports, &mut types)?;
     let import_count = u32::try_from(imports.len()).unwrap_or(u32::MAX);
     let resolved_bodies = sal_core::parallel::par_map(&raw_bodies, 32, |raw| {
@@ -405,12 +433,16 @@ pub fn compile_module_wasm_for_entries_with_options(
     for (name, helper) in [(SP_GET_EXPORT, entry::SP_GET), (SP_SET_EXPORT, entry::SP_SET)] {
         wasm_exports.push((name, ExportKind::Func, import_count + ctx.helper_base + helper));
     }
-    let bytes = encode_wasm_module(&types, &imports, &func_type_indices, &wasm_exports, &bodies, &ctx.rodata.bytes, total_pages, stack_bytes);
-    let rodata_span = (!ctx.rodata.bytes.is_empty()).then(|| {
+    wasm_exports.extend(str_exports.iter().filter_map(|n| internal_indices.get(n).map(|d| (*n, ExportKind::Func, import_count + d))));
+    let bytes = encode_wasm_module(&types, &imports, &func_type_indices, &wasm_exports, &bodies, &ctx.rodata.bytes, mem_pages, stack_bytes, &heap_globals);
+    // Host views must also stay out of the heap, which may grow up to the end of memory.
+    let rodata_span = (!ctx.rodata.bytes.is_empty() || heap_used).then(|| {
         let len = u32::try_from(ctx.rodata.bytes.len()).unwrap_or(u32::MAX);
-        (ctx.rodata.base, ctx.rodata.base.saturating_add(len))
+        (ctx.rodata.base, if heap_used { u32::MAX } else { ctx.rodata.base.saturating_add(len) })
     });
     let js_loader = es_bridge::render_es_bridge(&export_sigs(&ctx, &exported)?, ctx.mir, &exported, !imports.is_empty(), rodata_span);
     let exports = exported.iter().map(|f| f.name.clone()).collect();
     Ok(WasmArtifact { bytes, js_loader, compile_micros: start.elapsed().as_micros(), exports })
 }
+
+mod own_lower;

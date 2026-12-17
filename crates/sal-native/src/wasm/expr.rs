@@ -1,7 +1,7 @@
 //! `SAL-MIR` scalar expressions in WebAssembly 1.0: literals, locals and field loads, checked
 //! unary / binary operators (integers, floats, `Decimal128` through host imports), checked
 //! casts, short-circuit `and` / `or`, and `sal_rt_*` runtime builtins (the `Decimal128` subset
-//! is imported from `"env"`; every heap-runtime builtin fails closed).
+//! is imported from `"env"`, `String` ones run on the heap, other heap builtins fail closed).
 
 use super::checked::{emit_checked_wasm_int_binop, emit_checked_wasm_int_neg};
 use super::decimal::{emit_check_arith_error, emit_dec_binop, emit_dec_lit, emit_dec_neg, is_wasm_dec_symbol};
@@ -23,6 +23,7 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_unary
     // @sace-calls emit_binary
     // @sace-calls emit_runtime
+    // @sace-calls emit_str_lit
     // @sace-calls emit_local
     // @sace-calls emit_array_get
     // @sace-calls emit_rotate
@@ -38,14 +39,13 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_wrapping
     // @sace-calls wasm_wide_to_narrow
     // @sace-calls wasm_wide_popcount
+    // @sace-calls own_scalar
     pub fn emit_scalar(&mut self, e: &MirExpr) -> Result<WasmScalar, WasmError> {
         match &e.kind {
             MirExprKind::Runtime { symbol, args, check_error } => return self.emit_runtime(symbol, args, *check_error, &e.ty),
-            MirExprKind::OwnNew(_) => return self.heap_fail("own"),
-            MirExprKind::Unbox { .. } => return self.heap_fail("unbox"),
-            MirExprKind::DeepClone(_) => return self.heap_fail("Own"),
+            MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => return self.own_scalar(e),
             MirExprKind::View { op, args } => return self.emit_view_scalar(*op, args, &e.ty),
-            MirExprKind::Str(_) => return self.fail("`String` literals need the SAL heap runtime, which WebAssembly 1.0 builds do not link"),
+            MirExprKind::Str(text) => return self.emit_str_lit(text),
             _ => {}
         }
         let Some(scalar) = scalar_of(&e.ty) else {
@@ -206,9 +206,19 @@ impl WasmEmitter<'_> {
     // @sace-calls heap_fail
     // @sace-calls widen_word
     // @sace-calls narrow_word
-    /// `sal_rt_*` builtin: only the `Decimal128` imports exist in WebAssembly 1.0 builds.
+    // @sace-calls rt_heap_helper
+    // @sace-calls emit_words_scalar
+    /// `sal_rt_*` builtin: a heap family's builtin calls its in-module heap helper, the `Decimal128`
+    /// set is imported from `"env"`, and every other heap-runtime builtin fails closed.
     fn emit_runtime(&mut self, symbol: &str, args: &[MirExpr], check_error: bool, ty: &MirType) -> Result<WasmScalar, WasmError> {
-        if !is_wasm_dec_symbol(symbol) {
+        if let Some(scalar) = self.emit_words_scalar(symbol, args, ty)? {
+            return Ok(scalar);
+        }
+        if let Some(scalar) = self.emit_list_runtime(symbol, args, ty)? {
+            return Ok(scalar);
+        }
+        let heap = super::heap::rt_heap_helper(self.mir, symbol, args, ty);
+        if heap.is_none() && !is_wasm_dec_symbol(symbol) {
             let name = sal_core::builtins::BUILTIN_SPECS.iter().find(|s| s.rt_symbol == symbol).map_or(symbol, |s| s.name);
             return self.heap_fail(name);
         }
@@ -216,9 +226,14 @@ impl WasmEmitter<'_> {
             let scalar = self.emit_scalar(a)?;
             self.widen_word(scalar);
         }
-        self.call_rt(symbol);
-        if check_error {
-            emit_check_arith_error(self);
+        if let Some(helper) = heap {
+            // Heap helpers trap in place, so there is no sticky flag to check afterwards.
+            self.code.call_internal(helper);
+        } else {
+            self.call_rt(symbol);
+            if check_error {
+                emit_check_arith_error(self);
+            }
         }
         let Some(scalar) = scalar_of(ty) else {
             return self.fail(format!("unsupported `{symbol}` result type `{}`", type_name(ty)));

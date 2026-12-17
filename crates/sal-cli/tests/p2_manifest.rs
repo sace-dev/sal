@@ -186,13 +186,6 @@ fn wasm_build_and_check_reject_incompatible_dependencies_via_local_contracts() {
             "host::c_probe",
             "UsesExternFn",
         ),
-        (
-            "heap_dep",
-            "public function strLen(s: String) returns Int\n  return stringLength(s)\nend\n",
-            "public function runIt(s: String) returns Int\n  return host::strLen(s)\nend\n",
-            "host::strLen",
-            "UsesHeapType(String)",
-        ),
     ];
 
     for (tag, dep_src, app_src, expected_sym, expected_reason) in cases {
@@ -226,6 +219,25 @@ fn wasm_build_and_check_reject_incompatible_dependencies_via_local_contracts() {
         assert!(!false_claim.status.success(), "{tag} false wasm target claim must fail: {false_txt}");
         assert!(false_txt.contains(expected_sym) && false_txt.contains(expected_reason), "{false_txt}");
     }
+}
+
+/// WASM links the linear-memory heap runtime: a `List`-using dependency passes a `"targets":
+/// ["wasm"]` claim and builds a `.wasm` artifact.
+#[test]
+fn wasm_build_and_check_accept_heap_runtime_dependencies() {
+    let dir = TempDir::new("heap_dep");
+    let root = dir.path();
+    dir.write("deps/host.sal", "public function count(xs: List<Int>) returns Int\n  return listLength(xs)\nend\n");
+    dir.write("src/app.sal", "public function runIt(xs: List<Int>) returns Int\n  return host::count(xs)\nend\n");
+    dir.write(
+        "sal.manifest.json",
+        r#"{"name":"app","sources":["src/app.sal"],"targets":["wasm"],"dependencies":{"host":{"path":"deps/host.sal"}}}"#,
+    );
+    let check = sal(root, &["check", "--manifest", "sal.manifest.json"]);
+    assert!(check.status.success(), "heap_dep wasm claim must pass: {}", output_text(&check));
+    let wasm = sal(root, &["build", "--target", "wasm", "--manifest", "sal.manifest.json", "-o", "out.wasm"]);
+    assert!(wasm.status.success(), "heap_dep wasm build must succeed: {}", output_text(&wasm));
+    assert!(root.join("out.wasm").is_file());
 }
 
 #[test]

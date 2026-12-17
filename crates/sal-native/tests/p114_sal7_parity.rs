@@ -5,17 +5,18 @@
 //! hand-verified value (the arithmetic is spelled out next to each case, and the `sal-burnin`
 //! interpreter agrees except where [`CASES`] notes otherwise) and, read in the caller's frame,
 //! leaves no live allocation: the pool a case never drops is released at scope exit (P1-13).
-//! WebAssembly 1.0 builds do not link the heap runtime, so every case fails closed there with
-//! the same diagnostic as a single-word `List<Int>`.
+//! WebAssembly 1.0 builds run every case on the linear-memory heap (`wasm/heap_words_*.rs`) with
+//! the same value.
 
 mod common;
 
 use common::native::{c_harness, cached_runtime_staticlib, link_object};
-use common::{TempDir, compile_and_link_aot, lock_and_reset};
+use common::{TempDir, compile_and_link_aot, lock_and_reset, node_available};
 use sal_core::ast::Module;
 use sal_core::{check_module_native, parse_module};
 use sal_native::llvm::find_clang;
 use sal_native::runtime::{reset_runtime_state, sal_rt_live_allocations};
+use sal_native::wasm::run_wasm_with_runtime;
 use sal_native::{LlvmBuildOptions, LlvmOptLevel, compile_module_llvm_object, compile_module_native, compile_module_object, compile_module_wasm};
 use std::path::Path;
 use std::process::Command;
@@ -202,31 +203,18 @@ fn aot_and_llvm_o3_oz_match_the_expected_values() {
     }
 }
 
-/// The WASM build error of `src` (empty if it compiles).
-fn wasm_error(src: &str) -> String {
-    let module = parse_module(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    check_module_native(&module).unwrap_or_else(|e| panic!("sal check: {e:?}\n{src}"));
-    compile_module_wasm(&module).map(|_| ()).err().map(|e| e.to_string()).unwrap_or_default()
-}
-
-/// WebAssembly 1.0 does not link the heap runtime: every multi-word case fails closed with the
-/// diagnostic a single-word `List<Int>` gets from the same declarations (the heap-runtime denial,
-/// or the record-layout error once a record holds a `List`), never a panic or a slot message.
+/// The linear-memory heap runs every multi-word case (records, wide integers, arrays, options,
+/// choices and records that own child lists) to the value the JIT and native builds return.
 #[test]
-fn wasm_fails_closed_like_single_word_containers() {
-    let single = "function listInt() returns Int effects [alloc]\n  let xs: List<Int> = listNew()\n  listPush(xs, 4)\n  return listGet(xs, 0)\nend\n";
-    let plain = DECLS.split("record Holder").next().unwrap_or(DECLS);
-    let negs = DECLS.split_once("function big()").map_or("", |(_, rest)| rest);
-    let plain = format!("{plain}function big(){negs}");
-    assert!(wasm_error(&format!("{plain}{single}")).contains("heap runtime"), "single-word List<Int>");
-    for (name, body, ..) in CASES {
-        let decls = if body.contains("Holder") || body.contains("Job") { DECLS.to_string() } else { plain.clone() };
-        let (base, err) = (wasm_error(&format!("{decls}{single}")), wasm_error(&format!("{decls}{body}")));
-        assert!(!err.is_empty() && !err.contains("word"), "WASM {name}: {err}");
-        if base.contains("heap runtime") {
-            assert!(err.contains("heap runtime"), "WASM {name}: {err}");
-        } else {
-            assert_eq!(err, base, "WASM {name}: the same layout diagnostic as single-word code");
-        }
+fn wasm_runs_every_case_like_the_jit() {
+    let wasm = compile_module_wasm(&module()).unwrap_or_else(|e| panic!("WASM: {e}"));
+    if !node_available() {
+        eprintln!("skipping WASM execution: node not found");
+        return;
+    }
+    for (name, _, want, _) in CASES {
+        let _guard = lock_and_reset();
+        let got = run_wasm_with_runtime(&wasm.bytes, name, &[]).unwrap_or_else(|e| panic!("WASM {name}: {e}"));
+        assert_eq!(got, *want, "WASM {name}");
     }
 }

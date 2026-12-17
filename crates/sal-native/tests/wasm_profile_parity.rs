@@ -1,6 +1,6 @@
 //! `sal_core::targets` WASM row parity: `analyze_module_targets` accepts a function on WASM
-//! exactly when `compile_module_wasm` lowers it (128-bit integers and aggregate `Slice<T>`
-//! views included; heap-runtime types never).
+//! exactly when `compile_module_wasm` lowers it (128-bit integers, aggregate `Slice<T>` views and,
+//! since the linear-memory heap landed, every heap-runtime type included).
 
 use sal_core::targets::TargetId;
 use sal_core::{analyze_module_targets, check_module, parse_module};
@@ -17,6 +17,11 @@ const PROBES: &[(&str, &str)] = &[
     ("decimal", "function f(a: Decimal, b: Decimal) returns Decimal\n  effects none\ndo\n  return decimalAdd(a, b)\nend\n"),
     ("String", "function f(a: String) returns Int\n  effects none\ndo\n  return stringLength(a)\nend\n"),
     ("Own", "function f(x: Int32) returns Int32\n  effects [alloc]\ndo\n  let b = own(x)\n  return unbox(b)\nend\n"),
+    ("StrSlice", "function f(a: StrSlice) returns Int\n  effects none\ndo\n  return strSliceLength(a)\nend\n"),
+    ("Bytes", "function f(x: Int) returns Int\n  effects [alloc]\ndo\n  let b = bytesFromString(\"ab\")\n  return bytesLength(b) + x\nend\n"),
+    ("List", "function f(xs: List<Int>) returns Int\n  effects none\ndo\n  return listLength(xs)\nend\n"),
+    ("Map", "function f(x: Int) returns Int\n  effects [alloc]\ndo\n  let m = mapNew<Int, Int>()\n  mapSet(m, x, 1)\n  return mapLength(m)\nend\n"),
+    ("Set", "function f(x: Int) returns Int\n  effects [alloc]\ndo\n  let s = setNew<Int>()\n  setInsert(s, x)\n  return setLength(s)\nend\n"),
 ];
 
 #[test]
@@ -29,6 +34,7 @@ fn checker_wasm_verdicts_match_the_wasm_backend() {
         }
         let checker = analyze_module_targets(&module).functions["f"].is_compatible(TargetId::Wasm);
         let backend = compile_module_wasm(&module);
+        assert!(checker, "{probe}: WASM accepts every probe since the heap runtime landed");
         if checker != backend.is_ok() {
             mismatches.push(format!("{probe}: checker {checker} vs backend {:?}", backend.err()));
         }

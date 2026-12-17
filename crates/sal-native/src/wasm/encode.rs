@@ -338,6 +338,7 @@ pub fn encode_wasm_module(
     rodata: &[u8],
     mem_pages: u32,
     stack_bytes: u32,
+    heap_globals: &[(ValType, i64)],
 ) -> Vec<u8> {
     let code_est: usize = bodies.iter().map(|b| b.code.len() + b.locals.len() * 3 + 8).sum();
     let export_est: usize = exports.iter().map(|(n, _, _)| n.len() + 6).sum();
@@ -383,15 +384,14 @@ pub fn encode_wasm_module(
     sec.push(0x00);
     push_uleb32(&mut sec, mem_pages);
     push_section(&mut out, 5, &sec);
-    // Section 6: Global section (mutable i32 $sp = stack_bytes, mutable i32 $top = 0)
+    // Section 6: Global section (mutable i32 $sp = stack_bytes, mutable i32 $top = 0, then the
+    // lazily emitted heap globals, if any)
     let stack_init = stack_bytes.cast_signed();
     sec.clear();
-    push_uleb32(&mut sec, 2);
-    for init in [stack_init, 0] {
-        sec.push(ValType::I32.byte());
-        sec.push(0x01);
-        sec.push(0x41);
-        push_sleb32(&mut sec, init);
+    push_uleb32(&mut sec, u32::try_from(2 + heap_globals.len()).unwrap_or(u32::MAX));
+    for &(ty, init) in [(ValType::I32, i64::from(stack_init)), (ValType::I32, 0)].iter().chain(heap_globals) {
+        sec.extend_from_slice(&[ty.byte(), 0x01, if ty == ValType::I64 { 0x42 } else { 0x41 }]);
+        push_sleb64(&mut sec, if ty == ValType::I64 { init } else { i64::from(i32::try_from(init).unwrap_or(i32::MAX)) });
         sec.push(0x0B);
     }
     push_section(&mut out, 6, &sec);

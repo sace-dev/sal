@@ -3,6 +3,7 @@
 pub mod fixtures;
 pub mod native;
 pub mod range_cases;
+pub mod wasm_parity;
 
 use sal_native::aot::{link_c_harness, link_c_harness_with_libs};
 use sal_native::runtime::reset_runtime_state;

@@ -74,7 +74,12 @@ impl Node {
                 // Typed containers and `Own` boxes need the heap runtime only Native links.
                 if crate::builtins::types::has_flag(name, crate::builtins::types::HEAP) {
                     self.raise(CapabilityTier::Alloc);
-                    self.reject_unless(|p| p.heap, &Why::UsesHeapType(name.clone()));
+                    let why = Why::UsesHeapType(name.clone());
+                    if name == "Own" {
+                        self.reject_unless(|p| p.own, &why);
+                    } else {
+                        self.reject_unless(|p| p.heap, &why);
+                    }
                 } else {
                     self.use_value_generic(name, args);
                 }

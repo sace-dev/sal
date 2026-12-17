@@ -88,7 +88,14 @@ impl WasmEmitter<'_> {
         idx
     }
 
+    // @sace-calls rt_named_helper
+    /// Calls runtime `sym`: the heap helper named after it when a heap family implements it (an
+    /// `extern`-declared `sal_rt_bytes_drop`, say), else the host import.
     pub fn call_rt(&mut self, sym: &str) {
+        if let Some(helper) = super::heap::rt_named_helper(sym) {
+            self.code.call_internal(helper);
+            return;
+        }
         self.used_imports.insert(sym.to_string());
         self.code.call_import(sym);
     }
@@ -247,18 +254,20 @@ impl WasmEmitter<'_> {
 
     // @sace-calls drop_scrub
     // @sace-calls calls_runtime
+    // @sace-calls heap_runtime_scrubs
     // @sace-calls place_ref
     // @sace-calls emit_zero_val
     // @sace-calls zero_bytes
     /// Secret `Drop` (SAL 1.1.4 §1.6): zero every secret byte range of a linear-memory value, or
     /// clear a scalar's wasm local (engine-held, like register residue). Secret handle buffers
-    /// and `Own` boxes need the SAL heap runtime, so they fail closed instead of going unscrubbed.
+    /// are marked through their heap helper first; `Own` boxes fail closed instead of going
+    /// unscrubbed.
     pub fn wasm_scrub(&mut self, place: &MirPlace) -> Result<(), WasmError> {
         let Some(plan) = sal_mir::mir::secret_scrub::drop_scrub(self.mir, &self.f.name, place) else {
             return Ok(());
         };
         if plan.calls_runtime() {
-            return self.fail("`Secret` handle buffers and `Own` boxes cannot be scrubbed: they need the SAL heap runtime, which WebAssembly 1.0 builds do not link");
+            self.heap_runtime_scrubs(place, &plan.ops)?;
         }
         match self.place_ref(place)? {
             PlaceRef::Local { idx, scalar } => {

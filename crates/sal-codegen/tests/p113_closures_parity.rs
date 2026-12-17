@@ -327,7 +327,8 @@ fn owned_captures_are_deep_cloned_or_moved_and_leak_free() {
     assert_printed_checks(OWNED);
     let report = analyze_module_targets(&module);
     for name in ["readCapture", "takeCapture", "takeVia"] {
-        assert_eq!(report.functions[name].facts.compatible_targets, vec![TargetId::Native], "{}", report.functions[name]);
+        let want = vec![TargetId::Native, TargetId::Wasm];
+        assert_eq!(report.functions[name].facts.compatible_targets, want, "{}", report.functions[name]);
     }
     let _guard = lock_and_reset();
     let jit = compile_module_native(&module).unwrap_or_else(|e| panic!("JIT compile: {e}"));

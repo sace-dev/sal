@@ -7,7 +7,9 @@
 //! trap (`$trap_wipe`) and a loader-caught exception (`__sal_sp_set`) zero `[$sp, $top)` (every
 //! live SAL frame, `Secret<T>` bytes included) before the host can read `memory`, then rewind
 //! `$sp`. Host buffers above `$top` are never touched. A host import that re-enters SAL and
-//! swallows the inner trap finds the outer frames zeroed (fail-secure, not fail-open).
+//! swallows the inner trap finds the outer frames zeroed (fail-secure, not fail-open). In a heap
+//! module that holds a `Secret`, `$trap_wipe` first zeroes every secret-marked heap buffer
+//! (`__sal_heap_scrub_secrets`), which no frame wipe reaches.
 
 use super::encode::{CodeBuf, FuncType, RawFuncBody, SP_GLOBAL_IDX, TOP_GLOBAL_IDX, ValType, intern_func_type};
 use super::layout::RetShape;
@@ -62,8 +64,8 @@ fn emit_wipe_live_frames(c: &mut CodeBuf, cursor: u32, rewind_to_top: bool) {
 // @sace-calls emit_wipe_live_frames
 // @sace-calls wipe_leave_body
 /// `(type index, body)` of `__sal_sp_get`, `__sal_sp_set`, `$leave`, `$enter`, `$trap_wipe`,
-/// `$wipe_leave`.
-pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32) -> Vec<(u32, RawFuncBody)> {
+/// `$wipe_leave`; `scrub_heap` makes `$trap_wipe` call the heap's secret scrub first.
+pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32, scrub_heap: bool) -> Vec<(u32, RawFuncBody)> {
     let t_get = intern_func_type(types, FuncType { params: Vec::new(), results: vec![ValType::I32] });
     let t_arg = intern_func_type(types, FuncType { params: vec![ValType::I32], results: Vec::new() });
     let t_void = intern_func_type(types, FuncType { params: Vec::new(), results: Vec::new() });
@@ -91,6 +93,9 @@ pub(crate) fn frame_helpers(types: &mut Vec<FuncType>, base: u32) -> Vec<(u32, R
     enter.global_set(TOP_GLOBAL_IDX);
     enter.end();
     let mut wipe = CodeBuf::new();
+    if scrub_heap {
+        wipe.call_internal(super::heap::heap_release::HEAP_SCRUB_SECRETS);
+    }
     wipe.global_get(TOP_GLOBAL_IDX);
     wipe.if_void();
     wipe.global_get(TOP_GLOBAL_IDX);

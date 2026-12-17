@@ -2,8 +2,8 @@
 //! `sal_rt_hash_mix` inlined as `i64` arithmetic (bit-identical to `runtime::own`), and
 //! zero-allocation array-backed `Slice<T>` views over scalar elements, laid out as the
 //! `SAL-MIR` view `{ base, len, list }` (`base` is the linear-memory address of element 0 and
-//! `list` is always 0). Features that need the SAL heap runtime (`Own` boxes, typed containers,
-//! `List` backed slices and `StrSlice`) fail closed, because WebAssembly 1.0 builds do not link it.
+//! `list` is always 0). Heap features WebAssembly 1.0 does not lower yet (`Own` boxes, typed
+//! containers, `List` backed slices) fail closed; `StrSlice` views live in `wasm/str_lower.rs`.
 
 use super::checked::trap_if_top;
 use super::encode::ValType;
@@ -22,18 +22,7 @@ const LEN: u32 = 8;
 const LIST: u32 = 16;
 
 /// Builtins backed by the SAL heap runtime, rejected by name prefix.
-const HEAP_PREFIXES: &[&str] = &["own", "unbox", "list", "map", "set", "queue", "pool", "asStrSlice", "strSlice", "strSubSlice"];
-
-/// Builtin name of a `StrSlice` view operation.
-const fn str_view_name(op: ViewOp) -> &'static str {
-    match op {
-        ViewOp::AsStrSlice => "asStrSlice",
-        ViewOp::StrSubSlice => "strSubSlice",
-        ViewOp::StrByteAt => "strSliceByteAt",
-        ViewOp::StrLength => "strSliceLength",
-        _ => "strSliceEquals",
-    }
-}
+const HEAP_PREFIXES: &[&str] = &["own", "unbox", "map", "set", "queue", "pool"];
 
 impl WasmEmitter<'_> {
     /// `name` needs the heap runtime: heap builtins fail closed, others are unknown call targets.
@@ -48,20 +37,19 @@ impl WasmEmitter<'_> {
     }
 
     // @sace-calls heap_fail
-    // @sace-calls str_view_name
+    // @sace-calls rt_heap_helper
     /// Fails closed when `value` itself is a heap-runtime operation; `Ok(())` otherwise.
     pub fn reject_heap_value(&self, value: &MirExpr) -> Result<(), WasmError> {
         match &value.kind {
-            MirExprKind::Runtime { symbol, .. } if !super::decimal::is_wasm_dec_symbol(symbol) => {
+            MirExprKind::Runtime { symbol, args, .. }
+                if !super::decimal::is_wasm_dec_symbol(symbol) && super::heap::rt_heap_helper(self.mir, symbol, args, &value.ty).is_none() =>
+            {
                 let name = sal_core::builtins::BUILTIN_SPECS.iter().find(|s| s.rt_symbol == *symbol).map_or(symbol.as_str(), |s| s.name);
                 if HEAP_PREFIXES.iter().any(|p| name.starts_with(p)) { self.heap_fail(name) } else { Ok(()) }
             }
             MirExprKind::OwnNew(_) => self.heap_fail("own"),
             MirExprKind::Unbox { .. } => self.heap_fail("unbox"),
             MirExprKind::DeepClone(_) => self.heap_fail("Own"),
-            MirExprKind::View { op: op @ (ViewOp::AsStrSlice | ViewOp::StrSubSlice | ViewOp::StrByteAt | ViewOp::StrLength | ViewOp::StrEquals), .. } => {
-                self.heap_fail(str_view_name(*op))
-            }
             _ => Ok(()),
         }
     }
@@ -111,11 +99,10 @@ impl WasmEmitter<'_> {
 
     // @sace-calls slice_word
     // @sace-calls emit_index
-    // @sace-calls heap_fail
-    // @sace-calls str_view_name
+    // @sace-calls emit_str_view_scalar
     // @sace-calls wasm_load_scalar
     // @sace-calls trap_exit
-    /// `sliceLength` / `sliceGet` over array-backed slices; `StrSlice` operations fail closed.
+    /// `sliceLength` / `sliceGet` over array-backed slices; `StrSlice` reads (`wasm/str_lower.rs`).
     pub fn emit_view_scalar(&mut self, op: ViewOp, args: &[MirExpr], ty: &MirType) -> Result<WasmScalar, WasmError> {
         match (op, args) {
             (ViewOp::SliceLength, [s]) => {
@@ -129,6 +116,12 @@ impl WasmEmitter<'_> {
                 Ok(WasmScalar::Int(IntWidth::Int64))
             }
             (ViewOp::SliceGet, [s, i]) => {
+                if self.slice_get_may_be_list(ty) {
+                    return match self.emit_list_view_get(s, i, ty, None)? {
+                        Some(scalar) => Ok(scalar),
+                        None => self.fail(format!("`sliceGet` of `{}` elements is unsupported in WebAssembly 1.0", type_name(ty))),
+                    };
+                }
                 let Some(elem) = scalar_of(ty) else {
                     return self.fail(format!("`sliceGet` of `{}` elements is unsupported in WebAssembly 1.0", type_name(ty)));
                 };
@@ -142,7 +135,7 @@ impl WasmEmitter<'_> {
             (ViewOp::AsSlice | ViewOp::SubSlice | ViewOp::SliceGet | ViewOp::SliceLength, _) => {
                 self.fail(format!("slice view `{op:?}` used as a scalar in WebAssembly 1.0"))
             }
-            _ => self.heap_fail(str_view_name(op)),
+            _ => self.emit_str_view_scalar(op, args),
         }
     }
 
@@ -158,6 +151,9 @@ impl WasmEmitter<'_> {
     // @sace-calls trap_exit
     /// Writes `asSlice(array)` / `subSlice(slice, lo, hi)` into `dst`.
     pub fn emit_view_into(&mut self, op: ViewOp, args: &[MirExpr], dst: &MemLoc) -> Result<(), WasmError> {
+        if self.emit_list_view_into(op, args, dst)? {
+            return Ok(());
+        }
         let (base, len) = (self.fresh_local(ValType::I64), self.fresh_local(ValType::I64));
         match (op, args) {
             (ViewOp::AsSlice, [array]) => {

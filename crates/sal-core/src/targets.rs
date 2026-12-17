@@ -30,7 +30,9 @@ pub enum SecretSupport {
     /// Stack values only, scrubbed at each `Drop` (C11 links no heap runtime that could scrub
     /// `Secret<String>` / `Secret<Bytes>` buffers or `Own` boxes).
     StackOnly,
-    /// Every `Secret<T>` (Native scrubs through its heap runtime; WASM peels it to `T`).
+    /// Every `Secret<T>`: Native scrubs through its heap runtime, and WASM zeroes stack slots at
+    /// each `Drop` plus the heap buffers of `Secret<Own<T>>`, `Secret<String>` and `Secret<Bytes>`
+    /// when they are freed (a `Secret` inside a container's runtime storage is rejected).
     Full,
 }
 
@@ -77,6 +79,8 @@ pub struct TargetProfile {
     pub emitted: bool,
     /// `Own<T>`, typed containers, `StrSlice` and every heap-runtime builtin.
     pub heap: bool,
+    /// `Own<T>` boxes (`own` / `unbox`, deep clones and drops): Native and the WASM linear-memory heap.
+    pub own: bool,
     pub int8_16: bool,
     pub scalar64: bool,
     pub int128: bool,
@@ -116,7 +120,7 @@ const DEC_TEXT: BuiltinSupport = BuiltinSupport { decimal: true, string_view: tr
 
 /// Native (Cranelift JIT / AOT): the full language and the heap runtime.
 const NATIVE: TargetProfile = TargetProfile {
-    id: TargetId::Native, label: "Native", host: false, device: false, emitted: false, heap: true,
+    id: TargetId::Native, label: "Native", host: false, device: false, emitted: false, heap: true, own: true,
     int8_16: true, scalar64: true, int128: true, decimal: true, string: true, bytes: true,
     payload_choice: true, match_: true, recursion: true, hosted_effects: true, effects: true,
     ffi: true, interfaces: true, slice: true, hash: true, slice_agg: true, array_return: true, zero_array: true,
@@ -124,25 +128,24 @@ const NATIVE: TargetProfile = TargetProfile {
     builtins: BuiltinSupport { decimal: true, string_view: true, string_concat: true, all: true },
 };
 
-/// WebAssembly 1.0: aggregates and 128-bit integers in linear memory, no heap runtime.
-const WASM: TargetProfile = TargetProfile {
-    id: TargetId::Wasm, label: "WASM", heap: false, string: false, bytes: false,
-    builtins: BuiltinSupport { decimal: true, ..NO_BUILTINS }, ..NATIVE
-};
+/// WebAssembly 1.0: aggregates and 128-bit integers in linear memory, plus the lazily emitted
+/// linear-memory heap (`String`, `StrSlice`, `Bytes`, `Own`, every typed container and the
+/// `SAL-7` multi-word families), so it matches Native row for row.
+const WASM: TargetProfile = TargetProfile { id: TargetId::Wasm, label: "WASM", ..NATIVE };
 
 const C11: TargetProfile = TargetProfile {
-    id: TargetId::C11, label: "C11", emitted: true, heap: false, bytes: false, interfaces: false,
+    id: TargetId::C11, label: "C11", emitted: true, heap: false, own: false, bytes: false, interfaces: false,
     slice_agg: false, array_return: false, secret: SecretSupport::StackOnly, builtins: DEC_TEXT,
     ..NATIVE
 };
 
 const RUST: TargetProfile = TargetProfile {
-    id: TargetId::Rust, label: "Rust", emitted: true, heap: false, ffi: false, interfaces: false,
+    id: TargetId::Rust, label: "Rust", emitted: true, heap: false, own: false, ffi: false, interfaces: false,
     secret: SecretSupport::None, builtins: DEC_TEXT, ..NATIVE
 };
 
 const SWIFT: TargetProfile = TargetProfile {
-    id: TargetId::Swift, label: "Swift", host: true, emitted: true, heap: false,
+    id: TargetId::Swift, label: "Swift", host: true, emitted: true, heap: false, own: false,
     int128: false, interfaces: false, secret: SecretSupport::None,
     builtins: BuiltinSupport { string_concat: true, ..DEC_TEXT }, ..NATIVE
 };
@@ -169,7 +172,7 @@ pub const PROFILES: [TargetProfile; 9] = [NATIVE, WASM, C11, RUST, SWIFT, KOTLIN
 
 /// IEC 61131-3 Structured Text, the zero-heap device row WGSL narrows further.
 const ST: TargetProfile = TargetProfile {
-    id: TargetId::St, label: "PLC", host: false, device: true, emitted: true, heap: false,
+    id: TargetId::St, label: "PLC", host: false, device: true, emitted: true, heap: false, own: false,
     int8_16: true, scalar64: true, int128: false, decimal: false, string: false, bytes: false,
     payload_choice: false, match_: true, recursion: false, hosted_effects: false, effects: true,
     ffi: false, interfaces: false, slice: false, hash: false, slice_agg: false, array_return: true,
@@ -207,9 +210,14 @@ mod tests {
     }
 
     #[test]
-    fn only_native_links_the_heap_runtime() {
-        assert_eq!(targets_without(|p| !p.heap), [TargetId::Native]);
-        assert_eq!(targets_without(|p| !p.builtins.all), [TargetId::Native]);
+    fn only_native_and_wasm_link_the_heap_runtime() {
+        let objects = [TargetId::Native, TargetId::Wasm];
+        assert_eq!(targets_without(|p| !p.heap), objects);
+        assert_eq!(targets_without(|p| !p.own), objects);
+        assert_eq!(targets_without(|p| !p.bytes), [TargetId::Native, TargetId::Wasm, TargetId::Rust, TargetId::Swift, TargetId::Kotlin]);
+        assert_eq!(targets_without(|p| !p.builtins.all), objects);
+        let wasm = TargetProfile { id: TargetId::Native, label: "Native", ..WASM };
+        assert_eq!(wasm, NATIVE, "WASM differs from Native only in its id and label");
         let emitted = targets_without(|p| !p.emitted);
         assert_eq!(emitted, &TargetId::ALL[2..]);
         assert_eq!(targets_without(|p| !p.device), [TargetId::Wgsl, TargetId::St]);
@@ -220,6 +228,7 @@ mod tests {
     fn matrix_resolves_the_audited_contradictions() {
         use TargetId::{C11, Js, Kotlin, Native, Rust, St, Swift, Wasm, Wgsl};
         assert!(Wasm.profile().int128 && Wasm.profile().slice_agg);
+        assert!(Wasm.profile().string && lowers_builtin(Wasm, "stringConcat") && Wasm.profile().bytes);
         assert_eq!(C11.profile().secret, SecretSupport::StackOnly);
         for name in ["stringLength", "stringEquals", "stringByteAt", "decimalAdd"] {
             assert!(lowers_builtin(C11, name) && lowers_builtin(Js, name), "{name}");
@@ -227,7 +236,7 @@ mod tests {
         assert!(Js.profile().ffi && Js.profile().edit.slice && Js.profile().edit.choice);
         assert!(!Kotlin.profile().edit.choice && !Kotlin.profile().edit.scalar);
         for name in ["bytesLength", "bytesGet"] {
-            assert_eq!(TargetId::ALL.into_iter().filter(|t| lowers_builtin(*t, name)).collect::<Vec<_>>(), [Native]);
+            assert_eq!(TargetId::ALL.into_iter().filter(|t| lowers_builtin(*t, name)).collect::<Vec<_>>(), [Native, Wasm]);
         }
         assert!(lowers_builtin(Swift, "stringConcat") && !lowers_builtin(Rust, "stringConcat"));
         assert_eq!(targets_without(|p| p.ffi), [Rust, Wgsl, St]);

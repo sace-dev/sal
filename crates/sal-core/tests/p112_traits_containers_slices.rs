@@ -119,10 +119,10 @@ fn monomorphized_p112_features_compile_on_every_hosted_target() {
     assert_eq!(ordered["f"], common::CPU_AND_HOSTED);
     let slices = compat("function sum(s: Slice<Int>) returns Int\n  var total = 0\n  for i in 0..sliceLength(s)\n    total = total + sliceGet(s, i)\n  end\n  return total\nend\nfunction f() returns Int\n  let arr = [1, 2, 3]\n  let s = asSlice(arr)\n  return sum(subSlice(s, 1, 3))\nend\n");
     assert_eq!((&slices["sum"], &slices["f"]), (&common::CPU_AND_HOSTED.to_vec(), &common::CPU_AND_HOSTED.to_vec()));
-    // Hashing text walks `stringLength` / `stringByteAt` (C11 lowers both) and `String`
-    // needs a heap WASM 1.0 builds do not link.
+    // Hashing text walks `stringLength` / `stringByteAt` (C11 lowers both; WASM 1.0 runs them
+    // on its linear-memory `String` heap).
     let hashed = compat(&body("UInt64", "  let o: Option<Int> = Some(1)\n  let r: Result<Int, String> = Ok(2)\n  return hash(p) ^ hash(s) ^ hash(o) ^ hash(r) ^ hash(\"txt\")\n"));
-    assert_eq!(hashed["f"], [TargetId::Native, TargetId::C11, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js]);
+    assert_eq!(hashed["f"], common::CPU_AND_HOSTED);
     let scalar_hash = compat(&body("UInt64", "  let a = [p, q]\n  return hash(p) ^ hash(s) ^ hash(a) ^ hash(true)\n"));
     assert_eq!(scalar_hash["f"], common::CPU_AND_HOSTED);
 }
@@ -176,13 +176,12 @@ fn phase_112_features_match_the_monomorphizing_backends() {
     let rec_view = targets("recView");
     assert_eq!(rec_view, [TargetId::Native, TargetId::Wasm, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js]);
     assert_eq!(sym("recView").reasons(TargetId::C11), [generic("Slice")]);
-    // `StrSlice` views and `Own` boxes need the heap runtime only Native links.
-    for name in ["text", "boxed"] {
-        assert_eq!(targets(name), [TargetId::Native], "{name}: {}", sym(name));
-    }
+    // `StrSlice` views and `Own` boxes need the heap runtime Native and WASM link.
+    assert_eq!(targets("text"), [TargetId::Native, TargetId::Wasm], "text: {}", sym("text"));
+    assert_eq!(targets("boxed"), [TargetId::Native, TargetId::Wasm], "boxed: {}", sym("boxed"));
     // Text comparisons lower to `stringEquals` / `stringLength` / `stringByteAt`, which every
-    // `String` target (C11 included) lowers; WASM 1.0 links no `String` heap.
-    let hosted_text = [TargetId::Native, TargetId::C11, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js];
+    // `String` target (C11 and the WASM 1.0 linear-memory `String` heap included) lowers.
+    let hosted_text = common::CPU_AND_HOSTED;
     assert_eq!(targets("names"), hosted_text);
     assert!(sym("names").reasons(TargetId::Wgsl).contains(&builtin("stringEquals")));
     assert_eq!(targets("order"), hosted_text);

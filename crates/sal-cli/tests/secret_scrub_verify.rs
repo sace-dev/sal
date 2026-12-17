@@ -149,10 +149,12 @@ fn heap_secrets_scrub_natively_and_wasm_fails_closed() {
         run_object("heap_aot", &dir, &compile_module_object(&module).expect("AOT").object_bytes, &cases);
         let _ = std::fs::remove_dir_all(&dir);
     }
-    for body in [&HEAP_SRC[..HEAP_SRC.find("function bytesKey").unwrap_or(0)], &HEAP_SRC[HEAP_SRC.find("function boxedKey").unwrap_or(0)..]] {
-        let err = compile_module_wasm(&checked(body)).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(err.contains("heap runtime") || err.contains("type `String`"), "WASM must fail closed on a runtime-held secret: {err}");
-    }
+    // A secret `Own` box lowers on the WASM linear-memory heap (`sal_rt_own_scrub` zeroes it).
+    let boxed_src = &HEAP_SRC[HEAP_SRC.find("function boxedKey").unwrap_or(0)..];
+    compile_module_wasm(&checked(boxed_src)).unwrap_or_else(|e| panic!("WASM lowers a secret Own box: {e}"));
+    // A secret `String` lowers too: `sal_rt_secret_scrub_str` marks it, its final release zeroes it.
+    let string_src = &HEAP_SRC[..HEAP_SRC.find("function bytesKey").unwrap_or(0)];
+    compile_module_wasm(&checked(string_src)).unwrap_or_else(|e| panic!("WASM lowers a secret String: {e}"));
 }
 
 // @sace-calls stack_src

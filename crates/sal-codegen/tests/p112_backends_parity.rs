@@ -156,21 +156,36 @@ fn portable_program_matches_on_jit_aot_and_wasm() {
     run_node_wasm(&artifact.bytes, &script);
 }
 
+/// The programs WASM used to reject with "heap runtime" (typed containers, `StrSlice` views and
+/// `Slice<T>` views over a `List`) now lower to its linear-memory heap and agree with the JIT.
+const WASM_HEAP: &str = "\
+function setLen() returns Int effects [alloc]\n  let s = setNew<Int>()\n  setInsert(s, 1)\n  setInsert(s, 1)\n  setInsert(s, 2)\n  return setLength(s)\nend\n\
+function viewText(a: StrSlice) returns Int\n  return strSliceLength(a)\nend\n\
+function strView() returns Int effects [alloc]\n  let t = \"h\u{e9}llo\"\n  return viewText(asStrSlice(t))\nend\n\
+function viewList(xs: List<Int>) returns Int\n  return sliceLength(asSlice(xs))\nend\n\
+function listView() returns Int effects [alloc]\n  let xs = listNew<Int>()\n  listPush(xs, 4)\n  listPush(xs, 5)\n  return viewList(xs)\nend\n";
+
 #[test]
-fn wasm_rejects_heap_runtime_features_cleanly() {
-    let cases = [
-        ("function f() returns Int effects [alloc]\n  let b = own(5)\n  return unbox(b)\nend\n", "heap runtime"),
-        ("function f() returns Int effects [alloc]\n  let s = setNew<Int>()\n  setInsert(s, 1)\n  return setLength(s)\nend\n", "heap runtime"),
-        ("function f() returns Int effects [alloc]\n  let q = queueNew<Int>()\n  queuePush(q, 1)\n  return queueLength(q)\nend\n", "heap runtime"),
-        ("function f(a: StrSlice) returns Int\n  return strSliceLength(a)\nend\n", "heap runtime"),
-        ("function g(xs: List<Int>) returns Int\n  return sliceLength(asSlice(xs))\nend\n", "heap runtime"),
-    ];
-    for (src, needle) in cases {
-        match compile_module_wasm(&check_sal(src)) {
-            Err(e) => assert!(e.to_string().contains(needle), "unexpected WASM error for\n{src}\n{e}"),
-            Ok(_) => panic!("WASM accepted a heap-runtime program:\n{src}"),
+fn wasm_lowers_heap_runtime_features_like_the_jit() {
+    let module = check_sal(WASM_HEAP);
+    let cases = [("setLen", 2), ("strView", 6), ("listView", 2)];
+    {
+        let _guard = lock_and_reset();
+        let jit = compile_module_native(&module).unwrap_or_else(|e| panic!("JIT compile: {e}"));
+        for (name, want) in cases {
+            assert_eq!(jit.call_i64(name, &[]).ok(), Some(want), "JIT {name}");
+            assert_eq!(sal_rt_live_allocations(), 0, "JIT {name} leaked");
         }
     }
+    let artifact = compile_module_wasm(&module).unwrap_or_else(|e| panic!("WASM compile: {e}"));
+    if !node_available() {
+        return;
+    }
+    let mut script = String::new();
+    for (name, want) in cases {
+        let _ = writeln!(script, "if (e.{name}() !== {want}n) throw new Error('{name}() = ' + e.{name}());");
+    }
+    run_node_wasm(&artifact.bytes, &script);
 }
 
 #[test]

@@ -6,29 +6,28 @@ use super::MATH_DEP;
 
 #[test]
 fn c2_target_override_dep_compat_evaluates_selected_target_body() {
-    // 1. Bypass attempt: pure `default` body, WASM-incompatible `target(wasm)` override calling a
-    //    `String`-using helper that is unreachable on `default`.
+    // 1. Bypass attempt: pure `default` body, WASM-incompatible `target(wasm)` override calling an
+    //    `io`-effect helper (hosted I/O stays native-only) that is unreachable on `default`.
     let dir = TempDir::new("p2_c2_bypass");
     let root = dir.path();
     dir.write(
         "deps/sneaky.sal",
         "\
-function heapHelper(x: Int) returns Int
-  let s = \"hi\"
-  return stringLength(s) + x
+function ioHelper(x: Int) returns Int effects [io]
+  return x + 2
 end
 
-public function compute(x: Int) returns Int
+public function compute(x: Int) returns Int effects [io]
   default
     return x + 1
   target(wasm)
-    return heapHelper(x)
+    return ioHelper(x)
 end
 ",
     );
     dir.write(
         "src/app.sal",
-        "public function entry(x: Int) returns Int\n  return sneaky::compute(x)\nend\n",
+        "public function entry(x: Int) returns Int effects [io]\n  return sneaky::compute(x)\nend\n",
     );
     dir.write(
         "sal.manifest.json",
@@ -40,8 +39,8 @@ end
 
     let wasm_rej = sal(root, &["build", "--target", "wasm", "--manifest", "sal.manifest.json", "-o", "app.wasm"]);
     let wasm_txt = output_text(&wasm_rej);
-    assert!(!wasm_rej.status.success(), "target(wasm) override using String must be rejected: {wasm_txt}");
-    assert!(wasm_txt.contains("UsesHeapType(String)"), "{wasm_txt}");
+    assert!(!wasm_rej.status.success(), "target(wasm) override using `io` must be rejected: {wasm_txt}");
+    assert!(wasm_txt.contains("UsesEffect(io)"), "{wasm_txt}");
     assert!(!root.join("app.wasm").exists());
 
     // 2. Inverse: `default` uses `String`, `target(wasm)` is pure `Int` -> WASM build succeeds!

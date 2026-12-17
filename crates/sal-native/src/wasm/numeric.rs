@@ -28,6 +28,12 @@ pub const fn scalar_of(ty: &MirType) -> Option<WasmScalar> {
         MirType::Float32 => Some(WasmScalar::F32),
         MirType::Float64 => Some(WasmScalar::F64),
         MirType::Decimal => Some(WasmScalar::Decimal),
+        // An `Own<T>` box is an `i64` heap handle (`wasm/heap_own.rs`).
+        MirType::Own(_) => Some(WasmScalar::Int(IntWidth::Int64)),
+        // Container, `Id`, pool and `Bytes` handles are opaque `i64` heap-table words.
+        MirType::Container(..) | MirType::Bytes => Some(WasmScalar::Int(IntWidth::Int64)),
+        // A `String` is an `i64` heap handle (`wasm/heap_str.rs`).
+        MirType::String => Some(WasmScalar::Int(IntWidth::Int64)),
         _ => None,
     }
 }

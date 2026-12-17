@@ -1,8 +1,8 @@
 //! WebAssembly 1.0 view of `SAL-MIR` types: scalar storage classes, linear-memory aggregates
 //! (records, choices, `Array<T, N>` and scalar `Slice<T>` views, all laid out by `SAL-MIR` in
 //! 8-byte slots), signature classification, and the fail-closed rejection of every type that
-//! needs the SAL heap runtime (`Own` boxes, typed containers, `StrSlice`, `List`-backed slices,
-//! `String`, `Bytes`), which WebAssembly 1.0 builds do not link.
+//! needs a heap family WebAssembly 1.0 builds do not lower yet (`Own` boxes, typed containers,
+//! `List`-backed slices). `String` / `Bytes` are `i64` handles and `StrSlice` a 24-byte view.
 
 use super::encode::{FuncType, ValType};
 use super::numeric::{WasmScalar, scalar_of, wasm_val_type};
@@ -35,7 +35,7 @@ pub(super) fn type_name(ty: &MirType) -> String {
 
 /// `true` for values that live in linear memory and are passed by address.
 pub(super) const fn is_mem(ty: &MirType) -> bool {
-    matches!(ty, MirType::Record(_) | MirType::Choice(_) | MirType::Array(..) | MirType::Slice(_) | MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128))
+    matches!(ty, MirType::Record(_) | MirType::Choice(_) | MirType::Array(..) | MirType::Slice(_) | MirType::StrSlice | MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128))
 }
 
 /// `true` if WebAssembly 1.0 can hold values of `ty` (scalars, aggregates of them, scalar slices).
@@ -46,7 +46,7 @@ pub(super) fn wasm_supports(mir: &MirModule, ty: &MirType) -> bool {
             c.variants.iter().all(|v| v.fields.iter().all(|f| wasm_supports(mir, &f.ty)))
         }),
         MirType::Array(elem, _) | MirType::Slice(elem) => wasm_supports(mir, elem),
-        MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) => true,
+        MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128) | MirType::StrSlice => true,
         other => scalar_of(other).is_some(),
     }
 }
@@ -54,7 +54,7 @@ pub(super) fn wasm_supports(mir: &MirModule, ty: &MirType) -> bool {
 /// Why `ty` is unsupported when it needs the SAL heap runtime; empty otherwise.
 pub(super) fn heap_note(ty: &MirType) -> &'static str {
     let heap = match ty {
-        MirType::Own(_) | MirType::Container(..) | MirType::StrSlice | MirType::Handle => true,
+        MirType::Own(_) | MirType::Container(..) | MirType::Handle => true,
         MirType::Slice(elem) => scalar_of(elem).is_none(),
         _ => false,
     };
