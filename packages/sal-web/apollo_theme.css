@@ -1,0 +1,65 @@
+/* Apollo design system: color + spacing tokens (dark default, light opt-in). */
+
+:root,
+[data-sal-theme="dark"] {
+  --apollo-slate: #171b20;
+  --apollo-cream: #f4ebd9;
+  --apollo-terracotta: #d86036;
+  --apollo-ochre: #c99536;
+  --apollo-teal: #477f91;
+
+  --sal-bg: var(--apollo-slate);
+  --sal-fg: var(--apollo-cream);
+  --sal-fg-muted: rgb(244 235 217 / 0.64);
+  --sal-surface: #1f242b;
+  --sal-surface-raised: #262c34;
+  --sal-surface-sunken: #12151a;
+  --sal-border: rgb(244 235 217 / 0.12);
+  --sal-border-strong: rgb(244 235 217 / 0.24);
+  --sal-glass: rgb(31 36 43 / 0.62);
+  --sal-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.28);
+  --sal-primary: var(--apollo-terracotta);
+  --sal-accent: var(--apollo-ochre);
+  --sal-info: var(--apollo-teal);
+  --sal-success: #6fa36b;
+  --sal-warn: var(--apollo-ochre);
+  --sal-danger: #e0533f;
+  --sal-on-primary: #fff8ee;
+  --sal-focus: #e9a77f;
+
+  --sal-font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --sal-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sal-space-0: 0;
+  --sal-space-1: 0.25rem;
+  --sal-space-2: 0.5rem;
+  --sal-space-3: 0.75rem;
+  --sal-space-4: 1rem;
+  --sal-space-5: 1.5rem;
+  --sal-space-6: 2.5rem;
+  --sal-radius-sm: 4px;
+  --sal-radius-md: 8px;
+  --sal-radius-lg: 14px;
+  --sal-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  color-scheme: dark;
+}
+
+[data-sal-theme="light"] {
+  --sal-bg: var(--apollo-cream);
+  --sal-fg: var(--apollo-slate);
+  --sal-fg-muted: rgb(23 27 32 / 0.62);
+  --sal-surface: #fbf6ec;
+  --sal-surface-raised: #ffffff;
+  --sal-surface-sunken: #ebe0ca;
+  --sal-border: rgb(23 27 32 / 0.12);
+  --sal-border-strong: rgb(23 27 32 / 0.26);
+  --sal-glass: rgb(251 246 236 / 0.7);
+  --sal-shadow: 0 1px 2px rgb(23 27 32 / 0.08), 0 8px 24px rgb(23 27 32 / 0.1);
+  --sal-primary: #c4532b;
+  --sal-accent: #a97a22;
+  --sal-info: #3a6b7b;
+  --sal-success: #4c7f49;
+  --sal-warn: #a97a22;
+  --sal-danger: #b8392a;
+  --sal-focus: var(--apollo-teal);
+  color-scheme: light;
+}

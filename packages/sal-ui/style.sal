@@ -1,0 +1,374 @@
+namespace sal.ui
+  choice Tone
+    Default
+    Muted
+    Accent
+    Teal
+    Ochre
+    Danger
+    Success
+  end
+
+  choice Surface
+    Unset
+    Bare
+    Card
+    Glass
+    Elevated
+    Code
+    Pill
+  end
+
+  choice Space
+    Unset
+    Zero
+    Xs
+    Sm
+    Md
+    Lg
+    Xl
+  end
+
+  choice Radius
+    Unset
+    Square
+    Sm
+    Md
+    Lg
+    Full
+  end
+
+  choice Align
+    Unset
+    Start
+    Center
+    End
+    Stretch
+  end
+
+  choice Justify
+    Unset
+    Start
+    Center
+    End
+    Between
+  end
+
+  choice TextSize
+    Unset
+    Xs
+    Sm
+    Md
+    Lg
+    Xl
+    Xl2
+    Xl3
+  end
+
+  choice FontWeight
+    Unset
+    Normal
+    Medium
+    Semibold
+    Bold
+  end
+
+  choice MaxWidth
+    Unset
+    Unbounded
+    Sm
+    Md
+    Lg
+    Xl
+    Full
+  end
+
+  record UiStyle
+    tone: Tone
+    surface: Surface
+    pad: Space
+    gap: Space
+    radius: Radius
+    align: Align
+    justify: Justify
+    size: TextSize
+    weight: FontWeight
+    cols: Int
+    grow: Bool
+    wrap: Bool
+    mono: Bool
+    maxW: MaxWidth
+  end
+
+  function defaultStyle() returns UiStyle
+  do
+    return UiStyle(
+      tone: Tone::Default,
+      surface: Surface::Unset,
+      pad: Space::Unset,
+      gap: Space::Unset,
+      radius: Radius::Unset,
+      align: Align::Unset,
+      justify: Justify::Unset,
+      size: TextSize::Unset,
+      weight: FontWeight::Unset,
+      cols: 0,
+      grow: false,
+      wrap: false,
+      mono: false,
+      maxW: MaxWidth::Unset,
+    )
+  end
+
+  function cardStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.surface = Surface::Card
+    s.pad = Space::Lg
+    s.gap = Space::Md
+    s.radius = Radius::Lg
+    return s
+  end
+
+  function glassCardStyle() returns UiStyle
+  do
+    var s = cardStyle()
+    s.surface = Surface::Glass
+    return s
+  end
+
+  function pillStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.surface = Surface::Pill
+    s.pad = Space::Xs
+    s.radius = Radius::Full
+    s.size = TextSize::Sm
+    s.weight = FontWeight::Medium
+    return s
+  end
+
+  function buttonPrimaryStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.tone = Tone::Accent
+    s.surface = Surface::Elevated
+    s.pad = Space::Sm
+    s.radius = Radius::Md
+    s.weight = FontWeight::Semibold
+    return s
+  end
+
+  function buttonGhostStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.tone = Tone::Muted
+    s.surface = Surface::Bare
+    s.pad = Space::Sm
+    s.radius = Radius::Md
+    s.weight = FontWeight::Medium
+    return s
+  end
+
+  function codeBlockStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.surface = Surface::Code
+    s.pad = Space::Md
+    s.radius = Radius::Md
+    s.size = TextSize::Sm
+    s.mono = true
+    s.wrap = false
+    return s
+  end
+
+  function pageContainerStyle() returns UiStyle
+  do
+    var s = defaultStyle()
+    s.pad = Space::Xl
+    s.gap = Space::Lg
+    s.maxW = MaxWidth::Lg
+    s.align = Align::Stretch
+    return s
+  end
+
+  function clampCols(cols: Int) returns Int
+    ensures result >= 0 and result <= 12
+  do
+    if cols < 0
+      return 0
+    end
+    if cols > 12
+      return 12
+    end
+    return cols
+  end
+
+  function toneName(t: Tone) returns String
+  do
+    return match t
+      case Tone::Default
+        "default"
+      case Tone::Muted
+        "muted"
+      case Tone::Accent
+        "accent"
+      case Tone::Teal
+        "teal"
+      case Tone::Ochre
+        "ochre"
+      case Tone::Danger
+        "danger"
+      case Tone::Success
+        "success"
+    end
+  end
+
+  function surfaceName(s: Surface) returns String
+  do
+    return match s
+      case Surface::Unset
+        ""
+      case Surface::Bare
+        "none"
+      case Surface::Card
+        "card"
+      case Surface::Glass
+        "glass"
+      case Surface::Elevated
+        "elevated"
+      case Surface::Code
+        "code"
+      case Surface::Pill
+        "pill"
+    end
+  end
+
+  function spaceName(s: Space) returns String
+  do
+    return match s
+      case Space::Unset
+        ""
+      case Space::Zero
+        "none"
+      case Space::Xs
+        "xs"
+      case Space::Sm
+        "sm"
+      case Space::Md
+        "md"
+      case Space::Lg
+        "lg"
+      case Space::Xl
+        "xl"
+    end
+  end
+
+  function radiusName(r: Radius) returns String
+  do
+    return match r
+      case Radius::Unset
+        ""
+      case Radius::Square
+        "none"
+      case Radius::Sm
+        "sm"
+      case Radius::Md
+        "md"
+      case Radius::Lg
+        "lg"
+      case Radius::Full
+        "full"
+    end
+  end
+
+  function alignName(a: Align) returns String
+  do
+    return match a
+      case Align::Unset
+        ""
+      case Align::Start
+        "start"
+      case Align::Center
+        "center"
+      case Align::End
+        "end"
+      case Align::Stretch
+        "stretch"
+    end
+  end
+
+  function justifyName(j: Justify) returns String
+  do
+    return match j
+      case Justify::Unset
+        ""
+      case Justify::Start
+        "start"
+      case Justify::Center
+        "center"
+      case Justify::End
+        "end"
+      case Justify::Between
+        "between"
+    end
+  end
+
+  function textSizeName(s: TextSize) returns String
+  do
+    return match s
+      case TextSize::Unset
+        ""
+      case TextSize::Xs
+        "xs"
+      case TextSize::Sm
+        "sm"
+      case TextSize::Md
+        "md"
+      case TextSize::Lg
+        "lg"
+      case TextSize::Xl
+        "xl"
+      case TextSize::Xl2
+        "2xl"
+      case TextSize::Xl3
+        "3xl"
+    end
+  end
+
+  function fontWeightName(w: FontWeight) returns String
+  do
+    return match w
+      case FontWeight::Unset
+        ""
+      case FontWeight::Normal
+        "normal"
+      case FontWeight::Medium
+        "medium"
+      case FontWeight::Semibold
+        "semibold"
+      case FontWeight::Bold
+        "bold"
+    end
+  end
+
+  function maxWidthName(m: MaxWidth) returns String
+  do
+    return match m
+      case MaxWidth::Unset
+        ""
+      case MaxWidth::Unbounded
+        "none"
+      case MaxWidth::Sm
+        "sm"
+      case MaxWidth::Md
+        "md"
+      case MaxWidth::Lg
+        "lg"
+      case MaxWidth::Xl
+        "xl"
+      case MaxWidth::Full
+        "full"
+    end
+  end
+end

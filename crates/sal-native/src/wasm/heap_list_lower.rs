@@ -187,9 +187,10 @@ impl WasmEmitter<'_> {
     /// Adds the heap's live buffers to a `sal_rt_live_allocations` host import result (the host
     /// counts only `Decimal` handles; `String`s count separately on both backends) in modules
     /// that use any heap family. Heap and `Decimal` errors need no merging: heap helpers trap in
-    /// place and every `Decimal` import is followed by its own sticky-flag check.
+    /// place and every `Decimal` import is followed by its own sticky-flag check. A namespaced
+    /// extern (`ns::sal_rt_live_allocations`) imports the same bare symbol, so it merges too.
     pub fn add_heap_live_allocations(&mut self, callee: &str) {
-        if callee == "sal_rt_live_allocations" && super::heap_release::module_uses_heap(self.mir) {
+        if sal_mir::mir::extern_symbol(callee) == "sal_rt_live_allocations" && super::heap_release::module_uses_heap(self.mir) {
             self.code.call_internal(RT_LIVE_ALLOCATIONS);
             self.code.op(0x7C);
         }

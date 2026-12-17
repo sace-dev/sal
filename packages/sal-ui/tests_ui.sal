@@ -1,0 +1,368 @@
+use sal::ui as ui
+use stdlib::json as json
+
+namespace sal.ui.demo
+  record TodoState
+    count: Int
+    draft: String
+    items: List<String>
+    done: List<Bool>
+  end
+
+  function todoInit() returns TodoState effects [alloc]
+  do
+    return TodoState(count: 0, draft: "", items: listNew(), done: listNew())
+  end
+
+  function todoUpdate(edit state: TodoState, ev: ui::SalEvent) returns List<ui::AppCmd>
+    effects [alloc]
+  do
+    var cmds: List<ui::AppCmd> = listNew()
+    match ev.kind
+      case ui::SalEventKind::Click
+        if ev.id == "inc"
+          state.count = state.count + 1
+          listPush(cmds, ui::cmdKvSet("save", "count", stdlib::text::formatInt64(state.count as Int64)))
+        end
+        if ev.id == "add" and stringLength(state.draft) > 0
+          listPush(state.items, state.draft)
+          listPush(state.done, false)
+          state.draft = ""
+        end
+      case ui::SalEventKind::Input
+        state.draft = ev.value
+      case ui::SalEventKind::Toggle
+        let idx = unwrapOr(stdlib::text::parseInt64(ev.id), -1) as Int
+        if idx >= 0 and idx < listLength(state.done)
+          listSet(state.done, idx, ev.checked)
+        end
+      else
+        let _ = 0
+    end
+    return cmds
+  end
+
+  function todoView(state: TodoState) returns ui::SalFrame effects [alloc]
+  do
+    var t = ui::uiTreeNew()
+    let page = ui::col(edit t, ui::pageContainerStyle())
+    let title = ui::heading(edit t, 1, "Todo", ui::defaultStyle())
+    let _ = ui::addChild(edit t, page, title)
+    let bar = ui::row(edit t, ui::defaultStyle())
+    let _ = ui::addChild(edit t, page, bar)
+    let count = ui::badge(edit t, stdlib::text::formatInt64(state.count as Int64), ui::pillStyle())
+    let _ = ui::addChild(edit t, bar, count)
+    let inc = ui::button(edit t, "inc", "+1", ui::buttonPrimaryStyle())
+    let _ = ui::addChild(edit t, bar, inc)
+    let field = ui::input(edit t, "draft", state.draft, "What next?", ui::defaultStyle())
+    let _ = ui::addChild(edit t, bar, field)
+    let add = ui::button(edit t, "add", "Add", ui::buttonGhostStyle())
+    let _ = ui::addChild(edit t, bar, add)
+    let list = ui::col(edit t, ui::cardStyle())
+    let _ = ui::addChild(edit t, page, list)
+    for i in 0..listLength(state.items)
+      let item = ui::toggle(edit t, stdlib::text::formatInt64(i as Int64), listGet(state.items, i), listGet(state.done, i), ui::defaultStyle())
+      let _ = ui::setKey(edit t, item, stringConcat("todo-", stdlib::text::formatInt64(i as Int64)))
+      let _ = ui::addChild(edit t, list, item)
+    end
+    var frame = ui::frameNew("Todo", t, page)
+    ui::pushCmd(edit frame, ui::cmdTitle("Todo"))
+    return frame
+  end
+
+  function counterFrameLen(clicks: Int) returns Int effects [alloc]
+  do
+    var state = todoInit()
+    for i in 0..clicks
+      let ev = ui::SalEvent(
+        kind: ui::SalEventKind::Click,
+        id: "inc",
+        value: "",
+        checked: false,
+        ok: true,
+        status: 0,
+      )
+      let cmds = todoUpdate(edit state, ev)
+      let _ = listDrop(cmds)
+    end
+    let frame = todoView(state)
+    return stringLength(ui::encodeFrame(frame))
+  end
+
+  test "todo app update and view round-trip through the wire codec" effects [alloc]
+  do
+    var state = todoInit()
+    let typed = ui::decodeEvent("{\"kind\":\"input\",\"id\":\"draft\",\"value\":\"milk\"}")
+    assert(isOk(typed))
+    let c1 = todoUpdate(edit state, unwrapOr(typed, ui::SalEvent(
+      kind: ui::SalEventKind::Timer,
+      id: "",
+      value: "",
+      checked: false,
+      ok: false,
+      status: 0,
+    )))
+    assertEq(listLength(c1), 0)
+    assertEq(state.draft, "milk")
+    let c2 = todoUpdate(edit state, ui::SalEvent(
+      kind: ui::SalEventKind::Click,
+      id: "add",
+      value: "",
+      checked: false,
+      ok: false,
+      status: 0,
+    ))
+    assertEq(listLength(c2), 0)
+    let c3 = todoUpdate(edit state, ui::SalEvent(
+      kind: ui::SalEventKind::Click,
+      id: "inc",
+      value: "",
+      checked: false,
+      ok: false,
+      status: 0,
+    ))
+    assertEq(listLength(c3), 1)
+    let c4 = todoUpdate(edit state, ui::SalEvent(
+      kind: ui::SalEventKind::Toggle,
+      id: "0",
+      value: "",
+      checked: true,
+      ok: false,
+      status: 0,
+    ))
+    assertEq(listGet(state.done, 0), true)
+    let wire = ui::encodeFrame(todoView(state))
+    let expected = "{\"v\":1,\"title\":\"Todo\",\"tree\":{\"k\":\"col\",\"s\":{\"pad\":\"xl\",\"gap\":\"lg\",\"align\":\"stretch\",\"maxW\":\"lg\"},\"c\":[{\"k\":\"heading\",\"text\":\"Todo\",\"level\":1},{\"k\":\"row\",\"c\":[{\"k\":\"badge\",\"text\":\"1\",\"s\":{\"surface\":\"pill\",\"pad\":\"xs\",\"radius\":\"full\",\"size\":\"sm\",\"weight\":\"medium\"}},{\"k\":\"button\",\"id\":\"inc\",\"text\":\"+1\",\"s\":{\"tone\":\"accent\",\"surface\":\"elevated\",\"pad\":\"sm\",\"radius\":\"md\",\"weight\":\"semibold\"}},{\"k\":\"input\",\"id\":\"draft\",\"placeholder\":\"What next?\"},{\"k\":\"button\",\"id\":\"add\",\"text\":\"Add\",\"s\":{\"tone\":\"muted\",\"surface\":\"none\",\"pad\":\"sm\",\"radius\":\"md\",\"weight\":\"medium\"}}]},{\"k\":\"col\",\"s\":{\"surface\":\"card\",\"pad\":\"lg\",\"gap\":\"md\",\"radius\":\"lg\"},\"c\":[{\"k\":\"toggle\",\"key\":\"todo-0\",\"id\":\"0\",\"text\":\"milk\",\"checked\":true}]}]},\"cmds\":[{\"k\":\"title\",\"text\":\"Todo\"}]}"
+    assertEq(wire, expected)
+    assert(counterFrameLen(3) > 0)
+  end
+end
+
+namespace sal.ui
+  private function parsedOk(wire: String) returns Bool effects [alloc]
+  do
+    return match json::parse(wire)
+      case Ok(d)
+        json::docDrop(take d)
+        true
+      case Err(_)
+        false
+    end
+  end
+
+  private function oneNodeWire(kindNode: Int, tree: UiTree) returns String effects [alloc]
+  do
+    return encodeFrame(frameNew("t", tree, kindNode))
+  end
+
+  test "every UiNode primitive encodes its wire kind and fields" effects [alloc]
+  do
+    var t = uiTreeNew()
+    var all: List<Int> = listNew()
+    listPush(all, row(edit t, defaultStyle()))
+    listPush(all, col(edit t, defaultStyle()))
+    listPush(all, stack(edit t, defaultStyle()))
+    listPush(all, scroll(edit t, defaultStyle()))
+    listPush(all, grid(edit t, 40, defaultStyle()))
+    listPush(all, box(edit t, cardStyle()))
+    listPush(all, text(edit t, "hello", defaultStyle()))
+    listPush(all, heading(edit t, 9, "Title", defaultStyle()))
+    listPush(all, button(edit t, "go", "Go", buttonPrimaryStyle()))
+    listPush(all, input(edit t, "q", "v", "Search", defaultStyle()))
+    listPush(all, toggle(edit t, "dark", "Dark", true, defaultStyle()))
+    listPush(all, link(edit t, "/docs", "Docs", defaultStyle()))
+    listPush(all, code(edit t, "let x = 1", codeBlockStyle()))
+    listPush(all, badge(edit t, "new", pillStyle()))
+    listPush(all, image(edit t, "/logo.png", "Logo", defaultStyle()))
+    listPush(all, island(edit t, "chart", "/chunks/chart.wasm", glassCardStyle()))
+    listPush(all, spacer(edit t))
+    assertEq(nodeCount(t), 17)
+    let s = stack(edit t, defaultStyle())
+    for i in 0..17
+      assertEq(addChild(edit t, s, listGet(all, i)), true)
+    end
+    let wire = encodeFrame(frameNew("all", t, s))
+    assert(parsedOk(wire))
+    let want = "{\"k\":\"stack\",\"c\":[{\"k\":\"row\"},{\"k\":\"col\"},{\"k\":\"stack\"},{\"k\":\"scroll\"},{\"k\":\"grid\",\"s\":{\"cols\":12}},{\"k\":\"box\",\"s\":{\"surface\":\"card\",\"pad\":\"lg\",\"gap\":\"md\",\"radius\":\"lg\"}},{\"k\":\"text\",\"text\":\"hello\"},{\"k\":\"heading\",\"text\":\"Title\",\"level\":4},{\"k\":\"button\",\"id\":\"go\",\"text\":\"Go\",\"s\":{\"tone\":\"accent\",\"surface\":\"elevated\",\"pad\":\"sm\",\"radius\":\"md\",\"weight\":\"semibold\"}},{\"k\":\"input\",\"id\":\"q\",\"placeholder\":\"Search\",\"value\":\"v\"},{\"k\":\"toggle\",\"id\":\"dark\",\"text\":\"Dark\",\"checked\":true},{\"k\":\"link\",\"text\":\"Docs\",\"href\":\"/docs\"},{\"k\":\"code\",\"text\":\"let x = 1\",\"s\":{\"surface\":\"code\",\"pad\":\"md\",\"radius\":\"md\",\"size\":\"sm\",\"mono\":true}},{\"k\":\"badge\",\"text\":\"new\",\"s\":{\"surface\":\"pill\",\"pad\":\"xs\",\"radius\":\"full\",\"size\":\"sm\",\"weight\":\"medium\"}},{\"k\":\"image\",\"src\":\"/logo.png\",\"alt\":\"Logo\"},{\"k\":\"island\",\"island\":\"chart\",\"chunk\":\"/chunks/chart.wasm\",\"s\":{\"surface\":\"glass\",\"pad\":\"lg\",\"gap\":\"md\",\"radius\":\"lg\"}},{\"k\":\"spacer\",\"s\":{\"grow\":true}}]}"
+    assertEq(wire, stringConcat(stringConcat("{\"v\":1,\"title\":\"all\",\"tree\":", want), ",\"cmds\":[]}"))
+    let _ = listDrop(all)
+  end
+
+  test "addChild fails closed on cycles, leaves, reparenting and bad ids" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let a = col(edit t, defaultStyle())
+    let b = row(edit t, defaultStyle())
+    let leaf = text(edit t, "x", defaultStyle())
+    assertEq(addChild(edit t, a, b), true)
+    assertEq(addChild(edit t, b, a), false)
+    assertEq(addChild(edit t, a, a), false)
+    assertEq(addChild(edit t, leaf, a), false)
+    assertEq(addChild(edit t, b, leaf), true)
+    assertEq(addChild(edit t, a, leaf), false)
+    assertEq(addChild(edit t, a, 99), false)
+    assertEq(addChild(edit t, -1, leaf), false)
+    assertEq(setKey(edit t, 99, "k"), false)
+    assertEq(setDisabled(edit t, leaf, true), true)
+    let kids = childIds(t, a)
+    assertEq(listLength(kids), 1)
+    assertEq(listGet(kids, 0), b)
+    let _ = listDrop(kids)
+    assertEq(oneNodeWire(b, t), "{\"v\":1,\"title\":\"t\",\"tree\":{\"k\":\"row\",\"c\":[{\"k\":\"text\",\"text\":\"x\",\"disabled\":true}]},\"cmds\":[]}")
+    assertEq(oneNodeWire(42, t), "{\"v\":1,\"title\":\"t\",\"tree\":{\"k\":\"box\"},\"cmds\":[]}")
+  end
+
+  test "deep and wide trees encode iteratively and escape strings" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let top = box(edit t, defaultStyle())
+    var cur = top
+    for i in 0..3000
+      let next = box(edit t, defaultStyle())
+      assertEq(addChild(edit t, cur, next), true)
+      cur = next
+    end
+    let leaf = text(edit t, "q\"\\\n\t<é>", defaultStyle())
+    assertEq(addChild(edit t, cur, leaf), true)
+    let wire = encodeFrame(frameNew("deep", t, top))
+    assert(stringLength(wire) > 3000 * 18)
+    assert(stdlib::text::contains(wire, "{\"k\":\"text\",\"text\":\"q\\\"\\\\\\n\\t<é>\"}"))
+    var w = uiTreeNew()
+    let wide = col(edit w, defaultStyle())
+    for i in 0..500
+      let c = text(edit w, "x", defaultStyle())
+      assertEq(addChild(edit w, wide, c), true)
+    end
+    assert(parsedOk(encodeFrame(frameNew("wide", w, wide))))
+  end
+
+  test "every AppCmd variant encodes the sal-ui/v1 command shape" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let root = spacer(edit t)
+    var f = frameNew("cmds", t, root)
+    pushCmd(edit f, cmdNavigate("/a?b=1", true))
+    pushCmd(edit f, cmdTitle("T"))
+    pushCmd(edit f, cmdKvGet("1", "k"))
+    pushCmd(edit f, cmdKvSet("2", "k", "v"))
+    pushCmd(edit f, cmdKvDel("3", "k"))
+    pushCmd(edit f, cmdDbGet("4", "s", "k"))
+    pushCmd(edit f, cmdDbPut("5", "s", "k", "v"))
+    pushCmd(edit f, cmdDbDel("6", "s", "k"))
+    pushCmd(edit f, cmdDbList("7", "s"))
+    pushCmd(edit f, cmdHttpFetch("8", "GET", "https://x.test/api", ""))
+    pushCmd(edit f, cmdCookieGet("9", "sid"))
+    pushCmd(edit f, cmdCookieSet("10", "sid", "abc", 86400))
+    pushCmd(edit f, cmdPrefetchChunk("/chunks/a.wasm"))
+    pushCmd(edit f, cmdClipboardCopy("11", "copied"))
+    let wire = encodeFrame(f)
+    assert(parsedOk(wire))
+    let a = "{\"k\":\"navigate\",\"path\":\"/a?b=1\",\"replace\":true},{\"k\":\"title\",\"text\":\"T\"},{\"k\":\"kv_get\",\"id\":\"1\",\"key\":\"k\"},{\"k\":\"kv_set\",\"id\":\"2\",\"key\":\"k\",\"value\":\"v\"},{\"k\":\"kv_del\",\"id\":\"3\",\"key\":\"k\"},"
+    let b = "{\"k\":\"db_get\",\"id\":\"4\",\"store\":\"s\",\"key\":\"k\"},{\"k\":\"db_put\",\"id\":\"5\",\"store\":\"s\",\"key\":\"k\",\"value\":\"v\"},{\"k\":\"db_del\",\"id\":\"6\",\"store\":\"s\",\"key\":\"k\"},{\"k\":\"db_list\",\"id\":\"7\",\"store\":\"s\"},"
+    let c = "{\"k\":\"http_fetch\",\"id\":\"8\",\"method\":\"GET\",\"url\":\"https://x.test/api\",\"body\":\"\"},{\"k\":\"cookie_get\",\"id\":\"9\",\"name\":\"sid\"},{\"k\":\"cookie_set\",\"id\":\"10\",\"name\":\"sid\",\"value\":\"abc\",\"maxAge\":86400},"
+    let d = "{\"k\":\"prefetch_chunk\",\"chunk\":\"/chunks/a.wasm\"},{\"k\":\"clipboard_copy\",\"id\":\"11\",\"text\":\"copied\"}"
+    let head = "{\"v\":1,\"title\":\"cmds\",\"tree\":{\"k\":\"spacer\",\"s\":{\"grow\":true}},\"cmds\":["
+    assertEq(wire, stringConcat(stringConcat(head, stringConcat(stringConcat(a, b), stringConcat(c, d))), "]}"))
+  end
+
+  private function cookieWire(maxAge: Int) returns String effects [alloc]
+  do
+    var t = uiTreeNew()
+    let root = spacer(edit t)
+    var f = frameNew("c", t, root)
+    pushCmd(edit f, cmdCookieSet("1", "sid", "v", maxAge))
+    return encodeFrame(f)
+  end
+
+  test "cookie_set omits maxAge for session cookies and keeps 0 and N" effects [alloc]
+  do
+    let head = "{\"v\":1,\"title\":\"c\",\"tree\":{\"k\":\"spacer\",\"s\":{\"grow\":true}},\"cmds\":[{\"k\":\"cookie_set\",\"id\":\"1\",\"name\":\"sid\",\"value\":\"v\""
+    assertEq(cookieWire(-1), stringConcat(head, "}]}"))
+    assertEq(cookieWire(-86400), stringConcat(head, "}]}"))
+    assertEq(cookieWire(0), stringConcat(head, ",\"maxAge\":0}]}"))
+    assertEq(cookieWire(3600), stringConcat(head, ",\"maxAge\":3600}]}"))
+  end
+
+  test "setId gives any node an event id and fails closed on bad ids" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let s = stack(edit t, defaultStyle())
+    let l = link(edit t, "/docs", "Docs", defaultStyle())
+    let i = island(edit t, "chart", "/c.wasm", defaultStyle())
+    let b = box(edit t, defaultStyle())
+    assertEq(setId(edit t, l, "nav-docs"), true)
+    assertEq(setId(edit t, i, "chart-1"), true)
+    assertEq(setId(edit t, b, "panel"), true)
+    assertEq(setId(edit t, 99, "x"), false)
+    assertEq(setId(edit t, -1, "x"), false)
+    assertEq(addChild(edit t, s, l), true)
+    assertEq(addChild(edit t, s, i), true)
+    assertEq(addChild(edit t, s, b), true)
+    let want = "{\"v\":1,\"title\":\"t\",\"tree\":{\"k\":\"stack\",\"c\":[{\"k\":\"link\",\"id\":\"nav-docs\",\"text\":\"Docs\",\"href\":\"/docs\"},{\"k\":\"island\",\"id\":\"chart-1\",\"island\":\"chart\",\"chunk\":\"/c.wasm\"},{\"k\":\"box\",\"id\":\"panel\"}]},\"cmds\":[]}"
+    assertEq(oneNodeWire(s, t), want)
+    assertEq(setId(edit t, b, ""), true)
+    assertEq(oneNodeWire(b, t), "{\"v\":1,\"title\":\"t\",\"tree\":{\"k\":\"box\"},\"cmds\":[]}")
+  end
+
+  private function eventErr(raw: String) returns Bool effects [alloc]
+  do
+    return isErr(decodeEvent(raw))
+  end
+
+  test "decodeEvent accepts every host event kind and typed fields" effects [alloc]
+  do
+    let names = ["click", "input", "toggle", "submit", "route", "kv", "db", "http", "cookie", "clipboard", "timer"]
+    for i in 0..11
+      let raw = stringConcat(stringConcat("{\"kind\":\"", arrayGet(names, i)), "\"}")
+      assert(isOk(decodeEvent(raw)))
+    end
+    match decodeEvent("{\"kind\":\"http\",\"id\":\"8\",\"value\":\"{\\\"a\\\":1}\",\"checked\":true,\"ok\":true,\"status\":404,\"extra\":[1]}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Http)
+        assertEq(ev.id, "8")
+        assertEq(ev.value, "{\"a\":1}")
+        assertEq(ev.checked, true)
+        assertEq(ev.ok, true)
+        assertEq(ev.status, 404)
+      case Err(_)
+        assert(false)
+    end
+    match decodeEvent("{\"kind\":\"click\",\"kind\":\"timer\"}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Timer)
+      case Err(_)
+        assert(false)
+    end
+    match decodeEvent(" {\"kind\":\"click\",\"id\":\"inc\"} ")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Click)
+        assertEq(ev.id, "inc")
+        assertEq(ev.value, "")
+        assertEq(ev.ok, false)
+        assertEq(ev.status, 0)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  test "decodeEvent fails closed on malformed or hostile input" effects [alloc]
+  do
+    assert(eventErr(""))
+    assert(eventErr("{"))
+    assert(eventErr("{\"kind\":\"click\"} trailing"))
+    assert(eventErr("[\"click\"]"))
+    assert(eventErr("\"click\""))
+    assert(eventErr("{}"))
+    assert(eventErr("{\"kind\":1}"))
+    assert(eventErr("{\"kind\":\"CLICK\"}"))
+    assert(eventErr("{\"kind\":\"hover\"}"))
+    assert(eventErr("{\"kind\":\"click\",\"id\":7}"))
+    assert(eventErr("{\"kind\":\"input\",\"value\":null}"))
+    assert(eventErr("{\"kind\":\"toggle\",\"checked\":\"yes\"}"))
+    assert(eventErr("{\"kind\":\"http\",\"ok\":1}"))
+    assert(eventErr("{\"kind\":\"http\",\"status\":2.5}"))
+    assert(eventErr("{\"kind\":\"http\",\"status\":-1}"))
+    assert(eventErr("{\"kind\":\"http\",\"status\":100000}"))
+    assert(eventErr("{\"kind\":\"click\",\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"m\":1,\"n\":1,\"o\":1,\"p\":1}"))
+  end
+end

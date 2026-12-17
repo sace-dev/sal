@@ -14,6 +14,8 @@ Self-contained reference for writing, checking, formatting, testing, and proving
 - **Imports (`use`):** Bring a namespace into scope with `use stdlib::json` (unqualified) or `use stdlib::text as text` (aliased). SAL has no file-path imports; pass `.sal` paths and `--stdlib=stdlib` to the CLI.
 - **Declarations:**
   - `unit Cents: Int` — nominal numeric wrapper (`100 Cents` wraps, `amount as Int` unwraps; distinct units never mix).
+  - `type Port = UInt16 where self >= 1 and self <= 65535` — refined bounded integer alias propagating into checker, MIR guards, SMT, and Lean.
+  - Target overrides — a function may define a portable `default` body plus `target(native|wasm|c|...)` override bodies checked and proved against the same signature/contract.
   - `record Account ... end` and linear `must record Handle ... end` — field syntax `name: Type`; construct with named fields `Account(balance: 100 Cents)`.
   - `choice Status<a> Ok(value: a) Err(code: Int) end` — algebraic sum type; construct with named fields and match positionally (`case Ok(v)`).
   - `interface Reader ... end` — method signature contract.
@@ -81,7 +83,7 @@ Method calls `receiver.method(args...)` resolve in order: (1) interface method, 
 
 ## 2. CLI Commands
 
-Every command except `fmt` accepts `--stdlib[=<dir>]` (defaults to `$SAL_STDLIB_DIR`, `./stdlib`).
+Every command except `fmt` accepts `--stdlib[=<dir>]` (defaults to `$SAL_STDLIB_DIR`, `./stdlib`), `--manifest <path>` (auto-discovers `sal.manifest.json` in input directories), and `--diag-format=text|json`.
 
 ```bash
 sal check [--stdlib=stdlib] <path>...
@@ -90,11 +92,13 @@ sal run [--stdlib=stdlib] <path> <functionName> [intArgs...]
 sal bench [--stdlib=stdlib] <path> <functionName> [intArgs...]
 sal test [--stdlib=stdlib] [--filter <substr>] [--prop-cases N] [--prop-seed N] <path>...
 sal prove [--solver auto|rust|bitwuzla|z3|cross] [--lean] [--emit-facts <path>] [--entry <fn>]... <path>...
-sal build [--target native|wasm] [--release|--size] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib>]... [--stdlib=stdlib] <path>... -o <out>
+sal build [--target native|wasm] [--release|--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib>]... [--stdlib=stdlib] <path>... -o <out>
 sal emit <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...
 sal emit llvm [--size] [--entry <fn>]... <path>...
 sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...
 ```
+
+`--target wasm` now has full lazy linear-memory heap parity with Native (all 8 container families, `SAL-7` multi-word elements, generational ABA-safe handles, `Secret<T>` zero-scrub, `--entry` tree-shaking, and pure stdlib modules including `stdlib::json`, `stdlib::text`, `stdlib::bytes`, `stdlib::utf8`, `stdlib::encoding`, and `stdlib::hash`) while emitting `0` heap bytes for zero-alloc modules.
 
 ---
 

@@ -1,10 +1,17 @@
-//! First-fit free-list + bump allocator over WebAssembly 1.0 linear memory.
+//! Segregated-fit free lists + bump allocator over WebAssembly 1.0 linear memory.
 //!
 //! Every block is 8-byte aligned with an 8-byte header `[size_u32, next_or_magic_u32]` right
 //! before its payload: `size` is the payload capacity (a multiple of 8), the second word is
 //! [`BLOCK_LIVE`] while allocated and the next free payload pointer (`0` = end) while free.
-//! Payloads are zeroed on allocation. Free blocks are reused first-fit and split when the rest
-//! can hold a header plus 8 bytes; they are not coalesced.
+//! Payloads are zeroed on allocation.
+//!
+//! Requests up to [`MAX_SMALL`] bytes round up to a power-of-two class (`8 << k`, `k <
+//! LARGE_CLASS`) and reuse a freed block of exactly that class in O(1); larger requests take the
+//! best-fitting block of the large list. Blocks are never split, so a free block always fits a
+//! later request of its own class: a workload that repeats the same allocation pattern (a `List`
+//! growing 32 -> 64 -> 128 bytes, then dropped) reuses its blocks and the heap stays flat, where
+//! first-fit splitting without coalescing bumped fresh memory every round. `$heap_free` points at
+//! the class-head table (`LARGE_CLASS + 1` `u32` heads), carved lazily by the first allocation.
 
 use super::heap_mem::{HEAP_MEMCOPY, HEAP_ZERO};
 use super::{BLOCK_HEADER, BLOCK_LIVE, HEAP_BUMP, HEAP_FREE, HeapEnv, HeapHelperSpec, MAX_ALLOC};
@@ -29,8 +36,18 @@ pub(crate) const HEAP_CHECK: &str = "__sal_heap_check";
 /// of `ptr` (which is freed); `ptr = 0` allocates.
 pub(crate) const HEAP_REALLOC: &str = "__sal_heap_realloc";
 
-/// `(need: i32) -> i32`: unlinks (and splits) the first free block of capacity `>= need`, or `0`.
+/// `(class: i32, need: i32) -> i32`: unlinks a free block of `class` (the large class: the
+/// smallest of capacity `>= need`), or `0`.
 const HEAP_TAKE_FREE: &str = "__sal_heap_take_free";
+
+/// Largest payload served by a power-of-two class (`8 << (LARGE_CLASS - 1)`).
+const MAX_SMALL: i32 = 65_536;
+
+/// Class index of the best-fit large list (also the count of power-of-two classes).
+const LARGE_CLASS: i32 = 14;
+
+/// Bytes of the class-head table (one `u32` head per class, padded to 8).
+const TABLE_BYTES: i32 = (LARGE_CLASS + 1) * 4 + 4;
 
 /// `(need: i32) -> i32`: carves a fresh block at `$heap_bump`, growing memory as needed.
 const HEAP_BUMP_ALLOC: &str = "__sal_heap_bump_alloc";
@@ -47,11 +64,11 @@ const I64: ValType = ValType::I64;
 // @sace-calls realloc_body
 /// The allocator family, resolved lazily by [`super::HeapRegistry`].
 pub(crate) const ALLOC_HELPERS: &[HeapHelperSpec] = &[
-    HeapHelperSpec { name: HEAP_ALLOC, params: &[I32], results: &[I32], locals: &[(2, I32)], build: alloc_body },
-    HeapHelperSpec { name: HEAP_TAKE_FREE, params: &[I32], results: &[I32], locals: &[(4, I32)], build: take_free_body },
+    HeapHelperSpec { name: HEAP_ALLOC, params: &[I32], results: &[I32], locals: &[(3, I32)], build: alloc_body },
+    HeapHelperSpec { name: HEAP_TAKE_FREE, params: &[I32, I32], results: &[I32], locals: &[(6, I32)], build: take_free_body },
     HeapHelperSpec { name: HEAP_BUMP_ALLOC, params: &[I32], results: &[I32], locals: &[(1, I32), (1, I64)], build: bump_body },
     HeapHelperSpec { name: HEAP_CHECK, params: &[I32], results: &[I32], locals: &[], build: check_body },
-    HeapHelperSpec { name: HEAP_FREE_FN, params: &[I32], results: &[], locals: &[], build: free_body },
+    HeapHelperSpec { name: HEAP_FREE_FN, params: &[I32], results: &[], locals: &[(1, I32)], build: free_body },
     HeapHelperSpec { name: HEAP_ZERO_FREE, params: &[I32], results: &[], locals: &[], build: zero_free_body },
     HeapHelperSpec { name: HEAP_REALLOC, params: &[I32, I32], results: &[I32], locals: &[(2, I32)], build: realloc_body },
 ];
@@ -63,11 +80,43 @@ fn below(c: &mut CodeBuf, ptr: u32, off: i32) {
     c.op(0x6B); // i32.sub
 }
 
+/// Pushes the class of the capacity in local `size`: `LARGE_CLASS` above [`MAX_SMALL`], else
+/// `ceil(log2(size)) - 3` (`ceil`, the class serving a request) or `floor(log2(size)) - 3` (the
+/// class a freed block can serve; equal for the power-of-two capacities this allocator mints).
+fn push_class(c: &mut CodeBuf, size: u32, ceil: bool) {
+    c.i32_const(LARGE_CLASS);
+    if ceil {
+        c.i32_const(29);
+        c.local_get(size);
+        c.i32_const(1);
+        c.op(0x6B);
+    } else {
+        c.i32_const(28);
+        c.local_get(size);
+    }
+    c.op(0x67); // i32.clz
+    c.op(0x6B);
+    c.local_get(size);
+    c.i32_const(MAX_SMALL);
+    c.op(0x4B); // i32.gt_u
+    c.op(0x1B); // select
+}
+
+/// Pushes the address of the class-head word of the class in local `k`.
+fn push_head_addr(c: &mut CodeBuf, k: u32) {
+    c.global_get(HEAP_FREE);
+    c.local_get(k);
+    c.i32_const(2);
+    c.op(0x74); // i32.shl
+    c.op(0x6A);
+}
+
 // @sace-calls trap_if_top
 // @sace-calls call_internal
 // @sace-calls exit
 // @sace-calls below
-/// `HeapAlloc` (param 0 `size`; locals 1 `need`, 2 `p`).
+// @sace-calls push_class
+/// `HeapAlloc` (param 0 `size`; locals 1 `need`, 2 `p`, 3 `class`).
 fn alloc_body(c: &mut CodeBuf, env: &HeapEnv) {
     c.local_get(0);
     c.i32_const(0);
@@ -89,6 +138,31 @@ fn alloc_body(c: &mut CodeBuf, env: &HeapEnv) {
     c.i32_const(8);
     c.local_set(1);
     c.end();
+    // First allocation: carve the zeroed class-head table.
+    c.global_get(HEAP_FREE);
+    c.op(0x45);
+    c.if_void();
+    c.i32_const(TABLE_BYTES);
+    c.call_internal(HEAP_BUMP_ALLOC);
+    c.local_set(2);
+    c.local_get(2);
+    c.i32_const(TABLE_BYTES);
+    c.call_internal(HEAP_ZERO);
+    c.local_get(2);
+    c.global_set(HEAP_FREE);
+    c.end();
+    push_class(c, 1, true);
+    c.local_set(3);
+    c.local_get(3);
+    c.i32_const(LARGE_CLASS);
+    c.op(0x49); // i32.lt_u: a small class allocates its whole power-of-two capacity
+    c.if_void();
+    c.i32_const(8);
+    c.local_get(3);
+    c.op(0x74);
+    c.local_set(1);
+    c.end();
+    c.local_get(3);
     c.local_get(1);
     c.call_internal(HEAP_TAKE_FREE);
     c.local_set(2);
@@ -107,79 +181,89 @@ fn alloc_body(c: &mut CodeBuf, env: &HeapEnv) {
 }
 
 // @sace-calls below
-/// `HeapTakeFree` (param 0 `need`; locals 1 `prev`, 2 `cur`, 3 `size`, 4 `rest`).
+// @sace-calls push_head_addr
+/// `HeapTakeFree` (params 0 `class`, 1 `need`; locals 2 `head`, 3 `prev`, 4 `cur`, 5 `best`,
+/// 6 `best_prev`, 7 `best_cap`): pops a small class, or unlinks the best fit of the large list.
 fn take_free_body(c: &mut CodeBuf, _env: &HeapEnv) {
-    c.global_get(HEAP_FREE);
+    push_head_addr(c, 0);
     c.local_set(2);
-    c.block_void();
-    c.loop_void();
     c.local_get(2);
-    c.op(0x45);
-    c.br_if(1);
-    below(c, 2, BLOCK_HEADER);
     c.load_val(I32, 0);
-    c.local_set(3);
-    c.local_get(3);
-    c.local_get(0);
-    c.op(0x4F); // i32.ge_u
-    c.if_void();
-    c.local_get(3);
-    c.local_get(0);
-    c.op(0x6B);
-    c.i32_const(2 * BLOCK_HEADER);
-    c.op(0x4F);
-    c.if_void();
-    // Split: the rest starts right after `need` payload bytes and inherits `cur`'s link.
-    c.local_get(2);
-    c.local_get(0);
-    c.op(0x6A);
-    c.i32_const(BLOCK_HEADER);
-    c.op(0x6A);
     c.local_set(4);
-    below(c, 4, BLOCK_HEADER);
-    c.local_get(3);
     c.local_get(0);
-    c.op(0x6B);
-    c.i32_const(BLOCK_HEADER);
-    c.op(0x6B);
+    c.i32_const(LARGE_CLASS);
+    c.op(0x47); // i32.ne
+    c.if_void();
+    c.local_get(4);
+    c.if_void();
+    c.local_get(2);
+    below(c, 4, 4);
+    c.load_val(I32, 0);
     c.store_val(I32, 0);
     below(c, 4, 4);
-    below(c, 2, 4);
-    c.load_val(I32, 0);
-    c.store_val(I32, 0);
-    below(c, 2, BLOCK_HEADER);
-    c.local_get(0);
-    c.store_val(I32, 0);
-    c.else_();
-    below(c, 2, 4);
-    c.load_val(I32, 0);
-    c.local_set(4);
-    c.end();
-    c.local_get(1);
-    c.op(0x45);
-    c.if_void();
-    c.local_get(4);
-    c.global_set(HEAP_FREE);
-    c.else_();
-    below(c, 1, 4);
-    c.local_get(4);
-    c.store_val(I32, 0);
-    c.end();
-    below(c, 2, 4);
     c.i32_const(BLOCK_LIVE);
     c.store_val(I32, 0);
-    c.local_get(2);
+    c.end();
+    c.local_get(4);
     c.ret();
     c.end();
-    c.local_get(2);
-    c.local_set(1);
-    below(c, 2, 4);
+    c.i32_const(-1);
+    c.local_set(7);
+    c.block_void();
+    c.loop_void();
+    c.local_get(4);
+    c.op(0x45);
+    c.br_if(1);
+    // `need <= cap(cur) < best_cap` (unsigned; `best_cap` starts at `u32::MAX`).
+    below(c, 4, BLOCK_HEADER);
     c.load_val(I32, 0);
-    c.local_set(2);
+    c.local_get(1);
+    c.op(0x4F); // i32.ge_u
+    below(c, 4, BLOCK_HEADER);
+    c.load_val(I32, 0);
+    c.local_get(7);
+    c.op(0x49); // i32.lt_u
+    c.op(0x71);
+    c.if_void();
+    c.local_get(4);
+    c.local_set(5);
+    c.local_get(3);
+    c.local_set(6);
+    below(c, 4, BLOCK_HEADER);
+    c.load_val(I32, 0);
+    c.local_set(7);
+    c.end();
+    c.local_get(4);
+    c.local_set(3);
+    below(c, 4, 4);
+    c.load_val(I32, 0);
+    c.local_set(4);
     c.br(0);
     c.end();
     c.end();
+    c.local_get(5);
+    c.op(0x45);
+    c.if_void();
     c.i32_const(0);
+    c.ret();
+    c.end();
+    // Unlink `best` from its predecessor (or the large head), then mark it live.
+    c.local_get(6);
+    c.if_void();
+    below(c, 6, 4);
+    below(c, 5, 4);
+    c.load_val(I32, 0);
+    c.store_val(I32, 0);
+    c.else_();
+    c.local_get(2);
+    below(c, 5, 4);
+    c.load_val(I32, 0);
+    c.store_val(I32, 0);
+    c.end();
+    below(c, 5, 4);
+    c.i32_const(BLOCK_LIVE);
+    c.store_val(I32, 0);
+    c.local_get(5);
 }
 
 // @sace-calls exit
@@ -275,7 +359,10 @@ fn check_body(c: &mut CodeBuf, env: &HeapEnv) {
 }
 
 // @sace-calls below
-/// `HeapFree` (param 0 `ptr`).
+// @sace-calls push_class
+// @sace-calls push_head_addr
+/// `HeapFree` (param 0 `ptr`; local 1 `size`, then its class): pushes the block on the head of
+/// the class it can serve.
 fn free_body(c: &mut CodeBuf, _env: &HeapEnv) {
     c.local_get(0);
     c.op(0x45);
@@ -284,12 +371,16 @@ fn free_body(c: &mut CodeBuf, _env: &HeapEnv) {
     c.end();
     c.local_get(0);
     c.call_internal(HEAP_CHECK);
-    c.drop_();
+    c.local_set(1);
+    push_class(c, 1, false);
+    c.local_set(1);
     below(c, 0, 4);
-    c.global_get(HEAP_FREE);
+    push_head_addr(c, 1);
+    c.load_val(I32, 0);
     c.store_val(I32, 0);
+    push_head_addr(c, 1);
     c.local_get(0);
-    c.global_set(HEAP_FREE);
+    c.store_val(I32, 0);
 }
 
 /// `HeapZeroFree` (param 0 `ptr`).

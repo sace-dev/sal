@@ -1,0 +1,345 @@
+use stdlib::utf8 as utf8
+
+namespace sal.ui.route
+  record ParsedUrl
+    path: String
+    segments: List<String>
+    query: String
+  end
+
+  record QueryParam
+    key: String
+    value: String
+  end
+
+  record RouteMatch
+    matched: Bool
+    params: List<QueryParam>
+  end
+
+  private function firstByteFrom(s: String, from: Int, a: Int, b: Int) returns Int
+    requires from >= 0
+    ensures result >= from or result == stringLength(s)
+    ensures result <= stringLength(s) or from > stringLength(s)
+  do
+    let n = stringLength(s)
+    var i = from
+    while i < n
+      decreases n - i
+      let c = stringByteAt(s, i)
+      if c == a or c == b
+        return i
+      end
+      i = i + 1
+    end
+    return max(n, from)
+  end
+
+  private function pathEnd(raw: String) returns Int
+  do
+    return firstByteFrom(raw, 0, 63, 35)
+  end
+
+  function pathPart(raw: String) returns String effects [alloc]
+  do
+    return stringSlice(raw, 0, pathEnd(raw))
+  end
+
+  function queryPart(raw: String) returns String effects [alloc]
+  do
+    let n = stringLength(raw)
+    let hash = firstByteFrom(raw, 0, 35, 35)
+    let q = firstByteFrom(raw, 0, 63, 63)
+    if q >= hash
+      return ""
+    end
+    return stringSlice(raw, q + 1, hash)
+  end
+
+  private function hexNibble(c: Int) returns Int
+    ensures result >= -1 and result <= 15
+  do
+    if c >= 48 and c <= 57
+      return c - 48
+    end
+    if c >= 97 and c <= 102
+      return c - 87
+    end
+    if c >= 65 and c <= 70
+      return c - 55
+    end
+    return -1
+  end
+
+  private function decodedByteAt(s: String, i: Int) returns Int
+    requires i >= 0
+    ensures result >= -1 and result <= 255
+  do
+    if i + 2 >= stringLength(s) or stringByteAt(s, i) != 37
+      return -1
+    end
+    let hi = hexNibble(stringByteAt(s, i + 1))
+    let lo = hexNibble(stringByteAt(s, i + 2))
+    if hi < 0 or lo < 0
+      return -1
+    end
+    return hi * 16 + lo
+  end
+
+  function percentDecode(s: String) returns String effects [alloc]
+  do
+    return percentDecodeWith(s, true)
+  end
+
+  function percentDecodePath(s: String) returns String effects [alloc]
+  do
+    return percentDecodeWith(s, false)
+  end
+
+  private function percentDecodeWith(s: String, plusIsSpace: Bool) returns String effects [alloc]
+  do
+    let n = stringLength(s)
+    var out = bytesNew()
+    var i = 0
+    while i < n
+      decreases n - i
+      let c = stringByteAt(s, i)
+      let d = decodedByteAt(s, i)
+      if d >= 32 and d != 127
+        bytesPush(out, d as UInt8)
+        i = i + 3
+      else
+        if c == 43 and plusIsSpace
+          bytesPush(out, 32)
+        else
+          bytesPush(out, c as UInt8)
+        end
+        i = i + 1
+      end
+    end
+    if not utf8::isValid(out)
+      let freed = bytesDrop(out)
+      return stringSlice(s, 0, n)
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  private function isSeparator(c: Int) returns Bool
+  do
+    return c == 47 or c == 92
+  end
+
+  function splitSegments(path: String) returns List<String> effects [alloc]
+  do
+    let n = stringLength(path)
+    var out: List<String> = listNew()
+    var start = 0
+    for i in 0..n + 1
+      if i == n or isSeparator(stringByteAt(path, i))
+        if i > start and stringSlice(path, start, i) != "."
+          listPush(out, stringSlice(path, start, i))
+        end
+        start = i + 1
+      end
+    end
+    return out
+  end
+
+  private function dotUnitLen(s: String, i: Int, stop: Int) returns Int
+    requires i >= 0
+    ensures result == 0 or result == 1 or result == 3
+  do
+    if i >= stop or i >= stringLength(s)
+      return 0
+    end
+    if stringByteAt(s, i) == 46
+      return 1
+    end
+    if i + 3 <= stop and decodedByteAt(s, i) == 46
+      return 3
+    end
+    return 0
+  end
+
+  private function isDotDot(s: String, start: Int, stop: Int) returns Bool
+    requires start >= 0
+  do
+    let a = dotUnitLen(s, start, stop)
+    if a == 0
+      return false
+    end
+    let b = dotUnitLen(s, start + a, stop)
+    return b > 0 and start + a + b == stop
+  end
+
+  function hasTraversal(raw: String) returns Bool
+  do
+    let n = pathEnd(raw)
+    var start = 0
+    for i in 0..n + 1
+      if i == n or isSeparator(stringByteAt(raw, i))
+        if isDotDot(raw, start, i)
+          return true
+        end
+        start = i + 1
+      end
+    end
+    return false
+  end
+
+  function isNormalizedPath(p: String) returns Bool
+  do
+    let n = stringLength(p)
+    if n == 0 or stringByteAt(p, 0) != 47
+      return false
+    end
+    if n == 1
+      return true
+    end
+    if stringByteAt(p, n - 1) == 47 or hasTraversal(p) or pathEnd(p) != n
+      return false
+    end
+    for i in 1..n
+      let c = stringByteAt(p, i)
+      if c == 92 or c == 47 and stringByteAt(p, i - 1) == 47
+        return false
+      end
+      if c == 46 and stringByteAt(p, i - 1) == 47 and (i + 1 == n or stringByteAt(p, i + 1) == 47)
+        return false
+      end
+    end
+    return true
+  end
+
+  private function joinSegments(segs: List<String>) returns String effects [alloc]
+  do
+    if listLength(segs) == 0
+      return "/"
+    end
+    var out = bytesNew()
+    for i in 0..listLength(segs)
+      bytesPush(out, 47)
+      bytesAppend(out, bytesFromString(listGet(segs, i)))
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  function normalizePath(raw: String) returns String effects [alloc]
+  do
+    if hasTraversal(raw)
+      return "/"
+    end
+    return joinSegments(splitSegments(pathPart(raw)))
+  end
+
+  function parseUrl(raw: String) returns ParsedUrl effects [alloc]
+  do
+    let path = normalizePath(raw)
+    return ParsedUrl(path: path, segments: splitSegments(path), query: queryPart(raw))
+  end
+
+  private function queryParamOf(piece: String) returns QueryParam effects [alloc]
+  do
+    let n = stringLength(piece)
+    let eq = firstByteFrom(piece, 0, 61, 61)
+    if eq >= n
+      return QueryParam(key: percentDecode(piece), value: "")
+    end
+    return QueryParam(
+      key: percentDecode(stringSlice(piece, 0, eq)),
+      value: percentDecode(stringSlice(piece, eq + 1, n)),
+    )
+  end
+
+  function parseQuery(query: String) returns List<QueryParam> effects [alloc]
+  do
+    let n = stringLength(query)
+    var out: List<QueryParam> = listNew()
+    var start = 0
+    if n > 0 and stringByteAt(query, 0) == 63
+      start = 1
+    end
+    for i in start..n + 1
+      if i == n or stringByteAt(query, i) == 38 or stringByteAt(query, i) == 59
+        if i > start
+          listPush(out, queryParamOf(stringSlice(query, start, i)))
+        end
+        start = i + 1
+      end
+    end
+    return out
+  end
+
+  function queryGet(params: List<QueryParam>, key: String) returns Option<String>
+  do
+    for i in 0..listLength(params)
+      let p = listGet(params, i)
+      if p.key == key
+        return Some(p.value)
+      end
+    end
+    return None
+  end
+
+  function noMatch() returns RouteMatch effects [alloc]
+  do
+    let empty: List<QueryParam> = listNew()
+    return RouteMatch(matched: false, params: empty)
+  end
+
+  function isSafeParam(v: String) returns Bool
+  do
+    if v == "." or v == ".."
+      return false
+    end
+    for i in 0..stringLength(v)
+      let c = stringByteAt(v, i)
+      if c < 32 or c == 127 or isSeparator(c)
+        return false
+      end
+    end
+    return true
+  end
+
+  function matchPattern(pattern: String, path: String) returns RouteMatch effects [alloc]
+  do
+    if hasTraversal(path)
+      return noMatch()
+    end
+    let want = splitSegments(pathPart(pattern))
+    let have = splitSegments(pathPart(path))
+    if listLength(want) != listLength(have)
+      return noMatch()
+    end
+    var params: List<QueryParam> = listNew()
+    for i in 0..listLength(want)
+      let w = listGet(want, i)
+      let h = listGet(have, i)
+      let isParam = stringLength(w) > 1 and stringByteAt(w, 0) == 58
+      if not isParam and w != h
+        return noMatch()
+      end
+      if isParam
+        let v = percentDecodePath(h)
+        if not isSafeParam(v)
+          return noMatch()
+        end
+        listPush(params, QueryParam(key: stringSlice(w, 1, stringLength(w)), value: v))
+      end
+    end
+
+    return RouteMatch(matched: true, params: params)
+  end
+
+  function paramGet(m: RouteMatch, name: String) returns Option<String>
+  do
+    if not m.matched
+      return None
+    end
+    return queryGet(m.params, name)
+  end
+end

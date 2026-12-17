@@ -13,13 +13,13 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 
 | Top-level item | Symbol namespace | Notes |
 | --- | --- | --- |
-| `unit`, `record`, `must record`, `choice`, `interface` | `type` | Nominal types, algebraic sums, and method contracts. |
+| `unit`, `type` (refined alias), `record`, `must record`, `choice`, `interface` | `type` | Nominal types, refined bounded integers (`where`), algebraic sums, and method contracts. |
 | `function`, `extern function` | `value` | Checked functions and typed host FFI boundaries. |
 | `test` | `test` | Parameterless test bodies (`sal test`); always public, not callable. |
 | `law` | `law` | Universally quantified specifications; always public, not callable. |
 
 - **Namespaces and visibility.** Declarations may be nested inside `namespace a.b ... end` blocks and referenced from outside as `a::b::Name` (choice variants as `a::b::Choice::Variant` or `a::b::Variant`). Items are `public` by default; `private` restricts visibility to the declaring namespace.
-- **Order-independent projections.** A `.sal` file is a text projection (`ordering_sensitive = false`). Declaration order has no semantic effect, and SAL has no `import`, `mod`, header files, include paths, or file-private visibility.
+- **Order-independent projections.** A `.sal` file is a text projection (`ordering_sensitive = false`). Declaration order has no semantic effect, and SAL has no file-path `import`, `mod`, header files, include paths, or file-private visibility; `use a::b` (or `use a::b as alias`) imports logical namespaces into lexical scope.
 - **Domain-agnostic core.** Host libraries supply UI, HMI, PLC, and cryptographic bindings over the same core. Planned host and cryptographic extensions are tracked in [FUTURE_ARCHITECTURE.md](../design/FUTURE_ARCHITECTURE.md).
 
 ## Lexical rules and grammar
@@ -42,6 +42,7 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 | `Decimal` | Exact base-10 arithmetic: up to 34 coefficient digits and scale ≤ 28; `+`, `-`, `*` check range and scale. |
 | `Bool`, `Unit`, `String`, `Bytes` | Booleans, empty unit type, UTF-8 text, and raw byte buffers. |
 | `unit Name: NumericType` | Nominal numeric wrapper (`expr Name` wraps; explicit `as` converts to base). Distinct units never mix. |
+| `type Name = BaseInt where <pred>` | Refined bounded integer alias (e.g., `type Port = UInt16 where self >= 1 and self <= 65535`); predicates propagate into checker, MIR guards, SMT, and Lean. |
 | `Array<T, N>` | Fixed-size array with positive integer length `N`. |
 | `Slice<T>`, `edit Slice<T>`, `StrSlice` | Non-escaping zero-copy borrowed views over `Array`, `List`, or `String`. |
 | `Own<T>` | Heap-allocated owned box (`own(v)` requires `alloc`; `unbox(b)` extracts `T`). |
@@ -52,6 +53,8 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 **Numeric casts and bit operations.** Explicit `as` performs checked conversion; arithmetic inside `(expr) as T` evaluates at its own operand width before converting. Bitwise `&`, `|`, `^`, `~`, `<<`, `>>`, `rotateLeft`, and `rotateRight` require fixed-width integers (never `Bool`, floats, `Decimal`, or units). Shift and rotate counts must match the operand's integer width or be `UInt32`; constant counts outside `0..bitWidth` are rejected statically and dynamic counts outside `0..bitWidth` trap. `popCount`, `leadingZeros`, `trailingZeros` (returning `Int`) and `min`/`max` (identical integer types) are pure and never trap.
 
 **Generics.** `record`, `choice`, and `function` declarations accept Gleam-style lowercase opaque type parameters (`<a>`, `<a, b>`), explicit or inferred in order of first appearance in function signatures, and lower via monomorphization. Any function type parameter not physically contained in a `read` or `edit` parameter may instantiate to a linear `must` type and is checked linearly in the generic body.
+
+**Target overrides.** Functions may declare one checked signature and contract with a portable `default` body plus optional `target(native|wasm|c|...)` override bodies; every override is type-checked and proved against the same contract with zero preprocessor conditionals.
 
 ### Structural traits (`Eq`, `Ord`, `Hash`)
 

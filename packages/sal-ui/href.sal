@@ -1,0 +1,85 @@
+namespace sal.ui.route
+  private function lowerByte(c: Int) returns Int
+  do
+    if c >= 65 and c <= 90
+      return c + 32
+    end
+    return c
+  end
+
+  private function startsWithFold(s: String, prefix: String) returns Bool
+  do
+    let m = stringLength(prefix)
+    if m > stringLength(s)
+      return false
+    end
+    for k in 0..m
+      if lowerByte(stringByteAt(s, k)) != stringByteAt(prefix, k)
+        return false
+      end
+    end
+    return true
+  end
+
+  private function byteOr(s: String, i: Int) returns Int
+  do
+    if i < 0 or i >= stringLength(s)
+      return -1
+    end
+    return stringByteAt(s, i)
+  end
+
+  private function hasUnsafeByte(url: String) returns Bool
+  do
+    for i in 0..stringLength(url)
+      let c = stringByteAt(url, i)
+      if c <= 32 or c == 127 or c == 92
+        return true
+      end
+      let c1 = byteOr(url, i + 1)
+      if c == 194 and c1 >= 128 and c1 <= 159
+        return true
+      end
+      let c2 = byteOr(url, i + 2)
+      if c == 226 and c1 == 128 and (c2 == 168 or c2 == 169)
+        return true
+      end
+    end
+    return false
+  end
+
+  private function httpHostOk(url: String, at: Int) returns Bool
+    requires at >= 0
+  do
+    if at >= stringLength(url)
+      return false
+    end
+    let c = stringByteAt(url, at)
+    return c != 47 and c != 63 and c != 35 and c != 64
+  end
+
+  function isSafeHref(url: String) returns Bool
+  do
+    let n = stringLength(url)
+    if n == 0 or hasUnsafeByte(url)
+      return false
+    end
+    let c0 = stringByteAt(url, 0)
+    if c0 == 35 or c0 == 63
+      return true
+    end
+    if c0 == 47
+      return n == 1 or stringByteAt(url, 1) != 47
+    end
+    if startsWithFold(url, "./") or startsWithFold(url, "../")
+      return true
+    end
+    if startsWithFold(url, "https://")
+      return httpHostOk(url, 8)
+    end
+    if startsWithFold(url, "http://")
+      return httpHostOk(url, 7)
+    end
+    return false
+  end
+end

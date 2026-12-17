@@ -11,7 +11,7 @@ Quick lookup for SAL syntax, types, intrinsics, contracts, and CLI commands. See
 
 | Construct | Syntax |
 | --- | --- |
-| Unit / Record | `unit Cents: Int` · `record Pair<a, b> ... end` · `must record Token ... end` |
+| Unit / Refined / Record | `unit Cents: Int` · `type Port = UInt16 where self >= 1 and self <= 65535` · `record Pair<a, b> ... end` · `must record Token ... end` |
 | Choice / Interface | `choice Status<a> Ok(val: a) Err(code: Int) end` · `interface Reader ... end` |
 | Function | `function f<a>(mode x: a) returns Int effects [alloc] [do] ... end` (`do` optional) |
 | Extern function | `extern function write(text: StrSlice) returns Unit effects [io, ffi]` |
@@ -170,7 +170,7 @@ Run from the workspace with `cargo run -q -p sal-cli -- <subcommand>`. Multi-pat
 | `bench` | `sal bench <path> <functionName> [intArgs...]` — Time 1,000,000 native JIT calls. |
 | `test` | `sal test [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex\|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...` — Run `test` items and `law` property tests natively. |
 | `prove` | `sal prove [--solver auto\|rust\|bitwuzla\|z3\|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...` — Discharge obligations and optionally emit signed `sal-proved-facts/1`. |
-| `build` | `sal build [--target native\|wasm] [--release] [--size] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib_or_path>]... [--stdlib[=<dir>]] <path>... -o <out_path>` — Compile native `.o` (Cranelift or LLVM `--release`) or `.wasm`; stages `libsal_rt.a` / `libsal_stdlib_ffi.a` beside it. |
+| `build` | `sal build [--target native\|wasm] [--release] [--size] [--wasm-memory-pages <1..=1024>] [-g] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib_or_path>]... [--manifest <path>] [--diag-format=text\|json] [--stdlib[=<dir>]] <path>... -o <out_path>` — Compile native `.o` (Cranelift or LLVM `--release`) or `.wasm` (with lazy linear-memory heap & `.wasm.mjs`); stages `libsal_rt.a` / `libsal_stdlib_ffi.a` for native objects. |
 | `emit <target>` | `sal emit <c\|rust\|swift\|kotlin\|js\|st\|wgsl> [--header] [--fault=abort\|flag] [--entry <fn>]... <path>...` — Emit target source (`--header` and `--fault` apply to `c` only). |
 | `emit llvm` | `sal emit llvm [--size] [--entry <fn>]... <path>...` — Emit optimized LLVM IR to stdout. |
 | `emit lean` | `sal emit lean [--prove[=kernel\|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...` — Emit Lean 4 extraction and optionally check proofs. |

@@ -3,7 +3,7 @@
 mod diag;
 
 pub(crate) use diag::{
-    SymbolSpanDiagnostic, emit_diagnostics, take_diag_format_flag, verify_dependency_targets,
+    SymbolSpanDiagnostic, dep_target_reasons, emit_diagnostics, take_diag_format_flag, verify_dependency_targets,
 };
 
 use sal_core::{Module, check_module_native_owned, parse_module};

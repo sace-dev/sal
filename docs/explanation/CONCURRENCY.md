@@ -22,9 +22,9 @@ A data race occurs when two threads access the same memory without synchronizati
 
 Mutable Value Semantics (MVS) gives `read` callers immutable access, `edit` callers exclusive mutation (down to disjoint field paths), and `take` callers ownership transfer. The checker rejects conflicting aliases and use-after-move, and mutable aliases cannot escape a call—avoiding `'a` annotations while letting independent calls edit disjoint values in parallel.
 
-Copy-on-write shares immutable backing buffers across values: an exclusive owner mutates in place, while a shared buffer clones on write so readers keep their snapshot. Reference counts and scope exits reclaim memory deterministically without tracing GC. The native runtime protects shared handle tables for lists, maps, sets, queues, `Own<T>` handles, pools, strings, and decimals with mutexes; embedding safety still depends on the host honoring SAL's ownership and effect boundaries. [MVS formal model](../../proofs/SAL/MvsMemory.lean) · [CoW runtime](../../crates/sal-native/src/runtime/cow.rs)
+Copy-on-write shares immutable backing buffers across values: an exclusive owner mutates in place, while a shared buffer clones on write so readers keep their snapshot. Reference counts and scope exits reclaim memory deterministically without tracing GC. Since SAL 1.1.4, native heap tables for lists, maps, sets, queues, `Own<T>` boxes, pools, strings, bytes, and decimals live in per-thread `thread_local!` state with thread-tagged handles (`HANDLE_TAG_SHIFT = 40`), eliminating runtime lock contention; handles stay thread-affine on the creating thread (while `sal-stdlib-ffi` OS resource `HandleTable`s are process-wide and synchronized). WASM instances each own an isolated linear-memory heap with generational handles. Cross-thread immutable CoW snapshot sharing is planned for Phase 3; embedding safety depends on the host honoring SAL's ownership and effect boundaries. [MVS formal model](../../proofs/SAL/MvsMemory.lean) · [Native runtime](../../crates/sal-native/src/runtime.rs) · [CoW runtime](../../crates/sal-native/src/runtime/cow.rs)
 
-Pure-by-default calls exclude hidden I/O and ambient mutable state in the checked core, so a pure call with fixed inputs produces deterministic outputs and edits. The 96-core AWS burn-in ran **207.9 million concurrent runtime operations** with zero observed races or leaks in that workload. [Burn-in scope](FORMAL_VERIFICATION.md#96-core-aws-burn-in)
+Pure-by-default calls exclude hidden I/O and ambient mutable state in the checked core, so a pure call with fixed inputs produces deterministic outputs and edits. The 96-core AWS Run 4 burn-in ran **687.3 million concurrent runtime operations** with zero observed races or leaks. [Burn-in scope](FORMAL_VERIFICATION.md#96-core-aws-burn-in)
 
 ## Cancellation, `may_suspend`, and planned fibers
 
@@ -42,10 +42,10 @@ Epoch-pinned hot-swap lets in-flight calls finish on their entry version while a
 
 | Capability | Live today | Phase 3 (planned) |
 | --- | --- | --- |
-| Multicore execution | Host-owned worker threads and isolated WASM workers. | Scoped SAL tasks and work-stealing runtime. |
+| Multicore execution | Host-owned worker threads (thread-affine native handles) and isolated WASM workers. | Scoped SAL tasks, cross-thread immutable CoW snapshots, and work-stealing runtime. |
 | Ownership & cancellation | MVS `read`/`edit`/`take`, effect budgets, and Lean/Quint cancellation & `must` proofs. | Runtime enforcement of cancellation and channel transfer across tasks. |
 | Zero function coloring | Compiler-derived `may_suspend` propagation and higher-order polymorphism + Lean/Quint proofs. | Lightweight fiber suspension at I/O waits. |
 | Replay (DST) | Seeded Quint models, planted-bug checks, and stress harnesses. | Application-level task replay with injected host effects. |
 | Hot-swap | Epoch model, Lean proofs, and concurrent WASM harness. | Lock-free dispatch and epoch retirement in SACE. |
 
-[Design philosophy](PHILOSOPHY.md) · [Roadmap](../ROADMAP.md)
+[Design philosophy](PHILOSOPHY.md) · [Systems architecture plan](../design/SYSTEMS_ARCHITECTURE_PLAN.md) · [Roadmap](../ROADMAP.md)

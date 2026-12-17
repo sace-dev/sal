@@ -64,7 +64,7 @@ A symbol's `CapabilityTier` is the maximum tier required across itself and its d
 | --- | --- | --- |
 | `Core32` | `Bool`, `Unit`, integers ≤ 32 bits, `Float32`, and aggregates | MCU, GPU, PLC |
 | `Core64` | Adds 64-bit scalars, `Int128`/`UInt128`, and `Decimal` | CPU, WASM, JVM |
-| `Alloc` | Adds heap values (`String`, `Bytes`, `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`) and `alloc`, `io`, `net`, `log` | Hosted applications |
+| `Alloc` | Adds heap values (`String`, `Bytes`, `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`) and `alloc`, `io`, `net`, `log` | Hosted native & WASM (lazy linear-memory heap) |
 
 `analyze_module_targets` formats a one-line report (`Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✗ (UsesDecimal) / PLC ✗ (UsesDecimal)`) backed by all 18 live `TargetIncompatibilityReason` variants:
 
@@ -113,9 +113,9 @@ Standalone native integration (`sace-adapter-stdio`, optional `sal=builtin`) and
 | `changed_since(rev) -> Vec<SymId>` | Read exact symbol IDs modified since `rev`. |
 | `apply_edit(edit_batch) -> Result<Rev, StoreError>` | Atomically apply symbol edits and maintain incoming edges. |
 
-### Signed package certificates (Phase 2, planned)
+### Signed package certificates
 
-Published symbols will carry a certificate binding a cryptographic `ContentKey` (BLAKE3 or SHA3-256 over body, contract, and referenced contracts), the contract hash, and an ML-DSA-65 or SLH-DSA signature with signer key ID. Consumers verify the content key and signature before use and re-derive `resource_facts` and `target_compat` locally instead of trusting publisher copies. See [FUTURE_ARCHITECTURE.md](../design/FUTURE_ARCHITECTURE.md).
+Published symbols carry a certificate binding a cryptographic `ContentKey` (BLAKE3 or SHA3-256 over body, contract, and referenced contracts), the contract hash, and an ML-DSA-65 or SLH-DSA-128s signature with signer key ID. Consumers verify the content key and signature before use and re-derive `resource_facts` and `target_compat` locally instead of trusting publisher copies. Pure-SAL signing, verification, revocation, and SQLite `SalStore` persistence are live in [packages/sal-pkg](../../packages/sal-pkg/README.md); native `sal-sace` wire integration remains Phase 2. See [FUTURE_ARCHITECTURE.md](../design/FUTURE_ARCHITECTURE.md).
 
 ## Incremental proof scope and isolation
 

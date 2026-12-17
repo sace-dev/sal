@@ -1,0 +1,399 @@
+use sal::ui::search as search
+
+namespace sal.ui.route
+  private function sampleHref(i: UInt8) returns String
+  do
+    return match i % 16
+      case 0
+        "javascript:alert(1)"
+      case 1
+        "JaVaScRiPt:alert(1)"
+      case 2
+        "\tjavascript:alert(1)"
+      case 3
+        "java\tscript:alert(1)"
+      case 4
+        "data:text/html,<script>alert(1)</script>"
+      case 5
+        "vbscript:msgbox(1)"
+      case 6
+        " javascript:alert(1)"
+      case 7
+        "//evil.example/x"
+      case 8
+        "/\\evil.example"
+      case 9
+        "javascript\n:alert(1)"
+      case 10
+        "/docs/intro"
+      case 11
+        "./guide"
+      case 12
+        "#install"
+      case 13
+        "https://sal-lang.org/docs"
+      case 14
+        "HTTP://example.com/"
+      else
+        "?q=hash"
+    end
+  end
+
+  private function samplePath(i: UInt8) returns String
+  do
+    return match i % 12
+      case 0
+        "/"
+      case 1
+        ""
+      case 2
+        "/docs/intro/"
+      case 3
+        "//docs///intro"
+      case 4
+        "/docs/../etc/passwd"
+      case 5
+        "/a/%2e%2e/b"
+      case 6
+        "/stdlib/text?q=split#top"
+      case 7
+        "benchmarks#chart"
+      case 8
+        "/./a/./b/"
+      case 9
+        "\\docs\\x"
+      case 10
+        "/docs/%E2%9C%93"
+      else
+        "/x?y"
+    end
+  end
+
+  law safeHrefRejectsSchemes(i: UInt8)
+    let u = sampleHref(i)
+    ensures i % 16 < 10 implies not isSafeHref(u)
+    ensures i % 16 >= 10 implies isSafeHref(u)
+    proof tested
+  end
+
+  law traversalMeansNotNormalized(i: UInt8)
+    let p = samplePath(i)
+    ensures hasTraversal(p) implies not isNormalizedPath(p)
+    ensures i % 12 == 4 or i % 12 == 5 implies hasTraversal(p)
+    ensures i % 12 == 0 implies isNormalizedPath(p)
+    proof tested
+  end
+
+  law hitBeforeIsStrictTotalOrder(s1: Int, i1: Int, s2: Int, i2: Int)
+    let a = search::SearchHit(index: i1, score: s1)
+    let b = search::SearchHit(index: i2, score: s2)
+    ensures not (search::hitBefore(a, b) and search::hitBefore(b, a))
+    ensures i1 != i2 implies search::hitBefore(a, b) or search::hitBefore(b, a)
+    ensures not search::hitBefore(a, a)
+    proof tested
+  end
+
+  test "route: normalizePath is idempotent over samples" effects [alloc]
+  do
+    for k in 0..24
+      let p = normalizePath(samplePath(k as UInt8))
+      assertEq(normalizePath(p), p)
+      assert(isNormalizedPath(p))
+      assert(not hasTraversal(p))
+    end
+  end
+
+  test "route: normalizePath" effects [alloc]
+  do
+    assertEq(normalizePath(""), "/")
+    assertEq(normalizePath("/"), "/")
+    assertEq(normalizePath("/docs/intro/"), "/docs/intro")
+    assertEq(normalizePath("//docs///intro//"), "/docs/intro")
+    assertEq(normalizePath("/stdlib/text?q=split#top"), "/stdlib/text")
+    assertEq(normalizePath("benchmarks#chart"), "/benchmarks")
+    assertEq(normalizePath("/./a/./b/"), "/a/b")
+    assertEq(normalizePath("/docs/../etc/passwd"), "/")
+    assertEq(normalizePath("/a/%2e%2e/b"), "/")
+    assertEq(normalizePath("/a/%2E%2e"), "/")
+    assertEq(normalizePath("\\..\\secret"), "/")
+    assertEq(normalizePath("/a/..."), "/a/...")
+    assertEq(normalizePath("/#/frag/../x"), "/")
+  end
+
+  test "route: parseUrl" effects [alloc]
+  do
+    let u = parseUrl("/docs/lang//types/?tab=x&y=1#sec")
+    assertEq(u.path, "/docs/lang/types")
+    assertEq(listLength(u.segments), 3)
+    assertEq(listGet(u.segments, 1), "lang")
+    assertEq(u.query, "tab=x&y=1")
+    let root = parseUrl("/?a#b?c")
+    assertEq(root.path, "/")
+    assertEq(listLength(root.segments), 0)
+    assertEq(root.query, "a")
+    assertEq(parseUrl("/x#a?b").query, "")
+  end
+
+  test "route: parseQuery and queryGet" effects [alloc]
+  do
+    let ps = parseQuery("?q=hash%20map&cat=stdlib&empty=&flag&&a+b=c%2Bd;x=%E2%9C%93")
+    assertEq(listLength(ps), 6)
+    assertEq(queryGet(ps, "q"), Some("hash map"))
+    assertEq(queryGet(ps, "cat"), Some("stdlib"))
+    assertEq(queryGet(ps, "empty"), Some(""))
+    assertEq(queryGet(ps, "flag"), Some(""))
+    assertEq(queryGet(ps, "a b"), Some("c+d"))
+    assertEq(queryGet(ps, "x"), Some("✓"))
+    assertEq(queryGet(ps, "missing"), None)
+    let dup = parseQuery("k=1&k=2")
+    assertEq(queryGet(dup, "k"), Some("1"))
+    assertEq(listLength(parseQuery("")), 0)
+  end
+
+  test "route: percentDecode is safe" effects [alloc]
+  do
+    assertEq(percentDecode("a%41%62"), "aAb")
+    assertEq(percentDecode("100%"), "100%")
+    assertEq(percentDecode("%zz%4"), "%zz%4")
+    assertEq(percentDecode("a%00b"), "a%00b")
+    assertEq(percentDecode("%0a%7F"), "%0a%7F")
+    assertEq(percentDecode("%FF%FE"), "%FF%FE")
+    assertEq(percentDecode("%3Cscript%3E"), "<script>")
+  end
+
+  test "route: matchPattern captures params" effects [alloc]
+  do
+    let home = matchPattern("/", "/")
+    assert(home.matched)
+    assertEq(listLength(home.params), 0)
+    assert(matchPattern("/", "").matched)
+    assert(matchPattern("/benchmarks", "/benchmarks/?sort=fast").matched)
+    assert(not matchPattern("/benchmarks", "/benchmark").matched)
+    assert(not matchPattern("/benchmarks", "/benchmarks/x").matched)
+    let d = matchPattern("/docs/:section/:page", "/docs/lang/types#top")
+    assert(d.matched)
+    assertEq(paramGet(d, "section"), Some("lang"))
+    assertEq(paramGet(d, "page"), Some("types"))
+    assertEq(paramGet(d, "nope"), None)
+    let m = matchPattern("/stdlib/:module", "/stdlib/hash%20map")
+    assertEq(paramGet(m, "module"), Some("hash map"))
+    assert(not matchPattern("/docs/:section/:page", "/docs/lang").matched)
+    assert(not matchPattern("/docs/:section/:page", "/docs/../../etc").matched)
+    assert(not matchPattern("/stdlib/:module", "/stdlib/%2e%2e").matched)
+    assertEq(paramGet(matchPattern("/stdlib/:module", "/docs/x"), "module"), None)
+  end
+
+  test "route: matchPattern rejects unsafe decoded params" effects [alloc]
+  do
+    assert(not matchPattern("/docs/:slug", "/docs/..%2Fsecret").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/%2e%2e").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/%2E").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/a%2Fb").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/a%5Cb").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/a\tb").matched)
+    assert(not matchPattern("/docs/:slug", "/docs/a\rb").matched)
+    assertEq(paramGet(matchPattern("/docs/:slug", "/docs/a..b"), "slug"), Some("a..b"))
+    assertEq(paramGet(matchPattern("/docs/:slug", "/docs/%2e%2e%2e"), "slug"), Some("..."))
+    assert(isSafeParam("ok"))
+  end
+
+  test "route: plus is a space only in query strings" effects [alloc]
+  do
+    assertEq(paramGet(matchPattern("/tags/:t", "/tags/a+b"), "t"), Some("a+b"))
+    assertEq(paramGet(matchPattern("/tags/:t", "/tags/c++"), "t"), Some("c++"))
+    assertEq(paramGet(matchPattern("/tags/:t", "/tags/a%2Bb%20c"), "t"), Some("a+b c"))
+    assertEq(percentDecodePath("a+b"), "a+b")
+    assertEq(percentDecode("a+b"), "a b")
+    assertEq(queryGet(parseQuery("?q=a+b"), "q"), Some("a b"))
+  end
+
+  private function withBytes(prefix: String, a: Int, b: Int, c: Int) returns String effects [alloc]
+  do
+    var out = bytesNew()
+    bytesAppend(out, bytesFromString(prefix))
+    bytesPush(out, a as UInt8)
+    bytesPush(out, b as UInt8)
+    if c >= 0
+      bytesPush(out, c as UInt8)
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  test "route: isSafeHref rejects C1 controls and line separators" effects [alloc]
+  do
+    assert(not isSafeHref(withBytes("/a", 194, 128, -1)))
+    assert(not isSafeHref(withBytes("/a", 194, 133, -1)))
+    assert(not isSafeHref(withBytes("https://x.test/", 194, 159, -1)))
+    assert(not isSafeHref(withBytes("/a", 226, 128, 168)))
+    assert(not isSafeHref(withBytes("#", 226, 128, 169)))
+    assert(not isSafeHref(withBytes("/", 97, 127, -1)))
+    assert(isSafeHref(withBytes("/a", 194, 160, -1)))
+    assert(isSafeHref(withBytes("/a", 226, 128, 170)))
+    assert(isSafeHref("/docs/%E2%80%A8"))
+    assert(isSafeHref("/café"))
+  end
+
+  test "route: isSafeHref allows relative and http(s)" effects none
+  do
+    assert(isSafeHref("/"))
+    assert(isSafeHref("/docs/intro?x=1&y=2#a"))
+    assert(isSafeHref("./guide"))
+    assert(isSafeHref("../up"))
+    assert(isSafeHref("#anchor"))
+    assert(isSafeHref("?q=1"))
+    assert(isSafeHref("https://sal-lang.org/"))
+    assert(isSafeHref("HtTpS://example.com"))
+    assert(isSafeHref("http://localhost:8080/x"))
+  end
+
+  test "route: isSafeHref rejects XSS vectors" effects none
+  do
+    assert(not isSafeHref(""))
+    assert(not isSafeHref("javascript:alert(1)"))
+    assert(not isSafeHref("JaVaScRiPt:alert(1)"))
+    assert(not isSafeHref("\tjavascript:alert(1)"))
+    assert(not isSafeHref("java\nscript:alert(1)"))
+    assert(not isSafeHref("java\rscript:alert(1)"))
+    assert(not isSafeHref(" javascript:alert(1)"))
+    assert(not isSafeHref("data:text/html;base64,PHNjcmlwdD4="))
+    assert(not isSafeHref("DATA:image/svg+xml,x"))
+    assert(not isSafeHref("vbscript:msgbox(1)"))
+    assert(not isSafeHref("file:///etc/passwd"))
+    assert(not isSafeHref("mailto:a@b.c"))
+    assert(not isSafeHref("//evil.example"))
+    assert(not isSafeHref("/\\evil.example"))
+    assert(not isSafeHref("https:evil.example"))
+    assert(not isSafeHref("https://"))
+    assert(not isSafeHref("https:///path"))
+    assert(not isSafeHref("https://@evil.example"))
+    assert(not isSafeHref("https://good.example\\@evil.example"))
+    assert(not isSafeHref("/ok space"))
+    assert(not isSafeHref("guide"))
+    assert(not isSafeHref("&#106;avascript&#58;alert(1)"))
+    assert(not isSafeHref(" /docs"))
+  end
+
+  private function corpus() returns List<search::SearchItem> effects [alloc]
+  do
+    var xs: List<search::SearchItem> = listNew()
+    listPush(xs, search::SearchItem(
+      id: "hash-map",
+      title: "Hash Map",
+      category: "stdlib",
+      keywords: "dictionary table key value",
+    ))
+    listPush(xs, search::SearchItem(
+      id: "hash",
+      title: "Hashing",
+      category: "stdlib",
+      keywords: "siphash xxhash fnv crc",
+    ))
+    listPush(xs, search::SearchItem(
+      id: "bench-hash",
+      title: "Hash Throughput",
+      category: "benchmarks",
+      keywords: "speed map insert",
+    ))
+    listPush(xs, search::SearchItem(
+      id: "intro",
+      title: "Introduction",
+      category: "docs",
+      keywords: "getting started",
+    ))
+    listPush(xs, search::SearchItem(
+      id: "maps",
+      title: "Map Types",
+      category: "docs",
+      keywords: "hash map list",
+    ))
+    listPush(xs, search::SearchItem(
+      id: "json",
+      title: "JSON",
+      category: "stdlib",
+      keywords: "parse stringify",
+    ))
+    return xs
+  end
+
+  test "search: tokenize folds case and splits" effects [alloc]
+  do
+    let t = search::tokenize("  Hash-MAP, json!! ✓x ")
+    assertEq(listLength(t), 4)
+    assertEq(listGet(t, 0), "hash")
+    assertEq(listGet(t, 1), "map")
+    assertEq(listGet(t, 2), "json")
+    assertEq(listGet(t, 3), "✓x")
+    assertEq(listLength(search::tokenize(" ,;- ")), 0)
+  end
+
+  test "search: fieldScore tiers" effects none
+  do
+    assertEq(search::fieldScore("Hash", "hash"), 4)
+    assertEq(search::fieldScore("Hash Map", "map"), 3)
+    assertEq(search::fieldScore("Hashing", "hash"), 2)
+    assertEq(search::fieldScore("Rehash", "hash"), 1)
+    assertEq(search::fieldScore("JSON", "xml"), 0)
+    assertEq(search::fieldScore("JSON", ""), 0)
+  end
+
+  test "search: scoreItem" effects [alloc]
+  do
+    let xs = corpus()
+    assert(search::scoreItem("hash map", listGet(xs, 0)) > search::scoreItem("hash map", listGet(xs, 4)))
+    assertEq(search::scoreItem("json xml", listGet(xs, 5)), 0)
+    assertEq(search::scoreItem("", listGet(xs, 3)), 1)
+    assert(search::scoreItem("HASH", listGet(xs, 1)) > 0)
+    assert(search::scoreItem("stdlib", listGet(xs, 5)) > 0)
+  end
+
+  test "search: searchAndRank ranks and filters" effects [alloc]
+  do
+    let xs = corpus()
+    let r = search::searchAndRank(xs, "hash map", "")
+    assertEq(listLength(r), 3)
+    assertEq(listGet(r, 0), 0)
+    assertEq(listGet(r, 1), 4)
+    assertEq(listGet(r, 2), 2)
+    let f = search::searchAndRank(xs, "Hash", "STDLIB")
+    assertEq(listLength(f), 2)
+    assertEq(listGet(f, 0), 0)
+    assertEq(listGet(f, 1), 1)
+    let all = search::searchAndRank(xs, "  ", "docs")
+    assertEq(listLength(all), 2)
+    assertEq(listGet(all, 0), 3)
+    assertEq(listGet(all, 1), 4)
+    assertEq(listLength(search::searchAndRank(xs, "zzz", "")), 0)
+  end
+
+  test "search: ranking is deterministic and sorted" effects [alloc]
+  do
+    let xs = corpus()
+    var q = 0
+    while q < 4
+      decreases 4 - q
+      let query = match q
+        case 0
+          "hash"
+        case 1
+          "map"
+        case 2
+          "s"
+        else
+          ""
+      end
+      let a = search::rankHits(xs, query, "")
+      let b = search::rankHits(xs, query, "")
+      assertEq(listLength(a), listLength(b))
+      for i in 0..listLength(a)
+        assertEq(listGet(a, i).index, listGet(b, i).index)
+        assertEq(listGet(a, i).score, search::scoreItem(query, listGet(xs, listGet(a, i).index)))
+        if i > 0
+          assert(search::hitBefore(listGet(a, i - 1), listGet(a, i)))
+        end
+      end
+      q = q + 1
+    end
+  end
+end

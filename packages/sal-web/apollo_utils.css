@@ -1,0 +1,93 @@
+/* Apollo design system: surface/spacing/radius/align/type/grid utilities + responsive. */
+
+/* ---------- surface (sal-ui Surface: none/card/elevated/glass/code/pill) ---------- */
+.sal-surface-none { background: transparent; border-color: transparent; box-shadow: none; }
+.sal-surface-card { background: var(--sal-surface); border: 1px solid var(--sal-border); }
+.sal-surface-elevated { background: var(--sal-surface-raised); border: 1px solid var(--sal-border); box-shadow: var(--sal-shadow); }
+.sal-surface-code { background: var(--sal-surface-sunken); border: 1px solid var(--sal-border); font-family: var(--sal-mono); }
+.sal-surface-pill { display: inline-flex; align-items: center; border: 1px solid var(--sal-border-strong); border-radius: 999px; }
+.sal-surface-glass {
+  background: var(--sal-glass);
+  border: 1px solid var(--sal-border);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+/* ---------- spacing scale (0..6) ---------- */
+.sal-pad-0 { padding: var(--sal-space-0); }
+.sal-pad-1 { padding: var(--sal-space-1); }
+.sal-pad-2 { padding: var(--sal-space-2); }
+.sal-pad-3 { padding: var(--sal-space-3); }
+.sal-pad-4 { padding: var(--sal-space-4); }
+.sal-pad-5 { padding: var(--sal-space-5); }
+.sal-pad-6 { padding: var(--sal-space-6); }
+.sal-gap-0 { gap: var(--sal-space-0); }
+.sal-gap-1 { gap: var(--sal-space-1); }
+.sal-gap-2 { gap: var(--sal-space-2); }
+.sal-gap-3 { gap: var(--sal-space-3); }
+.sal-gap-4 { gap: var(--sal-space-4); }
+.sal-gap-5 { gap: var(--sal-space-5); }
+.sal-gap-6 { gap: var(--sal-space-6); }
+
+/* ---------- radius ---------- */
+.sal-radius-none { border-radius: 0; }
+.sal-radius-sm { border-radius: var(--sal-radius-sm); }
+.sal-radius-md { border-radius: var(--sal-radius-md); }
+.sal-radius-lg { border-radius: var(--sal-radius-lg); }
+.sal-radius-full { border-radius: 999px; }
+
+/* ---------- align / justify ---------- */
+.sal-align-start { align-items: flex-start; }
+.sal-align-center { align-items: center; }
+.sal-align-end { align-items: flex-end; }
+.sal-align-stretch { align-items: stretch; }
+.sal-align-baseline { align-items: baseline; }
+.sal-text.sal-align-center,
+.sal-heading.sal-align-center { text-align: center; }
+.sal-text.sal-align-end,
+.sal-heading.sal-align-end { text-align: end; }
+.sal-justify-start { justify-content: flex-start; }
+.sal-justify-center { justify-content: center; }
+.sal-justify-end { justify-content: flex-end; }
+.sal-justify-between { justify-content: space-between; }
+.sal-justify-around { justify-content: space-around; }
+.sal-justify-evenly { justify-content: space-evenly; }
+
+/* ---------- type size / weight ---------- */
+.sal-size-xs { font-size: 0.75rem; }
+.sal-size-sm { font-size: 0.875rem; }
+.sal-size-md { font-size: 1rem; }
+.sal-size-lg { font-size: 1.125rem; }
+.sal-size-xl { font-size: 1.375rem; }
+.sal-size-2xl { font-size: clamp(1.6rem, 1.25rem + 1.5vw, 2rem); }
+.sal-size-3xl { font-size: clamp(1.9rem, 1.4rem + 2.2vw, 2.75rem); }
+.sal-weight-normal { font-weight: 400; }
+.sal-weight-medium { font-weight: 500; }
+.sal-weight-semibold { font-weight: 600; }
+.sal-weight-bold { font-weight: 700; }
+
+/* ---------- grid columns ---------- */
+.sal-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+.sal-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sal-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sal-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sal-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.sal-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.sal-cols-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.sal-cols-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.sal-cols-9 { grid-template-columns: repeat(9, minmax(0, 1fr)); }
+.sal-cols-10 { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+.sal-cols-11 { grid-template-columns: repeat(11, minmax(0, 1fr)); }
+.sal-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+
+/* ---------- flags / max width ---------- */
+.sal-grow { flex: 1 1 0%; min-width: 0; }
+.sal-wrap { flex-wrap: wrap; }
+.sal-mono { font-family: var(--sal-mono); font-variant-ligatures: none; }
+.sal-maxw-none { max-width: none; }
+.sal-maxw-sm { max-width: 24rem; }
+.sal-maxw-md { max-width: 40rem; }
+.sal-maxw-lg { max-width: 56rem; }
+.sal-maxw-xl { max-width: 72rem; }
+.sal-maxw-full { max-width: 100%; }
+[class*="sal-maxw-"] { width: 100%; margin-inline: auto; }

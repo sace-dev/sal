@@ -1,0 +1,352 @@
+use stdlib::json as json
+
+namespace sal.ui
+  function wireVersion() returns Int
+    ensures result == 1
+  do
+    return 1
+  end
+
+  function maxEventKeys() returns Int
+    ensures result == 16
+  do
+    return 16
+  end
+
+  private function putStr(edit doc: json::JsonDoc, obj: Int, key: String, value: String)
+    effects [alloc]
+  do
+    let v = json::addString(edit doc, value)
+    let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: key, valueId: v))
+  end
+
+  private function putOptStr(edit doc: json::JsonDoc, obj: Int, key: String, value: String)
+    effects [alloc]
+  do
+    if stringLength(value) > 0
+      putStr(edit doc, obj, key, value)
+    end
+  end
+
+  private function putInt(edit doc: json::JsonDoc, obj: Int, key: String, value: Int)
+    effects [alloc]
+  do
+    let v = json::addInt(edit doc, value as Int64)
+    let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: key, valueId: v))
+  end
+
+  private function putBool(edit doc: json::JsonDoc, obj: Int, key: String, value: Bool)
+    effects [alloc]
+  do
+    let v = json::addBool(edit doc, value)
+    let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: key, valueId: v))
+  end
+
+  private function putStyle(edit doc: json::JsonDoc, obj: Int, st: UiStyle) effects [alloc]
+  do
+    let s = json::addObject(edit doc)
+    if st.tone != Tone::Default
+      putStr(edit doc, s, "tone", toneName(st.tone))
+    end
+    putOptStr(edit doc, s, "surface", surfaceName(st.surface))
+    putOptStr(edit doc, s, "pad", spaceName(st.pad))
+    putOptStr(edit doc, s, "gap", spaceName(st.gap))
+    putOptStr(edit doc, s, "radius", radiusName(st.radius))
+    putOptStr(edit doc, s, "align", alignName(st.align))
+    putOptStr(edit doc, s, "justify", justifyName(st.justify))
+    putOptStr(edit doc, s, "size", textSizeName(st.size))
+    putOptStr(edit doc, s, "weight", fontWeightName(st.weight))
+    if st.cols > 0
+      putInt(edit doc, s, "cols", clampCols(st.cols))
+    end
+    if st.grow
+      putBool(edit doc, s, "grow", true)
+    end
+    if st.wrap
+      putBool(edit doc, s, "wrap", true)
+    end
+    if st.mono
+      putBool(edit doc, s, "mono", true)
+    end
+    putOptStr(edit doc, s, "maxW", maxWidthName(st.maxW))
+    let filled = json::objectLen(doc, s)
+    if unwrapOr(filled, 0) > 0
+      let _ = json::objectSet(edit doc, obj, json::ObjectEntry(key: "s", valueId: s))
+    end
+  end
+
+  private function encodeNodeShell(edit doc: json::JsonDoc, n: UiNodeRec) returns Int
+    effects [alloc]
+  do
+    let o = json::addObject(edit doc)
+    putStr(edit doc, o, "k", nodeKindName(n.kind))
+    putOptStr(edit doc, o, "key", n.key)
+    putOptStr(edit doc, o, "id", n.id)
+    putOptStr(edit doc, o, "text", n.text)
+    putOptStr(edit doc, o, "href", n.href)
+    putOptStr(edit doc, o, "src", n.src)
+    putOptStr(edit doc, o, "alt", n.alt)
+    putOptStr(edit doc, o, "placeholder", n.placeholder)
+    putOptStr(edit doc, o, "value", n.value)
+    if n.checked
+      putBool(edit doc, o, "checked", true)
+    end
+    if n.disabled
+      putBool(edit doc, o, "disabled", true)
+    end
+    if n.level > 0
+      putInt(edit doc, o, "level", n.level)
+    end
+    putOptStr(edit doc, o, "island", n.island)
+    putOptStr(edit doc, o, "chunk", n.chunk)
+    putStyle(edit doc, o, n.style)
+    return o
+  end
+
+  private record TreeSlots
+    objOf: List<Int>
+    arrOf: List<Int>
+    order: List<Int>
+  end
+
+  private function encodeTree(edit doc: json::JsonDoc, tree: UiTree, root: Int) returns Int
+    effects [alloc]
+  do
+    if not isNodeId(tree, root)
+      let empty = json::addObject(edit doc)
+      putStr(edit doc, empty, "k", "box")
+      return empty
+    end
+    var slots = TreeSlots(objOf: listNew(), arrOf: listNew(), order: listNew())
+    for i in 0..listLength(tree.nodes)
+      listPush(slots.objOf, -1)
+      listPush(slots.arrOf, -1)
+    end
+    listPush(slots.order, root)
+    var head = 0
+    while head < listLength(slots.order)
+      let id = listGet(slots.order, head)
+      head = head + 1
+      let n = listGet(tree.nodes, id)
+      let o = encodeNodeShell(edit doc, n)
+      listSet(slots.objOf, id, o)
+      if n.parent >= 0 and id != root
+        let _ = json::arrayPush(edit doc, listGet(slots.arrOf, n.parent), o)
+      end
+      if n.childCount > 0
+        let arr = json::addArray(edit doc)
+        let _ = json::objectSet(edit doc, o, json::ObjectEntry(key: "c", valueId: arr))
+        listSet(slots.arrOf, id, arr)
+        var c = n.firstChild
+        while c >= 0 and listGet(slots.objOf, c) < 0
+          listPush(slots.order, c)
+          listSet(slots.objOf, c, 0)
+          c = listGet(tree.nodes, c).nextSibling
+        end
+      end
+    end
+    let rootObj = listGet(slots.objOf, root)
+    let a = listDrop(slots.objOf)
+    let b = listDrop(slots.arrOf)
+    let d = listDrop(slots.order)
+    return rootObj
+  end
+
+  private function encodeCmd(edit doc: json::JsonDoc, cmd: AppCmd) returns Int effects [alloc]
+  do
+    let o = json::addObject(edit doc)
+    match cmd
+      case AppCmd::Navigate(path, replace)
+        putStr(edit doc, o, "k", "navigate")
+        putStr(edit doc, o, "path", path)
+        putBool(edit doc, o, "replace", replace)
+      case AppCmd::Title(text)
+        putStr(edit doc, o, "k", "title")
+        putStr(edit doc, o, "text", text)
+      case AppCmd::KvGet(id, key)
+        putStr(edit doc, o, "k", "kv_get")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "key", key)
+      case AppCmd::KvSet(id, key, value)
+        putStr(edit doc, o, "k", "kv_set")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "key", key)
+        putStr(edit doc, o, "value", value)
+      case AppCmd::KvDel(id, key)
+        putStr(edit doc, o, "k", "kv_del")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "key", key)
+      case AppCmd::DbGet(id, store, key)
+        putStr(edit doc, o, "k", "db_get")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "store", store)
+        putStr(edit doc, o, "key", key)
+      case AppCmd::DbPut(id, store, key, value)
+        putStr(edit doc, o, "k", "db_put")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "store", store)
+        putStr(edit doc, o, "key", key)
+        putStr(edit doc, o, "value", value)
+      case AppCmd::DbDel(id, store, key)
+        putStr(edit doc, o, "k", "db_del")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "store", store)
+        putStr(edit doc, o, "key", key)
+      case AppCmd::DbList(id, store)
+        putStr(edit doc, o, "k", "db_list")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "store", store)
+      case AppCmd::HttpFetch(id, method, url, body)
+        putStr(edit doc, o, "k", "http_fetch")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "method", method)
+        putStr(edit doc, o, "url", url)
+        putStr(edit doc, o, "body", body)
+      case AppCmd::CookieGet(id, name)
+        putStr(edit doc, o, "k", "cookie_get")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "name", name)
+      case AppCmd::CookieSet(id, name, value, maxAge)
+        putStr(edit doc, o, "k", "cookie_set")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "name", name)
+        putStr(edit doc, o, "value", value)
+        if maxAge >= 0
+          putInt(edit doc, o, "maxAge", maxAge)
+        end
+      case AppCmd::PrefetchChunk(chunk)
+        putStr(edit doc, o, "k", "prefetch_chunk")
+        putStr(edit doc, o, "chunk", chunk)
+      case AppCmd::ClipboardCopy(id, text)
+        putStr(edit doc, o, "k", "clipboard_copy")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "text", text)
+    end
+    return o
+  end
+
+  function encodeFrame(frame: SalFrame) returns String effects [alloc]
+  do
+    var doc = json::docNew()
+    let top = json::addObject(edit doc)
+    putInt(edit doc, top, "v", wireVersion())
+    putStr(edit doc, top, "title", frame.title)
+    let treeObj = encodeTree(edit doc, frame.tree, frame.root)
+    let _ = json::objectSet(edit doc, top, json::ObjectEntry(key: "tree", valueId: treeObj))
+    let arr = json::addArray(edit doc)
+    for i in 0..listLength(frame.cmds)
+      let c = encodeCmd(edit doc, listGet(frame.cmds, i))
+      let _ = json::arrayPush(edit doc, arr, c)
+    end
+    let _ = json::objectSet(edit doc, top, json::ObjectEntry(key: "cmds", valueId: arr))
+    let _ = json::setRoot(edit doc, top)
+    let out = json::stringify(doc)
+    json::docDrop(take doc)
+    return out
+  end
+
+  private function optStrField(doc: json::JsonDoc, obj: Int, key: String) returns Result<String, String>
+    effects [alloc]
+  do
+    return match json::objectGet(doc, obj, key)
+      case None
+        Ok("")
+      case Some(v)
+        match json::asString(doc, v)
+          case Some(s)
+            Ok(s)
+          case None
+            Err(stringConcat("event field is not a string: ", key))
+        end
+    end
+  end
+
+  private function optBoolField(doc: json::JsonDoc, obj: Int, key: String) returns Result<Bool, String>
+    effects [alloc]
+  do
+    return match json::objectGet(doc, obj, key)
+      case None
+        Ok(false)
+      case Some(v)
+        match json::asBool(doc, v)
+          case Some(b)
+            Ok(b)
+          case None
+            Err(stringConcat("event field is not a bool: ", key))
+        end
+    end
+  end
+
+  private function optStatusField(doc: json::JsonDoc, obj: Int) returns Result<Int, String>
+  do
+    return match json::objectGet(doc, obj, "status")
+      case None
+        Ok(0)
+      case Some(v)
+        match json::asInt(doc, v)
+          case Some(i)
+            if i >= 0 and i <= 999
+              Ok(i as Int)
+            else
+              Err("event status out of range")
+            end
+          case None
+            Err("event field is not an int: status")
+        end
+    end
+  end
+
+  private function checkEventKeys(doc: json::JsonDoc, obj: Int) returns Result<Unit, String>
+  do
+    let len = unwrapOr(json::objectLen(doc, obj), 0)
+    if len > maxEventKeys()
+      return Err("event has too many fields")
+    end
+    return Ok()
+  end
+
+  private function readEvent(doc: json::JsonDoc) returns Result<SalEvent, String> effects [alloc]
+  do
+    let obj = json::root(doc)
+    if json::kind(doc, obj) != Some(json::JsonKind::Object)
+      return Err("event must be a JSON object")
+    end
+    try checkEventKeys(doc, obj)
+    let kindName = match json::objectGet(doc, obj, "kind")
+      case None
+        return Err("event is missing kind")
+      case Some(v)
+        match json::asString(doc, v)
+          case Some(s)
+            s
+          case None
+            return Err("event kind is not a string")
+        end
+    end
+    let kind = match eventKindFromName(kindName)
+      case Some(k)
+        k
+      case None
+        return Err(stringConcat("unknown event kind: ", kindName))
+    end
+    let id = try optStrField(doc, obj, "id")
+    let value = try optStrField(doc, obj, "value")
+    let checked = try optBoolField(doc, obj, "checked")
+    let ok = try optBoolField(doc, obj, "ok")
+    let status = try optStatusField(doc, obj)
+    return Ok(SalEvent(kind: kind, id: id, value: value, checked: checked, ok: ok, status: status))
+  end
+
+  function decodeEvent(raw: String) returns Result<SalEvent, String> effects [alloc]
+  do
+    let doc = match json::parse(raw)
+      case Ok(d)
+        d
+      case Err(_)
+        return Err("malformed event JSON")
+    end
+    let result = readEvent(doc)
+    json::docDrop(take doc)
+    return result
+  end
+end

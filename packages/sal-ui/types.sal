@@ -1,0 +1,232 @@
+namespace sal.ui
+  choice NodeKind
+    Row
+    Col
+    Stack
+    Scroll
+    Grid
+    Box
+    Text
+    Heading
+    Button
+    Input
+    Toggle
+    Link
+    Code
+    Badge
+    Image
+    Island
+    Spacer
+  end
+
+  record UiNodeRec
+    kind: NodeKind
+    key: String
+    id: String
+    text: String
+    href: String
+    src: String
+    alt: String
+    placeholder: String
+    value: String
+    checked: Bool
+    disabled: Bool
+    level: Int
+    island: String
+    chunk: String
+    style: UiStyle
+    parent: Int
+    firstChild: Int
+    lastChild: Int
+    nextSibling: Int
+    childCount: Int
+  end
+
+  record UiTree
+    nodes: List<UiNodeRec>
+  end
+
+  choice AppCmd
+    Navigate(path: String, replace: Bool)
+    Title(text: String)
+    KvGet(id: String, key: String)
+    KvSet(id: String, key: String, value: String)
+    KvDel(id: String, key: String)
+    DbGet(id: String, store: String, key: String)
+    DbPut(id: String, store: String, key: String, value: String)
+    DbDel(id: String, store: String, key: String)
+    DbList(id: String, store: String)
+    HttpFetch(id: String, method: String, url: String, body: String)
+    CookieGet(id: String, name: String)
+    CookieSet(id: String, name: String, value: String, maxAge: Int)
+    PrefetchChunk(chunk: String)
+    ClipboardCopy(id: String, text: String)
+  end
+
+  choice SalEventKind
+    Click
+    Input
+    Toggle
+    Submit
+    Route
+    Kv
+    Db
+    Http
+    Cookie
+    Clipboard
+    Timer
+  end
+
+  record SalEvent
+    kind: SalEventKind
+    id: String
+    value: String
+    checked: Bool
+    ok: Bool
+    status: Int
+  end
+
+  record SalFrame
+    title: String
+    tree: UiTree
+    root: Int
+    cmds: List<AppCmd>
+  end
+
+  function nodeKindName(k: NodeKind) returns String
+  do
+    return match k
+      case NodeKind::Row
+        "row"
+      case NodeKind::Col
+        "col"
+      case NodeKind::Stack
+        "stack"
+      case NodeKind::Scroll
+        "scroll"
+      case NodeKind::Grid
+        "grid"
+      case NodeKind::Box
+        "box"
+      case NodeKind::Text
+        "text"
+      case NodeKind::Heading
+        "heading"
+      case NodeKind::Button
+        "button"
+      case NodeKind::Input
+        "input"
+      case NodeKind::Toggle
+        "toggle"
+      case NodeKind::Link
+        "link"
+      case NodeKind::Code
+        "code"
+      case NodeKind::Badge
+        "badge"
+      case NodeKind::Image
+        "image"
+      case NodeKind::Island
+        "island"
+      case NodeKind::Spacer
+        "spacer"
+    end
+  end
+
+  function acceptsChildren(k: NodeKind) returns Bool
+  do
+    return match k
+      case NodeKind::Row
+        true
+      case NodeKind::Col
+        true
+      case NodeKind::Stack
+        true
+      case NodeKind::Scroll
+        true
+      case NodeKind::Grid
+        true
+      case NodeKind::Box
+        true
+      case NodeKind::Button
+        true
+      case NodeKind::Link
+        true
+      else
+        false
+    end
+  end
+
+  function eventKindFromName(name: String) returns Option<SalEventKind>
+  do
+    if name == "click"
+      return Some(SalEventKind::Click)
+    end
+    if name == "input"
+      return Some(SalEventKind::Input)
+    end
+    if name == "toggle"
+      return Some(SalEventKind::Toggle)
+    end
+    if name == "submit"
+      return Some(SalEventKind::Submit)
+    end
+    if name == "route"
+      return Some(SalEventKind::Route)
+    end
+    if name == "kv"
+      return Some(SalEventKind::Kv)
+    end
+    if name == "db"
+      return Some(SalEventKind::Db)
+    end
+    if name == "http"
+      return Some(SalEventKind::Http)
+    end
+    if name == "cookie"
+      return Some(SalEventKind::Cookie)
+    end
+    if name == "clipboard"
+      return Some(SalEventKind::Clipboard)
+    end
+    if name == "timer"
+      return Some(SalEventKind::Timer)
+    end
+    return None
+  end
+
+  function nodeCount(tree: UiTree) returns Int
+    ensures result >= 0
+  do
+    return listLength(tree.nodes)
+  end
+
+  function isNodeId(tree: UiTree, id: Int) returns Bool
+  do
+    return id >= 0 and id < listLength(tree.nodes)
+  end
+
+  function nodeAt(tree: UiTree, id: Int) returns Option<UiNodeRec>
+  do
+    if not isNodeId(tree, id)
+      return None
+    end
+    return Some(listGet(tree.nodes, id))
+  end
+
+  function childIds(tree: UiTree, id: Int) returns List<Int> effects [alloc]
+  do
+    var out: List<Int> = listNew()
+    if not isNodeId(tree, id)
+      return out
+    end
+    var c = listGet(tree.nodes, id).firstChild
+    var guard = listLength(tree.nodes)
+    while c >= 0 and guard > 0
+      listPush(out, c)
+      c = listGet(tree.nodes, c).nextSibling
+      guard = guard - 1
+    end
+    return out
+  end
+end

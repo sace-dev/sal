@@ -1,0 +1,11 @@
+/* Apollo design system for sal-ui/v1 (packages/sal-web/dom.mjs).
+   Dark by default; opt into light with [data-sal-theme="light"].
+   Entry stylesheet: link this one file; it pulls in the Apollo layers in order.
+   `mountSalApp` puts `class="sal-root"` on its root; add it (or `data-sal-theme`) yourself
+   when you drive the patcher directly. */
+
+@import url("./apollo_theme.css");
+@import url("./apollo_layout.css");
+@import url("./apollo_controls.css");
+@import url("./apollo_utils.css");
+@import url("./apollo_responsive.css");

@@ -13,7 +13,7 @@ cargo run -p sal-cli -- check examples/bank.sal
 
 Expect `6 symbol(s) verified`. Every CLI command that accepts `<path>...` (`check`, `test`, `build`, `emit`, `prove`) takes one or more `.sal` files or directories (expanding immediate `.sal` children without following symlinks) and merges them into one checked module with file-local diagnostics.
 
-To tree-shake a build or emission down to the transitive closure of specific entry points, pass `--entry <fn>` (repeatable, or `--entry=<fn>`). Supported by `sal build` (native Cranelift and LLVM), `sal emit <target>`, `sal emit llvm`, `sal emit lean`, and `sal prove`.
+To tree-shake a build or emission down to the transitive closure of specific entry points, pass `--entry <fn>` (repeatable, or `--entry=<fn>`). Supported by `sal build` (native Cranelift, LLVM, and WASM), `sal emit <target>`, `sal emit llvm`, `sal emit lean`, and `sal prove`. Every command except `fmt` also accepts `--manifest <path>` (auto-discovered in input directories) and `--diag-format=text|json`.
 
 ## 1. Cranelift JIT (`sal run`, `sal bench`)
 
@@ -67,7 +67,7 @@ cargo run -p sal-cli -- build --target wasm examples/bank.sal -o bank.wasm
 node --input-type=module -e 'import {readFileSync} from "node:fs"; import {instantiateSal} from "./bank.wasm.mjs"; console.log((await instantiateSal(readFileSync("bank.wasm"))).transferDemo(1000n, 250n).toString());'
 ```
 
-Keep `bank.wasm` and its generated `bank.wasm.mjs` loader together; the loader provides `Decimal` host imports and exposes exported functions. Pass JavaScript `BigInt` for 64-bit `Int` parameters. `--release`, `--size`, and `--entry` apply to `--target native` only.
+Keep `bank.wasm` and its generated `bank.wasm.mjs` loader together; the loader lazily emits UTF-8 `String` / `Bytes` marshaling and `Decimal` helpers only when the exported surface uses them. Pass JavaScript `BigInt` for 64-bit `Int` parameters. `--target wasm` supports `--entry <fn>` tree-shaking and `--wasm-memory-pages <1..=1024>` (initial linear-memory pages; WASM optimizations are always enabled, so `--release` / `--size` are accepted as no-ops). Zero-alloc modules emit **0 bytes** of heap runtime; heap-using modules lazily emit the linear-memory CoW allocator, generational handle table, all 8 container families (`String`, `Bytes`, `List`, `Map`, `Set`, `Queue`, `Pool`, `Own`), `SAL-7` multi-word elements, and `Secret<T>` zero-scrub — running `stdlib::json`, `stdlib::text`, `stdlib::bytes`, `stdlib::utf8`, `stdlib::encoding`, and `stdlib::hash` natively in the browser with Cranelift JIT parity.
 
 ## 5–9. C11, Rust, Swift 6, Kotlin/JVM, and JavaScript
 
@@ -134,7 +134,7 @@ Every backend enforces its subset fail-closed: unsupported constructs are reject
 | Target | 64-bit scalars | 128-bit ints | `Decimal` | `String` / `Bytes` | Choices & `match` | Recursion & effects | `Slice<T>` | Heap runtime (`Own`, containers) | `extern` |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Native (JIT / AOT / LLVM) | Yes | Yes | Yes | Yes / Yes | Full | Yes / Yes | All `T` | Yes (`libsal_rt.a`) | Yes |
-| WASM 1.0 | Yes | No | Yes (JS host) | No / No | Full | Yes / Yes | Scalar `T` | No | Yes |
+| WASM 1.0 | Yes | Yes | Yes (JS host) | Yes / Yes | Full | Yes / Yes | All `T` | Yes (lazy linear-memory heap) | Yes |
 | C11 | Yes | Yes | Yes | Yes / No | Full | Yes / Yes | Scalar `T` (bodies) | No | Yes |
 | Rust 2024 | Yes | Yes | Yes | Yes / Yes | Full | Yes / Yes | All `T` | No | No (`forbid(unsafe)`) |
 | Swift 6 | Yes | No | Yes | Yes / Yes | Full | Yes / Yes | All `T` | No | Yes |
@@ -145,7 +145,7 @@ Every backend enforces its subset fail-closed: unsupported constructs are reject
 | Lean 4.36 (`FIR`) | Yes | Yes | No | No / No | Pure FIR | Pure FIR | Pure FIR | No | No |
 
 Additional fail-closed rules enforced by `sal-core` / `sal-emit`:
-- **Source emitters** (`c`, `rust`, `swift`, `kotlin`, `js`, `wgsl`, `st`) do not link the SAL heap runtime and reject `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`, `StrSlice`, `Secret<T>`, `Id<T>`, and interfaces.
+- **Source emitters** (`c`, `rust`, `swift`, `kotlin`, `js`, `wgsl`, `st`) do not link the SAL heap runtime and reject `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`, `StrSlice`, `Id<T>`, and interfaces. `Secret<T>` is fully supported on Native and WASM (stack + `Own`/`String`/`Bytes` zero-scrub), supported for stack values only on C11, and rejected on the remaining source emitters.
 - **WGSL** also rejects 8/16-bit scalars (`Int8`, `Int16`, `UInt8`, `UInt16`), zero-length fixed arrays, and structural `hash`.
 - **C11** rejects returning fixed `Array<T, N>` by value and rejects aggregate `Slice<T>` in emitted C bodies.
 - **`edit` parameters:** Kotlin rejects non-record `edit` parameters; JavaScript rejects scalar `edit` parameters (allowing records and choices).

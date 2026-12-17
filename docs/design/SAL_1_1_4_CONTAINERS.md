@@ -10,9 +10,9 @@ Status: **LOCKED** by Wave 0 (`w0-sal7-slot-contract`). Single sources of truth:
 Wave 1 agents compile against these and must not fork their rules. A change needs a new contract
 commit that touches the Rust file, the model and this document together.
 
-Implementation status (shipped in 1.1.4): runtime (`runtime/words*.rs`), LLVM (`llvm/container_words.rs`),
-Cranelift JIT/AOT (`jit/container_words.rs`) and the C11/Rust/JS emitters store multi-word slots. WASM
-has no `container_words` lowering: heap containers stay fail-closed there (`wasm/p112.rs`).
+Implementation status (shipped in 1.1.4; WASM parity shipped in Phase 2 Stage 1): runtime (`runtime/words*.rs`),
+LLVM (`llvm/container_words.rs`), Cranelift JIT/AOT (`jit/container_words.rs`), and WASM (`wasm/heap_words*.rs`,
+lazily emitted with generational handles and `TargetProfile::WASM.heap = true`) all support multi-word container slots.
 
 ## 1. Goals
 

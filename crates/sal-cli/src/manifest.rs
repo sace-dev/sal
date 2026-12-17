@@ -3,6 +3,7 @@
 
 mod hash;
 mod parse;
+pub(crate) mod web;
 
 use sal_core::TargetId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,8 @@ pub(crate) struct Manifest {
     pub entries: Vec<String>,
     pub link_flags: Vec<String>,
     pub dependencies: BTreeMap<String, DepSpec>,
+    /// Optional `web` section (`sal build --target web`).
+    pub web: Option<web::WebConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +53,8 @@ pub(crate) struct ResolvedManifest {
     pub source_files: BTreeSet<PathBuf>,
     pub source_contents: BTreeMap<PathBuf, String>,
     pub dependencies: Vec<ResolvedDep>,
+    /// Canonical directory containing the manifest (the workspace root).
+    pub root_dir: PathBuf,
 }
 
 impl ResolvedManifest {
@@ -157,7 +162,7 @@ fn read_manifest_file(path: &Path) -> Result<String, String> {
 
 /// Resolves `raw` relative to `root_dir`, rejecting backslashes, absolute paths, `..` traversal,
 /// symlinks, and any canonical path escaping `root_dir`.
-fn resolve_contained_path(root_dir: &Path, raw: &str, context: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_contained_path(root_dir: &Path, raw: &str, context: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.contains(['\0', '\\']) {
         return Err(format!("{context}: invalid path `{raw}`"));
     }
@@ -389,5 +394,5 @@ pub(crate) fn load_manifest(path: &Path) -> Result<ResolvedManifest, String> {
         let file_contents = verify_dep_integrity(namespace, &dep_root, is_single_file, &files, spec)?;
         dependencies.push(ResolvedDep { namespace: namespace.clone(), namespace_segments, files, file_contents });
     }
-    Ok(ResolvedManifest { manifest, source_files, source_contents, dependencies })
+    Ok(ResolvedManifest { manifest, source_files, source_contents, dependencies, root_dir: root_dir.to_path_buf() })
 }

@@ -1,0 +1,60 @@
+/* Apollo design system: base, layout primitives and text. */
+
+/* ---------- base ---------- */
+.sal-root,
+[data-sal-theme] {
+  background: var(--sal-bg);
+  color: var(--sal-fg);
+  font: 400 1rem/1.55 var(--sal-font);
+  -webkit-font-smoothing: antialiased;
+}
+.sal-root *,
+.sal-root *::before,
+.sal-root *::after { box-sizing: border-box; }
+
+/* ---------- layout ---------- */
+.sal-row,
+.sal-col,
+.sal-stack,
+.sal-box,
+.sal-scroll { display: flex; min-width: 0; }
+.sal-row { flex-direction: row; align-items: center; gap: var(--sal-space-2); }
+.sal-col { flex-direction: column; gap: var(--sal-space-2); }
+.sal-stack { display: grid; }
+.sal-stack > * { grid-area: 1 / 1; }
+.sal-box { flex-direction: column; }
+.sal-scroll { flex-direction: column; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.sal-grid { display: grid; gap: var(--sal-space-3); grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.sal-spacer { flex: 1 1 auto; min-width: var(--sal-space-2); min-height: var(--sal-space-2); }
+.sal-island { display: block; min-width: 0; }
+
+/* ---------- text ---------- */
+.sal-text { margin: 0; overflow-wrap: anywhere; }
+.sal-heading { margin: 0; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+.sal-h1 { font-size: clamp(1.9rem, 1.4rem + 2.2vw, 2.75rem); letter-spacing: -0.02em; }
+.sal-h2 { font-size: clamp(1.5rem, 1.25rem + 1.2vw, 2rem); }
+.sal-h3 { font-size: 1.25rem; }
+.sal-h4 { font-size: 1.05rem; }
+.sal-code {
+  margin: 0;
+  padding: var(--sal-space-3) var(--sal-space-4);
+  background: var(--sal-surface-sunken);
+  border: 1px solid var(--sal-border);
+  border-radius: var(--sal-radius-md);
+  font: 0.875rem/1.6 var(--sal-mono);
+  overflow-x: auto;
+  tab-size: 2;
+}
+.sal-code > code { font: inherit; white-space: pre; }
+.sal-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--sal-border-strong);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.sal-img { display: block; max-width: 100%; height: auto; border-radius: var(--sal-radius-md); }

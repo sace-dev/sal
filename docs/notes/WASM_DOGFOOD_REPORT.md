@@ -2,6 +2,8 @@
 
 Concrete developer-experience notes and compiler findings collected while building `examples/apollo_breaker_fb.sal` — a 960×600, 128-color pure-SAL 3D parallax software renderer + FM sound synthesizer deployed to `https://sal-lang.pages.dev/`.
 
+> **Update (Phase 2 Stage 1):** Several findings below have since been resolved — `--wasm-memory-pages <1..=1024>` (#6) shipped, `--release` / `--size` are no longer rejected on `--target wasm` (#3; WASM optimizations are always enabled), static `rodata` and the full lazy linear-memory heap shipped (`TargetProfile::WASM` matches Native row-for-row), and Apollo Breaker now builds to **`10,065 B`** with `0` bytes of heap runtime. See [Phase 2 web & SPA plan](../design/PHASE_2_WEB_SPA.md).
+
 ## Summary
 
 - **Overall feel:** Surprisingly smooth and productive. Sub-2 ms `sal check` / `sal test` / `sal build --target wasm` makes iterating feel faster than scripting languages, and `edit` parameters + value semantics give memory safety with zero borrow-checker friction and zero `unsafe`.

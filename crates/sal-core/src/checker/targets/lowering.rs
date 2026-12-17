@@ -66,6 +66,10 @@ impl Node {
             self.reject_unless(poly_builtin_support(callee), &Why::UsesBuiltin(callee.to_string()));
         } else if CORE_INTRINSICS.contains(&callee) {
             // Lowered by every backend; operand types are checked via their declarations.
+        } else if callee.starts_with("$spec.") {
+            // Parser-desugared proof annotation (`invariant`, `decreases`, `forall`, `exists`):
+            // never a symbol edge. Its operands are still scanned by the caller, since `sal-mir`
+            // lowers loop clauses to run-time checks and quantifiers to loops.
         } else if lookup_builtin(callee).is_some() {
             self.use_builtin(callee);
         } else {

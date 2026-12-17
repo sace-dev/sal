@@ -1,0 +1,344 @@
+namespace sal.ui
+  function uiTreeNew() returns UiTree effects [alloc]
+  do
+    return UiTree(nodes: listNew())
+  end
+
+  function uiTreeDrop(take tree: UiTree) effects [alloc]
+  do
+    let nodes = listDrop(tree.nodes)
+  end
+
+  function blankNode(kind: NodeKind, style: UiStyle) returns UiNodeRec
+  do
+    return UiNodeRec(
+      kind: kind,
+      key: "",
+      id: "",
+      text: "",
+      href: "",
+      src: "",
+      alt: "",
+      placeholder: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      level: 0,
+      island: "",
+      chunk: "",
+      style: style,
+      parent: -1,
+      firstChild: -1,
+      lastChild: -1,
+      nextSibling: -1,
+      childCount: 0,
+    )
+  end
+
+  function pushNode(edit tree: UiTree, node: UiNodeRec) returns Int effects [alloc]
+  do
+    let at = listLength(tree.nodes)
+    listPush(tree.nodes, node)
+    return at
+  end
+
+  function isAncestorOrSelf(tree: UiTree, candidate: Int, start: Int) returns Bool
+  do
+    var up = start
+    var guard = listLength(tree.nodes)
+    while up >= 0 and guard >= 0
+      if up == candidate
+        return true
+      end
+      up = listGet(tree.nodes, up).parent
+      guard = guard - 1
+    end
+    return false
+  end
+
+  function addChild(edit tree: UiTree, parent: Int, child: Int) returns Bool effects [alloc]
+  do
+    if not isNodeId(tree, parent) or not isNodeId(tree, child)
+      return false
+    end
+    var p = listGet(tree.nodes, parent)
+    var c = listGet(tree.nodes, child)
+    if not acceptsChildren(p.kind) or c.parent >= 0 or isAncestorOrSelf(tree, child, parent)
+      return false
+    end
+    if p.childCount == 0
+      p.firstChild = child
+    else
+      var prev = listGet(tree.nodes, p.lastChild)
+      prev.nextSibling = child
+      listSet(tree.nodes, p.lastChild, prev)
+    end
+    p.lastChild = child
+    p.childCount = p.childCount + 1
+    listSet(tree.nodes, parent, p)
+    c.parent = parent
+    c.nextSibling = -1
+    listSet(tree.nodes, child, c)
+    return true
+  end
+
+  function setKey(edit tree: UiTree, node: Int, key: String) returns Bool effects [alloc]
+  do
+    if not isNodeId(tree, node)
+      return false
+    end
+    var n = listGet(tree.nodes, node)
+    n.key = key
+    listSet(tree.nodes, node, n)
+    return true
+  end
+
+  function setId(edit tree: UiTree, node: Int, id: String) returns Bool effects [alloc]
+  do
+    if not isNodeId(tree, node)
+      return false
+    end
+    var n = listGet(tree.nodes, node)
+    n.id = id
+    listSet(tree.nodes, node, n)
+    return true
+  end
+
+  function setDisabled(edit tree: UiTree, node: Int, disabled: Bool) returns Bool
+    effects [alloc]
+  do
+    if not isNodeId(tree, node)
+      return false
+    end
+    var n = listGet(tree.nodes, node)
+    n.disabled = disabled
+    listSet(tree.nodes, node, n)
+    return true
+  end
+
+  function row(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Row, style))
+  end
+
+  function col(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Col, style))
+  end
+
+  function stack(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Stack, style))
+  end
+
+  function scroll(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Scroll, style))
+  end
+
+  function grid(edit tree: UiTree, cols: Int, style: UiStyle) returns Int effects [alloc]
+  do
+    var s = style
+    s.cols = clampCols(cols)
+    return pushNode(edit tree, blankNode(NodeKind::Grid, s))
+  end
+
+  function box(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Box, style))
+  end
+
+  function text(edit tree: UiTree, content: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Text, style)
+    n.text = content
+    return pushNode(edit tree, n)
+  end
+
+  function heading(edit tree: UiTree, level: Int, content: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Heading, style)
+    n.text = content
+    n.level = level
+    if level < 1
+      n.level = 1
+    end
+    if level > 4
+      n.level = 4
+    end
+    return pushNode(edit tree, n)
+  end
+
+  function button(edit tree: UiTree, id: String, label: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Button, style)
+    n.id = id
+    n.text = label
+    return pushNode(edit tree, n)
+  end
+
+  function input(
+    edit tree: UiTree,
+    id: String,
+    value: String,
+    placeholder: String,
+    style: UiStyle
+  ) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Input, style)
+    n.id = id
+    n.value = value
+    n.placeholder = placeholder
+    return pushNode(edit tree, n)
+  end
+
+  function toggle(
+    edit tree: UiTree,
+    id: String,
+    label: String,
+    checked: Bool,
+    style: UiStyle
+  ) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Toggle, style)
+    n.id = id
+    n.text = label
+    n.checked = checked
+    return pushNode(edit tree, n)
+  end
+
+  function link(edit tree: UiTree, href: String, label: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Link, style)
+    n.href = href
+    n.text = label
+    return pushNode(edit tree, n)
+  end
+
+  function code(edit tree: UiTree, source: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Code, style)
+    n.text = source
+    return pushNode(edit tree, n)
+  end
+
+  function badge(edit tree: UiTree, label: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Badge, style)
+    n.text = label
+    return pushNode(edit tree, n)
+  end
+
+  function image(edit tree: UiTree, src: String, alt: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Image, style)
+    n.src = src
+    n.alt = alt
+    return pushNode(edit tree, n)
+  end
+
+  function island(edit tree: UiTree, name: String, chunk: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Island, style)
+    n.island = name
+    n.chunk = chunk
+    return pushNode(edit tree, n)
+  end
+
+  function spacer(edit tree: UiTree) returns Int effects [alloc]
+  do
+    var s = defaultStyle()
+    s.grow = true
+    return pushNode(edit tree, blankNode(NodeKind::Spacer, s))
+  end
+
+  function frameNew(title: String, tree: UiTree, root: Int) returns SalFrame effects [alloc]
+  do
+    return SalFrame(title: title, tree: tree, root: root, cmds: listNew())
+  end
+
+  function pushCmd(edit frame: SalFrame, cmd: AppCmd) effects [alloc]
+  do
+    listPush(frame.cmds, cmd)
+  end
+
+  function cmdNavigate(path: String, replace: Bool) returns AppCmd
+  do
+    return AppCmd::Navigate(path: path, replace: replace)
+  end
+
+  function cmdTitle(text: String) returns AppCmd
+  do
+    return AppCmd::Title(text: text)
+  end
+
+  function cmdKvGet(id: String, key: String) returns AppCmd
+  do
+    return AppCmd::KvGet(id: id, key: key)
+  end
+
+  function cmdKvSet(id: String, key: String, value: String) returns AppCmd
+  do
+    return AppCmd::KvSet(id: id, key: key, value: value)
+  end
+
+  function cmdKvDel(id: String, key: String) returns AppCmd
+  do
+    return AppCmd::KvDel(id: id, key: key)
+  end
+
+  function cmdDbGet(id: String, store: String, key: String) returns AppCmd
+  do
+    return AppCmd::DbGet(id: id, store: store, key: key)
+  end
+
+  function cmdDbPut(id: String, store: String, key: String, value: String) returns AppCmd
+  do
+    return AppCmd::DbPut(id: id, store: store, key: key, value: value)
+  end
+
+  function cmdDbDel(id: String, store: String, key: String) returns AppCmd
+  do
+    return AppCmd::DbDel(id: id, store: store, key: key)
+  end
+
+  function cmdDbList(id: String, store: String) returns AppCmd
+  do
+    return AppCmd::DbList(id: id, store: store)
+  end
+
+  function cmdHttpFetch(id: String, method: String, url: String, body: String) returns AppCmd
+  do
+    return AppCmd::HttpFetch(id: id, method: method, url: url, body: body)
+  end
+
+  function cmdCookieGet(id: String, name: String) returns AppCmd
+  do
+    return AppCmd::CookieGet(id: id, name: name)
+  end
+
+  function cmdCookieSet(id: String, name: String, value: String, maxAge: Int) returns AppCmd
+  do
+    return AppCmd::CookieSet(id: id, name: name, value: value, maxAge: maxAge)
+  end
+
+  function cmdPrefetchChunk(chunk: String) returns AppCmd
+  do
+    return AppCmd::PrefetchChunk(chunk: chunk)
+  end
+
+  function cmdClipboardCopy(id: String, text: String) returns AppCmd
+  do
+    return AppCmd::ClipboardCopy(id: id, text: text)
+  end
+end

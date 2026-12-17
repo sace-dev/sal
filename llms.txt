@@ -12,7 +12,8 @@
 - **Strings:** `String + String` and `$"..."` interpolation require `effects [alloc]` and `String` operands (format numbers explicitly via `stdlib::text::formatInt64`, etc.).
 - **Ownership & Modes:** Default parameter mode is `read`. Use `edit place` for exclusive mutation (disjoint sibling fields may be edited concurrently) and `take varName` to move ownership. Linear `must record` values (`KeyRing`, `EphemeralNonce`, `FileLock`, `Connection`, `Transaction`, `HttpServer`, `HttpExchange`, `PendingRequest`, `UnixListener`, `UnixStream`, `ChildProcess`) MUST be consumed once on every control-flow path.
 - **Confidentiality:** `Secret<T>` values are volatile-zeroized on drop and rejected at `io`/`log`/`net`/`hw`/`ffi` sinks and `==`/`<`/`hash`. Compare secrets exclusively with `stdlib::crypto::secretEq`.
-- **Heap Boxing:** Use `Own<T>` via `own(v)` (`effects [alloc]`) and `unbox(b)` for recursive records and choices.
+- **Heap Boxing & WASM Parity:** Use `Own<T>` via `own(v)` (`effects [alloc]`) and `unbox(b)` for recursive records and choices. Native heap handles are thread-affine (`thread_local!`, lock-free). `--target wasm` ships full lazy linear-memory heap parity (all 8 containers, `SAL-7` multi-word, generational ABA-safe handles, `Secret<T>` zero-scrub, and pure `stdlib::*` including `json`/`text`/`bytes`) with `0` heap bytes emitted for zero-alloc modules.
+- **Refined Bounded Ints & Target Overrides:** Declare bounded aliases with `type Port = UInt16 where self >= 1 and self <= 65535` and zero-`#ifdef` target specialization with `default` / `target(native|wasm|c|...)` bodies under one checked contract.
 - **API Shape & Naming:** Use full English words without cryptic abbreviations (`PascalCase` types/units/variants, `camelCase` functions/locals/fields). Group >3 parameters into a typed `record`. Keep `.sal` files `<= 450` lines and functions `<= 120` lines.
 
 ## Minimal Idiomatic Pattern
@@ -35,20 +36,23 @@ do
 end
 ```
 
-## 15 Stdlib v1 Namespaces (`--stdlib=stdlib`)
+## Stdlib Namespaces (`--stdlib=stdlib`)
 
-- **Data & text:** `stdlib::bytes`, `stdlib::utf8`, `stdlib::text`, `stdlib::encoding`, `stdlib::hash`, `stdlib::json`
-- **Runtime & OS:** `stdlib::time`, `stdlib::log`, `stdlib::os`, `stdlib::fs`, `stdlib::ipc`, `stdlib::proc`
-- **Crypto, net & storage:** `stdlib::crypto` (+ quarantined `stdlib::crypto::compat`), `stdlib::http` (PQ-first TLS 1.3), `stdlib::sqlite`
+- **Data & text (Native + WASM):** `stdlib::bytes` (incl. `bounded` `UInt24`/`Int24`/`UInt48`/`Port`), `stdlib::utf8`, `stdlib::text`, `stdlib::encoding`, `stdlib::hash`, `stdlib::json`
+- **Math, graphics & audio (pure, Native + WASM):** `stdlib::math`, `stdlib::gfx`, `stdlib::audio`
+- **Runtime & OS (Native):** `stdlib::time`, `stdlib::log`, `stdlib::os`, `stdlib::fs`, `stdlib::ipc`, `stdlib::proc`
+- **Crypto, net & storage (Native):** `stdlib::crypto` (+ quarantined `stdlib::crypto::compat`), `stdlib::http` (PQ-first TLS 1.3), `stdlib::sqlite`
 
 ## CLI Commands
+
+Every command except `fmt` also accepts `--manifest <path>` (auto-discovers `sal.manifest.json`) and `--diag-format=text|json`.
 
 - `sal check [--stdlib[=<dir>]] <path>...` — Verify types, units, MVS aliasing, effects, linearity, and secrets.
 - `sal fmt [--check] [--stdout] <path>...` — Canonical, byte-deterministic formatter (always verify `--check`).
 - `sal run [--stdlib[=<dir>]] <path> <functionName> [intArgs...]` — Execute an entry point in Cranelift JIT.
 - `sal test [--stdlib[=<dir>]] [--filter <substr>] <path>...` — Run `test` blocks and `law` property tests natively.
 - `sal prove [--lean] [--emit-facts <path>] [--entry <fn>]... <path>...` — Discharge contracts via Tier 0 + SMT + Lean 4.36.
-- `sal build [--target native|wasm] [--release|--size] [--proofs <facts>] [--stdlib[=<dir>]] <path>... -o <out>` — Compile `.o` or `.wasm`.
+- `sal build [--target native|wasm] [--release|--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts>] [--entry <fn>]... [--stdlib[=<dir>]] <path>... -o <out>` — Compile `.o` or `.wasm` (with lazy linear-memory heap).
 - `sal emit <c|rust|swift|kotlin|js|st|wgsl|llvm|lean> [--prove] <path>...` — Emit target source, LLVM IR, or kernel-checked Lean 4.36.
 
 ## Docs

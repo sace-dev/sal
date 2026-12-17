@@ -1,0 +1,239 @@
+namespace sal.ui.search
+  record SearchItem
+    id: String
+    title: String
+    category: String
+    keywords: String
+  end
+
+  record SearchHit
+    index: Int
+    score: Int
+  end
+
+  function foldByte(c: Int) returns Int
+    ensures c < 65 or c > 90 implies result == c
+  do
+    if c >= 65 and c <= 90
+      return c + 32
+    end
+    return c
+  end
+
+  function isTokenByte(c: Int) returns Bool
+  do
+    if c >= 128
+      return true
+    end
+    let f = foldByte(c)
+    return f >= 97 and f <= 122 or c >= 48 and c <= 57
+  end
+
+  function tokenize(query: String) returns List<String> effects [alloc]
+  do
+    let n = stringLength(query)
+    var out: List<String> = listNew()
+    var current = bytesNew()
+    for i in 0..n + 1
+      let inToken = i < n and isTokenByte(stringByteAt(query, i))
+      if inToken
+        bytesPush(current, foldByte(stringByteAt(query, i)) as UInt8)
+      end
+      if not inToken and bytesLength(current) > 0
+        listPush(out, bytesToString(current))
+        let freed = bytesDrop(current)
+        current = bytesNew()
+      end
+    end
+
+    let freed = bytesDrop(current)
+    return out
+  end
+
+  function foldEquals(a: String, b: String) returns Bool
+  do
+    if stringLength(a) != stringLength(b)
+      return false
+    end
+    for k in 0..stringLength(a)
+      if foldByte(stringByteAt(a, k)) != foldByte(stringByteAt(b, k))
+        return false
+      end
+    end
+    return true
+  end
+
+  private function foldMatchesAt(hay: String, at: Int, token: String) returns Bool
+    requires at >= 0
+  do
+    let m = stringLength(token)
+    if at + m > stringLength(hay)
+      return false
+    end
+    for k in 0..m
+      if foldByte(stringByteAt(hay, at + k)) != stringByteAt(token, k)
+        return false
+      end
+    end
+    return true
+  end
+
+  private function wordStartAt(hay: String, at: Int) returns Bool
+    requires at >= 0
+  do
+    return at == 0 or not isTokenByte(stringByteAt(hay, at - 1))
+  end
+
+  private function wordEndAt(hay: String, at: Int) returns Bool
+    requires at >= 0
+  do
+    return at >= stringLength(hay) or not isTokenByte(stringByteAt(hay, at))
+  end
+
+  function fieldScore(hay: String, token: String) returns Int
+    ensures result >= 0 and result <= 4
+  do
+    let m = stringLength(token)
+    if m == 0
+      return 0
+    end
+    let last = stringLength(hay) - m
+    var best = 0
+    var i = 0
+    while i <= last and best < 4
+      decreases last - i
+      if foldMatchesAt(hay, i, token)
+        var s = 1
+        if wordStartAt(hay, i)
+          s = 2
+          if wordEndAt(hay, i + m)
+            s = 3
+          end
+          if i == 0 and m == stringLength(hay)
+            s = 4
+          end
+        end
+        best = max(best, s)
+      end
+      i = i + 1
+    end
+    return best
+  end
+
+  function tokenScore(token: String, item: SearchItem) returns Int
+    ensures result >= 0
+  do
+    let t = fieldScore(item.title, token)
+    let k = fieldScore(item.keywords, token)
+    let d = fieldScore(item.id, token)
+    let c = fieldScore(item.category, token)
+    let weights = [0, 10, 30, 45, 60]
+    let kw = [0, 4, 12, 18, 20]
+    let small = [0, 2, 6, 8, 10]
+    return arrayGet(weights, t) + arrayGet(kw, k) + arrayGet(small, d) + arrayGet(small, c)
+  end
+
+  function scoreTokens(tokens: List<String>, item: SearchItem) returns Int
+    ensures result >= 0
+  do
+    if listLength(tokens) == 0
+      return 1
+    end
+    var total = 0
+    for i in 0..listLength(tokens)
+      let s = tokenScore(listGet(tokens, i), item)
+      if s == 0
+        return 0
+      end
+      total = total + s
+    end
+    return total
+  end
+
+  function phraseOf(tokens: List<String>) returns String effects [alloc]
+  do
+    var out = bytesNew()
+    for i in 0..listLength(tokens)
+      if i > 0
+        bytesPush(out, 32)
+      end
+      bytesAppend(out, bytesFromString(listGet(tokens, i)))
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  function scoreWith(tokens: List<String>, phrase: String, item: SearchItem) returns Int
+    ensures result >= 0
+  do
+    let base = scoreTokens(tokens, item)
+    if base > 0 and listLength(tokens) > 1 and fieldScore(item.title, phrase) == 4
+      return base + 100
+    end
+    return base
+  end
+
+  function scoreItem(query: String, item: SearchItem) returns Int
+    effects [alloc]
+    ensures result >= 0
+  do
+    let tokens = tokenize(query)
+    return scoreWith(tokens, phraseOf(tokens), item)
+  end
+
+  function categoryAllowed(item: SearchItem, categoryFilter: String) returns Bool
+  do
+    return stringLength(categoryFilter) == 0 or foldEquals(item.category, categoryFilter)
+  end
+
+  function hitBefore(a: SearchHit, b: SearchHit) returns Bool
+  do
+    return a.score > b.score or a.score == b.score and a.index < b.index
+  end
+
+  function rankHits(
+    items: List<SearchItem>,
+    query: String,
+    categoryFilter: String
+  ) returns List<SearchHit>
+    effects [alloc]
+  do
+    let tokens = tokenize(query)
+    let phrase = phraseOf(tokens)
+    var hits: List<SearchHit> = listNew()
+    for i in 0..listLength(items)
+      let item = listGet(items, i)
+      if categoryAllowed(item, categoryFilter)
+        let s = scoreWith(tokens, phrase, item)
+        if s > 0
+          let hit = SearchHit(index: i, score: s)
+          listPush(hits, hit)
+          var j = listLength(hits) - 1
+          while j > 0 and hitBefore(hit, listGet(hits, j - 1))
+            decreases j
+            listSet(hits, j, listGet(hits, j - 1))
+            j = j - 1
+          end
+          listSet(hits, j, hit)
+        end
+      end
+    end
+    return hits
+  end
+
+  function searchAndRank(
+    items: List<SearchItem>,
+    query: String,
+    categoryFilter: String
+  ) returns List<Int>
+    effects [alloc]
+  do
+    let hits = rankHits(items, query, categoryFilter)
+    var out: List<Int> = listNew()
+    for i in 0..listLength(hits)
+      listPush(out, listGet(hits, i).index)
+    end
+    return out
+  end
+end

@@ -1,0 +1,25 @@
+/* Apollo design system: responsive breakpoints, reduced motion and feature fallbacks. */
+
+/* ---------- responsive ---------- */
+@media (max-width: 1024px) {
+  .sal-cols-5, .sal-cols-6, .sal-cols-7, .sal-cols-8,
+  .sal-cols-9, .sal-cols-10, .sal-cols-11, .sal-cols-12 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 768px) {
+  .sal-cols-3, .sal-cols-4, .sal-cols-5, .sal-cols-6, .sal-cols-7, .sal-cols-8,
+  .sal-cols-9, .sal-cols-10, .sal-cols-11, .sal-cols-12 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sal-row.sal-wrap > .sal-grow { flex-basis: 100%; }
+  .sal-pad-5 { padding: var(--sal-space-4); }
+  .sal-pad-6 { padding: var(--sal-space-5); }
+  .sal-btn, .sal-input { min-height: 2.75rem; }
+}
+@media (max-width: 480px) {
+  .sal-cols-2, .sal-cols-3, .sal-cols-4, .sal-cols-5, .sal-cols-6, .sal-cols-7, .sal-cols-8,
+  .sal-cols-9, .sal-cols-10, .sal-cols-11, .sal-cols-12 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sal-btn, .sal-input, .sal-toggle > input, .sal-toggle > input::after { transition: none; }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .sal-surface-glass { background: var(--sal-surface-raised); }
+}

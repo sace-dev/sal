@@ -1,0 +1,168 @@
+//! Optional `web` section of `sal.manifest.json` for `sal build --target web`: the page title,
+//! the `<base href>` the bundle is served under, lazily loaded WebAssembly chunks (islands), static
+//! assets, and a `packages/sal-web` runtime override. Every chunk / asset path is checked lexically here (relative, no `..`, no `\`, no
+//! control characters); `sal build --target web` resolves it again against the canonical
+//! workspace root, rejecting symbolic links.
+
+use sal_codegen::{MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
+
+const MAX_TITLE_CHARS: usize = 256;
+const MAX_CHUNK_NAME_BYTES: usize = 64;
+const MAX_BASE_CHARS: usize = 256;
+
+/// The `web` manifest object (every field optional).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WebConfig {
+    /// Page `<title>` (default: the manifest `name`).
+    pub title: Option<String>,
+    /// `<base href>` path the bundle is served under (`/...`/), default `/`.
+    pub base: Option<String>,
+    /// `chunk_name -> chunk`, compiled to `chunks/<name>.wasm` + `.wasm.mjs`.
+    pub chunks: BTreeMap<String, WebChunk>,
+    /// Workspace-relative files / directories copied into the output directory.
+    pub assets: Vec<String>,
+    /// Override for the `packages/sal-web` runtime directory (relative to the manifest).
+    pub runtime_dir: Option<String>,
+}
+
+/// One lazily loaded WebAssembly chunk.
+#[derive(Debug, Clone)]
+pub(crate) struct WebChunk {
+    /// Workspace-relative `.sal` source file.
+    pub source: String,
+    /// Tree-shaking roots (empty: every function).
+    pub entries: Vec<String>,
+    /// Initial linear-memory pages.
+    pub memory_pages: Option<u32>,
+}
+
+/// Rejects empty, absolute, `..`, `\`, NUL / control-character paths and paths naming no file.
+pub(crate) fn validate_relative_path(raw: &str, context: &str) -> Result<(), String> {
+    if raw.trim().is_empty() || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return Err(format!("{context}: invalid path `{raw}`"));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(format!("{context}: path `{raw}` escapes workspace root (absolute paths are not allowed)"));
+    }
+    let mut named = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => named = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("{context}: path traversal `{raw}` outside workspace root is not allowed"));
+            }
+        }
+    }
+    if named { Ok(()) } else { Err(format!("{context}: path `{raw}` must name a file or directory inside the workspace root")) }
+}
+
+/// A same-origin absolute path prefix: starts and ends with `/`, no `//` prefix (another origin),
+/// whitespace, control characters, `\`, quotes or `<` / `>`.
+fn valid_base(raw: &str) -> bool {
+    raw.starts_with('/')
+        && raw.ends_with('/')
+        && !raw.starts_with("//")
+        && raw.chars().count() <= MAX_BASE_CHARS
+        && !raw.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '\\'))
+}
+
+// @sace-calls valid_base
+fn parse_base(val: Option<&Value>, origin: &str) -> Result<Option<String>, String> {
+    let Some(v) = val else { return Ok(None) };
+    v.as_str().filter(|s| valid_base(s)).map(|s| Some(s.to_owned())).ok_or_else(|| {
+        format!("{origin}: `web.base` must be a path starting and ending with `/` (at most {MAX_BASE_CHARS} characters; no `//` prefix, whitespace, control characters, quotes, `<`, `>` or `\\`)")
+    })
+}
+
+fn valid_chunk_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_CHUNK_NAME_BYTES && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+// @sace-calls validate_relative_path
+// @sace-calls valid_chunk_name
+// @sace-calls parse_string_list
+fn parse_chunk(name: &str, val: &Value, origin: &str) -> Result<WebChunk, String> {
+    if !valid_chunk_name(name) {
+        return Err(format!("{origin}: invalid web chunk name `{name}` (expected 1..={MAX_CHUNK_NAME_BYTES} ASCII letters, digits, `_` or `-`)"));
+    }
+    let ctx = format!("{origin}: web.chunks.{name}");
+    let obj = val.as_object().ok_or_else(|| format!("{ctx} must be a JSON object"))?;
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "source" | "entries" | "memory_pages") {
+            return Err(format!("{ctx} has unknown field `{key}`"));
+        }
+    }
+    let source = obj.get("source").and_then(Value::as_str).ok_or_else(|| format!("{ctx} missing string field `source`"))?.to_owned();
+    validate_relative_path(&source, &format!("{ctx}.source"))?;
+    if Path::new(&source).extension().is_none_or(|ext| ext != "sal") {
+        return Err(format!("{ctx}.source `{source}` must be a .sal file"));
+    }
+    let entries = super::parse::parse_string_list(obj, "entries", false, &ctx)?;
+    let memory_pages = match obj.get("memory_pages") {
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (MIN_WASM_MEMORY_PAGES..=MAX_WASM_MEMORY_PAGES).contains(n))
+                .ok_or_else(|| format!("{ctx}.memory_pages must be an integer in `{MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}`"))?,
+        ),
+    };
+    Ok(WebChunk { source, entries, memory_pages })
+}
+
+// @sace-calls parse_chunk
+// @sace-calls parse_base
+// @sace-calls validate_relative_path
+// @sace-calls parse_string_list
+/// Parses the optional `web` manifest object.
+pub(super) fn parse_web(val: &Value, origin: &str) -> Result<WebConfig, String> {
+    let obj = val.as_object().ok_or_else(|| format!("{origin}: field `web` must be a JSON object"))?;
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "title" | "base" | "chunks" | "assets" | "runtime_dir") {
+            return Err(format!("{origin}: unknown `web` field `{key}`"));
+        }
+    }
+    let title = match obj.get("title") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_TITLE_CHARS && !s.chars().any(char::is_control))
+                .ok_or_else(|| format!("{origin}: `web.title` must be a non-empty string of at most {MAX_TITLE_CHARS} characters without control characters"))?
+                .to_owned(),
+        ),
+    };
+    let base = parse_base(obj.get("base"), origin)?;
+    let mut chunks = BTreeMap::new();
+    if let Some(chunks_val) = obj.get("chunks") {
+        let chunks_obj = chunks_val.as_object().ok_or_else(|| format!("{origin}: `web.chunks` must be a JSON object"))?;
+        let mut folded = BTreeSet::new();
+        for (name, chunk) in chunks_obj {
+            if !folded.insert(name.to_ascii_lowercase()) {
+                return Err(format!("{origin}: web chunk names must differ in more than letter case (`{name}` collides on case-insensitive file systems)"));
+            }
+            chunks.insert(name.clone(), parse_chunk(name, chunk, origin)?);
+        }
+    }
+    let assets = super::parse::parse_string_list(obj, "assets", false, &format!("{origin}: web"))?;
+    for raw in &assets {
+        validate_relative_path(raw, &format!("{origin}: web.assets"))?;
+    }
+    let runtime_dir = match obj.get("runtime_dir") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|s| !s.trim().is_empty() && !s.contains('\\') && !s.chars().any(char::is_control))
+                .ok_or_else(|| format!("{origin}: `web.runtime_dir` must be a non-empty path string"))?
+                .to_owned(),
+        ),
+    };
+    if let Some(raw) = &runtime_dir {
+        validate_relative_path(raw, &format!("{origin}: web.runtime_dir"))?;
+    }
+    Ok(WebConfig { title, base, chunks, assets, runtime_dir })
+}

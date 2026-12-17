@@ -123,7 +123,7 @@ pub(crate) fn emit_diagnostics(diags: &[SymbolSpanDiagnostic]) {
     eprintln!("{}", format_diagnostics(diags, fmt));
 }
 
-fn dep_target_reasons(
+pub(crate) fn dep_target_reasons(
     item: &sal_core::ast::Item,
     facts: &ResourceFacts,
     target_compat: &BTreeMap<TargetId, TargetCompat>,

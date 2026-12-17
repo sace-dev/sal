@@ -21,6 +21,7 @@ mod source;
 mod stdlib_resolve;
 mod test_cmd;
 mod test_guided;
+mod web_build;
 
 fn usage() {
     eprintln!(
@@ -31,7 +32,7 @@ fn usage() {
            sal run   <path> <functionName> [intArgs...]\n\
            sal bench <path> <functionName> [intArgs...]\n\
            sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...\n\
-           sal build [--target native|wasm] [--release] [--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
+           sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
            sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
            sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
            sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
@@ -353,6 +354,8 @@ fn cmd_emit(args: &[String]) -> ExitCode {
 // @sace-calls active
 // @sace-calls manifest_active
 // @sace-calls display_label
+// @sace-calls wants_web
+// @sace-calls cmd_build_web
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|cmd| cmd == "fmt") {
@@ -401,6 +404,7 @@ fn main() -> ExitCode {
         },
         "run" => run_native_cmd(&args[2..], false),
         "bench" => run_native_cmd(&args[2..], true),
+        "build" if web_build::wants_web(&args[2..]) => web_build::cmd_build_web(&args[2..]),
         "build" => build::cmd_build(&args[2..]),
         "test" => test_cmd::cmd_test(&args[2..]),
         "emit" => cmd_emit(&args[2..]),

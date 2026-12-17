@@ -67,7 +67,7 @@ SAL programs call `stdlib::crypto`, whose `sal_std_crypto_*` exports delegate to
 | Reject covered `Secret<T>` flows to `log`, `net`, `io`, `ffi`, `hw` and enforce `must` linearity | Live | `sal-core` · [Language specification](../reference/SPEC.md) |
 | Formal proofs & Quint models for `Secret` scrub, non-downgrade, `KeyRing`, and `EphemeralNonce` | Live | [CryptoSecret.lean](../../proofs/SAL/Phase1/CryptoSecret.lean) · [sal_crypto_policy.qnt](../../models/sal_crypto_policy.qnt) · [lean_checker_oracle.rs](../../crates/sal-burnin/tests/lean_checker_oracle.rs) |
 | Runtime volatile zeroization, `stdlib::crypto`, `stdlib::crypto::compat`, envelopes, and PQ-first TLS 1.3 (`X25519MLKEM768`) | Live (1.1.5) | [Stdlib v1 design](SAL_1_1_5_STDLIB.md) · `stdlib/crypto/tests*.sal` · `stdlib/http/tests.sal` · [s115_stdlib_flagship.rs](../../crates/sal-cli/tests/s115_stdlib_flagship.rs) |
-| Cryptographic `ContentKey` (BLAKE3/SHA3-256) and ML-DSA-65/SLH-DSA signed symbol packages | Phase 2 (planned) | [Symbol-store contract](../reference/SYMBOL_STORE_CONTRACT.md#signed-package-certificates-phase-2-planned) (current `sal-sace` `ContentKey` is a non-cryptographic cache key) |
+| Cryptographic `ContentKey` (BLAKE3/SHA3-256) and ML-DSA-65/SLH-DSA signed symbol packages | Live in `packages/sal-pkg/`; `sal-sace` wire Phase 2 | [Symbol-store contract](../reference/SYMBOL_STORE_CONTRACT.md#signed-package-certificates) · [`packages/sal-pkg`](../../packages/sal-pkg/README.md) |
 
 ---
 

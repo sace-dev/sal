@@ -181,7 +181,7 @@ pub(super) fn parse_namespace_segments(ns: &str) -> Result<Vec<String>, String> 
     Ok(segments)
 }
 
-fn parse_string_list(obj: &Map<String, Value>, key: &str, required: bool, origin: &str) -> Result<Vec<String>, String> {
+pub(super) fn parse_string_list(obj: &Map<String, Value>, key: &str, required: bool, origin: &str) -> Result<Vec<String>, String> {
     let Some(val) = obj.get(key) else {
         return if required { Err(format!("{origin}: manifest missing required field `{key}`")) } else { Ok(Vec::new()) };
     };
@@ -249,12 +249,13 @@ fn parse_dep_spec(ns: &str, val: &Value, origin: &str) -> Result<DepSpec, String
 // @sace-calls validate_link_flag_syntax
 // @sace-calls parse_namespace_segments
 // @sace-calls parse_dep_spec
+// @sace-calls parse_web
 pub(super) fn parse_manifest_str(text: &str, origin: &str) -> Result<Manifest, String> {
     let root: Value = serde_json::from_str(text).map_err(|e| format!("{origin}: invalid manifest JSON: {e}"))?;
     reject_duplicate_json_keys(text).map_err(|e| format!("{origin}: invalid manifest JSON: {e}"))?;
     let obj = root.as_object().ok_or_else(|| format!("{origin}: manifest root must be a JSON object"))?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "name" | "version" | "sources" | "targets" | "entries" | "link_flags" | "dependencies") {
+        if !matches!(key.as_str(), "name" | "version" | "sources" | "targets" | "entries" | "link_flags" | "dependencies" | "web") {
             return Err(format!("{origin}: unknown manifest field `{key}`"));
         }
     }
@@ -292,5 +293,6 @@ pub(super) fn parse_manifest_str(text: &str, origin: &str) -> Result<Manifest, S
             dependencies.insert(canonical_ns, parse_dep_spec(ns, val, origin)?);
         }
     }
-    Ok(Manifest { name, version, sources, targets, entries, link_flags, dependencies })
+    let web = obj.get("web").map(|v| super::web::parse_web(v, origin)).transpose()?;
+    Ok(Manifest { name, version, sources, targets, entries, link_flags, dependencies, web })
 }

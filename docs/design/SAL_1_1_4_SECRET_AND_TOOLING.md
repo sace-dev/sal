@@ -6,7 +6,7 @@ fork it. Global rules still apply: stable Rust, `unsafe_code = "forbid"`, Clippy
 `unwrap`/`expect`/`panic`/`HashMap`/`HashSet` in `src/`, files ≤ 450 lines, symbols ≤ 120 lines, zero orphans,
 and every cargo/clang/Lean run goes through `sgp test`.
 
-Implementation status (shipped in 1.1.4): volatile `Secret<T>` scrubs (`llvm/secret_scrub.rs`), `sal fmt`
+Implementation status (shipped in 1.1.4; WASM `Secret<T>` zero-scrub shipped in Phase 2 Stage 1, `SecretSupport::Full`): volatile `Secret<T>` scrubs (`llvm/secret_scrub.rs`, `wasm/heap_*.rs`), `sal fmt`
 (control and invisible characters in strings are kept verbatim; symlinked inputs are refused), `-g` DWARF v5 with
 located traps (bounds traps report `index out of bounds`; direct-ownership functions, `--proofs` builds and lifted
 closures keep statement lines), typed `extern` calls behind `effects [ffi]`, and the `ci_budgets.rs` gates.
