@@ -212,8 +212,9 @@ pub(super) fn fir_has_exit(stmts: &[MirStmt]) -> bool {
 
 // @sace-calls expr_children
 // @sace-calls stmt_parts
-/// Locals assigned in `blocks` (assignment, `arraySet`, or `edit` argument) that are not
-/// declared inside them, in first-occurrence order.
+// @sace-calls seq_updated_local
+/// Locals assigned in `blocks` (assignment, `arraySet`, `edit` argument, or in-place sequence
+/// update) that are not declared inside them, in first-occurrence order.
 pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>) -> Vec<String> {
     let mut declared = BTreeSet::new();
     let mut assigned: Vec<String> = Vec::new();
@@ -249,6 +250,7 @@ pub(super) fn fir_assigned_outer<'b>(blocks: impl Iterator<Item = &'b [MirStmt]>
                 stack.extend(body.iter().rev());
             }
             while let Some(e) = exprs.pop() {
+                assigned.extend(super::seq::seq_updated_local(e).map(str::to_string));
                 if let MirExprKind::Call { args, .. } = &e.kind {
                     assigned.extend(args.iter().filter_map(|a| if let MirArg::Place(p) = a { Some(p.local.clone()) } else { None }));
                 }
@@ -290,7 +292,9 @@ fn split_clauses(mut stmts: &[MirStmt]) -> Result<(Vec<Clause<'_>>, &[MirStmt]),
 }
 
 impl FnCx<'_> {
+    // @sace-calls fir_no_update
     fn fir_clauses(&mut self, clauses: &[Clause<'_>], env: &Env, sites: &mut Vec<super::SiteId>) -> Result<Vec<FirExpr>, FirError> {
+        self.fir_no_update(&clauses.iter().map(|c| c.1).collect::<Vec<_>>())?;
         clauses.iter().map(|(name, prefix, trap)| {
             let key = (crate::mir::sites::site_addr(*trap), super::SiteKind::Contract, 0);
             sites.push(self.sites.lookup(key).ok_or_else(|| unsupported("loop", "missing clause site"))?);
@@ -299,6 +303,7 @@ impl FnCx<'_> {
     }
 
     // @sace-calls push_let
+    // @sace-calls fir_no_update
     /// A specified `while` loop: its state joins into `b` / `env`.
     pub(super) fn fir_while(&mut self, stmts: &[MirStmt], b: &mut Builder, env: &mut Env, tail: &Tail<'_>) -> Result<(), FirError> {
         let (clauses, guarded) = split_clauses(stmts)?;
@@ -318,6 +323,7 @@ impl FnCx<'_> {
         if exits && !matches!(tail, Tail::Ret) {
             return Err(unsupported(&self.fn_name, "nested exiting loop"));
         }
+        self.fir_no_update(&[condition])?;
         let names = fir_assigned_outer(std::iter::once(body));
         let init = names.iter().map(|n| env.get(n).map(|(v, _)| FirExpr::Var(*v))
             .ok_or_else(|| unsupported(&self.fn_name, format!("missing loop state {n}")))).collect::<Result<_, _>>()?;
@@ -334,4 +340,45 @@ impl FnCx<'_> {
         b.push_let(binds, value);
         Ok(())
     }
+
+    // @sace-calls fir_assigned_outer
+    /// Rejects a loop condition or clause (`blocks`) that updates an outer local: it is lowered
+    /// against a copy of the loop state, so the update would be lost (`while listPush(xs, 1) < n`).
+    fn fir_no_update(&self, blocks: &[&[MirStmt]]) -> Result<(), FirError> {
+        match fir_assigned_outer(blocks.iter().copied()).first() {
+            Some(x) => Err(unsupported(&self.fn_name, format!("a loop condition or clause that updates `{x}`"))),
+            None => Ok(()),
+        }
+    }
+
+    // @sace-calls fir_expr_updates
+    // @sace-calls mir_mentions
+    /// Rejects an operand (a value, or an `edit` root) that updates in place a local an earlier
+    /// operand of the same call, constructor or array literal read (`listPush(xs, listPush(xs,
+    /// 1))`): `FIR` would keep the earlier pre-update value where the runtime reads the updated,
+    /// shared handle.
+    pub(super) fn fir_fresh_operands(&self, ops: &[(Option<&MirExpr>, Option<&str>)]) -> Result<(), FirError> {
+        for (i, (value, _)) in ops.iter().enumerate() {
+            let mut updated = Vec::new();
+            if let Some(v) = value {
+                fir_expr_updates(v, &mut updated);
+            }
+            let read = |x: &str| ops[..i].iter().any(|(v, root)| *root == Some(x) || v.is_some_and(|v| super::seq_alias::mir_mentions(v, x)));
+            if let Some(x) = updated.into_iter().find(|x| read(x)) {
+                return Err(unsupported(&self.fn_name, format!("an operand that updates `{x}` in place after an earlier operand of the same call or aggregate read it")));
+            }
+        }
+        Ok(())
+    }
+}
+
+// @sace-calls expr_children
+// @sace-calls seq_updated_local
+/// Locals `e` updates in place at any depth (in-place sequence builtins, `edit` arguments).
+fn fir_expr_updates<'e>(e: &'e MirExpr, out: &mut Vec<&'e str>) {
+    out.extend(super::seq::seq_updated_local(e));
+    if let MirExprKind::Call { args, .. } = &e.kind {
+        out.extend(args.iter().filter_map(|a| if let MirArg::Place(p) = a { Some(p.local.as_str()) } else { None }));
+    }
+    crate::mir::refs::expr_children(e).into_iter().for_each(|c| fir_expr_updates(c, out));
 }

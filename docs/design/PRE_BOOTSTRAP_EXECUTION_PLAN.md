@@ -5,8 +5,7 @@
 
 # Pre-Bootstrap & Phase 3 Execution Plan — Proofs, Binary Thinning, CoW `Own<T>` & Concurrency
 
-> **Status: Ordered execution backlog.** Sequences all 16 work items from [SYSTEMS_ARCHITECTURE_PLAN.md](SYSTEMS_ARCHITECTURE_PLAN.md) plus multi-target `--proofs` thinning into clean, dependency-ordered waves — starting with **Wave 1 (WASM + multi-target `--proofs`)** and landing every high-leverage compiler, proof, storage, and memory-model win **before** self-hosting so the self-hosted compiler inherits all of them on day one.
-
+> **Status: Pre-Bootstrap Waves 1–5 Complete & Audited; Phase 3 Waves 6–7 Planned.** Sequences all 16 work items from [SYSTEMS_ARCHITECTURE_PLAN.md](SYSTEMS_ARCHITECTURE_PLAN.md) plus multi-target `--proofs` thinning into clean, dependency-ordered waves — starting with **Wave 1 (WASM + multi-target `--proofs`)** and landing every high-leverage compiler, proof, storage, and memory-model win **before** self-hosting so the self-hosted compiler inherits all of them on day one.
 ## Dependency Graph
 
 ```mermaid
@@ -37,7 +36,7 @@ flowchart LR
 
 Landing Waves 1–5 before self-hosting means the self-hosted compiler's own AST/MIR/FIR trees get $O(1)$ CoW `Own<T>`, its own passes prove directly in FIR 3.1–3.3 + Quint, and compiling itself automatically runs every binary-thinning pass.
 
-### Wave 1 · Multi-Target `--proofs` Check Elision *(Priority #1 · Easy)*
+### Wave 1 · Multi-Target `--proofs` Check Elision *(Priority #1 · Easy)* — ✅ Complete
 
 > Detailed single-seam design (moving `elide.rs` / `elide_body.rs` into `crates/sal-mir/src/elide/` so all 10 backends share one fail-closed authority with ~20–40 lines each): [Multi-target `--proofs` plan](MULTI_TARGET_PROOFS_PLAN.md).
 
@@ -52,41 +51,36 @@ Extend signed, fail-closed `ProvedFacts` consumption beyond LLVM `--release` so 
 | **1E** | **Cranelift JIT/AOT & Host Emitters** | Redundant checked-arith/range wrappers in JIT, Rust, Swift, Kotlin, JS (using cached `ProvedFacts`) | Faster dev/JIT loops and leaner emitted host bindings |
 
 **Gate:** Differential parity + negative trap tests prove unproved/stale sites still trap identically on every target; Apollo Breaker compiled with normal `+`/`-`/`*` + `--proofs` matches hand-tuned wrapping size.
+### Wave 2 · Durable `stdlib::fs` & FIR 3.1 *(Easy)* — ✅ Complete
 
-### Wave 2 · Durable `stdlib::fs` & FIR 3.1 *(Easy)*
-
-- **2A · Database/WAL-grade `stdlib::fs`:** Linear `must record File`, `Dir`, `FileLock`, and `StagedWrite` (`stage → sync → commitRename`); positioned `readExactAt` / `writeAllAt` / `append` / `truncate`; `SyncStrength::Ordered | PowerLoss` → `AchievedDurability`; fail-closed `syncDir` & `writeAtomic` (propagating dir-sync errors).
+- **2A · Database/WAL-grade `stdlib::fs`:** Linear `must record File`, `Dir`, `FileLock`, `StagedWrite`, and `SyncedWrite` (`stage → sync → commitRename`); positioned `readExactAt` / `writeAllAt` / `appendAll` / `truncate`; `SyncStrength::Ordered | PowerLoss` → `AchievedDurability`; fail-closed `syncDir` & `writeAtomic` (propagating dir-sync errors).
 - **2B · FIR 3.1 (`sliceSet` + `Decimal`):** Functional update `s.set i v` for `edit Slice<T>` (sound via MVS exclusivity, zero separation logic) + `Decimal128` (`mantissa: Int128`, `scale: UInt8 <= 28`). Unlocks Lean proofs of `sace-v3/core/tree/diff.sal`, `worth-sal/codec`, and financial ledgers.
 
-**Gate:** Crash-consistency unit/negative tests in `stdlib/fs/tests.sal`; live Lean 4.36 + Z3 proof checks on `sliceSet` and `Decimal` obligations with zero `sorry` / custom axioms.
-
-### Wave 3 · CoW `Own<T>` & FIR 3.2 *(Medium)*
+**Gate:** Crash-consistency unit/negative tests in `stdlib/fs/durable_tests.sal` (alongside `stdlib/fs/tests.sal`); live Lean 4.36 + Z3 proof checks on `sliceSet` and `Decimal` obligations with zero `sorry` / custom axioms.
+### Wave 3 · CoW `Own<T>` & FIR 3.2 *(Medium)* — ✅ Complete
 
 - **3A · CoW `Own<T>` (Native + WASM, zero new wrapper types):** Move `Own<T>` onto `CowTable` ($O(1)$ clone, single-node path-copying on `edit` when `rc > 1`, `own_pass` direct in-place mutation + direct free when `Exclusive`, iterative $O(1)$-stack drop, `Secret<Own<T>>` zero-scrub on `rc == 0`, observationally pure backing-slot `==` short-circuit).
 - **3B · FIR 3.2 (Pure `Bytes`, `String`, `List<T>`):** Lower pure sequence ops (`length`, `get`, `set`, `push`, `slice`) to SMT sequences and Lean `List` with `RtBridge` proofs.
 
-**Gate:** Extend [`proofs/SAL/MvsMemory.lean`](../../proofs/SAL/MvsMemory.lean) + Quint planted-bug model for CoW `Own<T>`; 50k-node iterative clone/drop + `Secret<Own<T>>` linear-memory zero-scrub parity on Native and WASM; end-to-end proved codec/JSON kernel in FIR 3.2.
+**Gate:** [`proofs/SAL/CowOwn*.lean`](../../proofs/SAL/MvsMemory.lean) + Quint planted-bug models (`models/sal_cow_own*.qnt`) for CoW `Own<T>`; 50k-node iterative clone/drop + `Secret<Own<T>>` linear-memory zero-scrub parity on Native and WASM; end-to-end proved codec/JSON kernel in FIR 3.2.
+### Wave 4 · Proof-Driven Binary Thinning Passes *(Medium)* — ✅ Complete
 
-### Wave 4 · Proof-Driven Binary Thinning Passes *(Medium)*
-
-Build four fail-closed MIR/codegen passes driven strictly by verified `ProvedFacts` and `WideInt` intervals:
+Four fail-closed MIR/codegen passes shipped under `sal_mir::opt::*` driven strictly by verified `ProvedFacts` and `WideInt` intervals:
 
 - **4A · Dead `Err` / `None` & Variant Erasure:** Prune proved-unreachable `Err(...)` / `None` arms and their error `.rodata`, unbox internal `Result<T, E>` → bare `T`, and narrow `choice` tag widths (down to `0` B for 1 surviving variant).
-- **4B · Bounded-Length Escape → Stack Promotion & Runtime Stripping:** Promote non-escaping bounded `List` / `Bytes` / `Own` locals to stack `Array<T, N>`, delete `rc > 1` CoW-clone branches on `Exclusive` locals, and strip entire heap runtimes when all allocations promote.
+- **4B · Bounded-Length Escape → Stack Promotion & Runtime Stripping:** Promote non-escaping bounded `List` / `Bytes` / `Own` locals to stack `Array<T, N>` (`promote_stack_locals_except`), delete `rc > 1` CoW-clone branches on `Exclusive` boxes (`certify_exclusive_boxes`), and strip entire heap runtimes when all allocations promote.
 - **4C · Proved Integer Narrowing:** Narrow internal locals, loop counters, and private record fields from `Int64` → `i32` / `i16` / `i8` whenever proved ranges fit.
 - **4D · Constant/Policy Specialization & Certified Pure Loop Fusion:** Specialize callees on constant policy/mode arguments to dead-strip unused stdlib branches (e.g., unused crypto algorithms/compat modes), and fuse chained pure MVS pipelines into single zero-intermediate-buffer loops.
 
 **Gate:** Bit-identical differential output across JIT, LLVM `--release`, LLVM `--release --proofs`, and WASM `--proofs`; measured `.text` / `.wasm` size budgets in `crates/sal-cli/tests/ci_budgets.rs`.
+### Wave 5 · FIR 3.3 Inductive Trees & `sal emit quint` *(Medium–Hard)* — ✅ Complete
 
-### Wave 5 · FIR 3.3 Inductive Trees & `sal emit quint` *(Medium–Hard)*
+- **5A · FIR 3.3 (CoW `Own<T>` Recursive ADTs):** Lower acyclic CoW `Own<T>` records/choices straight to Lean 4 `inductive` types with direct structural self-recursion and `decreases` termination checking (mutual-function recursion tracked as a follow-up) — proving persistent trees, compiler AST passes, and pure reactive graphs directly on production SAL code.
+- **5B · `sal emit quint` + ITF Trace Replay:** Extract pure FIR state-transition functions directly to Quint/Apalache via `sal emit quint` for exhaustive multi-step concurrency/crash/protocol checking, and replay `.itf.json` counterexample traces directly inside `sal test --replay <trace.itf.json>` (zero model-vs-code drift).
 
-- **5A · FIR 3.3 (CoW `Own<T>` Recursive ADTs):** Lower acyclic CoW `Own<T>` records/choices straight to Lean 4 `inductive` types with structural `decreases` termination checking — proving persistent trees, compiler AST passes, and pure reactive graphs directly on production SAL code.
-- **5B · `sal emit quint` + ITF Trace Replay:** Extract pure FIR state-transition functions directly to Quint/Apalache for exhaustive multi-step concurrency/crash/protocol checking, and replay `.itf.json` counterexample traces directly inside `sal test` (zero model-vs-code drift).
-
-**Gate:** Production SAL persistent tree (`PTree`/Prolly) proved in Lean 4 via FIR 3.3; planted multi-step state-machine bug caught by `sal emit quint` + Apalache and replayed automatically in `sal test`.
+**Gate:** Production SAL persistent tree (`PTree`/Prolly) proved in Lean 4 via FIR 3.3; planted multi-step state-machine bug caught by `sal emit quint` + Apalache and replayed automatically via `sal test --replay <trace.itf.json>`.
 
 ---
-
 ## Phase 3 Waves (Structured Concurrency, Parallelism & DST)
 
 Can land immediately after self-hosting (written cleanly in SAL) or in Stage 0 if multi-core runtime primitives are needed earlier.
@@ -108,16 +102,15 @@ Can land immediately after self-hosting (written cleanly in SAL) or in Stage 0 i
 
 ## Summary Priority Table
 
-| Wave | Focus | Difficulty | Before Self-Hosting? |
-| --- | --- | :---: | :---: |
-| **Wave 1** | Multi-target `--proofs` (**WASM first**, LLVM total attrs, C11, WGSL, ST, JIT/hosts) | Easy | Yes |
-| **Wave 2** | Durable `stdlib::fs` (`Media` parity + `StagedWrite`) + FIR 3.1 (`sliceSet`, `Decimal`) | Easy | Yes |
-| **Wave 3** | CoW `Own<T>` (Native + WASM, zero new types) + FIR 3.2 (`Bytes`, `String`, `List`) | Medium | Yes |
-| **Wave 4** | Proof-driven binary thinning (`Err` erasure, stack promo, int narrowing, spec/fusion) | Medium | Yes |
-| **Wave 5** | FIR 3.3 (CoW `Own<T>` → Lean `inductive`) + `sal emit quint` & ITF replay | Med–Hard | Yes |
-| **Wave 6** | Lean-4 2-state signed RC (`+rc` local / `-rc` atomic MT via $O(\Delta)$ `mark_shared`) | Hard | Phase 3 |
-| **Wave 7** | Stackless `may_suspend` fibers, `EpochWake`, `parMapOrdered`/`parFold`, DST host | Hard | Phase 3 |
-
+| Wave | Focus | Difficulty | Before Self-Hosting? | Status |
+| --- | --- | :---: | :---: | :---: |
+| **Wave 1** | Multi-target `--proofs` (**WASM first**, LLVM total attrs, C11, WGSL, ST, JIT/hosts) | Easy | Yes | ✅ Complete |
+| **Wave 2** | Durable `stdlib::fs` (`Media` parity + `StagedWrite`/`SyncedWrite`) + FIR 3.1 (`sliceSet`, `Decimal`) | Easy | Yes | ✅ Complete |
+| **Wave 3** | CoW `Own<T>` (Native + WASM, zero new types) + FIR 3.2 (`Bytes`, `String`, `List`) | Medium | Yes | ✅ Complete |
+| **Wave 4** | Proof-driven binary thinning (`sal_mir::opt::*`: `Err` erasure, stack promo, int narrowing, spec/fusion) | Medium | Yes | ✅ Complete |
+| **Wave 5** | FIR 3.3 (CoW `Own<T>` → Lean `inductive`) + `sal emit quint` & `sal test --replay` | Med–Hard | Yes | ✅ Complete |
+| **Wave 6** | Lean-4 2-state signed RC (`+rc` local / `-rc` atomic MT via $O(\Delta)$ `mark_shared`) | Hard | Phase 3 | Planned |
+| **Wave 7** | Stackless `may_suspend` fibers, `EpochWake`, `parMapOrdered`/`parFold`, DST host | Hard | Phase 3 | Planned |
 ## Fast-Path Firewall & Compile-Speed Invariants
 
 Every wave above must preserve SAL's sub-second dev loop:

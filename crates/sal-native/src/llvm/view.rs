@@ -129,7 +129,7 @@ impl FnEmitter<'_> {
             return self.err("expected `sliceGet`");
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
-        let (addr, idx) = self.view_index(s, i, 1, self.ll_proved(e, SiteKind::SliceBounds))?;
+        let (addr, idx) = self.view_index(s, i, 1, self.ll_certified(e, SiteKind::SliceBounds))?;
         Ok(self.slice_elem_at(e, &addr, &idx))
     }
 
@@ -226,7 +226,7 @@ impl FnEmitter<'_> {
     /// Materialize a view-valued operation (or an aggregate slice element) into `dst`.
     pub(super) fn view_agg_into(&mut self, e: &MirExpr, dst: &str) -> Result<(), LlvmError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
-        let proved = self.ll_proved(e, SiteKind::SliceBounds);
+        let proved = self.ll_certified(e, SiteKind::SliceBounds);
         match (op, args.as_slice()) {
             (ViewOp::AsSlice, [src]) => {
                 if let MirType::Array(_, len) = &src.ty {
@@ -283,7 +283,7 @@ impl FnEmitter<'_> {
     /// A scalar view operation: lengths, element / byte reads, and `strSliceEquals`.
     pub(super) fn view_scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
-        let proved = self.ll_proved(e, SiteKind::SliceBounds);
+        let proved = self.ll_certified(e, SiteKind::SliceBounds);
         match (op, args.as_slice()) {
             (ViewOp::SliceLength | ViewOp::StrLength, [s]) => {
                 let addr = self.agg_ptr(s)?;

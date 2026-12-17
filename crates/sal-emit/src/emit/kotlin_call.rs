@@ -46,14 +46,20 @@ fn float_to_int(inner: &str, dw: IntWidth) -> String {
     format!("salFloatToSigned(({inner}).toDouble(), {lo}, {lo_inc}, {hi}).{}()", kt_to_method(dw))
 }
 
-/// `Cast(inner)` into `dst`, checked exactly like the native backends.
+/// The cast node `e` of `inner` into `e.ty`, checked exactly like the native backends unless
+/// its `CastOverflow` site is certified.
 // @sace-calls emit_kt_int_cast
 // @sace-calls float_to_int
-pub fn cast(inner: &MirExpr, dst: &MirType, cx: &FnCx<'_>) -> Result<String, EmitError> {
-    let x = expr(inner, cx)?;
-    let src = &inner.ty;
+// @sace-calls direct_cast
+pub fn cast(e: &MirExpr, inner: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+    let (x, src, dst) = (expr(inner, cx)?, &inner.ty, &e.ty);
     if src == dst {
         return Ok(x);
+    }
+    if let MirType::Int(dw) = dst
+        && let Some(direct) = super::kotlin_proved::direct_cast(e, src, *dw, &x, cx)
+    {
+        return Ok(direct);
     }
     let float = |t: &MirType| matches!(t, MirType::Float32 | MirType::Float64);
     Ok(match (src, dst) {

@@ -6,6 +6,7 @@
 
 use super::wgsl_edit::{edit_wrapper, record_wrapper, wgsl_ident};
 use super::wgsl_expr::{WgslFn, WgslSeqOperand, wgsl_capture, wgsl_is_literal, wgsl_emit_expr, wgsl_emit_operands, wgsl_flush, wgsl_local, wgsl_place_ref, wgsl_sequence, wgsl_use_helper};
+use super::wgsl_proofs::{wgsl_count, wgsl_unchecked_index};
 use super::wgsl_rt::{WgslHelper, WgslScalar, wgsl_scalar};
 use super::TARGET;
 use super::glsl_syntax::{GpuLang, glsl_ident};
@@ -94,16 +95,21 @@ pub(super) fn wgsl_emit_record(f: &mut WgslFn<'_, '_>, name: &str, fields: &[(St
     Ok(format!("{target}({})", values.join(", ")))
 }
 
-/// Emits `index` and returns `(slot, constant)`: an in-range constant is used directly, any
-/// other index goes through `sal_index_*` against the array length.
+/// Emits `index` and returns `(slot, constant)`: an in-range constant is used directly, a
+/// certified (`proved`) index is converted to `u32` unchecked, any other index goes through
+/// `sal_index_*` against the array length.
 // @sace-calls wgsl_emit_operands
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_scalar
-fn wgsl_array_slot(f: &mut WgslFn<'_, '_>, index: &MirExpr, size: usize) -> Result<(String, bool), EmitError> {
+// @sace-calls wgsl_unchecked_index
+fn wgsl_array_slot(f: &mut WgslFn<'_, '_>, index: &MirExpr, size: usize, proved: bool) -> Result<(String, bool), EmitError> {
     let raw = wgsl_emit_operands(f, &[index])?.pop().unwrap_or_default();
     let len = i128::try_from(size).unwrap_or(i128::MAX);
     if matches!(index.kind, MirExprKind::Int(i) if (0..len).contains(&i)) {
         return Ok((raw, true));
+    }
+    if let Some(slot) = wgsl_unchecked_index(&index.ty, &raw).filter(|_| proved) {
+        return Ok((slot, false));
     }
     let helper = match wgsl_scalar(&index.ty) {
         Some(WgslScalar::U32) => WgslHelper::IndexU32,
@@ -117,11 +123,11 @@ fn wgsl_array_slot(f: &mut WgslFn<'_, '_>, index: &MirExpr, size: usize) -> Resu
 // @sace-calls wgsl_emit_expr
 // @sace-calls wgsl_array_slot
 // @sace-calls wgsl_capture
-pub(super) fn wgsl_array_get(f: &mut WgslFn<'_, '_>, array: &MirExpr, index: &MirExpr) -> Result<String, EmitError> {
+pub(super) fn wgsl_array_get(f: &mut WgslFn<'_, '_>, array: &MirExpr, index: &MirExpr, proved: bool) -> Result<String, EmitError> {
     let MirType::Array(_, size) = &array.ty else { return Err(unsupported(TARGET, "array access on non-Array")) };
     let mut base = wgsl_emit_expr(f, array)?;
     let (position, user_calls) = (f.setup.len(), f.user_calls);
-    let (slot, _) = wgsl_array_slot(f, index, *size)?;
+    let (slot, _) = wgsl_array_slot(f, index, *size, proved)?;
     if position < f.setup.len() || f.user_calls > user_calls {
         wgsl_capture(f, &mut base, Some(&array.ty), position)?;
     }
@@ -135,10 +141,10 @@ pub(super) fn wgsl_array_get(f: &mut WgslFn<'_, '_>, array: &MirExpr, index: &Mi
 // @sace-calls wgsl_capture
 // @sace-calls wgsl_emit_operands
 // @sace-calls wgsl_flush
-pub(super) fn wgsl_array_set(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (place, index, value): (&MirPlace, &MirExpr, &MirExpr)) -> Result<(), EmitError> {
+pub(super) fn wgsl_array_set(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (place, index, value): (&MirPlace, &MirExpr, &MirExpr), proved: bool) -> Result<(), EmitError> {
     let MirType::Array(_, size) = &place.ty else { return Err(unsupported(TARGET, "`arraySet` on non-Array")) };
     let base = wgsl_place_ref(f, place);
-    let (mut slot, constant) = wgsl_array_slot(f, index, *size)?;
+    let (mut slot, constant) = wgsl_array_slot(f, index, *size, proved)?;
     if !constant {
         let at = f.setup.len();
         wgsl_capture(f, &mut slot, Some(&MirType::Int(IntWidth::UInt32)), at)?;
@@ -149,10 +155,6 @@ pub(super) fn wgsl_array_set(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>
     Ok(())
 }
 
-/// `sal_rot{l,r}_{i32,u32}(value, sal_count_*(count))`.
-// @sace-calls wgsl_emit_operands
-// @sace-calls wgsl_use_helper
-// @sace-calls wgsl_scalar
 /// `bit count` of a 32-bit operand through `countOneBits`, as `i32`.
 // @sace-calls wgsl_emit_operands
 pub(super) fn wgsl_pop_count(f: &mut WgslFn<'_, '_>, op: sal_mir::mir::BitCount, value: &MirExpr) -> Result<String, EmitError> {
@@ -169,10 +171,14 @@ pub(super) fn wgsl_pop_count(f: &mut WgslFn<'_, '_>, op: sal_mir::mir::BitCount,
     }
 }
 
-pub(super) fn wgsl_rotate(f: &mut WgslFn<'_, '_>, left: bool, value: &MirExpr, count: &MirExpr) -> Result<String, EmitError> {
+/// `sal_rot{l,r}_{i32,u32}(value, sal_count_*(count))` (a certified count skips `sal_count_*`).
+// @sace-calls wgsl_emit_operands
+// @sace-calls wgsl_use_helper
+// @sace-calls wgsl_scalar
+// @sace-calls wgsl_count
+pub(super) fn wgsl_rotate(f: &mut WgslFn<'_, '_>, left: bool, value: &MirExpr, count: &MirExpr, proved: bool) -> Result<String, EmitError> {
     let [v, c] = <[String; 2]>::try_from(wgsl_emit_operands(f, &[value, count])?).map_err(|_| unsupported(TARGET, "rotate operands"))?;
-    let count_helper = if count.ty == MirType::Int(IntWidth::UInt32) { WgslHelper::CountU32 } else { WgslHelper::CountI32 };
-    let c = wgsl_use_helper(f, count_helper, &c);
+    let c = wgsl_count(f, &count.ty, &c, proved);
     let helper = match (left, wgsl_scalar(&value.ty)) {
         (true, Some(WgslScalar::U32)) => WgslHelper::RotlU32,
         (false, Some(WgslScalar::U32)) => WgslHelper::RotrU32,

@@ -67,7 +67,109 @@ fn a_dropped_file_lock_is_a_compile_time_error() {
     }
 }
 
-const EXIT: &str = "function exitSeven() returns Int effects [io]
+const DURABLE_OK: &str = "function finish(take s: stdlib::fs::SyncedWrite, edit d: stdlib::fs::Dir) returns Int effects [io]
+do
+  return match stdlib::fs::commitRename(take s, edit d)
+    case Ok(_)
+      1
+    case Err(_)
+      0
+  end
+end
+
+function unwrapStaged(take r: Result<stdlib::fs::StagedWrite, stdlib::fs::FsError>) returns stdlib::fs::StagedWrite
+do
+  match r
+    case Ok(s)
+      return s
+    case Err(_)
+      return stdlib::fs::StagedWrite(handle: 0)
+  end
+end
+
+function replace(p: String, edit d: stdlib::fs::Dir) returns Int effects [alloc, io]
+do
+  let r = stdlib::fs::stageWrite(p)
+  var s = unwrapStaged(take r)
+  let _ = stdlib::fs::stagedWriteAll(edit s, bytesFromString(\"x\"))
+  match stdlib::fs::syncStaged(take s, stdlib::fs::SyncStrength::PowerLoss)
+    case Ok(synced)
+      return finish(take synced, edit d)
+    case Err(_)
+      return 0
+  end
+end
+
+function closeIt(take f: stdlib::fs::File) returns Int effects [io]
+do
+  let _ = stdlib::fs::close(take f)
+  return 1
+end
+";
+
+const LEAK_FILE: &str = "function leakFile(p: String) returns Int effects [io]
+do
+  match stdlib::fs::createFile(p)
+    case Ok(f)
+      return 1
+    case Err(_)
+      return 0
+  end
+end
+";
+
+const DROP_STAGED: &str = "function dropStaged(take s: stdlib::fs::StagedWrite) returns Int effects [io]
+do
+  return 0
+end
+";
+
+const UNSYNCED_COMMIT: &str = "function commitUnsynced(take s: stdlib::fs::StagedWrite, edit d: stdlib::fs::Dir) returns Int effects [io]
+do
+  let _ = stdlib::fs::commitRename(take s, edit d)
+  return 0
+end
+";
+
+const RAW_HOOK: &str = "function poisonDirSync() returns Int effects [io]
+do
+  let _ = stdlib::fs::sal_std_fs_fail_next_dir_sync_for_test()
+  return 0
+end
+";
+
+const RAW_OPEN: &str = "function rawOpen(p: String) returns Int effects [io]
+do
+  return match stdlib::fs::sal_std_fs_file_open(p, 1)
+    case Ok(h)
+      h
+    case Err(_)
+      0
+  end
+end
+";
+
+// @sace-calls os_fs_sal
+// @sace-calls with_app
+// @sace-calls run_sal
+#[test]
+fn durable_handles_are_linear_and_commit_needs_a_sync() {
+    let Some(bin) = os_fs_sal() else { return };
+    let (_d, ok) = TempDir::with_app("durable_ok", DURABLE_OK);
+    let (out, text) = run_sal(&bin, &["check", &ok.to_string_lossy()], None);
+    assert!(out.status.success(), "stage -> sync -> commitRename must check:\n{text}");
+    let cases = [("leak_file", LEAK_FILE, "must"), ("drop_staged", DROP_STAGED, "must"), ("unsynced", UNSYNCED_COMMIT, "SyncedWrite")];
+    // The raw durable externs (and the fault-injection hook) are private to `stdlib.fs`.
+    let private = [("raw_hook", RAW_HOOK, "is private to namespace `stdlib.fs`"), ("raw_open", RAW_OPEN, "is private to namespace `stdlib.fs`")];
+    for (tag, src, want) in cases.into_iter().chain(private) {
+        let (_d, bad) = TempDir::with_app(tag, src);
+        let (out, text) = run_sal(&bin, &["check", &bad.to_string_lossy()], None);
+        assert!(!out.status.success(), "{tag}: must not check:\n{text}");
+        assert!(text.contains(want), "{tag}: expected `{want}` in:\n{text}");
+    }
+}
+
+const EXIT: &str ="function exitSeven() returns Int effects [io]
 do
   let _ = stdlib::os::stdoutWrite(\"bye\\n\")
   stdlib::os::exit(7)

@@ -1,6 +1,7 @@
 //! `SAL-MIR` expressions as ES2022: checked `BigInt` integer arithmetic, casts, bitwise / shift
 //! / rotate helpers, exact Decimal128, value-semantic aggregates, bounds-checked arrays and
 //! `Slice<T>` views, UTF-8 text builtins, and calls (with field-path `edit` aliasing checks).
+//! A node whose every check is certified (`--proofs`) prints guard-free via `js_proofs`.
 
 #![forbid(unsafe_code)]
 
@@ -10,8 +11,9 @@ use super::super::mir_common::{check_mir_aliasing, is_hash_fn};
 use super::super::p112_views::render_view;
 use super::super::float_math::{FloatLang, render_float_math};
 use super::is_composite;
+use super::js_proofs::{JsCx, js_proved_expr};
 use super::js_runtime::{TARGET, dec_lit, float_lit, int_bounds_args, int_lit, js_global, js_ident, js_local, js_tag, str_lit};
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirPlace, MirType, ViewOp};
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType, ViewOp};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
 use sal_core::numeric::IntWidth;
 
@@ -29,7 +31,7 @@ fn is_borrowed(e: &MirExpr) -> bool {
 // @sace-calls expr
 // @sace-calls is_composite
 // @sace-calls is_borrowed
-pub(super) fn owned(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
+pub(super) fn owned(e: &MirExpr, m: &JsCx<'_>) -> Result<String, EmitError> {
     let js = expr(e, m)?;
     Ok(if is_composite(&e.ty) && is_borrowed(e) { format!("salClone({js})") } else { js })
 }
@@ -50,7 +52,7 @@ pub(super) fn array_len(ty: &MirType) -> Result<usize, EmitError> {
 }
 
 /// The source name of variant `tag` of `choice`.
-fn variant_name<'m>(m: &'m MirModule, choice: &str, tag: i64) -> Result<&'m str, EmitError> {
+fn variant_name<'a>(m: &'a JsCx<'_>, choice: &str, tag: i64) -> Result<&'a str, EmitError> {
     let variant = m.choices.get(choice).and_then(|c| c.variants.iter().find(|v| v.tag == tag));
     variant.map(|v| v.name.as_str()).ok_or_else(|| unsupported(TARGET, format!("unknown variant #{tag} of `{choice}`")))
 }
@@ -59,7 +61,7 @@ fn variant_name<'m>(m: &'m MirModule, choice: &str, tag: i64) -> Result<&'m str,
 // @sace-calls owned
 // @sace-calls js_tag
 // @sace-calls js_ident
-fn object(tag: Option<&str>, fields: &[(String, MirExpr)], m: &MirModule) -> Result<String, EmitError> {
+fn object(tag: Option<&str>, fields: &[(String, MirExpr)], m: &JsCx<'_>) -> Result<String, EmitError> {
     let mut parts: Vec<String> = tag.map(|t| format!("tag: {}", js_tag(t))).into_iter().collect();
     for (name, value) in fields {
         parts.push(format!("{}: {}", js_ident(name), owned(value, m)?));
@@ -70,7 +72,7 @@ fn object(tag: Option<&str>, fields: &[(String, MirExpr)], m: &MirModule) -> Res
 /// The all-zero value of `ty` (a choice's tag-0 variant with zeroed payload).
 // @sace-calls js_tag
 // @sace-calls js_ident
-pub(super) fn zero(ty: &MirType, m: &MirModule) -> Result<String, EmitError> {
+pub(super) fn zero(ty: &MirType, m: &JsCx<'_>) -> Result<String, EmitError> {
     let fields = |fs: &[sal_mir::mir::MirField]| -> Result<Vec<String>, EmitError> {
         fs.iter().map(|f| Ok(format!("{}: {}", js_ident(&f.name), zero(&f.ty, m)?))).collect()
     };
@@ -190,7 +192,7 @@ fn cast(src: &MirType, dst: &MirType, v: &str) -> Result<String, EmitError> {
 // @sace-calls str_lit
 // @sace-calls js_global
 // @sace-calls extern_symbol
-fn call(callee: &str, args: &[MirArg], m: &MirModule) -> Result<String, EmitError> {
+fn call(callee: &str, args: &[MirArg], m: &JsCx<'_>) -> Result<String, EmitError> {
     let modes: Vec<ParamMode> = match (m.function(callee), m.extern_fn(callee)) {
         (Some(f), _) => f.params.iter().map(|p| p.mode).collect(),
         (None, Some(e)) => e.params.iter().map(|p| p.mode).collect(),
@@ -237,7 +239,7 @@ fn builtin(name: &str, ops: &[String]) -> Option<String> {
 
 /// Renders every expression of `args`, left to right.
 // @sace-calls expr
-fn exprs(args: &[MirExpr], m: &MirModule) -> Result<Vec<String>, EmitError> {
+fn exprs(args: &[MirExpr], m: &JsCx<'_>) -> Result<Vec<String>, EmitError> {
     args.iter().map(|a| expr(a, m)).collect()
 }
 
@@ -259,7 +261,11 @@ fn exprs(args: &[MirExpr], m: &MirModule) -> Result<Vec<String>, EmitError> {
 // @sace-calls owned
 // @sace-calls array_len
 // @sace-calls render_float_math
-pub(super) fn expr(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
+// @sace-calls js_proved_expr
+pub(super) fn expr(e: &MirExpr, m: &JsCx<'_>) -> Result<String, EmitError> {
+    if let Some(js) = js_proved_expr(e, m)? {
+        return Ok(js);
+    }
     Ok(match &e.kind {
         MirExprKind::Int(n) => match e.ty {
             MirType::Int(_) => int_lit(*n),

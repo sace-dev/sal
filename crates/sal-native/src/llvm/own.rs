@@ -1,5 +1,6 @@
 //! `Own<T>` boxes in LLVM IR over the `sal_rt_own_*` runtime: packing a value into a fresh box
-//! word by word, peeking / consuming `unbox`, deep clones, and drops.
+//! word by word, peeking / consuming `unbox` (a consumed box with child links is first made
+//! unique, so a shared box is never detached in place), `O(1)` copy-on-write clones, and drops.
 //!
 //! A `T` occupies `word_count(T)` 64-bit words (its in-memory layout zero-padded to whole
 //! words; scalars are one extended / bit-cast word, `Int128` / `UInt128` two: low, high). Aggregates are staged through a zeroed
@@ -20,7 +21,7 @@ const I64: MirType = MirType::Int(IntWidth::Int64);
 enum OwnVisit<'h> {
     /// Free the child tree and zero the slot.
     Drop,
-    /// Replace the handle by a deep copy.
+    /// Replace the handle by an `O(1)` copy-on-write alias.
     Clone,
     /// Mark the slot's word as a child of box `0`.
     Mark(&'h str),
@@ -204,12 +205,15 @@ impl FnEmitter<'_> {
     // @sace-calls mir_expr_qual
     // @sace-calls project_elem
     // @sace-calls ll_staging_scrub
+    // @sace-calls is_unique
     /// `unbox(b)` into `dst` (aggregate `T`): copy every word (through a padded buffer, zeroed
     /// after the copy when it held a secret, unless
     /// `T` is whole 8-aligned words); a consumed box (`take`) hands its children over to `dst`
     /// and is freed (scrubbed first when it holds a secret).
     fn unbox_into(&mut self, boxed: &MirExpr, take: bool, ty: &MirType, dst: &str) -> Result<(), LlvmError> {
         let h = self.scalar(boxed)?;
+        let shared = take && self.mir.needs_drop(ty) && !self.mir.excl_cow.is_unique(&self.f.name, boxed);
+        let h = if shared { self.rt("sal_rt_own_make_unique", &[h]) } else { h };
         let mir = self.mir;
         let (words, size, align) = (mir.word_count(ty), mir.size_of(ty), mir.align_of(ty));
         let direct = size == words * 8 && align == 8;
@@ -267,13 +271,15 @@ impl FnEmitter<'_> {
 
     // @sace-calls ll_take_box
     // @sace-calls ll_own_get_wide
+    // @sace-calls is_unique
     /// Scalar `own` / `unbox` / deep clone of an `Own<Own<..>>`.
     pub(super) fn own_scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
             MirExprKind::OwnNew(inner) => self.own_new(inner),
             MirExprKind::Unbox { boxed, take } => {
-                let h = self.scalar(boxed)?;
                 let child = *take && matches!(e.ty, MirType::Own(_));
+                let h = self.scalar(boxed)?;
+                let h = if child && !self.mir.excl_cow.is_unique(&self.f.name, boxed) { self.rt("sal_rt_own_make_unique", &[h]) } else { h };
                 let w = if !e.ty.fits_word64() {
                     self.ll_own_get_wide(&h)
                 } else if child {

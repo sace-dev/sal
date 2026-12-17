@@ -29,6 +29,7 @@ pub(super) fn declare_aot<M: ClifModule>(module: &mut M, mir: &MirModule, ptr_ty
         externs: mir.externs.clone(),
         functions: Vec::new(),
         scrubs: mir.scrubs.clone(),
+        excl_cow: sal_mir::excl_cow::ExclCow::default(),
     };
     let mut declared = declare_mir(module, &externs_only, ptr_ty, |_| true)?;
     let exported = entries.map(|roots| EntryExports::from_entries(roots, mir.functions.iter().map(|f| f.name.as_str())));

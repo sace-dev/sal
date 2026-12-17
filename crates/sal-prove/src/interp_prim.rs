@@ -1,7 +1,7 @@
 //! Concrete semantics of every `FIR` primitive (see [`crate::interp`]).
 
 use crate::interp::{FirVal, Stop, interp_wrap};
-use sal_core::numeric::IntWidth;
+use sal_core::numeric::{Decimal128, IntWidth};
 use sal_mir::fir::{FirCmp, FirPrim};
 
 fn bad<T>(op: FirPrim) -> Result<T, Stop> {
@@ -32,6 +32,38 @@ fn interp_cmp(c: FirCmp, a: i128, b: i128) -> bool {
     }
 }
 
+/// `Decimal` primitives on the runtime's own `Decimal128` (`None`: not a `Decimal` primitive).
+/// An unchecked result outside `Decimal128` (never reached under its `Dec*Ok` check) stops.
+// @sace-calls interp_cmp
+fn interp_dec(op: FirPrim, args: &[FirVal]) -> Option<Result<FirVal, Stop>> {
+    let dec = |r: Result<Decimal128, sal_core::numeric::ArithError>| r.map(|d| FirVal::Dec(d.normalize())).or_else(|_| bad(op));
+    let ord = |o: std::cmp::Ordering| match o {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    };
+    Some(match (op, args) {
+        (FirPrim::DecAdd, [FirVal::Dec(a), FirVal::Dec(b)]) => dec(a.checked_add(*b)),
+        (FirPrim::DecSub, [FirVal::Dec(a), FirVal::Dec(b)]) => dec(a.checked_sub(*b)),
+        (FirPrim::DecMul, [FirVal::Dec(a), FirVal::Dec(b)]) => dec(a.checked_mul(*b)),
+        (FirPrim::DecNeg, [FirVal::Dec(a)]) => Ok(FirVal::Dec(a.neg().normalize())),
+        (FirPrim::DecAddOk, [FirVal::Dec(a), FirVal::Dec(b)]) => Ok(FirVal::Bool(a.checked_add(*b).is_ok())),
+        (FirPrim::DecSubOk, [FirVal::Dec(a), FirVal::Dec(b)]) => Ok(FirVal::Bool(a.checked_sub(*b).is_ok())),
+        (FirPrim::DecMulOk, [FirVal::Dec(a), FirVal::Dec(b)]) => Ok(FirVal::Bool(a.checked_mul(*b).is_ok())),
+        (FirPrim::DecCmp(c), [FirVal::Dec(a), FirVal::Dec(b)]) => Ok(FirVal::Bool(interp_cmp(c, ord(a.cmp_val(*b)), 0))),
+        (FirPrim::DecFromInt(w), [FirVal::Int(x, _)]) => {
+            let d = if w.is_signed() { i64::try_from(*x).ok().map(Decimal128::from_int) } else { u64::try_from(*x).ok().map(Decimal128::from_u64) };
+            d.map_or_else(|| bad(op), |d| Ok(FirVal::Dec(d)))
+        }
+        (
+            FirPrim::DecAdd | FirPrim::DecSub | FirPrim::DecMul | FirPrim::DecNeg | FirPrim::DecAddOk | FirPrim::DecSubOk | FirPrim::DecMulOk
+            | FirPrim::DecCmp(_) | FirPrim::DecFromInt(_),
+            _,
+        ) => bad(op),
+        _ => return None,
+    })
+}
+
 /// Integer operands of a binary primitive.
 fn ints2(args: &[FirVal]) -> Option<(i128, i128)> {
     match args {
@@ -44,11 +76,15 @@ fn ints2(args: &[FirVal]) -> Option<(i128, i128)> {
 // @sace-calls interp_cmp
 // @sace-calls ints2
 // @sace-calls interp_prim_agg
+// @sace-calls interp_dec
 /// Applies primitive `op` to concrete operands.
 ///
 /// # Errors
 /// [`Stop::Unsupported`] for ill-typed operands.
 pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
+    if let Some(r) = interp_dec(op, args) {
+        return r;
+    }
     let int = |v: i128, w: IntWidth| Ok(FirVal::Int(interp_wrap(v, w), w));
     let pred = |b: bool| Ok(FirVal::Bool(b));
     let two = ints2(args);
@@ -120,11 +156,11 @@ pub fn interp_prim(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
     }
 }
 
-/// Array and slice primitives.
+/// Array, slice and `FIR` 3.2 sequence primitives (a sequence value is a `Slice`).
 fn interp_prim_agg(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
     let idx = |i: &i128| usize::try_from(*i).ok();
     match (op, args) {
-        (FirPrim::ArrayGet, [FirVal::Array(xs), FirVal::Int(i, _)]) | (FirPrim::SliceGet, [FirVal::Slice(xs), FirVal::Int(i, _)]) => {
+        (FirPrim::ArrayGet, [FirVal::Array(xs), FirVal::Int(i, _)]) | (FirPrim::SliceGet | FirPrim::SeqGet, [FirVal::Slice(xs), FirVal::Int(i, _)]) => {
             idx(i).and_then(|i| xs.get(i)).cloned().map_or_else(|| bad(op), Ok)
         }
         (FirPrim::ArraySet, [FirVal::Array(xs), FirVal::Int(i, _), v])
@@ -137,12 +173,22 @@ fn interp_prim_agg(op: FirPrim, args: &[FirVal]) -> Result<FirVal, Stop> {
             Ok(if op == FirPrim::SliceSet { FirVal::Slice(xs) } else { FirVal::Array(xs) })
         }
         (FirPrim::AsSlice, [FirVal::Array(xs)]) => Ok(FirVal::Slice(xs.clone())),
-        (FirPrim::SliceLen, [FirVal::Slice(xs)]) => Ok(FirVal::Int(i128::try_from(xs.len()).unwrap_or(i128::MAX), IntWidth::Int64)),
-        (FirPrim::SliceIndexOk, [FirVal::Slice(xs), FirVal::Int(i, _)]) => Ok(FirVal::Bool(idx(i).is_some_and(|i| i < xs.len()))),
-        (FirPrim::SubSliceOk, [FirVal::Slice(xs), FirVal::Int(a, _), FirVal::Int(b, _)]) => {
+        // A sequence write out of range leaves it unchanged (the runtime returns `false`).
+        (FirPrim::SeqSet, [FirVal::Slice(xs), FirVal::Int(i, _), v]) => {
+            let mut xs = xs.clone();
+            if let Some(slot) = idx(i).and_then(|i| xs.get_mut(i)) {
+                *slot = v.clone();
+            }
+            Ok(FirVal::Slice(xs))
+        }
+        (FirPrim::SeqPush, [FirVal::Slice(xs), v]) => Ok(FirVal::Slice(xs.iter().chain(std::iter::once(v)).cloned().collect())),
+        (FirPrim::SeqEq, [FirVal::Slice(a), FirVal::Slice(b)]) => Ok(FirVal::Bool(a == b)),
+        (FirPrim::SliceLen | FirPrim::SeqLen, [FirVal::Slice(xs)]) => Ok(FirVal::Int(i128::try_from(xs.len()).unwrap_or(i128::MAX), IntWidth::Int64)),
+        (FirPrim::SliceIndexOk | FirPrim::SeqIndexOk, [FirVal::Slice(xs), FirVal::Int(i, _)]) => Ok(FirVal::Bool(idx(i).is_some_and(|i| i < xs.len()))),
+        (FirPrim::SubSliceOk | FirPrim::SeqSliceOk, [FirVal::Slice(xs), FirVal::Int(a, _), FirVal::Int(b, _)]) => {
             Ok(FirVal::Bool(matches!((idx(a), idx(b)), (Some(a), Some(b)) if a <= b && b <= xs.len())))
         }
-        (FirPrim::SubSlice, [FirVal::Slice(xs), FirVal::Int(a, _), FirVal::Int(b, _)]) => match (idx(a), idx(b)) {
+        (FirPrim::SubSlice | FirPrim::SeqSlice, [FirVal::Slice(xs), FirVal::Int(a, _), FirVal::Int(b, _)]) => match (idx(a), idx(b)) {
             (Some(a), Some(b)) if a <= b && b <= xs.len() => Ok(FirVal::Slice(xs[a..b].to_vec())),
             _ => bad(op),
         },

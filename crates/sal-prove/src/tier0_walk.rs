@@ -84,7 +84,7 @@ impl<'a> Tier0<'a> {
             FirExpr::Var(v) => env.get(*v),
             FirExpr::Default(FirType::Int(_)) => Abs::int(Iv::exact(0)),
             FirExpr::Default(FirType::Bool) => Abs::Bool(Some(false)),
-            FirExpr::Lit(FirLit::Unit) | FirExpr::Default(_) => Abs::Top,
+            FirExpr::Lit(FirLit::Unit | FirLit::Dec(..)) | FirExpr::Default(_) => Abs::Top,
             FirExpr::Let { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => self.walk(e, env),
             FirExpr::Ite { cond, then_e, else_e } => {
                 self.walk(cond, env);

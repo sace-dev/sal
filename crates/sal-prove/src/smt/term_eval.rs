@@ -13,6 +13,8 @@ pub enum TVal {
     /// Unsigned value and bit width.
     Bv(u128, u32),
     Int(i128),
+    /// An integer numeral beyond `i128` (only read from models: exact `Decimal` values).
+    Big(String),
     Arr { default: Box<TVal>, entries: BTreeMap<i128, TVal> },
 }
 
@@ -45,7 +47,8 @@ fn tv_atom(a: &str, env: &BTreeMap<String, TVal>) -> Result<TVal, String> {
     match a {
         "true" => Ok(TVal::Bool(true)),
         "false" => Ok(TVal::Bool(false)),
-        _ => a.parse::<i128>().map(TVal::Int).or_else(|_| env.get(a).cloned().ok_or_else(|| format!("free constant `{a}`"))),
+        _ if !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()) => Ok(a.parse::<i128>().map_or_else(|_| TVal::Big(a.to_string()), TVal::Int)),
+        _ => env.get(a).cloned().ok_or_else(|| format!("free constant `{a}`")),
     }
 }
 
@@ -159,7 +162,41 @@ fn tv_bvop(op: &str, a: u128, b: u128, w: u32) -> Option<TVal> {
 // @sace-calls tv_int
 // @sace-calls tv_key
 // @sace-calls tv_indexed
+/// Most instances a bounded `forall` may expand to.
+const TV_FORALL_MAX: i128 = 4096;
+
+// @sace-calls tv_eval
+// @sace-calls tv_int
+// @sace-calls tv_bool
+/// A bounded `(forall ((k Int)) (=> (and (<= 0 k) (< k n)) body))` (sequence equality),
+/// expanded over `k in 0..n`.
+fn tv_forall(args: &[Sx], env: &BTreeMap<String, TVal>) -> Result<TVal, String> {
+    let shape = || "unbounded `forall`".to_string();
+    let [Sx::List(binders), Sx::List(imp)] = args else { return Err(shape()) };
+    let [Sx::List(binder)] = binders.as_slice() else { return Err(shape()) };
+    let (Some(Sx::Atom(k)), [Sx::Atom(arrow), Sx::List(guard), body]) = (binder.first(), imp.as_slice()) else { return Err(shape()) };
+    let [Sx::Atom(and), Sx::List(lo), Sx::List(hi)] = guard.as_slice() else { return Err(shape()) };
+    let is = |t: &[Sx], want: [&str; 2]| matches!(t, [Sx::Atom(o), Sx::Atom(a), _] if o == want[0] && a == want[1]);
+    let lo_ok = matches!(lo.as_slice(), [Sx::Atom(o), Sx::Atom(z), Sx::Atom(v)] if o == "<=" && z == "0" && v == k);
+    if arrow != "=>" || and != "and" || !lo_ok || !is(hi, ["<", k]) {
+        return Err(shape());
+    }
+    let n = tv_int(&tv_eval(hi.get(2).ok_or_else(shape)?, env)?)?;
+    if n > TV_FORALL_MAX {
+        return Err(format!("`forall` over {n} instances"));
+    }
+    let mut scope = env.clone();
+    for i in 0..n.max(0) {
+        scope.insert(k.clone(), TVal::Int(i));
+        if !tv_bool(&tv_eval(body, &scope)?)? {
+            return Ok(TVal::Bool(false));
+        }
+    }
+    Ok(TVal::Bool(true))
+}
+
 // @sace-calls tv_bvop
+// @sace-calls tv_forall
 /// Evaluates a ground term.
 ///
 /// # Errors
@@ -186,6 +223,9 @@ pub fn tv_eval(sx: &Sx, env: &BTreeMap<String, TVal>) -> Result<TVal, String> {
         };
     }
     let op = head.atom().ok_or("bad operator")?;
+    if op == "forall" {
+        return tv_forall(args, env);
+    }
     if op == "ite" {
         let [c, a, b] = args else { return Err("ite arity".into()) };
         return if tv_bool(&tv_eval(c, env)?)? { tv_eval(a, env) } else { tv_eval(b, env) };
@@ -214,10 +254,13 @@ pub fn tv_eval(sx: &Sx, env: &BTreeMap<String, TVal>) -> Result<TVal, String> {
             entries.insert(tv_key(i)?, v.clone());
             Ok(TVal::Arr { default: default.clone(), entries })
         }
-        ("+", _) => Ok(TVal::Int(ints()?.into_iter().sum())),
-        ("-", [a]) => Ok(TVal::Int(-tv_int(a)?)),
-        ("-", [a, b]) => Ok(TVal::Int(tv_int(a)? - tv_int(b)?)),
+        ("+", _) => ints()?.into_iter().try_fold(0i128, i128::checked_add).map(TVal::Int).ok_or_else(|| "integer overflow".into()),
+        ("-", [TVal::Big(d)]) => Ok(TVal::Big(format!("-{d}"))),
+        ("-", [a]) => Ok(TVal::Int(tv_int(a)?.checked_neg().ok_or("integer overflow")?)),
+        ("-", [a, b]) => Ok(TVal::Int(tv_int(a)?.checked_sub(tv_int(b)?).ok_or("integer overflow")?)),
         ("*", [a, b]) => Ok(TVal::Int(tv_int(a)?.checked_mul(tv_int(b)?).ok_or("integer overflow")?)),
+        ("div", [a, b]) => Ok(TVal::Int(tv_int(a)?.checked_div_euclid(tv_int(b)?).ok_or("integer division by zero")?)),
+        ("mod", [a, b]) => Ok(TVal::Int(tv_int(a)?.checked_rem_euclid(tv_int(b)?).ok_or("integer division by zero")?)),
         ("<", [a, b]) => Ok(TVal::Bool(tv_int(a)? < tv_int(b)?)),
         ("<=", [a, b]) => Ok(TVal::Bool(tv_int(a)? <= tv_int(b)?)),
         (">", [a, b]) => Ok(TVal::Bool(tv_int(a)? > tv_int(b)?)),

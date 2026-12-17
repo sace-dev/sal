@@ -154,7 +154,7 @@ fn every_entry_spelling_keeps_the_exported_requires() {
     assert!(unknown.elided.is_empty(), "an entry naming no function elides nothing: {unknown:?}");
 }
 
-// ── Certified body-check elision (`sal_native::llvm::elide_body`) ──────────────────────────
+// ── Certified body-check elision (`sal_mir::elide`) ────────────────────────────────────────
 
 /// One body site kind per function, with no `requires`: operand ranges prove nothing, so
 /// every check stays unless the facts certify it.

@@ -2,7 +2,7 @@
 //! value-semantic assignment (`salAssignObj` through a whole `edit` parameter), labelled
 //! `while` / `for` loops so `break` / `continue` escape a `switch`, tag / integer / boolean
 //! `switch` matches with cloned payload bindings, bounds-checked `salSet`, and `TrapIf` as
-//! `salTrap(code)`.
+//! `salTrap(code)` (certified `--proofs` stores and `Contract` traps print via `js_proofs`).
 
 #![forbid(unsafe_code)]
 
@@ -10,14 +10,15 @@ use super::super::EmitError;
 use super::super::common::unsupported;
 use super::js_expr::{array_len, expr, owned, place};
 use super::is_composite;
+use super::js_proofs::{JsCx, js_proved_stmt};
 use super::js_runtime::{TARGET, int_lit, js_ident, js_local, js_tag};
-use sal_mir::mir::{MirArm, MirExpr, MirModule, MirPattern, MirStmt, MirType};
+use sal_mir::mir::{MirArm, MirExpr, MirPattern, MirStmt, MirType};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Per-function printing state.
 pub(super) struct JsBody<'m> {
-    pub(super) m: &'m MirModule,
+    pub(super) m: &'m JsCx<'m>,
     pub(super) out: String,
     /// `SAL-MIR` names of the `edit` parameters (assigned in place, never rebound).
     pub(super) edit_params: BTreeSet<String>,
@@ -28,7 +29,7 @@ pub(super) struct JsBody<'m> {
 }
 
 impl<'m> JsBody<'m> {
-    pub(super) const fn new(m: &'m MirModule, edit_params: BTreeSet<String>) -> Self {
+    pub(super) const fn new(m: &'m JsCx<'m>, edit_params: BTreeSet<String>) -> Self {
         Self { m, out: String::new(), edit_params, loop_depth: 0, match_seq: 0 }
     }
 }
@@ -67,8 +68,15 @@ fn looped(st: &mut JsBody<'_>, head: &str, body: &[MirStmt], indent: usize) -> R
 // @sace-calls array_len
 // @sace-calls is_composite
 // @sace-calls js_local
+// @sace-calls js_proved_stmt
 fn stmt(st: &mut JsBody<'_>, s: &MirStmt, indent: usize) -> Result<(), EmitError> {
     let m = st.m;
+    if let Some(text) = js_proved_stmt(s, m)? {
+        if !text.is_empty() {
+            line(st, indent, &text);
+        }
+        return Ok(());
+    }
     match s {
         MirStmt::Let { name, value, .. } => line(st, indent, &format!("let {} = {};", js_local(name), owned(value, m)?)),
         MirStmt::Assign { place: p, value } => {

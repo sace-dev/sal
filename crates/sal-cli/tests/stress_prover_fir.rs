@@ -1,8 +1,10 @@
 //! Stress-test wave 6 regressions (prover / `FIR` / Lean fail-open and stack depth):
 //!
-//! * P0-21a: one item reaching a type `FIR` cannot represent (a record holding a `List`, an
-//!   `edit` record with a `Decimal`, `Option<Id<T>>`) is skipped alone; every unrelated function
-//!   and law of the module is still proved or refuted (a false law is never silently skipped);
+//! * P0-21a: one item reaching a type `FIR` cannot represent (a record holding a `List<String>`,
+//!   an `edit` record with a `Float64`, `Option<Id<T>>`) is skipped alone; every unrelated function
+//!   and law of the module is still proved or refuted (a false law is never silently skipped).
+//!   A `Decimal` field no longer skips its users: `FIR` 3.1 lowers `Decimal` exactly; nor does a
+//!   `List<Int>` field: `FIR` 3.2 lowers `List<Int | Bool>`, `Bytes` and `String` as values;
 //! * P0-21b: `proof lean <thm>` is a real theorem whose proof is exactly `<thm>`, so the Lean
 //!   kernel rejects a companion that does not prove the law's own statement;
 //! * P1-23: thousands of sequential `if` statements lower to `FIR`, print as Lean and go through
@@ -11,8 +13,8 @@
 //! * P2-11: `emit lean --prove --allow-unproved` keeps every theorem Lean proves and demotes only
 //!   the failing ones (and leaves out what cannot be extracted instead of failing the module).
 
-const CONTAINER_RECORD: &str = "record Inner\n  xs: List<Int>\nend\n\nfunction size(i: Inner) returns Int\n  return listLength(i.xs)\nend\n\nfunction twice(i: Inner) returns Int\n  return size(i) * 2\nend\n\nlaw alwaysSmall(a: UInt8)\n  ensures a < 200\nend\n\nfunction bump(x: Int) returns Int\n  return x + 1\nend\n";
-const DECIMAL_EDIT: &str = "record Journal\n  notional: Decimal\n  count: Int64\nend\n\nfunction bump(edit j: Journal) returns Int64\n  j.count = j.count + 1\n  return j.count\nend\n\nlaw bogus(a: Int32)\n  ensures a + 0 == a + 1\nend\n";
+const CONTAINER_RECORD: &str = "record Inner\n  xs: List<String>\nend\n\nfunction size(i: Inner) returns Int\n  return listLength(i.xs)\nend\n\nfunction twice(i: Inner) returns Int\n  return size(i) * 2\nend\n\nlaw alwaysSmall(a: UInt8)\n  ensures a < 200\nend\n\nfunction bump(x: Int) returns Int\n  return x + 1\nend\n";
+const FLOAT_EDIT: &str = "record Journal\n  notional: Float64\n  count: Int64\nend\n\nfunction bump(edit j: Journal) returns Int64\n  j.count = j.count + 1\n  return j.count\nend\n\nlaw bogus(a: Int32)\n  ensures a + 0 == a + 1\nend\n";
 const OPTION_ID: &str = "record Node\n  next: Option<Id<Node>>\nend\n\nfunction detached() returns Node\n  return Node(next: None)\nend\n\nfunction twice(x: Int) returns Int\n  requires x >= 0 and x <= 1000\n  ensures result == x + x\n  return x * 2\nend\n";
 const FALSE_COMPANION: &str = "law falseViaForeignTheorem(a: UInt8)\n  ensures a < 3\n  proof lean Nat.add_comm\nend\n";
 const SELF_RECURSION: &str = "function countdown(n: Int) returns Int\n  requires n >= 0\n  ensures result == 0\ndo\n  if n == 0\n    return 0\n  end\n  return countdown(n - 1)\nend\n";
@@ -34,14 +36,21 @@ fn container_record_skips_only_its_users() {
     assert!(verdict(&text, "alwaysSmall#s0").starts_with("REFUTED"), "{text}");
     assert!(!verdict(&text, "bump#s0").is_empty(), "{text}");
     assert!(!out.status.success(), "a refuted law must fail the run\n{text}");
+    let ints = CONTAINER_RECORD.replace("List<String>", "List<Int>");
+    let (_, text) = common::sal_cached_file(&["prove", "--no-cache"], &common::write_scratch_sal("container_int", &ints));
+    assert!(skipped(&text).is_empty() && verdict(&text, "size#s0").starts_with("PROVED"), "a `List<Int>` field lowers in FIR 3.2\n{text}");
 }
 
 #[test]
-fn decimal_edit_record_skips_only_its_users() {
-    let (out, text) = common::sal_cached_file(&["prove", "--no-cache"], &common::write_scratch_sal("decimal", DECIMAL_EDIT));
+fn float_edit_record_skips_only_its_users() {
+    let (out, text) = common::sal_cached_file(&["prove", "--no-cache"], &common::write_scratch_sal("float", FLOAT_EDIT));
     assert_eq!(skipped(&text), ["bump"], "{text}");
     assert!(text.lines().any(|l| l.starts_with("REFUTED") && l.contains("bogus#s")), "{text}");
     assert!(!out.status.success(), "{text}");
+    let decimal = FLOAT_EDIT.replace("Float64", "Decimal");
+    let (_, text) = common::sal_cached_file(&["prove", "--no-cache"], &common::write_scratch_sal("decimal", &decimal));
+    assert!(skipped(&text).is_empty(), "a `Decimal` field lowers in FIR 3.1\n{text}");
+    assert!(!verdict(&text, "bump#s0").is_empty(), "{text}");
 }
 
 #[test]

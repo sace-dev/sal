@@ -87,6 +87,8 @@ pub(super) struct LeanVars {
     types: BTreeMap<FirVar, FirType>,
     used: BTreeSet<String>,
     next_temp: u32,
+    /// The structurally recursive function being defined (see `lean_adt`).
+    this: Option<String>,
 }
 
 /// Binds a parameter under its SAL name (deduplicated).
@@ -100,6 +102,19 @@ pub(super) fn lean_bind_param(vars: &mut LeanVars, b: &FirBind) -> String {
     vars.names.insert(b.var, ident.clone());
     vars.types.insert(b.var, b.ty.clone());
     ident
+}
+
+/// Binds `raw`, the structurally recursive function being defined, as its own local.
+pub(super) fn lean_bind_self(vars: &mut LeanVars, raw: &str) {
+    vars.this = Some(raw.to_string());
+}
+
+/// The reference to function `raw` from a body: absolute ([`lean_ref`]), except the recursive
+/// function being defined, which is the declaration's local (no `_root_` name exists yet).
+// @sace-calls lean_decl_name
+// @sace-calls lean_ref
+pub(super) fn lean_callee_ref(fir: &LeanFir<'_>, vars: &LeanVars, raw: &str) -> String {
+    if vars.this.as_deref() == Some(raw) { lean_decl_name(raw) } else { lean_ref(fir, raw) }
 }
 
 /// Binds a local as `«$v<n>»`.

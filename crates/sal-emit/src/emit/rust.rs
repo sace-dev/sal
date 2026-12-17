@@ -12,6 +12,9 @@ mod rust_expr;
 #[path = "rust_ops.rs"]
 mod rust_ops;
 
+#[path = "rust_proofs.rs"]
+mod rust_proofs;
+
 #[path = "rust_runtime.rs"]
 mod rust_runtime;
 
@@ -24,9 +27,11 @@ use rust_expr::{RsCx, rs_ty};
 use rust_ops::{TARGET, rs_ident, rs_item_name, rs_local};
 use rust_runtime::{RsUses, emit_rs_preamble};
 use rust_stmt::rs_block;
+pub use rust_proofs::{RustProvedEmit, emit_rust_with_proofs};
 use sal_core::ast::{Module, ParamMode};
 use sal_core::targets::TargetId;
-use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType};
+use sal_mir::elide::ProvedNodes;
+use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirLinkage, MirModule, MirStmt, MirType};
 use super::EmitError;
 use super::common::{check_module_ast_aliasing, unsupported};
 use super::p112::attach_hash_helpers;
@@ -90,7 +95,7 @@ fn with_lifetime(ty: &str, lt: &str) -> String {
     }
 }
 
-/// `pub fn`: `edit` parameters are `&mut T`, `read` records `&T`, everything else by value. A
+/// `pub fn` (a private `fn` for an internal function under `--proofs`): `edit` parameters are `&mut T`, `read` records `&T`, everything else by value. A
 /// function returning a `Slice` view ties it and every borrowed parameter to one `'a` (with no
 /// borrowed parameter there is nothing the view could borrow, so it fails closed).
 // @sace-calls rs_ty
@@ -136,7 +141,8 @@ fn emit_fn(cx: &mut RsCx<'_>, out: &mut String, f: &MirFunction, mutated: BTreeS
         _ => format!(" -> {}", with_lifetime(&rs_ty(&f.ret, &mut cx.uses)?, lt)),
     };
     let generics = if lt.is_empty() { "" } else { "<'a>" };
-    let _ = writeln!(out, "pub fn {}{generics}({}){ret} {{", rs_item_name(&f.name), params.join(", "));
+    let vis = if cx.proofs.is_some() && f.linkage == MirLinkage::Internal { "" } else { "pub " };
+    let _ = writeln!(out, "{vis}fn {}{generics}({}){ret} {{", rs_item_name(&f.name), params.join(", "));
     rs_block(cx, out, &f.body, 4)?;
     out.push_str("}\n\n");
     Ok(())
@@ -145,14 +151,14 @@ fn emit_fn(cx: &mut RsCx<'_>, out: &mut String, f: &MirFunction, mutated: BTreeS
 /// Emit `module` for `rust` (`emit::emit_module` dispatches here).
 // @sace-calls check_module_escaping_temp_views
 // @sace-calls check_module_ast_aliasing
-// @sace-calls emit_mir
+// @sace-calls lower_for_emit
+// @sace-calls emit_lowered
 pub fn emit_rust_from_module(module: &Module) -> Result<String, EmitError> {
     check_module_escaping_temp_views(module, TARGET)?;
     check_module_ast_aliasing(module, TARGET)?;
-    emit_mir(module)
+    emit_lowered(&lower_for_emit(module, TARGET)?, None)
 }
 
-// @sace-calls lower_for_emit
 // @sace-calls gate_mir
 // @sace-calls scan_block
 // @sace-calls scan_slice_edits
@@ -164,8 +170,8 @@ pub fn emit_rust_from_module(module: &Module) -> Result<String, EmitError> {
 // @sace-calls attach_view_helpers
 // @sace-calls attach_hash_helpers
 // @sace-calls edit_view_lets
-fn emit_mir(module: &Module) -> Result<String, EmitError> {
-    let mir = lower_for_emit(module, TARGET)?;
+/// Prints the lowered `mir`; `proofs` are the certified nodes of this very value (`--proofs`).
+fn emit_lowered(mir: &MirModule, proofs: Option<&ProvedNodes>) -> Result<String, EmitError> {
     let scanned: Vec<(BTreeSet<String>, BTreeSet<String>)> = mir.functions.iter().map(|f| {
         let (mut set, mut sl) = (BTreeSet::new(), BTreeSet::new());
         scan_block(&f.body, &mut set);
@@ -182,11 +188,11 @@ fn emit_mir(module: &Module) -> Result<String, EmitError> {
         }
         (set, sl)
     }).collect();
-    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Rust))?;
-    let hash = mir_hash_use(&mir);
-    let mut cx = RsCx { mir: &mir, uses: RsUses::default(), refs: BTreeMap::new(), mutated: BTreeSet::new(), slice_edited: BTreeSet::new(), mut_slices: BTreeSet::new(), temps: 0 };
+    gate_mir(mir, TARGET, &MirTargetFeatures::from_target(TargetId::Rust))?;
+    let hash = mir_hash_use(mir);
+    let mut cx = RsCx { mir, uses: RsUses::default(), refs: BTreeMap::new(), mutated: BTreeSet::new(), slice_edited: BTreeSet::new(), mut_slices: BTreeSet::new(), temps: 0, proofs };
     let mut body = String::new();
-    emit_types(&mir, &mut body, &mut cx.uses)?;
+    emit_types(mir, &mut body, &mut cx.uses)?;
     // Name order, like the records and choices: the output never depends on source order.
     let mut fns: Vec<_> = mir.functions.iter().zip(scanned).collect();
     fns.sort_by(|a, b| a.0.name.cmp(&b.0.name));
@@ -198,7 +204,7 @@ fn emit_mir(module: &Module) -> Result<String, EmitError> {
     let mut out = String::with_capacity(body.len() + 512);
     emit_rs_preamble(&mut out, &cx.uses);
     out.push_str(&body);
-    let out = attach_view_helpers(TARGET, out, mir_uses_views(&mir));
+    let out = attach_view_helpers(TARGET, out, mir_uses_views(mir));
     Ok(attach_hash_helpers(TARGET, out, hash))
 }
 

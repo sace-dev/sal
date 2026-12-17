@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+
 /// `sal build --target wasm --entry kernel` output, in bytes (exclusive upper bound).
 const WASM_BUDGET_BYTES: u64 = 2048;
 
@@ -29,6 +32,16 @@ const COMPILE_BUDGET: Duration = Duration::from_secs(10);
 
 /// Below this the pipeline did no real work (see `release_compile_10k_symbols`).
 const COMPILE_FLOOR: Duration = Duration::from_millis(50);
+
+/// Wall time of one `sal check` or plain `sal build --target wasm` process on the generated
+/// fast-path module. Debug and release `sal` share it (see `fast_path_launches_no_prover`).
+const FAST_PATH_BUDGET: Duration = Duration::from_secs(5);
+
+/// Generated module size for the fast-path firewall gate.
+const FAST_PATH_SYMBOLS: usize = 1_000;
+
+/// Prover binaries the fast path must never launch, by `PATH` name.
+const PROVER_SHIMS: &[&str] = &["z3", "bitwuzla", "cvc5", "lean", "lake", "elan"];
 
 /// The size fixture: a checked 16-bit LCG `mix` fills a fixed `Array<Int, 16>` window, then
 /// an 8-tap FIR (`Array<Int, 8>` taps) filters it. Its one export is `kernel(seed)`. It uses
@@ -247,4 +260,76 @@ fn release_compile_10k_symbols() {
     assert!(median < COMPILE_BUDGET, "median {median:?} over the {profile} budget {COMPILE_BUDGET:?}");
 }
 
+/// Writes a logging shim for every prover into `dir/bin` and returns the environment that
+/// resolves each one (by `$SAL_Z3` / `$SAL_BITWUZLA` / `$SAL_LEAN`, `PATH` or `~/.elan`) to it.
+/// Every launch appends the shim's name to `dir/launches.log`.
+#[cfg(unix)]
+fn prover_trap(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("create shim dir");
+    let log = dir.join("launches.log");
+    for name in PROVER_SHIMS {
+        let shim = bin.join(name);
+        fs::write(&shim, format!("#!/bin/sh\necho {name} >> '{}'\nexit 1\n", log.display())).expect("write shim");
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    }
+    let key = dir.join("cache.key");
+    vec![("PATH", bin.clone()), ("HOME", dir.to_path_buf()), ("SAL_CACHE_KEY_FILE", key), ("SAL_Z3", bin.join("z3")), ("SAL_BITWUZLA", bin.join("bitwuzla")), ("SAL_LEAN", bin.join("lean"))]
+}
+
+/// Run `sal <args>` in `dir` under `env`; returns its wall time, success and stdout + stderr.
+fn sal_timed(dir: &Path, env: &[(&str, PathBuf)], args: &[&str]) -> (Duration, bool, String) {
+    let start = Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(dir).args(args).envs(env.iter().map(|(k, v)| (*k, v))).output().expect("run sal");
+    let elapsed = start.elapsed();
+    (elapsed, out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+// @sace-calls prover_trap
+// @sace-calls sal_timed
+// @sace-calls generate_module
+/// Fast-path firewall: `sal check` and a plain `sal build --target wasm` (no `--proofs`) launch
+/// no solver or Lean binary, print no proof or elision report, and each stay under
+/// [`FAST_PATH_BUDGET`]. A `sal prove --solver z3` control then must hit the `z3` shim, so the
+/// trap is live and an empty launch log means something.
+///
+/// Baseline (2026-12-17, sandbox, debug `sal`): `check` 2.7 ms (kernel) / 26.7 ms (1k
+/// functions); plain `wasm` 4.1 ms (kernel) / 113 ms (1k functions).
+#[cfg(unix)]
+#[test]
+fn fast_path_launches_no_prover() {
+    let tmp = common::TempDir::new("firewall");
+    let env = prover_trap(&tmp.0);
+    let big = tmp.0.join("big.sal");
+    fs::write(&big, generate_module(FAST_PATH_SYMBOLS)).expect("write module");
+    let (kernel, wasm) = (kernel_path(), tmp.0.join("big.wasm"));
+    let runs: [(&str, Vec<&str>); 4] = [
+        ("check kernel", vec!["check", path_str(&kernel)]),
+        ("check 1k", vec!["check", path_str(&big)]),
+        ("wasm kernel", vec!["build", "--target", "wasm", "--entry", "kernel", path_str(&kernel), "-o", "kernel.wasm"]),
+        ("wasm 1k", vec!["build", "--target", "wasm", path_str(&big), "-o", path_str(&wasm)]),
+    ];
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    for (label, args) in &runs {
+        let (elapsed, ok, text) = sal_timed(&tmp.0, &env, args);
+        println!("[budget] fast_path {label} ({profile}): {elapsed:?} (budget < {FAST_PATH_BUDGET:?})");
+        assert!(ok, "{label} failed:\n{text}");
+        assert!(!text.contains("obligations") && !text.contains("elided"), "{label} ran proof machinery:\n{text}");
+        assert!(elapsed < FAST_PATH_BUDGET, "{label}: {elapsed:?} over the {profile} budget {FAST_PATH_BUDGET:?}");
+    }
+    let built = fs::metadata(&wasm).expect("big.wasm written").len();
+    assert!(built > 16 * 1024, "big.wasm is {built} bytes: the 1k-function build did no work");
+    let log = tmp.0.join("launches.log");
+    assert!(!log.exists(), "the fast path launched a prover: {}", fs::read_to_string(&log).unwrap_or_default());
+    let (_, _, text) = sal_timed(&tmp.0, &env, &["prove", "--solver", "z3", "--no-cache", path_str(&kernel)]);
+    let launched = fs::read_to_string(&log).unwrap_or_default();
+    assert!(launched.contains("z3"), "control: `sal prove --solver z3` did not reach the z3 shim:\n{text}");
+}
+
 mod common;
+
+#[path = "ci_budgets/proofs_total.rs"]
+mod proofs_total;
+
+#[path = "ci_budgets/proofs_wasm.rs"]
+mod proofs_wasm;

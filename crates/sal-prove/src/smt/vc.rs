@@ -7,7 +7,7 @@
 //! the site's goal can fail: `unsat` proves the obligation.
 
 use super::flatten::{Encoder, Goal, smt_and};
-use super::{Dialect, EncodeError, EncoderBugs, Leaf, SmtLogic};
+use super::{Dialect, EncodeError, EncoderBugs, Leaf, RECURSION_NEEDS_LEAN, SmtLogic};
 use sal_mir::fir::{FirBind, FirClause, FirFn, FirLaw, FirModule, FirType, SiteId};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -174,11 +174,16 @@ fn vc_law(fir: &FirModule, law: &FirLaw, d: &dyn Dialect, bugs: EncoderBugs) -> 
 
 // @sace-calls vc_function
 // @sace-calls vc_law
+// @sace-calls fir_owner_recursion
 /// Every SMT query of function or law `owner` in dialect `d`.
 ///
 /// # Errors
-/// The owner is unknown or uses a construct `d` cannot encode.
+/// The owner is unknown or uses a construct `d` cannot encode; an owner that reaches a recursive
+/// record / choice or a recursive call cycle fails closed with [`RECURSION_NEEDS_LEAN`].
 pub fn encode_owner(fir: &FirModule, owner: &str, d: &dyn Dialect, bugs: EncoderBugs) -> Result<Vec<SmtQuery>, EncodeError> {
+    if let Some(why) = sal_mir::fir::fir_owner_recursion(fir, owner) {
+        return Err(format!("{RECURSION_NEEDS_LEAN}: {why}"));
+    }
     if let Some(f) = fir.function(owner) {
         return vc_function(fir, f, d, bugs);
     }

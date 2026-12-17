@@ -160,6 +160,20 @@ impl<T> HandleTable<T> {
         self.lock().live.remove(&h)
     }
 
+    // @sace-calls lock
+    /// Takes the value of `h` out of the table only when `pred` holds for it (atomically, under
+    /// the table lock); otherwise `None` and `h` stays live.
+    pub fn remove_if(&self, h: i64, pred: impl FnOnce(&T) -> bool) -> Option<T> {
+        let mut inner = self.lock();
+        if inner.live.get(&h).is_some_and(pred) { inner.live.remove(&h) } else { None }
+    }
+
+    // @sace-calls lock
+    /// The number of live values for which `pred` holds.
+    pub fn count_where(&self, pred: impl Fn(&T) -> bool) -> usize {
+        self.lock().live.values().filter(|v| pred(v)).count()
+    }
+
     // @sace-calls remove
     /// Removes `h`, returning [`ERR_OK`] if it was live or [`ERR_INVALID_HANDLE`] otherwise.
     pub fn remove_status(&self, h: i64) -> i32 {

@@ -209,6 +209,9 @@ impl FnCx<'_> {
     // @sace-calls unit_noop
     // @sace-calls scrub_drop
     // @sace-calls return_value
+    // @sace-calls proved_store
+    // @sace-calls array_set_proved
+    // @sace-calls proved_trap
     fn stmt(&mut self, s: &MirStmt, ind: usize, out: &mut String) -> Result<(), EmitError> {
         let pad = " ".repeat(ind);
         match s {
@@ -226,8 +229,10 @@ impl FnCx<'_> {
             }
             MirStmt::While { .. } | MirStmt::ForRange { .. } => self.loop_stmt(s, ind, out)?,
             MirStmt::Break | MirStmt::Continue => self.jump(matches!(s, MirStmt::Break), &pad, out)?,
+            MirStmt::ArraySet { place, index, value } if self.proved_store(s) => self.array_set_proved(place, index, value, &pad, out)?,
             MirStmt::ArraySet { place, index, value } => self.array_set(place, index, value, &pad, out)?,
             MirStmt::Match { scrutinee, arms } => self.match_stmt(scrutinee, arms, ind, out)?,
+            MirStmt::TrapIf { .. } if self.proved_trap(s) => {}
             MirStmt::TrapIf { cond, code } => {
                 let c = self.value(cond, out, &pad)?;
                 let t = self.trap_stmt(*code);

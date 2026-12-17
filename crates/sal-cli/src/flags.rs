@@ -1,10 +1,54 @@
-//! Shared CLI flag cursor, `--entry` tree-shaking, and input-presence checks.
+//! The top-level usage text, shared CLI flag cursor, `--entry` tree-shaking, input-presence
+//! checks, and the signed `--proofs <facts>` loader.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use sal_codegen::mir::retain_reachable_items;
 use sal_core::Module;
+use sal_mir::facts::ProvedFacts;
+use sal_prove::cache::hmac::hmac_load_key;
+use sal_prove::facts_sig::verify_signed_facts;
+
+/// The top-level `sal` usage text (`usage` in `main.rs` prints it on a bad command line).
+pub(crate) const USAGE: &str = "SAL (Symbol-Addressed Language) Stage 0 CLI\n\n\
+     USAGE:\n\
+       sal check <path>...\n\
+       sal fmt   [--check] [--stdout] <path>...\n\
+       sal run   [--proofs <facts> [--elide=smt]] <path> <functionName> [intArgs...]\n\
+       sal bench [--proofs <facts> [--elide=smt]] <path> <functionName> [intArgs...]\n\
+       sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] [--replay <trace.itf.json>] <path>...\n\
+       sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
+       sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>...\n\
+       sal emit  <wgsl|glsl> [--stage=library|fragment|points] [--entry <fn>]... <path>...\n\
+       sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
+       sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
+       sal emit  quint [--module <name>] [--int-domain=<lo>..=<hi>] [--entry <fn>]... [-o out.qnt] <path>...\n\
+       sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...\n\n\
+     `sal build` also takes `--link <lib_or_path>` (repeatable). Every command but `fmt` takes:\n\
+       --manifest <path>          load a workspace sal.manifest.json and its dependencies (also auto-discovered in input dirs)\n\
+       --diag-format=text|json    format diagnostics as human text (default) or structured JSON\n\
+       --stdlib[=<dir>]           add every .sal file under the stdlib (default: $SAL_STDLIB_DIR, ./stdlib, <exe_dir>/stdlib, <exe_dir>/../share/sal/stdlib).";
+
+// @sace-calls hmac_load_key
+// @sace-calls verify_signed_facts
+/// The facts of `--proofs <path>` (one HMAC verification path for `sal build`, `sal emit` and
+/// `sal run`). An unreadable file is an error; a file whose HMAC does not verify under the
+/// per-user key (unsigned, tampered, forged, foreign, or from another prover build) is rejected
+/// whole with a warning: `Ok(None)`, so nothing is elided.
+pub(crate) fn read_verified_facts(path: &str) -> Result<Option<ProvedFacts>, ExitCode> {
+    let text = fs::read_to_string(path).map_err(|e| {
+        eprintln!("error reading proofs `{path}`: {e}");
+        ExitCode::FAILURE
+    })?;
+    match hmac_load_key().map_err(|e| format!("no key to verify it: {e}")).and_then(|key| verify_signed_facts(&text, &key)) {
+        Ok(facts) => Ok(Some(facts)),
+        Err(e) => {
+            eprintln!("warning: proofs `{path}` failed facts signature verification ({e}): no contract check elided");
+            Ok(None)
+        }
+    }
+}
 
 /// Cursor over CLI arguments supporting both `--flag value` and `--flag=value`.
 pub(crate) struct ArgCursor<'a> {

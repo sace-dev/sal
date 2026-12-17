@@ -55,10 +55,9 @@
 
 ### `UiNode` primitives
 
-- **Layout & content:** `Row`, `Col`, `Stack`, `Scroll`, `Box`, `Text`, `Button`, `Input`, `Link`, `Code`, and `CanvasIsland` — matching the contract in [Future architecture](FUTURE_ARCHITECTURE.md#ui-primitives-and-platform-hosts-planned).
+- **Layout & content:** `Row`, `Col`, `Stack`, `Scroll`, `Box`, `Text`, `Button`, `Input`, `Link`, `Code`, `Island`, plus semantic controls (`Textarea`, `Select` / `SelectOption`, `Dialog`, `Divider`) — matching the contract in [Future architecture](FUTURE_ARCHITECTURE.md#ui-primitives-and-platform-hosts-planned).
 - **Keyed children:** Every list child carries a stable key so hosts can reorder instead of recreate, preserving focus, selection, and native accessibility state.
 - **Flat encoding:** `UiNode` trees and keyed diffs are encoded into linear memory so a host reads them through one typed-array view with minimal boundary crossings.
-
 ### Typed Apollo styles
 
 - Typed color, spacing, radius, border, shadow, and typography records with built-in [Apollo brand](../reference/BRAND.md) presets (light/dark tokens).
@@ -71,17 +70,17 @@
 
 ### Platform-neutral `AppCmd`
 
-| Command | Meaning (host-agnostic) |
+| Command (`packages/sal-ui/types.sal`) | Meaning (host-agnostic) |
 | --- | --- |
-| `Navigate(Route)` | Change the current route (push or replace). |
-| `Kv(KvOp)` | Small key/value persistence (get / set / delete). |
-| `Db(DbOp)` | Structured local storage for larger records and indexes. |
-| `HttpFetch(Request)` | Network fetch; the response returns as a typed `Action`. |
-| `ClipboardCopy(String)` | Copy text to the system clipboard. |
-| `PrefetchChunk(ChunkId)` | Warm a lazily loaded code chunk before it is needed. |
+| `Navigate(path, replace)` / `Title(text)` | Change the current route (push or replace) or update the document/window title. |
+| `KvGet` / `KvSet` / `KvDel` | Small key/value persistence (get / set / delete). |
+| `DbGet` / `DbPut` / `DbDel` / `DbList` | Structured local storage for larger records and indexes. |
+| `HttpFetch(id, method, url, body)` | Network fetch; the response returns as a typed `SalEvent`. |
+| `CookieGet` / `CookieSet` | Read or write session/persisted cookies (`SameSite=Lax`). |
+| `ClipboardCopy(id, text)` | Copy text to the system clipboard. |
+| `PrefetchChunk(chunk)` | Warm a lazily loaded code chunk before it is needed. |
 
-No command names a browser API; each host binds them to its native platform services.
-
+Stage 2/3 polish adds theme, timer, focus/scroll, metadata, shortcut, and WebSocket/SSE commands (below). No command names a browser API; each host binds them to its native platform services.
 ## Stage 2B · Browser host (`packages/sal-web/`)
 
 Extends the existing opt-in [packages/sal-web](../../packages/sal-web/README.md) canvas/audio/input host (`sal_web.mjs`, `render.mjs`, `input.mjs`, `audio.mjs`) with the Web projection of `sal-ui/v1`. All DOM and browser glue stays outside `stdlib/` and outside `packages/sal-ui/`.
@@ -90,11 +89,11 @@ Extends the existing opt-in [packages/sal-web](../../packages/sal-web/README.md)
 | --- | --- |
 | `dom.mjs` | Keyed DOM patcher: creates, updates, and reorders real semantic elements from the flat `UiNode` encoding. **Zero `innerHTML`** — text goes through `textContent` and attributes through an allowlist, so SAL strings can never inject markup. Delegated event dispatch turns clicks, inputs, and key events into typed `Action` payloads. |
 | `router.mjs` | Zero-reload SPA router: intercepts internal `<a href>` clicks, manages `history.pushState` / `popstate`, executes `Navigate`, and dispatches typed route actions into WASM. |
-| `apollo.css` | The only stylesheet: Apollo tokens as CSS custom properties plus the class vocabulary that typed `sal-ui` styles map onto (light/dark via `prefers-color-scheme`). |
-| `cmds.mjs` | `AppCmd` executor: `Kv` → `localStorage`, `Db` → `IndexedDB`, `HttpFetch` → `fetch`, `ClipboardCopy` → Clipboard API, and session cookies written with `SameSite=Lax`. |
-| `islands.mjs` | Lazy `.wasm` chunk loader (backs `PrefetchChunk`) and the `CanvasIsland` / JS widget escape hatch: mounts a zero-alloc SAL WASM canvas (e.g. Apollo Breaker) or a third-party JS widget (charts, maps, payments) inside the SAL tree. |
+| `apollo.css` | Apollo stylesheet suite (`apollo.css`, `apollo_forms.css`, `apollo_gpu.css`): Apollo tokens as CSS custom properties plus the class vocabulary that typed `sal-ui` styles map onto (light/dark via `prefers-color-scheme`). |
+| `cmds.mjs` | `AppCmd` executor: `Kv*` → `localStorage`, `Db*` → `IndexedDB`, `HttpFetch` → `fetch`, `ClipboardCopy` → Clipboard API, and session cookies written with `SameSite=Lax`. |
+| `chunks.mjs` / `islands.mjs` | Lazy `.wasm`/`.mjs` chunk loader (`chunks.mjs`, backing `PrefetchChunk`) and the `Island` escape hatch (`islands.mjs`): mounts a zero-alloc SAL WASM canvas (e.g. Apollo Breaker) or JS widget inside the SAL tree. |
+| `gpu*.mjs` | Built-in `sal-gpu` island (`gpu.mjs`, `gpu_sim.mjs`, `gpu_wgsl.mjs`, `gpu_webgl.mjs`, `gpu_points.mjs`, `gpu_input.mjs`): WebGPU-first with WebGL2/WebGL fallback for pure-SAL fragment and point shaders. |
 | `app.mjs` | `mountSalApp(root, module)`: instantiates the entry `.wasm`, runs `init`, renders `view`, and wires `update` → `cmds.mjs` → `dom.mjs` in one loop. |
-
 ## Stage 3 · One-command static web bundler (`sal build --target web`)
 
 `sal build --target web` wraps `--target wasm` and emits a ready-to-deploy static `dist/` directory.
@@ -110,16 +109,21 @@ Extends the existing opt-in [packages/sal-web](../../packages/sal-web/README.md)
 {
   "web": {
     "title": "SAL",
+    "base": "/",
     "chunks": { "benchmarks": "src/benchmarks.sal", "play": "src/play.sal" },
-    "assets": ["assets/"]
+    "shaders": { "fx": { "entry": "src/fx.sal", "stage": "fragment" } },
+    "assets": ["assets/"],
+    "fullscreen": false,
+    "runtime_dir": "packages/sal-web"
   }
 }
 ```
 
-- `title` → the `<title>` of the generated shell.
+- `title` → the `<title>` of the generated shell; `base` → optional base path prefix for emitted URLs.
 - `chunks` → named lazy WASM chunks (`ChunkId` values for `PrefetchChunk`).
+- `shaders` → pure-SAL shader entries compiled to `shaders/<name>.wgsl` + `.glsl`.
 - `assets` → static files copied verbatim into `dist/`.
-
+- `fullscreen` → pins viewport and tags `<body class="sal-gpu-fullscreen">`; `runtime_dir` → override path to `packages/sal-web`.
 ### Output layout
 
 - `index.html`: minimal SPA shell that loads `apollo.css` and calls `mountSalApp`.
@@ -130,14 +134,7 @@ Extends the existing opt-in [packages/sal-web](../../packages/sal-web/README.md)
 
 ## Stage 2/3 polish · App-state ergonomics & platform reach — ✅ Complete
 
-All six high-leverage app-state, routing, control, realtime, bundler, and memory-hygiene extensions have shipped and passed independent blind audits:
-
-- **Pure-functional `SalFrame.state` & 2-arg `salAppEvent(state, eventJson)`:** `SalFrame` carries `state` + `hasState` (allowing explicit reset to `""`), threaded synchronously by `packages/sal-web/app_loop.mjs` with full 1-arg backwards compatibility.
-- **Typed router (`packages/sal-ui/router.sal` + `router_href.sal` + `sal-web/router_scroll.mjs`):** Declarative `RouteTable`, static/non-ASCII literals, `:param`, trailing `*rest` wildcards, internal-only cycle-free redirects, reverse `buildHref`/`hrefFor`, query sync (`withQueryParam`/`syncQueryCmd`), route-linked lazy chunk lookup, plus browser scroll-to-top, Back/Forward scroll restoration, and `#hash` anchor scrolling.
-- **Native semantic controls:** `textarea`, `select`/`option` (strictly paired in `addChild`), `dialog` (`showModal`/`close`/`cancel` → `"close"` event), `divider`, `ariaLabel`, and `button`/`link` children with matching Apollo CSS (`apollo_forms.css`).
-- **Browser UX, shortcuts & realtime `AppCmd`s:** `SetTheme`, `SetTimeout`/`CancelTimer`, `Focus`, `ScrollTo`, `SetMeta` (allowlisted), `ShortcutAdd`/`ShortcutDel` (`mod+k`, `escape`, `?`, `isComposing`-safe), and same-origin/allowlisted `WsConnect`/`WsSend`/`WsClose` + `SseConnect`/`SseClose` (1 MiB cap, max-8 cap, 512 queue backpressure cap, full cleanup on `destroy()`).
-- **`sal.manifest.json` `web` polish:** Optional `stylesheets`, `favicon`, `description`, and byte-identical `404.html` SPA fallback alongside `_redirects`.
-- **`ChildKind::Str` container string ownership:** `String` elements and record fields inside `List`, `Map`, `Set`, `Queue`, and `Pool` are owned and reclaimed on both Native and WASM (2,000 × 50-node dynamic-string record lists stay flat at `131,072 B` / 2 pages with 0 leaked strings).
+All six high-leverage app-state, routing, control, realtime, bundler, and memory-hygiene extensions below have shipped and passed independent blind audits.
 ### Pure-functional app state
 
 - **`SalFrame.state`:** The app's state travels inside the returned frame instead of mutable module globals. The host stores the opaque state and passes it back on the next event.
@@ -152,8 +149,7 @@ All six high-leverage app-state, routing, control, realtime, bundler, and memory
 
 ### Native semantic controls
 
-- New `UiNode` primitives: `textarea`, `select` / `option`, `dialog`, and `divider`, plus an `ariaLabel` attribute on interactive nodes. The Web host maps each to the matching semantic element. Phase 3 hosts map them to native pickers, sheets, and separators.
-
+- New `UiNode` primitives: `textarea`, `select` / `option` (`SelectOption`, strictly paired in `addChild`), `dialog` (`showModal`/`close`/`cancel` → `"close"` event), and `divider`, plus an `ariaLabel` attribute on interactive nodes and `button`/`link` children with matching Apollo CSS (`apollo_forms.css`). The Web host maps each to the matching semantic element; Phase 3 hosts map them to native pickers, sheets, and separators.
 ### Browser UX & realtime `AppCmd`s
 
 | Command | Meaning |
@@ -162,15 +158,13 @@ All six high-leverage app-state, routing, control, realtime, bundler, and memory
 | `SetTimeout` / `CancelTimer` | One-shot timers that reply as typed events; cancel by id. |
 | `Focus` / `ScrollTo` | Move focus or scroll to a keyed node. |
 | `SetMeta` | Update `<title>` and allowlisted `<meta>` tags per route. |
-| `RegisterShortcut` / `UnregisterShortcut` | Global keyboard shortcuts delivered as typed events. |
-| `WsConnect` / `WsSend` / `WsClose` | Browser WebSocket client; frames return as typed events. |
-| `SseConnect` / `SseClose` | Browser `EventSource` client for server-sent events. |
-
+| `ShortcutAdd` / `ShortcutDel` | Global keyboard shortcuts (`mod+k`, `escape`, `?`, `isComposing`-safe) delivered as typed events. |
+| `WsConnect` / `WsSend` / `WsClose` | Same-origin/allowlisted WebSocket client (1 MiB / max-8 / 512-queue caps); frames return as typed events. |
+| `SseConnect` / `SseClose` | Same-origin/allowlisted `EventSource` client for server-sent events with full `destroy()` cleanup. |
 ### `sal.manifest.json` `web` polish
 
-- New `web` keys: `stylesheets` (extra CSS after `apollo.css`), `favicon`, and `description` (emitted as `<meta name="description">`).
-- `dist/` always ships `404.html` and `_redirects` for deep-link fallback.
-
+- Additional `web` keys: `stylesheets` (extra CSS after `apollo.css`), `favicon`, `description` (`<meta name="description">`), `base`, `shaders`, `fullscreen`, and `runtime_dir`.
+- `dist/` always ships byte-identical `404.html` and `_redirects` for deep-link fallback.
 ### `ChildKind::Str` container string ownership
 
 - `sal-mir`, the native runtime, and the WASM heap model `String` elements inside `List` / `Map` / `Set` / `Queue` / `Pool` / `Own` as owned children (`ChildKind::Str`), so container release frees nested strings too.

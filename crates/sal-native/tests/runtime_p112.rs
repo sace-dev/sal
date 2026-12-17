@@ -2,8 +2,8 @@ use sal_native::runtime::{
     runtime_symbols, sal_rt_hash_init, sal_rt_hash_mix, sal_rt_live_allocations, sal_rt_map_clone,
     sal_rt_map_drop, sal_rt_map_get, sal_rt_map_has, sal_rt_map_key_at, sal_rt_map_len,
     sal_rt_map_new, sal_rt_map_rc, sal_rt_map_remove, sal_rt_map_set, sal_rt_map_val_at,
-    sal_rt_own_clone, sal_rt_own_drop, sal_rt_own_get_word, sal_rt_own_mark_child, sal_rt_own_new,
-    sal_rt_own_set_word, sal_rt_own_take_child, sal_rt_queue_clone, sal_rt_queue_drop,
+    sal_rt_own_clone, sal_rt_own_drop, sal_rt_own_get_word, sal_rt_own_make_unique, sal_rt_own_mark_child, sal_rt_own_new,
+    sal_rt_own_same, sal_rt_own_set_word, sal_rt_own_take_child, sal_rt_queue_clone, sal_rt_queue_drop,
     sal_rt_queue_len, sal_rt_queue_new, sal_rt_queue_peek, sal_rt_queue_pop, sal_rt_queue_push, sal_rt_queue_rc,
     sal_rt_set_clone, sal_rt_set_contains, sal_rt_set_drop, sal_rt_set_get_at, sal_rt_set_insert,
     sal_rt_set_len, sal_rt_set_new, sal_rt_set_rc, sal_rt_set_remove, sal_rt_take_arith_error,
@@ -197,47 +197,44 @@ fn own_words_children_and_traps() {
     }
 
     let copy = sal_rt_own_clone(root);
+    assert!(copy != root && sal_rt_own_same(copy, root) == 1 && sal_rt_own_same(0, 0) == 0 && !trapped());
+    assert_eq!((sal_rt_own_get_word(copy, 1), sal_rt_live_allocations()), (leaf, 2), "an O(1) alias shares the box");
+    assert_traps("set_word(shared copy)", sal_rt_own_set_word(copy, 0, 1));
+    assert_eq!((sal_rt_own_make_unique(copy), sal_rt_own_same(copy, root)), (copy, 0), "a path copy is a new box");
     let copied_leaf = sal_rt_own_get_word(copy, 1);
-    assert!(copy != root && copied_leaf != leaf && copied_leaf >= 1);
-    assert_eq!(sal_rt_own_get_word(copy, 0), 5);
-    assert_eq!(sal_rt_own_get_word(copy, 2), 0, "null child slots stay null");
-    assert_eq!(sal_rt_own_set_word(copied_leaf, 0, 1), 1);
-    assert_eq!(sal_rt_own_get_word(leaf, 0), 77, "deep clone is fully independent");
-    assert_eq!(sal_rt_live_allocations(), 4);
-
+    assert!(copied_leaf != leaf && copied_leaf >= 1 && !trapped());
+    assert_eq!((sal_rt_own_get_word(copy, 0), sal_rt_own_get_word(copy, 2)), (5, 0), "null child slots stay null");
+    assert_eq!(sal_rt_live_allocations(), 3, "make_unique copies one node, never its subtree");
+    assert_traps("set_word(shared leaf)", sal_rt_own_set_word(copied_leaf, 0, 1));
     assert_eq!(sal_rt_own_drop(root), 1);
-    assert_eq!(sal_rt_own_get_word(leaf, 0), 0);
-    assert!(trapped(), "child freed with its parent");
+    assert_traps("released child alias", sal_rt_own_get_word(leaf, 0));
+    assert_eq!((sal_rt_own_get_word(copied_leaf, 0), sal_rt_live_allocations()), (77, 2), "shared child survives");
     assert_eq!(sal_rt_own_drop(root), 0);
     assert_eq!(sal_rt_own_drop(0), 0);
     assert_eq!(sal_rt_own_drop(copy), 1);
     assert_eq!(sal_rt_live_allocations(), 0);
 }
 
+/// A clone never walks the tree (a forged cycle or dangling link clones in `O(1)`); the path copy
+/// of `make_unique` fails closed on a dead child link, and a cyclic drop still terminates.
 #[test]
-fn own_clone_rejects_cycles_and_dangling_children_without_leaks() {
+fn own_clone_is_o1_and_make_unique_rejects_dangling_children_without_leaks() {
     let _guard = common::lock_and_reset();
-    let a = sal_rt_own_new(1);
-    let b = sal_rt_own_new(1);
-    assert_eq!(sal_rt_own_set_word(a, 0, b), 1);
-    assert_eq!(sal_rt_own_set_word(b, 0, a), 1);
-    assert_eq!(sal_rt_own_mark_child(a, 0), 1);
-    assert_eq!(sal_rt_own_mark_child(b, 0), 1);
-    assert_eq!(sal_rt_own_clone(a), 0);
-    assert!(trapped());
-    assert_eq!(sal_rt_live_allocations(), 2, "failed clone rolls back partial copies");
-
+    let (a, b) = (sal_rt_own_new(1), sal_rt_own_new(1));
+    assert_eq!(sal_rt_own_set_word(a, 0, b) + sal_rt_own_set_word(b, 0, a), 2);
+    assert_eq!(sal_rt_own_mark_child(a, 0) + sal_rt_own_mark_child(b, 0), 2);
+    let alias = sal_rt_own_clone(a);
+    assert!(alias >= 1 && !trapped());
+    assert_eq!((sal_rt_own_drop(alias), sal_rt_live_allocations()), (1, 2));
     let dangling = sal_rt_own_new(1);
-    assert_eq!(sal_rt_own_set_word(dangling, 0, 424_242), 1);
-    assert_eq!(sal_rt_own_mark_child(dangling, 0), 1);
-    assert_eq!(sal_rt_own_clone(dangling), 0);
-    assert!(trapped());
-    assert_eq!(sal_rt_own_clone(9999), 0);
-    assert!(trapped());
-    assert_eq!(sal_rt_live_allocations(), 3);
-
+    assert_eq!(sal_rt_own_set_word(dangling, 0, 424_242) + sal_rt_own_mark_child(dangling, 0), 2);
+    let shared = sal_rt_own_clone(dangling);
+    assert_traps("make_unique(dead child link)", sal_rt_own_make_unique(shared));
+    assert_traps("clone(dead)", sal_rt_own_clone(9999));
+    assert_traps("clone(null)", sal_rt_own_clone(0));
+    assert_eq!(sal_rt_live_allocations(), 3, "a failed path copy allocates nothing");
     assert_eq!(sal_rt_own_drop(a), 1, "cyclic drop terminates");
-    assert_eq!(sal_rt_own_drop(dangling), 1);
+    assert_eq!(sal_rt_own_drop(dangling) + sal_rt_own_drop(shared), 2);
     assert_eq!(sal_rt_live_allocations(), 0);
 }
 
@@ -274,21 +271,18 @@ fn own_100k_deep_chain_iterative_clone_and_drop() {
     assert_eq!(sal_rt_live_allocations(), DEEP_NODES);
 
     let copy = sal_rt_own_clone(original);
-    assert!(copy >= 1);
-    assert!(!trapped());
-    assert_eq!(sal_rt_live_allocations(), 2 * DEEP_NODES);
+    assert!(copy >= 1 && !trapped());
+    assert_eq!(sal_rt_live_allocations(), DEEP_NODES, "an O(1) clone allocates nothing");
     let expected_sum = DEEP_NODES * (DEEP_NODES - 1) / 2;
     assert_eq!(chain_values(original), (DEEP_NODES, expected_sum, 0));
     assert_eq!(chain_values(copy), (DEEP_NODES, expected_sum, 0));
 
-    assert_eq!(sal_rt_own_set_word(copy, 0, -1), 1);
+    assert_eq!((sal_rt_own_make_unique(copy), sal_rt_own_set_word(copy, 0, -1)), (copy, 1));
     assert_eq!(sal_rt_own_get_word(original, 0), DEEP_NODES - 1);
+    assert_eq!(sal_rt_live_allocations(), DEEP_NODES + 1, "only the edited node was copied");
 
-    assert_eq!(sal_rt_own_drop(original), 1);
-    assert_eq!(sal_rt_live_allocations(), DEEP_NODES);
-    assert_eq!(sal_rt_own_drop(copy), 1);
-    assert_eq!(sal_rt_live_allocations(), 0);
-    assert!(!trapped());
+    assert_eq!((sal_rt_own_drop(original), sal_rt_live_allocations()), (1, DEEP_NODES), "the shared tail survives");
+    assert_eq!((sal_rt_own_drop(copy), sal_rt_live_allocations(), trapped()), (1, 0, false));
 }
 
 fn hash_words(words: &[i64]) -> i64 {
@@ -341,8 +335,9 @@ fn runtime_symbols_register_every_p112_export() {
         sal_rt_queue_rc, sal_rt_queue_push, sal_rt_queue_pop, sal_rt_queue_peek, sal_rt_queue_len,
         sal_rt_own_new, sal_rt_own_mark_child, sal_rt_own_get_word, sal_rt_own_set_word,
         sal_rt_own_take_child, sal_rt_own_clone, sal_rt_own_drop, sal_rt_hash_init, sal_rt_hash_mix,
+        sal_rt_own_make_unique, sal_rt_own_same,
     );
-    assert_eq!(p112.len(), 29);
+    assert_eq!(p112.len(), 31);
     for (name, ptr) in p112 {
         assert_eq!(table.get(name).copied(), Some(ptr), "{name} missing or mis-mapped");
     }
@@ -381,26 +376,31 @@ fn own_empty_box_and_i64_min_boundaries_trap() {
     assert!(!trapped());
 }
 
+/// `make_unique` checks every child link before minting aliases, so a dangling link to the next
+/// handle number never reads the alias minted for it; a forged diamond never double-frees.
 #[test]
-fn own_clone_rejects_dangling_future_handle_and_diamond_alias() {
+fn own_make_unique_rejects_dangling_future_handle_and_diamond_never_double_frees() {
     let _guard = common::lock_and_reset();
     let (root, leaf) = (sal_rt_own_new(2), sal_rt_own_new(1));
     // Handles carry the thread tag above bit 40; the per-thread counter is pinned below it.
     assert_eq!((root & 0xFF_FFFF_FFFF, leaf - root), (1, 1), "reproducer pins handle numbering");
     assert_eq!(sal_rt_own_set_word(root, 0, leaf) + sal_rt_own_set_word(root, 1, root + 3), 2);
     assert_eq!(sal_rt_own_mark_child(root, 0) + sal_rt_own_mark_child(root, 1), 2);
-    // Copies land at root + 2 and root + 3; dangling child `root + 3` must not read the copy.
-    assert_traps("clone(dangling future handle)", sal_rt_own_clone(root));
-    assert_eq!(sal_rt_live_allocations(), 2, "partial copies rolled back");
-    assert_eq!(sal_rt_own_drop(root), 1);
+    // The clone is `root + 2`; an alias of `leaf` would land at `root + 3`.
+    assert_eq!(sal_rt_own_clone(root), root + 2);
+    assert_traps("make_unique(dangling future handle)", sal_rt_own_make_unique(root + 2));
+    assert_eq!(sal_rt_live_allocations(), 2, "nothing copied");
+    assert_eq!(sal_rt_own_drop(root) + sal_rt_own_drop(root + 2), 2);
     assert_eq!(sal_rt_live_allocations(), 0);
     let (top, c) = (sal_rt_own_new(2), sal_rt_own_new(1));
     assert_eq!(sal_rt_own_mark_child(top, 0) + sal_rt_own_mark_child(top, 1), 2);
     assert_eq!(sal_rt_own_set_word(top, 0, c) + sal_rt_own_set_word(top, 1, c), 2);
-    assert_traps("clone(diamond root -> (c, c))", sal_rt_own_clone(top));
-    assert_eq!(sal_rt_live_allocations(), 2, "partial copies rolled back");
-    assert_eq!(sal_rt_own_drop(top), 1);
-    assert_eq!(sal_rt_live_allocations(), 0);
+    let alias = sal_rt_own_clone(top);
+    assert_eq!(sal_rt_own_make_unique(alias), alias);
+    assert_eq!(sal_rt_live_allocations(), 3);
+    assert_eq!(sal_rt_own_drop(alias) + sal_rt_own_drop(top), 2);
+    assert_eq!(sal_rt_live_allocations(), 0, "every box freed exactly once");
+    assert!(!trapped());
 }
 
 #[test]

@@ -9,10 +9,13 @@ use super::wgsl_call::{wgsl_array_get, wgsl_emit_call, wgsl_emit_record, wgsl_fl
 use super::wgsl_check::{wgsl_described, wgsl_type_of};
 use crate::emit::mir_common::{MirNode, walk_block};
 use super::wgsl_edit::WgslWrappers;
+use super::wgsl_proofs::{wgsl_arith_proved, wgsl_count, wgsl_unchecked_cast};
 use super::wgsl_rt::{WgslHelper, WgslScalar, wgsl_bin_helper, wgsl_cast_helper, wgsl_helper_faults, wgsl_helper_name, wgsl_scalar};
 use super::TARGET;
 use super::glsl_syntax::{GpuLang, glsl_float_lit, glsl_int_lit};
 use crate::emit::{EmitError, unsupported};
+use sal_mir::elide::ProvedNodes;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirPlace, MirStmt, MirType};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -31,6 +34,8 @@ pub(super) struct WgslModule {
     pub(super) uses_tex: bool,
     /// The dialect being printed.
     pub(super) lang: GpuLang,
+    /// Executable-MIR nodes whose runtime check is certified (`--proofs`; WGSL only).
+    pub(super) proved: ProvedNodes,
 }
 
 /// Per-function emission state. `setup` holds the statements (operand captures, guarded
@@ -284,55 +289,74 @@ fn wgsl_logical(f: &mut WgslFn<'_, '_>, and: bool, lhs: &MirExpr, rhs: &MirExpr)
     Ok(result)
 }
 
-/// Bitwise, shift (count checked to `0..32`), checked arithmetic, and comparison operators.
+/// Bitwise, shift (count checked to `0..32`), checked arithmetic, and comparison operators of
+/// node `e`; a certified check prints the plain WGSL operator.
 // @sace-calls wgsl_emit_operands
+// @sace-calls wgsl_capture
 // @sace-calls wgsl_op_symbol
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_bin_helper
 // @sace-calls wgsl_scalar
-fn wgsl_binary(f: &mut WgslFn<'_, '_>, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
-    let [l, r] = <[String; 2]>::try_from(wgsl_emit_operands(f, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "binary operands"))?;
+// @sace-calls wgsl_count
+// @sace-calls wgsl_arith_proved
+// @sace-calls proved
+fn wgsl_binary(f: &mut WgslFn<'_, '_>, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
+    let [mut l, r] = <[String; 2]>::try_from(wgsl_emit_operands(f, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "binary operands"))?;
     let sym = wgsl_op_symbol(op)?;
     if matches!(op, BinOp::Shl | BinOp::Shr) {
-        let helper = if rhs.ty == MirType::Int(IntWidth::UInt32) { WgslHelper::CountU32 } else { WgslHelper::CountI32 };
-        let count = wgsl_use_helper(f, helper, &r);
+        let proved = f.proved(e, SiteKind::ShiftCount);
+        if op == BinOp::Shl && proved && !matches!(lhs.kind, MirExprKind::Local(_)) {
+            // WGSL 1.0 §8.5.1 rejects const-eval `<<` that shifts out bits or flips sign;
+            // binding a non-local `lhs` to a typed `let` forces runtime evaluation.
+            let pos = f.setup.len();
+            wgsl_capture(f, &mut l, Some(&lhs.ty), pos)?;
+        }
+        let count = wgsl_count(f, &rhs.ty, &r, proved);
         return Ok(format!("({l} {sym} {count})"));
     }
     if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
         let scalar = wgsl_scalar(&lhs.ty).ok_or_else(|| unsupported(TARGET, format!("`{sym}` on {}", wgsl_described(&lhs.ty))))?;
-        if let Some(helper) = wgsl_bin_helper(scalar, op) {
+        if let Some(helper) = wgsl_bin_helper(scalar, op).filter(|_| !wgsl_arith_proved(f, e, op, scalar)) {
             return Ok(wgsl_use_helper(f, helper, &format!("{l}, {r}")));
         }
     }
     Ok(format!("({l} {sym} {r})"))
 }
 
-/// Checked `i32` negation, `f32` negation, `!`, and `~`.
+/// Checked `i32` negation (plain when node `e`'s check is certified), `f32` negation, `!`, and `~`.
 // @sace-calls wgsl_emit_expr
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_scalar
-fn wgsl_unary(f: &mut WgslFn<'_, '_>, op: UnaryOp, operand: &MirExpr, ty: &MirType) -> Result<String, EmitError> {
-    let inner = wgsl_emit_expr(f, operand)?;
+// @sace-calls proved
+fn wgsl_unary(f: &mut WgslFn<'_, '_>, e: &MirExpr, op: UnaryOp, operand: &MirExpr) -> Result<String, EmitError> {
+    let (inner, ty) = (wgsl_emit_expr(f, operand)?, &e.ty);
     match (op, wgsl_scalar(ty)) {
-        (UnaryOp::Neg, Some(WgslScalar::I32)) => Ok(wgsl_use_helper(f, WgslHelper::NegI32, &inner)),
-        (UnaryOp::Neg, Some(WgslScalar::F32)) => Ok(format!("-({inner})")),
+        (UnaryOp::Neg, Some(WgslScalar::I32)) if !f.proved(e, SiteKind::NegOverflow) => Ok(wgsl_use_helper(f, WgslHelper::NegI32, &inner)),
+        (UnaryOp::Neg, Some(WgslScalar::I32 | WgslScalar::F32)) => Ok(format!("-({inner})")),
         (UnaryOp::Not, _) if operand.ty == MirType::Bool => Ok(format!("!({inner})")),
         (UnaryOp::BitNot, Some(WgslScalar::I32 | WgslScalar::U32)) => Ok(format!("(~{inner})")),
         _ => Err(unsupported(TARGET, format!("unary `{op:?}` on {}", wgsl_described(ty)))),
     }
 }
 
-/// Checked numeric conversions through `sal_*` helpers; `bool` <-> integer as WGSL `T(x)`.
+/// Checked numeric conversions of node `e` through `sal_*` helpers (a plain conversion when
+/// certified); `bool` <-> integer as WGSL `T(x)`.
 // @sace-calls wgsl_emit_expr
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_cast_helper
 // @sace-calls wgsl_scalar
 // @sace-calls ty
-fn wgsl_cast(f: &mut WgslFn<'_, '_>, inner: &MirExpr, dst: &MirType) -> Result<String, EmitError> {
-    let value = wgsl_emit_expr(f, inner)?;
+// @sace-calls proved
+// @sace-calls wgsl_unchecked_cast
+fn wgsl_cast(f: &mut WgslFn<'_, '_>, e: &MirExpr, inner: &MirExpr) -> Result<String, EmitError> {
+    let (value, dst) = (wgsl_emit_expr(f, inner)?, &e.ty);
+    let proved = f.proved(e, SiteKind::CastOverflow);
     match (wgsl_scalar(&inner.ty), wgsl_scalar(dst)) {
         (Some(src), Some(to)) => Ok(match wgsl_cast_helper(src, to) {
-            Some(helper) => wgsl_use_helper(f, helper, &value),
+            Some(helper) => match wgsl_unchecked_cast(helper, &value).filter(|_| proved) {
+                Some(plain) => plain,
+                None => wgsl_use_helper(f, helper, &value),
+            },
             None => format!("{}({value})", f.module.lang.ty(dst)?),
         }),
         (None, Some(WgslScalar::I32 | WgslScalar::U32)) if inner.ty == MirType::Bool => Ok(format!("{}({value})", f.module.lang.ty(dst)?)),
@@ -362,6 +386,7 @@ fn wgsl_cast(f: &mut WgslFn<'_, '_>, inner: &MirExpr, dst: &MirType) -> Result<S
 // @sace-calls glsl_int_lit
 // @sace-calls glsl_float_lit
 // @sace-calls zero
+// @sace-calls proved
 pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<String, EmitError> {
     let glsl = f.module.lang == GpuLang::Glsl;
     match &e.kind {
@@ -372,18 +397,24 @@ pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<Stri
         MirExprKind::Zero => f.module.lang.zero(f.mir, &e.ty),
         MirExprKind::Local(name) => Ok(wgsl_place_ref(f, &MirPlace { local: name.clone(), fields: Vec::new(), ty: e.ty.clone() })),
         MirExprKind::Field { base, field } => Ok(format!("{}.{}", wgsl_emit_expr(f, base)?, f.module.lang.ident(field))),
-        MirExprKind::Unary { op, operand } => wgsl_unary(f, *op, operand, &e.ty),
+        MirExprKind::Unary { op, operand } => wgsl_unary(f, e, *op, operand),
         MirExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => wgsl_logical(f, *op == BinOp::And, lhs, rhs),
-        MirExprKind::Binary { op, lhs, rhs } => wgsl_binary(f, *op, lhs, rhs),
-        MirExprKind::Cast(inner) => wgsl_cast(f, inner, &e.ty),
+        MirExprKind::Binary { op, lhs, rhs } => wgsl_binary(f, e, *op, lhs, rhs),
+        MirExprKind::Cast(inner) => wgsl_cast(f, e, inner),
         MirExprKind::Call { callee, args } => wgsl_emit_call(f, callee, args),
         MirExprKind::Record { name, fields } => wgsl_emit_record(f, name, fields),
         MirExprKind::ArrayLit(items) => {
             let values = wgsl_emit_operands(f, &items.iter().collect::<Vec<_>>())?;
             Ok(format!("{}({})", f.module.lang.ty(&e.ty)?, values.join(", ")))
         }
-        MirExprKind::ArrayGet { array, index } => wgsl_array_get(f, array, index),
-        MirExprKind::Rotate { left, value, count } => wgsl_rotate(f, *left, value, count),
+        MirExprKind::ArrayGet { array, index } => {
+            let proved = f.proved(e, SiteKind::ArrayBounds);
+            wgsl_array_get(f, array, index, proved)
+        }
+        MirExprKind::Rotate { left, value, count } => {
+            let proved = f.proved(e, SiteKind::RotateCount);
+            wgsl_rotate(f, *left, value, count, proved)
+        }
         MirExprKind::Wrapping { op, lhs, rhs } if matches!(e.ty, MirType::Int(IntWidth::Int32 | IntWidth::UInt32)) => {
             use sal_mir::mir::WrapOp;
             let [l, r] = <[String; 2]>::try_from(wgsl_emit_operands(f, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "wrapping operands"))?;

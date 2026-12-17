@@ -211,6 +211,7 @@ fn wgsl_points_entry(parts: &GpuParts, point: &GpuEntry<'_>, dot: &GpuEntry<'_>)
 /// # Errors
 /// [`EmitError::Unsupported`] for constructs outside the WGSL subset, a missing or mistyped stage
 /// entry, or a user declaration named like a stage global (`vs_main`, `sal_uni`, ...).
+/// Stage shaders keep every runtime check (`--proofs` covers [`super::emit_wgsl_with_proofs`]).
 // @sace-calls emit_wgsl_from_module
 // @sace-calls gpu_lower
 // @sace-calls gpu_stage_entries

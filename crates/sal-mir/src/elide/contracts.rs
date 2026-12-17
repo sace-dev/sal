@@ -1,44 +1,16 @@
-//! Certified contract elision: drop runtime `requires` / `ensures` checks whose obligations a
-//! prover discharged ([`ProvedFacts`] from `sal prove --emit-facts`).
-//!
-//! Elision rewrites the checked module before `SAL-MIR` lowering, so the backend never emits
-//! the clause's `TRAP_CONTRACT` branch. It is fail-closed:
-//!
-//! * the facts of a function count only when the `FIR` hash recomputed from the module being
-//!   compiled equals the recorded one (any edit to the function or a transitive callee makes
-//!   its facts stale);
-//! * `ensures` clause `i` of `f` is dropped only when every site of the clause (its own
-//!   well-definedness and its truth) is proved;
-//! * `requires` clause `i` of `f` is dropped only for an internal function (not an export,
-//!   so `--entry` must be given; exports are resolved by the backend's own
-//!   [`EntryExports`], so a mangled `sal_ns_...` entry spelling exports too), when every function of the module lowered to `FIR` with
-//!   current facts and every call site's `requires i of f` site, plus the clause's own
-//!   well-definedness, is proved;
-//! * only `Certified` facts (Lean kernel, Tier 0) are used unless `allow_smt`
-//!   (`--elide=smt`) also admits `SmtChecked` ones. Generic functions are never touched.
-//!
-//! [`elide_proved`] also returns the certified *body* sites of every current, non-generic
-//! function left with no runtime `ensures`, and the functions whose `requires` still checked
-//! at runtime may be skipped per call site: when `--entry` resolves, every such clause's own
-//! well-definedness is `Certified`, and the facts are current, a call site certifying every
-//! kept clause calls a `requires`-free internal clone instead (see [`super::elide_body`]).
+//! Contract-clause elision: which `requires` / `ensures` clauses the current facts prove, the
+//! module with them dropped, and the body certificates / clone candidates of what remains
+//! (see the [`super`] docs for the fail-closed rules).
 
-use sal_core::ast::{ContractClause, Expr, Item, Module, Stmt};
-use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
-use sal_mir::mir::EntryExports;
-use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart, lower_spec_to_fir_partial};
-use sal_mir::spec::lower_module_to_spec_mir;
-use super::elide_body::{BodyCert, body_cert};
+use super::body::body_cert;
+use super::{ElisionReport, Elided};
+use crate::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
+use crate::fir::{FirFn, FirModule, ObligationSite, SiteKind, SitePart, lower_spec_to_fir_partial};
+use crate::mir::EntryExports;
+use crate::spec::lower_module_to_spec_mir;
+use sal_core::TargetId;
+use sal_core::ast::{ContractClause, Expr, FnDecl, Item, Module, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// What [`elide_proved_contracts`] did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ElisionReport {
-    /// `"<fn> requires|ensures <i>"` for every dropped clause.
-    pub elided: Vec<String>,
-    /// Why facts were ignored (stale hashes, missing functions).
-    pub notes: Vec<String>,
-}
 
 /// `true` when every site of `f` selected by `pick` is proved at an admitted trust.
 fn elide_all_proved(f: &FirFn, facts: &FnFacts, allow_smt: bool, pick: &dyn Fn(&ObligationSite) -> bool) -> bool {
@@ -49,7 +21,7 @@ fn elide_all_proved(f: &FirFn, facts: &FnFacts, allow_smt: bool, pick: &dyn Fn(&
 // @sace-calls elide_all_proved
 // @sace-calls fn_is_internal
 /// The clauses to drop, as `(function, is_requires, clause index)`.
-fn elide_plan(fir: &sal_mir::fir::FirModule, valid: &BTreeMap<String, &FnFacts>, whole: bool, exports: Option<&EntryExports>, allow_smt: bool) -> BTreeSet<(String, bool, u32)> {
+fn elide_plan(fir: &FirModule, valid: &BTreeMap<String, &FnFacts>, whole: bool, exports: Option<&EntryExports>, allow_smt: bool) -> BTreeSet<(String, bool, u32)> {
     let mut out = BTreeSet::new();
     for f in &fir.functions {
         let Some(facts) = valid.get(&f.name) else { continue };
@@ -74,57 +46,16 @@ fn elide_plan(fir: &sal_mir::fir::FirModule, valid: &BTreeMap<String, &FnFacts>,
     out
 }
 
-// @sace-calls elide_proved
-/// `module` with every contract clause `facts` prove dropped (see the module docs).
-/// `entries` are the exported roots (`None`: every function is exported).
-#[must_use]
-pub fn elide_proved_contracts(module: &Module, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> (Module, ElisionReport) {
-    let el = elide_proved(module, sal_core::TargetId::Native, facts, entries, allow_smt);
-    (el.module, el.report)
-}
-
-/// What [`elide_proved`] found.
-#[derive(Debug, Clone)]
-pub(crate) struct Elided {
-    /// The module with every fully proved clause dropped.
-    pub module: Module,
-    pub report: ElisionReport,
-    /// The body certificate of every function that has one.
-    pub certs: BTreeMap<String, BodyCert>,
-    /// Functions whose certified call sites may call a `requires`-free clone, with the
-    /// `requires` clauses `module` still checks in them.
-    pub clones: BTreeMap<String, BTreeSet<u32>>,
-    /// `module` with every `requires` of the [`Self::clones`] functions dropped: the bodies of
-    /// the clones (`None` when there are none).
-    pub unchecked: Option<Module>,
-}
-
-// @sace-calls lower_module_to_spec_mir
-// @sace-calls lower_spec_to_fir_partial
 // @sace-calls fir_fn_hash
-// @sace-calls elide_plan
-// @sace-calls from_entries
-// @sace-calls body_cert
-// @sace-calls elide_all_proved
-// @sace-calls without_requires
-/// [`elide_proved_contracts`], plus body certificates and `requires`-free clone candidates.
-pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> Elided {
-    let resolved = sal_core::resolve_module_for_target_cow(module, target);
-    let module = resolved.as_ref();
-    let mut report = ElisionReport::default();
-    let spec = match lower_module_to_spec_mir(module, entries) {
-        Ok(s) => s,
-        Err(e) => {
-            report.notes.push(format!("no elision: {e}"));
-            return Elided { module: module.clone(), report, certs: BTreeMap::new(), clones: BTreeMap::new(), unchecked: None };
-        }
-    };
-    let (fir, skipped) = lower_spec_to_fir_partial(&spec);
+// @sace-calls target_override_spec_name
+/// The facts of every function of `fir` whose `FIR` hash (or, for a `target(...)` override,
+/// the hash under its target-resolved spec name) matches, noting every stale one.
+fn current_facts<'f>(fir: &FirModule, facts: &'f ProvedFacts, target: TargetId, report: &mut ElisionReport) -> BTreeMap<String, &'f FnFacts> {
     let mut valid = BTreeMap::new();
     for f in &fir.functions {
         let direct = facts.functions.get(&f.name);
         if let Some(ff) = direct
-            && ff.fir_hash == fir_fn_hash(&fir, f)
+            && ff.fir_hash == fir_fn_hash(fir, f)
         {
             valid.insert(f.name.clone(), ff);
             continue;
@@ -133,7 +64,7 @@ pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &
         if let Some(ff) = facts.functions.get(&target_name) {
             let mut target_fn = f.clone();
             target_fn.name.clone_from(&target_name);
-            if ff.fir_hash == fir_fn_hash(&fir, &target_fn) {
+            if ff.fir_hash == fir_fn_hash(fir, &target_fn) {
                 valid.insert(f.name.clone(), ff);
                 continue;
             }
@@ -142,6 +73,35 @@ pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &
             report.notes.push(format!("`{}`: FIR hash mismatch (stale facts), nothing elided", f.name));
         }
     }
+    valid
+}
+
+// @sace-calls lower_module_to_spec_mir
+// @sace-calls lower_spec_to_fir_partial
+// @sace-calls current_facts
+// @sace-calls elide_plan
+// @sace-calls from_entries
+// @sace-calls body_cert
+// @sace-calls elide_all_proved
+// @sace-calls without_requires
+// @sace-calls ensures_has_old
+// @sace-calls proved_variant
+/// `module` resolved for `target` with every clause `facts` prove dropped, plus body
+/// certificates, `requires`-free clone candidates, current and `requires`-bearing functions.
+#[must_use]
+pub fn elide_proved_for_target(module: &Module, target: TargetId, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> Elided {
+    let resolved = sal_core::resolve_module_for_target_cow(module, target);
+    let module = resolved.as_ref();
+    let mut report = ElisionReport::default();
+    let spec = match lower_module_to_spec_mir(module, entries) {
+        Ok(s) => s,
+        Err(e) => {
+            report.notes.push(format!("no elision: {e}"));
+            return Elided { module: module.clone(), report, certs: BTreeMap::new(), clones: BTreeMap::new(), unchecked: None, current: BTreeSet::new(), assumes: BTreeSet::new(), variants: BTreeMap::new(), thin: None };
+        }
+    };
+    let (fir, skipped) = lower_spec_to_fir_partial(&spec);
+    let valid = current_facts(&fir, facts, target, &mut report);
     let whole = skipped.is_empty() && fir.functions.iter().all(|f| valid.contains_key(&f.name));
     // Same resolver as the backend's `internal` linkage; an unresolved entry elides no `requires`.
     let exports = entries.map(|e| EntryExports::from_entries(e, spec.mir.functions.iter().map(|f| f.name.as_str())));
@@ -149,15 +109,23 @@ pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &
         report.notes.push(format!("`--entry` {:?} names no function: no `requires` check elided", x.unresolved));
     }
     let plan = elide_plan(&fir, &valid, whole, exports.as_ref(), allow_smt);
+    // Variant facts trust only certified proofs, of the `ensures` and of every dropped `requires`.
+    let strict = if allow_smt { elide_plan(&fir, &valid, whole, exports.as_ref(), false) } else { plan.clone() };
     let resolved = exports.as_ref().is_some_and(|x| x.unresolved.is_empty());
     let mut out = module.clone();
-    let (mut certs, mut clones) = (BTreeMap::new(), BTreeMap::new());
+    let (mut certs, mut clones, mut assumes, mut variants) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
     for item in &mut out.items {
         let Item::Fn(decl) = item else { continue };
         if !decl.sig.type_params.is_empty() {
             continue;
         }
         let name = sal_core::qualify_idempotent(&decl.sig.namespace, &decl.sig.name);
+        if decl.contracts.iter().any(|c| matches!(c, ContractClause::Requires(..))) {
+            assumes.insert(name.clone());
+        }
+        if let Some(v) = proved_variant(module, decl, &name, &plan, &strict) {
+            variants.insert(name.clone(), v);
+        }
         let (mut req, mut ens) = (0u32, 0u32);
         let (mut kept_requires, mut kept_ensures) = (Vec::new(), Vec::new());
         decl.contracts.retain(|c| {
@@ -178,7 +146,6 @@ pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &
         });
         let Some((f, ff)) = fir.functions.iter().find(|f| f.name == name).zip(valid.get(&name)) else { continue };
         // Kept `ensures` with `old(...)` inject entry snapshots before the body, so skip those.
-        // @sace-calls ensures_has_old
         if (kept_ensures.is_empty() || !ensures_has_old(&decl.contracts))
             && let Some(cert) = body_cert(f, ff, &kept_requires, &kept_ensures)
         {
@@ -190,8 +157,27 @@ pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &
             clones.insert(name, kept_requires.into_iter().collect());
         }
     }
+    assumes.extend(fir.functions.iter().filter(|f| !f.requires.is_empty()).map(|f| f.name.clone()));
     let unchecked = (!clones.is_empty()).then(|| without_requires(&out, &clones));
-    Elided { module: out, report, certs, clones, unchecked }
+    let current = valid.into_keys().collect();
+    Elided { module: out, report, certs, clones, unchecked, current, assumes, variants, thin: None }
+}
+
+// @sace-calls ensures_variant
+/// The variant an `ensures isOk(result)` / `isSome(result)` clause of `name` proves, when that
+/// clause is dropped on certified facts alone (`strict`) and so is every `requires` of `name`
+/// that `plan` drops (its proof holds under them); never when a user function, extern or
+/// parameter of `decl` may shadow the built-in test ([`crate::opt::ensures_variant`]).
+fn proved_variant(module: &Module, decl: &FnDecl, name: &str, plan: &BTreeSet<(String, bool, u32)>, strict: &BTreeSet<(String, bool, u32)>) -> Option<crate::opt::ProvedVariant> {
+    if plan.iter().any(|k| k.0 == name && k.1 && !strict.contains(k)) {
+        return None;
+    }
+    let ensures = decl.contracts.iter().filter_map(|c| match c {
+        ContractClause::Ensures(e, _) => Some(e),
+        ContractClause::Requires(..) => None,
+    });
+    let mut proved = ensures.zip(0u32..).filter(|(_, i)| strict.contains(&(name.to_string(), false, *i)));
+    proved.find_map(|(e, _)| crate::opt::ensures_variant(e, module, decl))
 }
 
 /// `module` with every `requires` clause of the functions named in `clones` dropped.

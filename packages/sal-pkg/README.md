@@ -6,13 +6,12 @@
 
 | File(s) | Namespace | Responsibility |
 | --- | --- | --- |
-| `types.sal`, `manifest.sal`, `cert.sal` | `sal.pkg` | Canonical `sal.manifest.json` schema, BLAKE3 / SHA3-256 `ContentKey` hashing, `PostQuantumStrict` ML-DSA-65 & SLH-DSA-128s `PkgCertificate` signing and verification |
-| `store.sal` | `sal.pkg.store` | SQLite-backed `SalStore` (`trusted_signers`, `symbols`, `pins`), signer revocation, path-traversal guards, deterministic `.sal` namespace materialization |
-| `registry.sal` | `sal.pkg.registry` | Content-addressed registry client and HTTP/PQ-HTTPS request handler enforcing `PostQuantumStrict` TLS 1.3 (`X25519MLKEM768`) with explicit loopback opt-in |
-| `workflow.sal` | `sal.pkg.cli` | Fail-closed end-to-end workflows uniting signing, registry fetch, trust checks, SQLite storage, and deterministic workspace dependency resolution |
+| `types.sal`, `manifest.sal`, `cert.sal`, `cert_json.sal` | `sal.pkg` | Canonical `sal.manifest.json` schema, BLAKE3 / SHA3-256 `ContentKey` hashing, `PostQuantumStrict` ML-DSA-65 & SLH-DSA-128s `PkgCertificate` signing, validation, and JSON serialization (`cert_json.sal`) |
+| `store.sal`, `store_proj.sal` | `sal.pkg.store` | SQLite-backed `SalStore` (`trusted_signers`, `symbols`, `pins`), signer revocation, path-traversal guards, deterministic `.sal` namespace materialization (`store_proj.sal`) |
+| `registry.sal`, `registry_codec.sal`, `registry_policy.sal` | `sal.pkg.registry` | Content-addressed registry client, JSON/key codecs (`registry_codec.sal`), URL/namespace/key policy guards (`registry_policy.sal`), and HTTP/PQ-HTTPS request handler enforcing `PostQuantumStrict` TLS 1.3 (`X25519MLKEM768`) with explicit loopback opt-in |
+| `workflow.sal`, `cli_json.sal` | `sal.pkg.cli` | Fail-closed end-to-end workflows uniting signing, registry fetch, trust checks, SQLite storage, deterministic workspace dependency resolution, and JSON entry codecs (`cli_json.sal`) |
 | `cli.sal` | `sal.pkg.cli` + `salPkgMain` / `main` | Standalone native CLI entry point parsing `stdlib::os::args()` and dispatching subcommands |
-| `tests_cert.sal`, `tests_store.sal`, `tests_registry.sal`, `tests_cli.sal` | `sal.pkg*` | Unit, law, loopback HTTP & PQ-HTTPS (`X25519MLKEM768`), negative tampering/revocation, and CLI subcommand tests |
-
+| `tests_cert.sal`, `tests_store.sal`, `tests_registry.sal`, `tests_cli.sal`, `tests_security.sal`, `tests_security_e2e.sal` | `sal.pkg*` | Unit, law, loopback HTTP & PQ-HTTPS (`X25519MLKEM768`), negative tampering/revocation, security hardening (`tests_security.sal`, `tests_security_e2e.sal`), and CLI subcommand tests |
 ## Workflow API (`sal.pkg.cli`)
 
 - `initManifest(name, version, sourcePath) -> Result<String, PkgError>`: validates inputs and returns canonical `sal.manifest.json`.

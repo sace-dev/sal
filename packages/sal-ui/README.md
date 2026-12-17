@@ -5,7 +5,8 @@ choices. It contains no markup, stylesheet, or host-platform API. A host decides
 In Phase 2 that host is the web projection in [`packages/sal-web`](../sal-web/README.md); native
 mobile and desktop hosts in Phase 3 read the same values.
 
-All files share `namespace sal.ui`. Builders need `effects [alloc]`; style presets are pure.
+Core UI files live in `namespace sal.ui`, with routing and search companions in `sal.ui.route`,
+`sal.ui.router`, and `sal.ui.search`. Builders need `effects [alloc]`; style presets are pure.
 
 | File | Contents |
 | --- | --- |
@@ -14,9 +15,15 @@ All files share `namespace sal.ui`. Builders need `effects [alloc]`; style prese
 | [`builders.sal`](./builders.sal) | `uiTreeNew`, `addChild`, `setAriaLabel`, one builder per core primitive, `frameNew` / `setFrameState` / `pushCmd`, the core `cmd*` constructors |
 | [`builders_ext.sal`](./builders_ext.sal) | Builders for the semantic controls (`textarea`, `select`, `selectOption`, `dialog`, `divider`), plus `cmd*` constructors and encoding for the UX and realtime commands (theme, timers, focus, scroll, meta, shortcuts, WebSocket, SSE) |
 | [`codec.sal`](./codec.sal) | `encodeFrame(SalFrame) -> String` and `decodeEvent(String) -> Result<SalEvent, String>` over `stdlib::json` |
+| [`route.sal`](./route.sal) | `sal.ui.route`: URL path/query parsing (`parseQuery`), percent-decoding, and `:param` pattern matching (`matchPattern`) |
+| [`href.sal`](./href.sal) | `sal.ui.route`: `isSafeHref` URL validation matching `sal-web`'s `isSafeUrl` character allowlist |
+| [`router.sal`](./router.sal) | `sal.ui.router`: declarative `RouteTable` matching (`:param`, `*rest` wildcards), cycle-free redirects, and route-linked chunk lookup |
+| [`router_href.sal`](./router_href.sal) | `sal.ui.router`: reverse URL building (`buildHref` / `hrefFor`) and query-parameter sync (`withQueryParam` / `syncQueryCmd`) |
+| [`search.sal`](./search.sal) | `sal.ui.search`: pure-SAL client-side token indexing and ranked prefix/substring search |
 | [`tests_ui.sal`](./tests_ui.sal) | Golden wire tests for every primitive and command, fail-closed event decoding, 3000-deep trees, and a mini counter/todo app (`sal.ui.demo`) |
 | [`tests_ui_ext.sal`](./tests_ui_ext.sal) | Golden wire tests for frame `state`, semantic controls, `aria` / `open`, the extended commands and the `key` / `close` / `ws` / `sse` events |
-
+| [`tests_route.sal`](./tests_route.sal) | Unit and negative tests for `sal.ui.route` (`parseQuery`, `matchPattern`, `isSafeHref`) and `sal.ui.search` |
+| [`tests_router.sal`](./tests_router.sal) | Unit and negative tests for `sal.ui.router` (`RouteTable`, redirects, reverse `buildHref`, query sync, chunk lookup) |
 ## Flat arena tree
 
 A `UiTree` is one `List<UiNodeRec>`. Each node stores `parent`, `firstChild`, `lastChild`,
@@ -55,13 +62,18 @@ unknown id. Use `setId` to give a `link`, `island`, `box` or any other node an e
 
 ## Routing and links
 
-[`route.sal`](./route.sal) decodes `+` as a space only in query strings (`parseQuery`). Path
-params from `matchPattern` keep it: `/tags/a+b` gives `a+b`. `matchPattern` misses when a decoded
-`:param` contains `/`, `\`, a control byte (`< 0x20` or `0x7F`), or is `.` or `..`.
-`isSafeHref` in [`href.sal`](./href.sal) applies the same character rules as `sal-web`'s
-`isSafeUrl`: it rejects ASCII controls and spaces, `\`, the C1 controls `U+0080..U+009F` and
-`U+2028` / `U+2029`.
-
+- **`sal.ui.route` ([`route.sal`](./route.sal), [`href.sal`](./href.sal)):** `parseQuery` decodes
+  `+` as a space only in query strings; path params from `matchPattern` keep it (`/tags/a+b` gives
+  `a+b`). `matchPattern` misses when a decoded `:param` contains `/`, `\`, a control byte
+  (`< 0x20` or `0x7F`), or is `.` or `..`. `isSafeHref` applies the same character rules as
+  `sal-web`'s `isSafeUrl`: it rejects ASCII controls and spaces, `\`, the C1 controls
+  `U+0080..U+009F`, and `U+2028` / `U+2029`.
+- **`sal.ui.router` ([`router.sal`](./router.sal), [`router_href.sal`](./router_href.sal)):**
+  Declarative `RouteTable` matching with static literals, `:param` captures, trailing `*rest`
+  wildcards, internal-only cycle-free redirects, reverse URL construction (`buildHref` / `hrefFor`),
+  query-parameter sync (`withQueryParam` / `syncQueryCmd`), and route-linked lazy chunk lookup.
+- **`sal.ui.search` ([`search.sal`](./search.sal)):** Pure-SAL client-side search index for
+  in-memory filtering and ranked lookup without external search services.
 ## Wire format (`sal-ui/v1`)
 
 `encodeFrame` emits compact JSON. Its key order is fixed, so the output is byte-stable:
@@ -72,8 +84,9 @@ params from `matchPattern` keep it: `/tags/a+b` gives `a+b`. `matchPattern` miss
  "cmds":[{"k":"kv_set","id":"save","key":"count","value":"1"}]}
 ```
 
-- **`SalFrame`**: `state` (set with `setFrameState`, an opaque app snapshot string) follows
-  `title` and is omitted when empty, so frames without state are unchanged.
+- **`SalFrame`**: `state` (an opaque app snapshot string set via `setFrameState`) follows `title`
+  and is omitted unless `setFrameState` is called (`hasState == false`), allowing an explicit
+  reset to `""` while leaving stateless frames unchanged.
 - **`UiNode`**: `k` is always present. The fields `key`, `id`, `text`, `href`, `src`, `alt`,
   `placeholder`, `value`, `island`, `chunk` and `aria` (`setAriaLabel`) are omitted when empty.
   `checked`, `disabled` and `open` are omitted when false, and `level` (headings, clamped to `1..4`) is omitted when 0. `c` is
@@ -109,7 +122,6 @@ params from `matchPattern` keep it: `/tags/a+b` gives `a+b`. `matchPattern` miss
   keys, malformed JSON, or an unknown or wrongly cased kind returns `Err`. Unknown extra keys are
   ignored. If a key appears twice, the last value wins: `stdlib::json` dedups keys the way
   JavaScript's `JSON.parse` does, so the host and SAL read the same value.
-
 ## Check, test, build
 
 ```sh

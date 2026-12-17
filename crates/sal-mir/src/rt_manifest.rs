@@ -127,7 +127,8 @@ const OWN: &[RtSymbolSpec] = &[
     rt("sal_rt_own_new", &[I]), rt("sal_rt_own_mark_child", &[I, I]),
     rt("sal_rt_own_get_word", &[I, I]), rt("sal_rt_own_set_word", &[I, I, I]),
     rt("sal_rt_own_take_child", &[I, I]), rt("sal_rt_own_clone", &[I]),
-    rt("sal_rt_own_drop", &[I]),
+    rt("sal_rt_own_drop", &[I]), rt("sal_rt_own_make_unique", &[I]),
+    rt("sal_rt_own_same", &[I, I]),
 ];
 
 // Every `Decimal` entry point is checked as an `extern` (any handle may be stale); only the

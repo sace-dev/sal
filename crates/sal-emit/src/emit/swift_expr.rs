@@ -12,8 +12,9 @@ use super::{TARGET, TEMP_VIEW, heap_error, swift_ty, type_ident};
 use crate::emit::EmitError;
 use crate::emit::common::unsupported;
 use crate::emit::float_math::{FloatLang, render_float_math};
-use crate::emit::mir_common::{check_mir_aliasing, mir_place_path};
+use crate::emit::mir_common::{MirNode, check_mir_aliasing, mir_place_path};
 use crate::emit::p112_views::render_view;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType, ViewOp};
 use sal_core::ast::ParamMode;
 use sal_core::builtins::BUILTIN_SPECS;
@@ -55,6 +56,7 @@ impl FnCx<'_> {
     // @sace-calls view
     // @sace-calls heap_error
     // @sace-calls render_float_math
+    // @sace-calls swift_proved
     pub(super) fn expr(&self, e: &MirExpr) -> Result<String, EmitError> {
         Ok(match &e.kind {
             MirExprKind::Int(n) => int_lit(&e.ty, *n)?,
@@ -65,9 +67,9 @@ impl FnCx<'_> {
             MirExprKind::Zero => self.zero(&e.ty)?,
             MirExprKind::Local(n) => self.local(n),
             MirExprKind::Field { base, field } => format!("{}.{}", self.expr(base)?, swift_ident(field)),
-            MirExprKind::Unary { op, operand } => self.unary(*op, operand)?,
-            MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
-            MirExprKind::Cast(inner) => self.cast(inner, &e.ty)?,
+            MirExprKind::Unary { op, operand } => self.unary(e, *op, operand)?,
+            MirExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs)?,
+            MirExprKind::Cast(inner) => self.cast(e, inner)?,
             MirExprKind::Call { callee, args } => self.call(callee, args)?,
             MirExprKind::Runtime { symbol, args, .. } => self.runtime(symbol, args)?,
             MirExprKind::Record { .. } | MirExprKind::Variant { .. } => self.aggregate(e)?,
@@ -75,7 +77,12 @@ impl FnCx<'_> {
                 let items: Result<Vec<String>, EmitError> = items.iter().map(|x| self.expr(x)).collect();
                 format!("[{}]", items?.join(", "))
             }
+            // A certified index / count is used directly (`salIdx` / `salRot` check it).
+            MirExprKind::ArrayGet { array, index } if self.swift_proved(MirNode::Expr(e), SiteKind::ArrayBounds) => format!("({})[Int(truncatingIfNeeded: {})]", self.expr(array)?, self.expr(index)?),
             MirExprKind::ArrayGet { array, index } => format!("({})[salIdx({}, {})]", self.expr(array)?, self.expr(index)?, array_len(&array.ty)?),
+            MirExprKind::Rotate { left, value, count } if self.swift_proved(MirNode::Expr(e), SiteKind::RotateCount) => {
+                format!("salRotBits({}, Int(truncatingIfNeeded: {}), left: {left})", self.expr(value)?, self.expr(count)?)
+            }
             MirExprKind::Rotate { left, value, count } => format!("salRot({}, {}, left: {left})", self.expr(value)?, self.expr(count)?),
             MirExprKind::Wrapping { op, lhs, rhs } => {
                 use sal_mir::mir::WrapOp;

@@ -5,11 +5,11 @@
 
 # Future architecture: cryptography, UI, and industrial HMI
 
-> **Design notes: Part 1 shipped, Part 2 planned.** Part 1 (`stdlib::crypto`, `stdlib::crypto::compat` and PQ-first TLS 1.3 in `stdlib::http`) **shipped in SAL 1.1.5**; signed symbol packages remain Phase 2. The browser DOM/SPA web stack (`packages/sal-ui`, `packages/sal-web/dom.mjs`, lazy WASM heap, and `sal build --target web`) is **planned for Phase 2** ([Phase 2 web & SPA plan](PHASE_2_WEB_SPA.md)); Part 2's WebGPU, mobile/desktop, and industrial HMI host integrations remain **planned for Phase 3**. See the **Live today** notes in each part and the [Roadmap](../ROADMAP.md).
+> **Design notes: Part 1 & Phase 2 browser stack shipped; Phase 3 native/HMI hosts planned.** Part 1 (`stdlib::crypto`, `stdlib::crypto::compat`, and PQ-first TLS 1.3 in `stdlib::http`) **shipped in SAL 1.1.5**, and `packages/sal-pkg` **shipped** in Phase 2 (only the `sal-sace` wire remains Phase 2). The Phase 2 browser DOM/SPA & WebGPU/WebGL2 stack (`packages/sal-ui`, `packages/sal-web`, lazy WASM heap, and `sal build --target web`) **shipped** ([Phase 2 web & SPA plan](PHASE_2_WEB_SPA.md)); mobile/desktop (SwiftUI/Compose) and industrial HMI hosts in Part 2 remain **planned for Phase 3**. See the **Live today** notes in each part and the [Roadmap](../ROADMAP.md).
 
 ---
 
-## Part 1 — Post-quantum cryptography and `stdlib::crypto` (shipped in 1.1.5; packages Phase 2)
+## Part 1 — Post-quantum cryptography and `stdlib::crypto` (shipped in 1.1.5; `sal-pkg` shipped, `sal-sace` wire Phase 2)
 
 ### What is live today
 
@@ -71,7 +71,9 @@ SAL programs call `stdlib::crypto`, whose `sal_std_crypto_*` exports delegate to
 
 ---
 
-## Part 2 — UI and industrial HMI host architecture (Phase 3)
+## Part 2 — UI and industrial HMI host architecture (browser stack shipped; native/HMI Phase 3)
+
+> **Live today (Phase 2):** The platform-neutral `sal-ui/v1` protocol (`packages/sal-ui`), the keyed browser DOM host (`packages/sal-web/dom.mjs`) and WebGPU/WebGL2 shader islands (`packages/sal-web/gpu.mjs`), the lazy WASM heap, and `sal build --target web` are **shipped** ([Phase 2 web & SPA plan](PHASE_2_WEB_SPA.md)). The immediate-mode `DrawBuf` canvas pipeline, industrial HMI deployment hosts, and native mobile/desktop (SwiftUI/Compose) hosts below remain **planned for Phase 3**.
 
 ### Current examples vs. planned UI boundary
 

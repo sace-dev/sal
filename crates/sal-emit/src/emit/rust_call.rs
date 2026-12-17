@@ -109,13 +109,13 @@ pub fn rs_call(cx: &mut RsCx<'_>, callee: &str, args: &[MirArg]) -> Result<Strin
     Ok(rs_with_lets(&lets, format!("{}({})", rs_item_name(callee), out.join(", "))))
 }
 
-/// Bounds-checked `a[i]` (trapping unless `0 <= i < N`), cloning non-`Copy` elements; the
-/// array is snapshotted first when the index lends it as `edit`.
+/// Bounds-checked `a[i]` (trapping unless `0 <= i < N`; a direct index when `proved`), cloning
+/// non-`Copy` elements; the array is snapshotted first when the index lends it as `edit`.
 // @sace-calls rs_index_helper
 // @sace-calls rs_needs_snapshot
 // @sace-calls rs_snapshot
 // @sace-calls rs_with_lets
-pub fn rs_array_get(cx: &mut RsCx<'_>, array: &MirExpr, index: &MirExpr, elem: &MirType) -> Result<String, EmitError> {
+pub fn rs_array_get(cx: &mut RsCx<'_>, (array, index): (&MirExpr, &MirExpr), elem: &MirType, proved: bool) -> Result<String, EmitError> {
     let (MirType::Array(_, n), MirType::Int(iw)) = (&array.ty, &index.ty) else {
         return Err(unsupported(TARGET, "`arrayGet` on a non-Array"));
     };
@@ -128,8 +128,8 @@ pub fn rs_array_get(cx: &mut RsCx<'_>, array: &MirExpr, index: &MirExpr, elem: &
         Some(_) => rs_operand(cx, array)?,
         None => format!("({})", rs_expr(cx, array)?),
     };
-    let check = rs_index_helper(&mut cx.uses, *iw);
-    let get = format!("{base}[{check}({}, {n})]", rs_expr(cx, index)?);
+    let i = rs_expr(cx, index)?;
+    let get = if proved { format!("{base}[({i}) as usize]") } else { format!("{base}[{}({i}, {n})]", rs_index_helper(&mut cx.uses, *iw)) };
     let get = if needs_clone(elem) { format!("({get}).clone()") } else { format!("({get})") };
     Ok(rs_with_lets(&lets, get))
 }

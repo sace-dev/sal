@@ -274,6 +274,7 @@ impl Encoder<'_> {
             | FirPrim::RotL(w)
             | FirPrim::RotR(w) => FirType::Int(w),
             FirPrim::Cast { to, .. } => FirType::Int(to),
+            FirPrim::DecAdd | FirPrim::DecSub | FirPrim::DecMul | FirPrim::DecNeg | FirPrim::DecFromInt(_) => FirType::Decimal,
             FirPrim::SliceLen | FirPrim::BitCount(..) => FirType::Int(IntWidth::Int64),
             FirPrim::LoopNext | FirPrim::LoopBreak | FirPrim::LoopReturn => return None,
             FirPrim::ArrayGet | FirPrim::ArraySet | FirPrim::AsSlice | FirPrim::SliceGet | FirPrim::SliceSet | FirPrim::SubSlice => return None,
@@ -285,7 +286,8 @@ impl Encoder<'_> {
     // @sace-calls enc_array_set
     // @sace-calls exprs
     // @sace-calls prim_ty
-    /// A primitive: aggregates here, scalars through the dialect.
+    // @sace-calls enc_seq_prim
+    /// A primitive: aggregates here (sequences in `encode_seq`), scalars through the dialect.
     pub(super) fn enc_prim(&mut self, op: FirPrim, args: &[FirExpr]) -> Result<Enc, EncodeError> {
         let vs = self.exprs(args)?;
         let ok = smt_and(&vs.iter().map(|v| v.ok.clone()).collect::<Vec<_>>());
@@ -323,6 +325,9 @@ impl Encoder<'_> {
                 (leaves, (**elem).clone())
             }
             (FirPrim::AsSlice | FirPrim::SubSlice | FirPrim::SubSliceOk, _) => return Err(format!("{op:?} is not encoded yet")),
+            (FirPrim::SeqLen | FirPrim::SeqIndexOk | FirPrim::SeqGet | FirPrim::SeqSet | FirPrim::SeqPush | FirPrim::SeqSliceOk | FirPrim::SeqSlice | FirPrim::SeqEq, _) => {
+                self.enc_seq_prim(op, &vs, &ok)?
+            }
             _ => {
                 // Never compare only the first field (or the tag alone) of a product.
                 if matches!(op, FirPrim::Cmp(_, None)) && vs.iter().any(|v| v.ty != FirType::Bool) {
@@ -332,6 +337,7 @@ impl Encoder<'_> {
                 let ty = Self::prim_ty(op).ok_or("aggregate primitive")?;
                 let sort = match &ty {
                     FirType::Int(w) => LeafSort::Int(*w),
+                    FirType::Decimal => LeafSort::Dec,
                     _ => LeafSort::Bool,
                 };
                 (vec![Leaf { term: self.d.prim(op, &scalars, self.bugs)?, sort }], ty)

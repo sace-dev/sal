@@ -5,19 +5,18 @@
 
 # Multi-Target `--proofs` Plan — One `SAL-MIR` Seam Across All 10 Backends
 
-> **Status: Locked Wave 1 implementation plan (not yet started).** Moves proof-fact verification, contract elision, `f$proved` cloning, and body-check certification out of `crates/sal-native/src/llvm/` into **one shared `SAL-MIR` seam** (`crates/sal-mir/src/elide/`), so all 10 backends consume `ProvedFacts` with zero duplicated proof logic and ~20–40 lines of check-flag reads each. See [Pre-bootstrap execution plan](PRE_BOOTSTRAP_EXECUTION_PLAN.md).
-
+> **Status: Complete (Wave 1A–1E shipped across all 10 backends).** Proof-fact verification, contract elision, `f$proved` cloning, and body-check certification live in **one shared `SAL-MIR` seam** (`crates/sal-mir/src/elide/{mod,contracts,body,total}.rs`), so all 10 backends consume `ProvedFacts` with zero duplicated proof logic and ~20–40 lines of check-flag reads each. See [Pre-bootstrap execution plan](PRE_BOOTSTRAP_EXECUTION_PLAN.md).
 ## Why Zero Duplication Is Possible
 
-Every SAL backend — **LLVM, WASM, Cranelift JIT/AOT, C11, Rust, Swift 6, Kotlin, JS, WGSL, and PLC ST** — already lowers from **`SAL-MIR`**. Today, `crates/sal-native/src/llvm/elide.rs` and `elide_body.rs` live inside the LLVM module even though 99% of their logic only touches `sal_core::ast::Module`, `sal_mir::facts::ProvedFacts`, `sal_mir::fir`, and `sal_mir::mir::MirModule`.
+Every SAL backend — **LLVM, WASM, Cranelift JIT/AOT, C11, Rust, Swift 6, Kotlin, JS, WGSL, and PLC ST** — already lowers from **`SAL-MIR`**. Previously, proof elision lived inside LLVM (`llvm/elide.rs`), even though 99% of its logic only touches `sal_core::ast::Module`, `sal_mir::facts::ProvedFacts`, `sal_mir::fir`, and `sal_mir::mir::MirModule`.
 
-Moving that logic into **`crates/sal-mir/src/elide/`** creates a single fail-closed proof authority for every target (and the exact same seam that Wave 4 binary-thinning passes will later reuse).
+Extracting that logic into **`crates/sal-mir/src/elide/{mod,contracts,body,total}.rs`** gives every target a single fail-closed proof authority (and the exact same seam that Wave 4 binary-thinning passes reuse).
 
 ```mermaid
 flowchart LR
   facts["Signed .facts (HMAC-SHA256)"]
   cli["Shared CLI loader (sal-cli)"]
-  seam["sal-mir::elide (ONE seam: target-aware FIR hash, contract drop, f$proved clones, MirProofMap, is_total)"]
+  seam["sal-mir::elide (ONE seam: target-aware FIR hash, contract drop, f$proved clones, Elided + ProofLink, is_total)"]
   wasm["WASM (Wave 1A)"]
   llvm["LLVM (Wave 1B)"]
   c11["C11 (Wave 1C)"]
@@ -33,22 +32,20 @@ flowchart LR
 ```
 
 ---
-
 ## Step 0 · Extract the Shared `sal-mir::elide` Seam *(Prerequisite for 1A–1E)*
 
-1. **Move & generalize `elide.rs` + `elide_body.rs` → `crates/sal-mir/src/elide/`:**
-   - Replace hardcoded `TargetId::Native` with a **`target: TargetId`** parameter so `target(wasm)` / `target(c)` / `target(wgsl)` override bodies verify their own exact target-resolved `FIR` hashes fail-closed.
-   - Keep every fail-closed rule from `CheckElisionSoundness.lean`: exact `fir_fn_hash` match, exact `SiteKind`/`callee` sequence alignment, `FactTrust::Certified` by default (`--elide=smt` opt-in for `SmtChecked`), never touching generic unmonomorphized templates.
-   - Produce one target-neutral **`ElidedMir`**:
+1. **Shipped `crates/sal-mir/src/elide/{mod,contracts,body,total}.rs`:**
+   - Replaced hardcoded `TargetId::Native` with a **`target: TargetId`** parameter so `target(wasm)` / `target(c)` / `target(wgsl)` override bodies verify their own exact target-resolved `FIR` hashes fail-closed.
+   - Kept every fail-closed rule from `CheckElisionSoundness.lean`: exact `fir_fn_hash` match, exact `SiteKind`/`callee` sequence alignment, `FactTrust::Certified` by default (`--elide=smt` opt-in for `SmtChecked`), never touching generic unmonomorphized templates.
+   - Produces one target-neutral **`Elided`** result paired with **`ProofLink`**:
      - Contract-elided `MirModule` + `f$proved` internal clones (all 10 backends get `requires`/`ensures` elision automatically with **0 backend lines**).
      - Per-function `ProvedNodes` (`(SiteNode, SiteKind) -> FactTrust`) and `is_total: bool` (`true` iff 100% of fault sites in `f` and its transitive callees are certified).
 2. **Shared CLI flag loader (`crates/sal-cli/src/flags.rs`):**
-   - Extract `load_proved_facts` from `build.rs` so `sal build` (native + WASM), `sal emit <target>`, and `sal run` share one `--proofs <facts>` + `--elide=smt|certified` HMAC verification path.
+   - Extracted `read_verified_facts` so `sal build` (native + WASM), `sal emit <target>`, `sal run`, and `sal bench --proofs` share one `--proofs <facts>` + `--elide=smt|certified` HMAC verification path.
 3. **Zero-regression LLVM switchover:**
-   - Point `crates/sal-native/src/llvm/` at `sal_mir::elide::ElidedMir`; verify every existing LLVM elision and red-team test passes unchanged.
+   - Pointed `crates/sal-native/src/llvm/` at `sal_mir::elide::{Elided, ProofLink}`; verified every existing LLVM elision and red-team test passes unchanged.
 
 ---
-
 ## Backend Rollout (Ordered by ROI)
 
 ### Wave 1A · WebAssembly (`--target wasm --proofs`) — *Priority #1*
@@ -96,6 +93,6 @@ flowchart LR
   1. Positive differential parity: `unproved` and `--proofs` outputs must produce bit-identical checksums on every target.
   2. Negative tamper/stale gate: editing 1 byte in a function or tampering with `.facts` MAC must silently retain all runtime checks and still trap on invalid inputs.
   3. Negative unproved-site gate: an unproved overflow/OOB site next to proved sites must still trap identically.
-  4. Size/speed budget gate: record `.wasm` and `.o` size drops in `crates/sal-cli/tests/ci_budgets.rs`.
+  4. Size/speed budget gate: `sal bench --proofs` and `.wasm` / `.o` size-and-totality gates in `crates/sal-cli/tests/ci_budgets.rs` and `crates/sal-cli/tests/ci_budgets/proofs_{wasm,total}.rs`.
 
 [Pre-bootstrap execution plan](PRE_BOOTSTRAP_EXECUTION_PLAN.md) · [Systems architecture plan](SYSTEMS_ARCHITECTURE_PLAN.md) · [Proving and testing guide](../guides/PROVING_AND_TESTING.md)

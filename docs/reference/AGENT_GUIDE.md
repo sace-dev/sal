@@ -17,10 +17,10 @@ Self-contained reference for writing, checking, formatting, testing, and proving
   - `type Port = UInt16 where self >= 1 and self <= 65535` — refined bounded integer alias propagating into checker, MIR guards, SMT, and Lean.
   - Target overrides — a function may define a portable `default` body plus `target(native|wasm|c|...)` override bodies checked and proved against the same signature/contract.
   - `record Account ... end` and linear `must record Handle ... end` — field syntax `name: Type`; construct with named fields `Account(balance: 100 Cents)`.
-  - `choice Status<a> Ok(value: a) Err(code: Int) end` — algebraic sum type; construct with named fields and match positionally (`case Ok(v)`).
+  - `choice Status<a> Ok(value: a) Err(code: Int) end` — algebraic sum type; construct with named fields and match positionally (`case Ok(v)`). Recursive `record`/`choice` types must break cycles through `Own<T>` or heap containers (`List<T>`, `Map<K, V>`, `Pool<T>`, etc.).
   - `interface Reader ... end` — method signature contract.
   - `function name<a>(mode x: a) returns R effects [...] [requires ...] [ensures ...] do ... end` — `do` is optional on functions/tests and **mandatory** on closures. Omit `returns Unit` for void functions and omit `effects none` for pure functions.
-  - `extern function cSymbol(x: Int) returns Int effects [ffi]` — typed C-ABI FFI boundary.
+  - `[private] extern function cSymbol(x: Int) returns Int effects [ffi]` — typed C-ABI FFI boundary (`private extern function` keeps the FFI import namespace-local).
   - `test "description" [effects [...]] do ... end` and `law propName(x: UInt32) requires ... let ... ensures ... [proof auto|lean Mod.Thm|tested] end`.
 
 ### Types & Core Intrinsics
@@ -36,7 +36,8 @@ Self-contained reference for writing, checking, formatting, testing, and proving
 | Sum types | `Option<T>` (`Some(v)`, `None`), `Result<T, E>` (`Ok(v)`, `Ok()` for `Unit`, `Err(e)`) |
 | Heap containers (`effects [alloc]`) | `List<T>` (`listNew()`), `Map<K, V>` (`mapNew()`), `Set<T>` (`setNew()`), `Queue<T>` (`queueNew()`), `Pool<T>` (`poolNew()`, `poolNewBounded(cap)`) + `Id<T>` |
 | Functions & generics | `Fn(mode T, ...) returns R effects [...]`, `FnOnce(...)`; lowercase opaque type params `<a>`, `<a, b>` |
-| Assertions, bits & hashing | `assert(cond)`, `assertEq(actual, expected)`, `hash(x) -> UInt64`, `min`/`max`, `rotateLeft`/`rotateRight`, `popCount`/`leadingZeros`/`trailingZeros`, `printInt`/`printText` (`effects [io]`) |
+| Assertions, bits & wrapping math | `assert(cond)`, `assertEq(actual, expected)`, `hash(x) -> UInt64`, `min`/`max`, `wrappingAdd`/`wrappingSub`/`wrappingMul`, `rotateLeft`/`rotateRight`, `popCount`/`leadingZeros`/`trailingZeros`, `printInt`/`printText` (`effects [io]`) |
+| Pure float & GPU intrinsics | 28 pure `f32*`/`f64*` math builtins (`f32Sqrt`/`Abs`/`Floor`/`Min`/`Max`/`Sin`/`Cos`/`Exp`/`Pow`/`Atan2`, etc.; `f64*` needs 64-bit scalar targets) and GPU-only `gpuSampleR`/`G`/`B`/`A(u, v)` texture reads |
 
 ### Bindings, Loops, Strings & Expressions
 
@@ -54,7 +55,7 @@ Self-contained reference for writing, checking, formatting, testing, and proving
 
 ### Built-In Methods & UFCS
 
-Method calls `receiver.method(args...)` resolve in order: (1) interface method, (2) record `Fn` field, (3) built-in type method, (4) type-namespace UFCS (`N::method` when `receiver: N::T`), (5) same-file / current-namespace UFCS (`method` whose parameter 0 matches `T`). `edit` methods require a mutable place (`var` or `edit` parameter); `take` is **never** implicit (`docDrop(take doc)`, `keyringClose(take ring)` stay explicit).
+Method calls `receiver.method(args...)` resolve in order: (1) interface method, (2) record `Fn` field, (3) built-in type method, (4) type-namespace UFCS (`N::method` when `receiver: N::T`), (5) same-file / current-namespace UFCS (`method` whose parameter 0 matches `T`). `edit` methods require a mutable place (`var` or `edit` parameter); `take` is **never** implicit (`docDrop(take doc)`, `keyringClose(take ring)` stay explicit). Note: `Result<T, E>`'s `unwrapOr` method maps to the `unwrapOrResult` free function when called unqualified.
 
 | Receiver | Full-Word Built-In Methods |
 | --- | --- |
@@ -69,7 +70,7 @@ Method calls `receiver.method(args...)` resolve in order: (1) interface method, 
 | `Queue<T>` | `length`, `push`, `pop`, `peek`, `clone`, `drop` |
 | `Pool<T>` | `length`, `capacity`, `allocate`, `get`, `set`, `free`, `isLive`, `drop` |
 | `Option<T>` | `isSome`, `isNone`, `unwrapOr`, `okOr` |
-| `Result<T, E>` | `isOk`, `isErr`, `unwrapOr`, `withContext` |
+| `Result<T, E>` | `isOk`, `isErr`, `unwrapOr` (free fn: `unwrapOrResult`), `withContext` |
 
 ### Ownership, Effects, Secrets & Contracts
 
@@ -83,34 +84,38 @@ Method calls `receiver.method(args...)` resolve in order: (1) interface method, 
 
 ## 2. CLI Commands
 
-Every command except `fmt` accepts `--stdlib[=<dir>]` (defaults to `$SAL_STDLIB_DIR`, `./stdlib`), `--manifest <path>` (auto-discovers `sal.manifest.json` in input directories), and `--diag-format=text|json`.
+Every command except `fmt` accepts `--manifest <path>` (auto-discovers `sal.manifest.json` in input directories), `--diag-format=text|json`, and `--stdlib[=<dir>]` (defaults to `$SAL_STDLIB_DIR`, `./stdlib`, `<exe_dir>/stdlib`, `<exe_dir>/../share/sal/stdlib`).
 
 ```bash
-sal check [--stdlib=stdlib] <path>...
-sal fmt [--check] [--stdout] <path>...
-sal run [--stdlib=stdlib] <path> <functionName> [intArgs...]
-sal bench [--stdlib=stdlib] <path> <functionName> [intArgs...]
-sal test [--stdlib=stdlib] [--filter <substr>] [--prop-cases N] [--prop-seed N] <path>...
-sal prove [--solver auto|rust|bitwuzla|z3|cross] [--lean] [--emit-facts <path>] [--entry <fn>]... <path>...
-sal build [--target native|wasm] [--release|--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... [--link <lib>]... [--stdlib=stdlib] <path>... -o <out>
-sal emit <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...
-sal emit llvm [--size] [--entry <fn>]... <path>...
-sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...
+sal check <path>...
+sal fmt   [--check] [--stdout] <path>...
+sal run   [--proofs <facts> [--elide=certified|smt]] <path> <functionName> [intArgs...]
+sal bench [--proofs <facts> [--elide=certified|smt]] <path> <functionName> [intArgs...]
+sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] [--replay <trace.itf.json>] <path>...
+sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [-g] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... [--link <lib_or_path>]... <path>... -o <out_path>
+sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... <path>...
+sal emit  <wgsl|glsl> [--stage=library|compute|fragment|points] [--entry <fn>]... <path>...
+sal emit  llvm [--size] [-g] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... <path>...
+sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...
+sal emit  quint [--module <name>] [--int-domain=<lo>..=<hi>] [--entry <fn>]... [-o out.qnt] <path>...
+sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...
 ```
 
-`--target wasm` now has full lazy linear-memory heap parity with Native (all 8 container families, `SAL-7` multi-word elements, generational ABA-safe handles, `Secret<T>` zero-scrub, `--entry` tree-shaking, and pure stdlib modules including `stdlib::json`, `stdlib::text`, `stdlib::bytes`, `stdlib::utf8`, `stdlib::encoding`, and `stdlib::hash`) while emitting `0` heap bytes for zero-alloc modules.
+- **Target-specific flags:** `--header`, `--abi=auto|native`, and `--fault=abort|flag` are `c`-only. `-g` emits DWARF debug info on `sal build` and `sal emit llvm`. On `sal emit <wgsl|glsl>`, `--stage=compute` aliases `library`. `--elide=certified` is the default when `--proofs <facts>` is passed; `--elide=smt` also elides on two-solver SMT facts.
+- **WASM & Web parity:** `--target wasm` (and `--target web`) ships full lazy linear-memory heap parity with Native (all 8 container families, `SAL-7` multi-word elements, generational ABA-safe handles, `Secret<T>` zero-scrub, `--entry` tree-shaking, and pure stdlib modules including `json`/`text`/`bytes`/`utf8`/`encoding`/`hash`/`math`/`gfx`/`audio`) while emitting `0` heap bytes for zero-alloc modules.
 
 ---
 
-## 3. Complete 15-Module Stdlib v1 API Summary (`v1.1.7`)
+## 3. Complete 18-Module Stdlib v1 API Summary (`v1.1.7`)
 
-Pass `--stdlib=stdlib` and import with `use stdlib::<module>` or `use stdlib::<module> as <alias>`.
+Pass `--stdlib=stdlib` (95 `.sal` files across 18 modules / 19 namespaces counting `stdlib::crypto::compat`) and import with `use stdlib::<module>` or `use stdlib::<module> as <alias>`.
 
 ### 1. `stdlib::bytes` — Binary Reader/Writer, Endian Packing & Varints
 
-- **Types:** `choice BufError { UnexpectedEof | InvalidVarint | VarintOverflow | OutOfBounds | LengthTooLarge }`, `record ByteReader(data: Bytes, pos: Int)`, `record ByteWriter(data: Bytes)`, `record Octets2`/`Octets4`/`Octets8`.
+- **Types:** `choice BufError { UnexpectedEof | InvalidVarint | VarintOverflow | OutOfBounds | LengthTooLarge }`, `record ByteReader(data: Bytes, pos: Int)`, `record ByteWriter(data: Bytes)`, `record Octets2`/`Octets3`/`Octets4`/`Octets6`/`Octets8`.
 - **Reader:** `readerNew(data: Bytes) -> ByteReader`; `position(r)`, `remaining(r)`, `isEmpty(r)`; `readU8`, `readU16Be`/`Le`, `readU32Be`/`Le`, `readU64Be`/`Le`, `readI32Be`/`Le`, `readI64Be`/`Le`, `readVarintU64` (`edit r: ByteReader -> Result<T, BufError>`); `readExact(edit r, n: Int)` & `readLengthPrefixed(edit r, maxLen: Int)` (`effects [alloc]`); `skip(edit r, n: Int)`.
 - **Writer (`effects [alloc]`):** `writerNew() -> ByteWriter`, `writerLen(w) -> Int` (pure), `writerFinish(take w: ByteWriter) -> Bytes` (pure); `writeU8`, `writeU16Be`/`Le`, `writeU32Be`/`Le`, `writeU64Be`/`Le`, `writeI32Be`/`Le`, `writeI64Be`/`Le`, `writeBytes`, `writeVarintU64`, `writeLengthPrefixed`.
+- **Bounded helpers (`bounded.sal`):** constants `UINT24_MAX`, `INT24_MIN`/`MAX`, `UINT48_MAX`, `PORT_MIN`/`MAX`; validators `isValidUInt24`/`Int24`/`UInt48`/`Port`; `i24ToU24`/`u24ToI24`; `pack`/`unpack` and `read`/`write` for `U24Be`/`Le`, `I24Be`/`Le`, `U48Be`/`Le`, and `Port`.
 - **Pure packing & utilities:** `packU16Be`/`Le`, `unpackU16Be`/`Le`, `packU32Be`/`Le`, `unpackU32Be`/`Le`, `packU64Be`/`Le`, `unpackU64Be`/`Le`, `high32`, `low32`, `join32`, `u32ToI32`, `i32ToU32`, `u64ToI64`, `i64ToU64`, `varintLenU64`; `bytesEquals`, `bytesCompare`, `bytesIndexOf`, `bytesStartsWith`, `bytesEndsWith`, `bytesClone` (`alloc`), `bytesIntoString(take output: Bytes)` (`alloc`), `bytesPushString(edit output: Bytes, s: String)` (`alloc`).
 
 ### 2. `stdlib::utf8` — Fallible UTF-8 Validation & Codepoints
@@ -162,7 +167,10 @@ Pass `--stdlib=stdlib` and import with `use stdlib::<module>` or `use stdlib::<m
 ### 10. `stdlib::fs` — Atomic Files, Directory Walk & Linear File Locks (`effects [io]` / `[alloc, io]`)
 
 - **Types:** `choice FsError { NotFound | Permission | Io | InvalidArg | WouldBlock | Limit }`, `choice LockMode { Shared | Exclusive }`, `must record FileLock`.
-- **Functions:** `readFile(path) -> Result<Bytes, FsError>`, `readText(path) -> Result<String, FsError>`, `writeFileAtomic(path, data: Bytes) -> Result<Unit, FsError>`, `writeTextAtomic(path, text: String) -> Result<Unit, FsError>`, `exists(path) -> Bool`, `isFile(path) -> Bool`, `isDir(path) -> Bool`, `fileSize(path) -> Result<Int, FsError>`, `mkdirAll(path)`, `removeFile(path)`, `removeDirAll(path)`, `tempDir() -> Result<String, FsError>`, `walkDir(root: String, maxDepth: Int) -> Result<List<String>, FsError>`, `lockFile(path, mode: LockMode) -> Result<FileLock, FsError>`, `tryLockFile(path, mode)`, `unlock(take lock: FileLock) -> Result<Unit, FsError>`.
+- **Functions:** `readFile(path) -> Result<Bytes, FsError>`, `readText(path) -> Result<String, FsError>`, `writeFileAtomic(path, data: Bytes) -> Result<Unit, FsError>`, `writeTextAtomic(path, text: String) -> Result<Unit, FsError>`, `exists(path) -> Bool`, `isFile(path) -> Bool`, `isDir(path) -> Bool`, `fileSize(path) -> Result<Int, FsError>`, `mkdirAll(path)`, `removeFile(path)`, `removeDirAll(path)`, `tempDir() -> Result<String, FsError>`, `walkDir(root: String, maxDepth: Int) -> Result<List<String>, FsError>`, `lockFile(path, mode: LockMode) -> Result<FileLock, FsError>`, `tryLockFile(path, mode)`, `unlock(take lock: FileLock) -> Result<Unit, FsError>`. `writeFileAtomic` / `writeTextAtomic` return directory-sync errors (fail-closed) instead of ignoring them.
+- **Durable types:** `choice SyncStrength { Ordered | PowerLoss }`, `choice AchievedDurability { Ordered | PowerLoss | Degraded }` (`Degraded` = `PowerLoss` asked on a target whose `fsync` is not a certified barrier; Apple `F_FULLFSYNC` and Linux `fsync` are), `must record File`, `must record Dir`, `must record StagedWrite`, `must record SyncedWrite`.
+- **Durable files:** `openFile(path)` / `createFile(path) -> Result<File, FsError>` (read-write, never truncating), `readExactAt(edit file, offset, len) -> Result<Bytes, FsError>` (`alloc, io`; a range crossing EOF is `InvalidArg`), `writeAllAt(edit file, offset, data)`, `appendAll(edit file, data) -> Result<Int, FsError>` (start offset), `truncate(edit file, len)`, `fileLen(edit file)`, `sync(edit file, strength) -> Result<AchievedDurability, FsError>`, `close(take file)`; `openDir(path) -> Result<Dir, FsError>`, `syncDir(edit dir, strength)`, `syncDirPath(path, strength)`, `closeDir(take dir)`.
+- **Staged replacement:** `stageWrite(dest) -> Result<StagedWrite, FsError>`, `stagedWriteAll(edit staged, data)`, `stagedWriteAt(edit staged, offset, data)`, `syncStaged(take staged, strength) -> Result<SyncedWrite, FsError>`, `commitRename(take synced, edit dir) -> Result<AchievedDurability, FsError>` (rename + directory sync; refuses a `Dir` that is not the destination's directory), `abortStaged(take staged)`, `abortSynced(take synced)`, `writeAtomicDurable(path, data, strength) -> Result<AchievedDurability, FsError>`. Only a `SyncedWrite` can be committed, so renaming an unsynced temp file is a compile error.
 
 ### 11. `stdlib::ipc` — Linear Unix Domain Sockets (`effects [io, net]`)
 
@@ -192,6 +200,23 @@ Pass `--stdlib=stdlib` and import with `use stdlib::<module>` or `use stdlib::<m
 - **Types:** `choice SqlError { Sql | Busy | Constraint | NotFound | TypeMismatch | TxActive | InvalidArg | Io }`, `choice SqlValue { Null | Int(value: Int64) | Float(value: Float64) | Text(value: String) | Blob(value: List<UInt8>) }`, `record SqlRow(values: List<SqlValue>)`, `record SqlTable(columns: List<String>, rows: List<SqlRow>)`, `must record Connection`, `must record Transaction`.
 - **Connections & transactions:** `open(path)`, `openReadOnly(path)`, `openMemory()` -> `Result<Connection, SqlError>`, `close(take conn)`; `exec(edit conn, sql, params: List<SqlValue>) -> Result<Int64, SqlError>`, `execSimple(edit conn, sql)`, `query(edit conn, sql, params) -> Result<SqlTable, SqlError>`, `lastInsertRowId(edit conn)`, `lastErrorMessage(edit conn)`; `begin(edit conn)` / `beginImmediate(edit conn) -> Result<Transaction, SqlError>`, `txExec(edit tx, sql, params)`, `txQuery(edit tx, sql, params)`, `commit(take tx)`, `rollback(take tx)`.
 - **Table/value helpers (pure except `blobValue`/`blobBytes`/`asBlob` `alloc`):** `rowCount(t)`, `colCount(t)`, `cellAt(t, row, col)`, `isNull(v)`, `asInt(v)`, `asFloat(v)`, `asText(v)`, `blobValue(b: Bytes) -> SqlValue`, `asBlob(v) -> Result<Bytes, SqlError>`.
+
+### 16. `stdlib::math` — Pure Integer, Fixed-Point Trig & Float Math (Zero-Alloc)
+
+- **Int64 & Int32:** `minInt`, `maxInt`, `clampInt`, `absInt`, `signInt`, `isqrtInt`, `gcdInt`, `powInt`; `minI32`, `maxI32`, `clampI32`, `absI32`, `signI32`, `lerpI32(a, b, tQ8)`, `isqrtI32`.
+- **Float64:** `minF64`, `maxF64`, `clampF64`, `absF64`, `lerpF64`.
+- **Fixed-point trig & geometry (1024-step phase, Q15):** `sinQ15(phase)`, `cosQ15(phase)`, `atan2Phase(dy, dx)`, `hypotI32(dx, dy)`, `dist2I32(x0, y0, x1, y1)`.
+
+### 17. `stdlib::gfx` — Pure 2D Software Rasterizer, Color & Bitmap Fonts (Zero-Alloc)
+
+- **Types & color (`UInt32` RGBA):** `record Point2(x: Int32, y: Int32)`, `record Rect(x: Int32, y: Int32, w: Int32, h: Int32)`; `rgba`, `rgb`, `rgbaR`/`G`/`B`/`A`, `lerpColor`, `blendOver`, `scaleColor(c, factorQ8)`.
+- **Geometry & raster (`edit pixels: Slice<UInt32>`):** `rectRight`, `rectBottom`, `rectContains`, `rectIntersects`, `rectClip`, `pointInCircle`, `pointInRoundedRect`; `clearPixels`, `getPixel`, `setPixel`, `blendPixel`, `fillRect`, `strokeRect`, `strokeRectThick`, `fillCircle`, `fillRoundedRect`, `drawLine`.
+- **Bitmap fonts (3x5 & 5x7):** `foldUpperAscii`, `glyph3x5`/`glyph5x7`, `glyph3x5Pixel`/`glyph5x7Pixel`, `glyph3x5Width`/`Advance`, `textWidth3x5`, `glyph5x7Width`/`Advance`, `textWidth5x7`.
+
+### 18. `stdlib::audio` — Pure Fixed-Point Oscillators, Envelopes & Mixing (Zero-Alloc)
+
+- **Envelopes (Q10):** `record Adsr(attackSamples, decaySamples, sustainQ10, releaseSamples)`; `clampQ10`, `adsrHoldGainQ10(env, elapsed)`, `adsrGainQ10(env, elapsed, releaseAt)`, `applyGainQ10(sample, gainQ10)`, `expDecayQ10(envQ10, rateShift)`.
+- **Oscillators & PCM16:** `wrapPhase`, `clampPcm16`, `sineQuarter`, `sineOsc`, `triOsc`, `sawOsc`, `squareOsc(phase, duty)`, `fmOsc(carrierPhase, modPhase, modIndex)`, `noiseNext`, `noiseSample`, `mixClamp`, `phaseStep(freqHz, sampleRate)`, `midiToHz(note)`.
 
 ---
 

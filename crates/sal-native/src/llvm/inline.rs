@@ -42,7 +42,7 @@ const LL_INLINE_EFF_MAX: usize = 512;
 /// Call sites per callee and the callees of each function, in MIR.
 pub(super) struct LlCallGraph<'m> {
     pub(super) sites: BTreeMap<&'m str, usize>,
-    edges: BTreeMap<&'m str, BTreeSet<&'m str>>,
+    pub(super) edges: BTreeMap<&'m str, BTreeSet<&'m str>>,
     /// Call sites per `(caller, callee)` pair.
     pairs: BTreeMap<(&'m str, &'m str), usize>,
     /// MIR statements plus expression nodes per function.

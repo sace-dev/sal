@@ -43,9 +43,11 @@ fn model_next(leaves: &mut std::slice::Iter<'_, Leaf>, m: &BTreeMap<String, TVal
     m.get(&l.term).cloned().ok_or_else(|| format!("no model value for {}", l.term))
 }
 
+// @sace-calls dec_from_fixed_text
 /// Decodes one value of `ty` from `leaves` (consumed in layout order).
 // @sace-calls tv_signed
 // @sace-calls model_next
+// @sace-calls seq_elem_ty
 fn model_value(fir: &FirModule, ty: &FirType, leaves: &mut std::slice::Iter<'_, Leaf>, m: &BTreeMap<String, TVal>) -> Result<FirVal, String> {
     let int = |v: TVal| -> Result<i128, String> {
         match v {
@@ -57,6 +59,13 @@ fn model_value(fir: &FirModule, ty: &FirType, leaves: &mut std::slice::Iter<'_, 
     Ok(match ty {
         FirType::Unit => FirVal::Unit,
         FirType::Bool => FirVal::Bool(matches!(model_next(leaves, m)?, TVal::Bool(true))),
+        FirType::Decimal => {
+            let v = match model_next(leaves, m)? {
+                TVal::Big(d) => d,
+                v => int(v)?.to_string(),
+            };
+            FirVal::Dec(sal_mir::fir::dec_from_fixed_text(&v).ok_or_else(|| format!("model value {v} is no `Decimal128`"))?)
+        }
         FirType::Int(w) => {
             let v = int(model_next(leaves, m)?)?;
             FirVal::Int(crate::interp::interp_wrap(v, *w), *w)
@@ -100,6 +109,24 @@ fn model_value(fir: &FirModule, ty: &FirType, leaves: &mut std::slice::Iter<'_, 
                     .collect();
                 let names: Vec<Leaf> = (0..arrays.len()).map(|k| Leaf { term: format!("e{k}"), sort: LeafSort::Bool }).collect();
                 elems.push(model_value(fir, t, &mut names.iter(), &leaf_vals)?);
+            }
+            FirVal::Slice(elems)
+        }
+        FirType::List(_) | FirType::Bytes | FirType::String => {
+            let elem = super::encode_seq::seq_elem_ty(ty).ok_or("sequence element type")?;
+            let (len, off) = (int(model_next(leaves, m)?)?, int(model_next(leaves, m)?)?);
+            if !(0..=MODEL_MAX_SLICE).contains(&len) {
+                return Err(format!("model sequence length {len} not replayable"));
+            }
+            let arr = model_next(leaves, m)?;
+            let one = [Leaf { term: "e".to_string(), sort: LeafSort::Bool }];
+            let mut elems = Vec::new();
+            for k in off..off + len {
+                let v = match &arr {
+                    TVal::Arr { default, entries } => entries.get(&k).cloned().unwrap_or_else(|| (**default).clone()),
+                    other => other.clone(),
+                };
+                elems.push(model_value(fir, &elem, &mut one.iter(), &BTreeMap::from([("e".to_string(), v)]))?);
             }
             FirVal::Slice(elems)
         }
@@ -152,6 +179,7 @@ pub fn to_prop_value(fir: &FirModule, v: &FirVal) -> Result<PropValue, String> {
         FirVal::Array(vs) => PropValue::Array(vs.iter().map(|v| to_prop_value(fir, v)).collect::<Result<_, _>>()?),
         FirVal::Slice(vs) => PropValue::Slice(vs.iter().map(|v| to_prop_value(fir, v)).collect::<Result<_, _>>()?),
         FirVal::Tuple(_) => return Err("not a law parameter value".into()),
+        FirVal::Dec(_) => return Err("`Decimal` is not a law-replay value".into()),
     })
 }
 
@@ -161,9 +189,10 @@ pub fn model_text(fir: &FirModule, params: &[SmtParam], vals: &[FirVal]) -> Stri
     params
         .iter()
         .zip(vals)
-        .map(|(p, v)| match to_prop_value(fir, v) {
-            Ok(pv) => format!("{} = {}", p.name, sal_prop::format_sal_literal(&pv)),
-            Err(_) => format!("{} = {v:?}", p.name),
+        .map(|(p, v)| match (v, to_prop_value(fir, v)) {
+            (FirVal::Dec(d), _) => format!("{} = {d}", p.name),
+            (_, Ok(pv)) => format!("{} = {}", p.name, sal_prop::format_sal_literal(&pv)),
+            (_, Err(_)) => format!("{} = {v:?}", p.name),
         })
         .collect::<Vec<_>>()
         .join(", ")

@@ -2,10 +2,10 @@
 //! or bounds site of a function body whose obligation the prover discharged, and send a call
 //! whose callee `requires` are certified at that very site to a `requires`-free clone.
 //!
-//! Facts name sites by their spec numbering (`crate::llvm::elide`: the function's own
-//! `requires` clauses, its contract-free body, then its `ensures` clauses). The backend emits
-//! *executable* `SAL-MIR`, where every contract clause still checked at runtime is inlined.
-//! A certificate is matched to executable MIR exactly, never by kind alone:
+//! Facts name sites by their spec numbering (the function's own `requires` clauses, its
+//! contract-free body, then its `ensures` clauses). A backend emits *executable* `SAL-MIR`,
+//! where every contract clause still checked at runtime is inlined. A certificate is matched to
+//! executable MIR exactly, never by kind alone:
 //!
 //! * only a function with no `ensures` left at runtime qualifies (its executable body then
 //!   lowers exactly like the spec body; `ensures` checks would interleave with returns);
@@ -15,7 +15,7 @@
 //!   equal counts; anything else elides nothing in the function;
 //! * a site is elided only when its fact is [`FactTrust::Certified`] (Lean kernel or Tier 0,
 //!   never SMT-only), the function's `FIR` hash matches (checked by the caller), and its kind
-//!   is one the backend can drop ([`elidable`]).
+//!   is one a backend can drop ([`elidable`]).
 //!
 //! The function's own `requires` still hold on entry: every clause is either checked by that
 //! verified prefix or was dropped only because every call site proves it.
@@ -27,23 +27,22 @@
 //! call keeps calling the checked `f`. The clone's body certificate is `f`'s without its prefix
 //! (its body proofs assume the `requires` that its callers now certify).
 
-use super::func::FnEmitter;
-use super::debug::LlDebug;
-use super::elide::Elided;
-use sal_mir::facts::{FactTrust, FnFacts};
-use sal_mir::fir::{FirFn, ObligationSite, SiteKind, SitePart};
-use sal_mir::mir::{MirError, MirExpr, MirFnOrigin, MirFunction, MirLinkage, MirModule, MirStmt, SiteNode, obligation_site_nodes, redirect_calls};
+use super::{Elided, ProofLink};
+use crate::facts::{FactTrust, FnFacts};
+use crate::fir::{FirFn, ObligationSite, SiteKind, SitePart};
+use crate::mir::{MirError, MirFnOrigin, MirFunction, MirLinkage, MirModule, MirStmt, SiteNode, lower_module_to_mir, obligation_site_nodes, redirect_calls};
+use sal_core::ast::Module;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Executable-MIR nodes whose check is certified, with the certified kind.
-pub(crate) type ProvedNodes = BTreeMap<(SiteNode, SiteKind), FactTrust>;
+pub type ProvedNodes = BTreeMap<(SiteNode, SiteKind), FactTrust>;
 
 /// A site as alignment compares it: its kind and, for a callee `requires`, callee and clause.
 type SiteSig = (SiteKind, Option<(String, u32)>);
 
 /// The certified body sites of one function, in its spec numbering.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BodyCert {
+pub struct BodyCert {
     /// Expected executable sites before the body: each `requires` clause still checked.
     prefix: Vec<SiteSig>,
     /// Spec body sites in order.
@@ -54,13 +53,39 @@ pub(crate) struct BodyCert {
     requires_of: BTreeMap<String, u32>,
     /// Positions in `body` of the certified elidable sites.
     proved: BTreeSet<usize>,
-    /// Subset of certified casts also proved to fit UInt8.
+    /// Subset of certified casts also proved to fit `UInt8`.
     bytes: BTreeSet<usize>,
     /// Positions in `body` of the certified callee `requires` sites.
     calls: BTreeSet<usize>,
 }
 
-/// Site kinds whose runtime check the backend can drop.
+/// How a backend lowers the `requires`-free module its `f$proved` clones are cut from.
+pub trait CloneLowering {
+    /// `module` lowered for `entries` exactly like the backend lowered the module it emits,
+    /// before any backend-specific step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MirError`] if lowering fails.
+    fn lower_free(&mut self, module: &Module, entries: Option<&[&str]>) -> Result<MirModule, MirError>;
+
+    /// Called once per clone added from the last [`Self::lower_free`] result (for example to
+    /// carry debug spans from `original` to `clone`).
+    fn adopt_clone(&mut self, _original: &str, _clone: &str) {}
+}
+
+/// Plain [`lower_module_to_mir`] clone lowering (no debug spans).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlainLowering;
+
+impl CloneLowering for PlainLowering {
+    // @sace-calls lower_module_to_mir
+    fn lower_free(&mut self, module: &Module, entries: Option<&[&str]>) -> Result<MirModule, MirError> {
+        lower_module_to_mir(module, entries)
+    }
+}
+
+/// Site kinds whose runtime check a backend can drop.
 const fn elidable(kind: SiteKind) -> bool {
     matches!(
         kind,
@@ -85,11 +110,57 @@ fn sig(s: &ObligationSite) -> SiteSig {
     (s.kind, s.callee.clone())
 }
 
+impl BodyCert {
+    /// The `requires` clauses of `callee` the spec numbering counts at each of its call sites.
+    pub(crate) fn requires_count(&self, callee: &str) -> u32 {
+        self.requires_of.get(callee).copied().unwrap_or(0)
+    }
+
+    // @sace-calls sig
+    /// `true` when `sites` (a function's executable sites, numbered with [`Self::requires_count`])
+    /// align with this certificate exactly.
+    pub(crate) fn aligned(&self, sites: &[(ObligationSite, SiteNode)]) -> bool {
+        sites.len() == self.prefix.len() + self.body.len() + self.tail.len()
+            && sites.iter().map(|s| sig(&s.0)).eq(self.prefix.iter().chain(&self.body).chain(&self.tail).cloned())
+    }
+
+    // @sace-calls sig
+    /// This (aligned) certificate re-anchored on a rewritten function whose executable sites are
+    /// `sites`: `map` sends every surviving old executable position to its new one, and a new
+    /// position no old one maps to is uncertified. `None` unless every `requires` prefix and
+    /// `ensures` tail site keeps its exact place and every survivor keeps its signature.
+    pub(crate) fn remap(&self, sites: &[(ObligationSite, SiteNode)], map: &BTreeMap<usize, usize>) -> Option<Self> {
+        let (n, t, tail_at) = (self.prefix.len(), self.tail.len(), self.prefix.len() + self.body.len());
+        let len = sites.len().checked_sub(n + t)?;
+        let old: Vec<&SiteSig> = self.prefix.iter().chain(&self.body).chain(&self.tail).collect();
+        for (&o, &p) in map {
+            let same = old.get(o).zip(sites.get(p)).is_some_and(|(s, (x, _))| sig(x) == **s);
+            let place = if o < n { Some(o) } else if o >= tail_at { (o - tail_at).checked_add(n + len) } else { None };
+            if !same || place.is_some_and(|q| q != p) || (place.is_none() && !(n..n + len).contains(&p)) {
+                return None;
+            }
+        }
+        if (0..n).chain(tail_at..tail_at + t).any(|o| !map.contains_key(&o)) {
+            return None;
+        }
+        let moved = |k: &usize| map.get(&(k + n)).and_then(|p| p.checked_sub(n));
+        Some(Self {
+            prefix: self.prefix.clone(),
+            body: sites.get(n..n + len)?.iter().map(|(s, _)| sig(s)).collect(),
+            tail: self.tail.clone(),
+            requires_of: self.requires_of.clone(),
+            proved: self.proved.iter().filter_map(moved).collect(),
+            bytes: self.bytes.iter().filter_map(moved).collect(),
+            calls: self.calls.iter().filter_map(moved).collect(),
+        })
+    }
+}
+
 // @sace-calls elidable
 // @sace-calls sig
 /// The certificate of `f` (current `facts`) when `kept_requires` clauses are still checked at
 /// runtime and no `ensures` is; `None` when it certifies nothing.
-pub(crate) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32], kept_ensures: &[u32]) -> Option<BodyCert> {
+pub(super) fn body_cert(f: &FirFn, facts: &FnFacts, kept_requires: &[u32], kept_ensures: &[u32]) -> Option<BodyCert> {
     let part = |p: SitePart| f.sites.iter().filter(move |s| s.part == p);
     let mut prefix = Vec::new();
     for &i in kept_requires {
@@ -128,7 +199,8 @@ fn count_returns(stmts: &[MirStmt]) -> usize {
 }
 
 /// Name of the internal `requires`-free clone of `f` (`$` never occurs in a SAL name).
-pub(crate) fn clone_name(f: &str) -> String {
+#[must_use]
+pub fn clone_name(f: &str) -> String {
     format!("{f}$proved")
 }
 
@@ -195,25 +267,37 @@ fn match_certs(fns: &[MirFunction], certs: &BTreeMap<String, BodyCert>, clones: 
 // @sace-calls adopt_clone
 // @sace-calls redirect_calls
 // @sace-calls clone_name
-/// Matches `el`'s certificates against `mir` (lowered from `el.module` for `entries`), adds the
-/// `requires`-free clone of every callee a certified call site now calls, and redirects those
-/// calls. With `-g` (`dbg`), each clone keeps the statement spans of its `requires`-free body.
-/// Returns the certified nodes and one report line per function.
-pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&str]>, mut dbg: Option<&mut LlDebug>) -> Result<(ProvedNodes, Vec<String>), MirError> {
+// @sace-calls total_functions
+// @sace-calls thin_clone
+/// Matches `el`'s certificates against `mir` (the backend's executable `SAL-MIR`, lowered from
+/// `el.module` for `entries`), adds the `requires`-free clone of every callee a certified call
+/// site now calls (cut from `lowering`'s lowering of [`Elided::unchecked`]), redirects those
+/// calls, and computes the proved-total functions of the result.
+///
+/// Certified nodes are keyed by address: the backend must emit this very `mir` (moving the
+/// module is fine, rebuilding or cloning its bodies is not).
+///
+/// # Errors
+///
+/// Returns [`MirError`] if lowering the clones' module fails.
+pub fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&str]>, lowering: &mut dyn CloneLowering) -> Result<ProofLink, MirError> {
     let mut m = Matched::default();
     match_certs(&mir.functions, &el.certs, &el.clones, &mut m);
     let wanted: BTreeSet<String> = m.calls.values().cloned().collect();
     if let (false, Some(unchecked)) = (wanted.is_empty(), &el.unchecked) {
-        let (free, free_spans) = LlDebug::lower_free(dbg.as_deref(), unchecked, entries)?;
+        let free = lowering.lower_free(unchecked, entries)?;
         let start = mir.functions.len();
         mir.scrubs.fields.extend(free.scrubs.fields.clone());
         for f in el.clones.keys().filter(|f| wanted.contains(&clone_name(f))) {
-            if let Some(body) = free.function(f) {
+            if let Some(body) = free.functions.iter().find(|g| &g.name == f) {
                 let origin = MirFnOrigin::ProvedClone { original: f.clone() };
-                mir.functions.push(MirFunction { name: clone_name(f), origin, linkage: MirLinkage::Internal, ..body.clone() });
-                if let (Some(d), Some(spans)) = (dbg.as_deref_mut(), &free_spans) {
-                    d.adopt_clone(spans, f, &clone_name(f));
+                let mut clone = MirFunction { name: clone_name(f), origin, linkage: MirLinkage::Internal, ..body.clone() };
+                // A variant-thinned module gives the clone its original's rewrite, or no clone.
+                if el.thin.as_ref().is_some_and(|plan| !plan.thin_clone(mir, f, &mut clone)) {
+                    continue;
                 }
+                mir.functions.push(clone);
+                lowering.adopt_clone(f, &clone_name(f));
             }
             if let Some(secrets) = free.scrubs.fns.get(f) {
                 mir.scrubs.fns.insert(clone_name(f), secrets.clone());
@@ -228,25 +312,28 @@ pub(crate) fn link_proved(mir: &mut MirModule, el: &Elided, entries: Option<&[&s
     for f in &mut mir.functions {
         redirect_calls(&mut f.body, &m.calls);
     }
-    Ok((m.nodes, m.lines))
+    let total = super::total::total_functions(mir, &m.nodes, el);
+    Ok(ProofLink { nodes: m.nodes, lines: m.lines, total })
 }
 
-impl FnEmitter<'_> {
-    /// `true` when the `kind` check of expression `e` is certified (see the module docs).
-    pub(super) fn ll_proved(&self, e: &MirExpr, kind: SiteKind) -> bool {
-        self.st.proved.contains_key(&(SiteNode { addr: std::ptr::from_ref(e).addr(), stmt: false }, kind))
-    }
-
-    /// `true` when the `kind` check of statement `s` (an `arraySet`) is certified.
-    pub(super) fn ll_proved_stmt(&self, s: &MirStmt, kind: SiteKind) -> bool {
-        self.st.proved.contains_key(&(SiteNode { addr: std::ptr::from_ref(s).addr(), stmt: true }, kind))
-    }
+// @sace-calls match_certs
+/// Certified nodes of function `f` of `mir` for a hand-built certificate (`prefix` / `body`
+/// site kinds, certified `proved` body positions): lets backend tests exercise check elision
+/// on sites `FIR` cannot prove yet. Not a soundness path.
+#[doc(hidden)]
+#[must_use]
+pub fn certified_nodes_for_test(mir: &MirModule, f: &str, prefix: &[SiteKind], body: &[SiteKind], proved: &[usize]) -> ProvedNodes {
+    let sigs = |k: &[SiteKind]| k.iter().map(|&k| (k, None)).collect();
+    let cert = BodyCert { prefix: sigs(prefix), body: sigs(body), proved: proved.iter().copied().collect(), ..BodyCert::default() };
+    let mut m = Matched::default();
+    match_certs(&mir.functions, &BTreeMap::from([(f.to_string(), cert)]), &BTreeMap::new(), &mut m);
+    m.nodes
 }
 
 #[cfg(test)]
 mod elide_body_tests {
     use super::{BodyCert, Matched, SiteKind, match_certs};
-    use sal_mir::mir::{MirModule, lower_module_to_mir};
+    use crate::mir::{MirModule, lower_module_to_mir};
     use std::collections::{BTreeMap, BTreeSet};
 
     /// `a + b`, then `- c`, behind one exported `requires`.
@@ -269,42 +356,6 @@ mod elide_body_tests {
         let mut m = Matched::default();
         match_certs(&mir.functions, certs, &BTreeMap::new(), &mut m);
         m
-    }
-
-    /// Exercise the consumer independently of FIR support for mutable views.
-    #[test]
-    fn slice_checks_are_node_and_kind_specific() -> Result<(), String> {
-        use crate::llvm::{LlvmOptLevel, emit_ir_proved};
-        let src = "function f(edit s: Slice<Int>, i: Int, j: Int) returns Unit
-          sliceSet(edit s, i, sliceGet(s, j))
-        end";
-        let module = sal_core::parse_module(src).map_err(|e| e.to_string())?;
-        sal_core::check_module(&module).map_err(|e| e.to_string())?;
-        let mir = lower_module_to_mir(&module, None).map_err(|e| e.to_string())?;
-        let slice = SiteKind::SliceBounds;
-        for (kind, proved, checks) in [
-            (slice, &[0][..], 1), (slice, &[1][..], 1), (slice, &[0, 1][..], 0),
-            (SiteKind::ArrayBounds, &[0, 1][..], 2),
-        ] {
-            let m = matched(&mir, &cert(&[], &[slice, kind], proved));
-            // The RHS read precedes the store in the MIR site walk.
-            if let [index] = proved {
-                assert_eq!(m.nodes.keys().map(|(node, _)| node.stmt).collect::<Vec<_>>(), [*index == 1]);
-            }
-            let ir = emit_ir_proved(&mir, LlvmOptLevel::O3, None, m.nodes, None).map_err(|e| e.to_string())?;
-            // Count access guards in the implementation, not C entry validation.
-            let (entry, ir) = ir.split_once("define internal i64 @\".sal.body.f\"(").ok_or("missing body")?;
-            // One unsigned limit rejects both negative lengths and signed byte overflow.
-            assert!(entry.contains("1152921504606846975"), "{entry}");
-            for (guard, count) in [("icmp ugt i64", 1), ("icmp ne i64", 2), ("icmp eq i64", 2)] {
-                assert_eq!(entry.matches(guard).count(), count, "{entry}");
-            }
-            assert_eq!(ir.matches("icmp uge i64").count(), checks, "{ir}");
-            for guard in ["icmp slt i64", "icmp ne i64", "icmp eq ptr"] {
-                assert_eq!(ir.matches(guard).count(), 0, "{ir}");
-            }
-        }
-        Ok(())
     }
 
     #[test]

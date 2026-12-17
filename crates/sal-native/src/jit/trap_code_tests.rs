@@ -30,7 +30,7 @@ fn trapcode_aot_clif(src: &str) -> Result<BTreeMap<String, String>, String> {
     let mut obj = ObjectModule::new(builder);
     let declared = declare_mir(&mut obj, &mir, ptr_ty, |_| true).map_err(|e| e.to_string())?;
     let callables = crate::plan::linkage::CallableIndex::new(&mir);
-    let env = LowerEnv { mir: &mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode: ClifTargetMode::Aot, recursive: &std::collections::BTreeSet::new() };
+    let env = LowerEnv { mir: &mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode: ClifTargetMode::Aot, recursive: &std::collections::BTreeSet::new(), proved: &sal_mir::elide::ProvedNodes::new() };
     let mut cache = BuiltinCache::new(ClifTargetMode::Aot.data_linkage());
     let mut fn_ctx = FunctionBuilderContext::new();
     let mut out = BTreeMap::new();

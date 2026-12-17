@@ -51,6 +51,7 @@ pub(super) struct FnEmitter<'a> {
 }
 
 /// Linkage / inlining attributes of one emitted function.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LlFnAttrs {
     /// `define internal` (never exported).
@@ -58,6 +59,8 @@ pub(super) struct LlFnAttrs {
     pub inline: &'static str,
     pub checked: bool,
     pub recursive: bool,
+    /// Proved total: attribute group `#1` (see `super::proof_seam`), else `#0`.
+    pub total: bool,
 }
 
 // @sace-calls cache_slice_params
@@ -139,10 +142,11 @@ pub(super) fn emit_function(
     let inline = attrs.inline;
     let _ = writeln!(
         out,
-        "define {linkage}{} {}({}) {inline}#0 {{\nentry:",
+        "define {linkage}{} {}({}) {inline}#{} {{\nentry:",
         e.small_ret.as_ref().map_or_else(|| ret_sig_llvm(&f.ret, false), |r| r.ty.clone()),
         global(&symbol),
-        param_list(mir, &f.params, if e.small_ret.is_some() { &MirType::Unit } else { &f.ret }, true, sal_mir::mir::body_slices_arrays(&f.body))
+        param_list(mir, &f.params, if e.small_ret.is_some() { &MirType::Unit } else { &f.ret }, true, sal_mir::mir::body_slices_arrays(&f.body)),
+        u8::from(attrs.total)
     );
     e.finish_definition(&mut out);
     Ok(out)
@@ -295,7 +299,7 @@ impl FnEmitter<'_> {
     // @sace-calls emit_array_set
     // @sace-calls emit_drop
     // @sace-calls refine_on_edge
-    // @sace-calls ll_proved_stmt
+    // @sace-calls ll_certified_stmt
     fn stmt(&mut self, stmt: &MirStmt, rest: &[MirStmt]) -> Result<(), LlvmError> {
         match stmt {
             MirStmt::Let { name, ty, value } => {
@@ -329,11 +333,11 @@ impl FnEmitter<'_> {
             MirStmt::Continue => self.emit_loop_exit(false)?,
             MirStmt::ArraySet { place, index, value } => {
                 let kind = if matches!(place.ty, MirType::Slice(_)) { sal_mir::mir::SiteKind::SliceBounds } else { sal_mir::mir::SiteKind::ArrayBounds };
-                let proved = self.ll_proved_stmt(stmt, kind);
+                let proved = self.ll_certified_stmt(stmt, kind);
                 self.emit_array_set(place, index, value, proved)?;
             }
             MirStmt::Match { scrutinee, arms } => self.emit_match(scrutinee, arms)?,
-            MirStmt::TrapIf { code: sal_mir::mir::TRAP_CONTRACT, .. } if self.ll_proved_stmt(stmt, sal_mir::mir::SiteKind::Contract) => {}
+            MirStmt::TrapIf { code: sal_mir::mir::TRAP_CONTRACT, .. } if self.ll_certified_stmt(stmt, sal_mir::mir::SiteKind::Contract) => {}
             MirStmt::TrapIf { cond, code } => {
                 let c = self.cond_i1(cond)?;
                 self.trap_if(&c, *code);

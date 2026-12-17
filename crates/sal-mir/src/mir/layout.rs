@@ -28,7 +28,7 @@ type AggKey = (bool, String);
 type Layout = (u32, u32);
 
 /// Variant name -> `(owning choice, tag index)`, as numbered by [`layout_module`].
-pub(super) type VariantIndex = BTreeMap<String, (String, usize)>;
+pub(crate) type VariantIndex = BTreeMap<String, (String, usize)>;
 
 /// Field offsets of one aggregate (one list for a record, one per choice variant) and its layout.
 struct AggPlan {
@@ -171,10 +171,14 @@ fn number_variants(choices: &mut BTreeMap<String, MirChoice>) -> Result<VariantI
     Ok(index)
 }
 
-/// Recompute every record / choice field offset, size, alignment and tag width of `module`.
+/// Recompute every record / choice field offset, size, alignment and tag width of `module`
+/// (after a pass re-typed record fields, e.g. `crate::opt::int_narrow`).
+///
+/// # Errors
+/// Returns [`MirError::Layout`] for cyclic or oversized aggregates.
 // @sace-calls plan
 // @sace-calls choice_tag_bytes
-fn relayout(module: &mut MirModule) -> Result<(), MirError> {
+pub fn relayout(module: &mut MirModule) -> Result<(), MirError> {
     let snapshot = module.clone();
     let mut sizer = Sizer { module: &snapshot, layouts: BTreeMap::new(), visiting: BTreeSet::new() };
     for (name, rec) in &mut module.records {
@@ -204,7 +208,7 @@ fn relayout(module: &mut MirModule) -> Result<(), MirError> {
 ///
 /// # Errors
 /// Returns [`MirError::Layout`] for cyclic or oversized aggregates.
-pub(super) fn layout_module(module: &mut MirModule) -> Result<VariantIndex, MirError> {
+pub(crate) fn layout_module(module: &mut MirModule) -> Result<VariantIndex, MirError> {
     let index = number_variants(&mut module.choices)?;
     relayout(module)?;
     Ok(index)

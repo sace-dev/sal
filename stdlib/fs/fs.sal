@@ -17,6 +17,96 @@ namespace stdlib.fs
     handle: Int64
   end
 
+  choice SyncStrength
+    Ordered
+    PowerLoss
+  end
+
+  choice AchievedDurability
+    Ordered
+    PowerLoss
+    Degraded
+  end
+
+  must record File
+    handle: Int64
+  end
+
+  must record Dir
+    handle: Int64
+  end
+
+  must record StagedWrite
+    handle: Int64
+  end
+
+  must record SyncedWrite
+    handle: Int64
+  end
+
+  private extern function sal_std_fs_file_open(path: String, create: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_file_close(h: Int) returns Int32 effects [io]
+
+  private extern function sal_std_fs_file_read_exact_at(h: Int, offset: Int, len: Int) returns Result<Bytes, Int32>
+    effects [alloc, io]
+
+  private extern function sal_std_fs_file_write_all_at(h: Int, offset: Int, data: Bytes) returns Int32
+    effects [io]
+
+  private extern function sal_std_fs_file_append_all(h: Int, data: Bytes) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_file_truncate(h: Int, len: Int) returns Int32 effects [io]
+
+  private extern function sal_std_fs_file_len(h: Int) returns Result<Int, Int32> effects [io]
+
+  private extern function sal_std_fs_file_sync(h: Int, strength: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_open_file_count() returns Int effects [io]
+
+  private extern function sal_std_fs_dir_open(path: String) returns Result<Int, Int32> effects [io]
+
+  private extern function sal_std_fs_dir_sync(h: Int, strength: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_dir_sync_path(path: String, strength: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_dir_close(h: Int) returns Int32 effects [io]
+
+  private extern function sal_std_fs_open_dir_count() returns Int effects [io]
+
+  private extern function sal_std_fs_stage(dest: String) returns Result<Int, Int32> effects [io]
+
+  private extern function sal_std_fs_staged_write_at(h: Int, offset: Int, data: Bytes) returns Int32
+    effects [io]
+
+  private extern function sal_std_fs_staged_append(h: Int, data: Bytes) returns Int32 effects [io]
+
+  private extern function sal_std_fs_staged_sync(h: Int, strength: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_staged_commit(h: Int, dir: Int) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_staged_abort(h: Int) returns Int32 effects [io]
+
+  private extern function sal_std_fs_open_staged_count() returns Int effects [io]
+
+  private extern function sal_std_fs_write_atomic_durable(
+    path: String,
+    data: Bytes,
+    strength: Int
+  ) returns Result<Int, Int32>
+    effects [io]
+
+  private extern function sal_std_fs_fail_next_dir_sync_for_test() returns Int32 effects [io]
+
+  private extern function sal_std_fs_reset_dir_sync_failures_for_test() returns Int32 effects [io]
+
   extern function sal_std_fs_read_bytes(path: String) returns Result<Bytes, Int32>
     effects [alloc, io]
 

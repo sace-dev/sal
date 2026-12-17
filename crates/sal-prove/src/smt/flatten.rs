@@ -7,9 +7,9 @@
 //! condition evaluates without trapping, yet it is false". Short-circuit `and` / `or` are
 //! `Ite`s, so a right operand's goals are guarded by the left operand.
 
-use super::{Dialect, EncodeError, EncoderBugs, Leaf, LeafSort, layout, leaf_sort_text};
+use super::{DEC_NEEDS_LIA, Dialect, EncodeError, EncoderBugs, Leaf, LeafSort, SmtLogic, layout, leaf_sort_text};
 use sal_core::numeric::IntWidth;
-use sal_mir::fir::{FirCmp, FirExpr, FirLit, FirModule, FirPattern, FirPrim, FirType, FirVar, SiteId};
+use sal_mir::fir::{FirCmp, FirExpr, FirLit, FirModule, FirPattern, FirPrim, FirType, FirVar, SiteId, dec_fixed_text};
 use std::collections::BTreeMap;
 
 /// One check obligation: `path` (conjuncts) implies `cond`.
@@ -70,6 +70,7 @@ impl<'f> Encoder<'f> {
         Self { fir, d, bugs, decls: Vec::new(), asserts: Vec::new(), goals: Vec::new(), env: BTreeMap::new(), path: Vec::new(), goal_mode: true, depth: 0, abstracted: false, next: 0 }
     }
 
+    // @sace-calls dec_domain
     /// A fresh unconstrained constant of `sort` (named `<stem><n>`), with its domain constraint.
     // @sace-calls leaf_sort_text
     pub fn fresh(&mut self, stem: &str, sort: LeafSort) -> Leaf {
@@ -81,24 +82,36 @@ impl<'f> Encoder<'f> {
         {
             self.asserts.push(c);
         }
+        if sort == LeafSort::Dec
+            && let Some(c) = self.d.dec_domain(&name)
+        {
+            self.asserts.push(c);
+        }
         Leaf { term: name, sort }
     }
 
     // @sace-calls fresh
     // @sace-calls well_formed
+    // @sace-calls seq_dialect
     /// Fresh constants for every leaf of `ty` (constrained to a well-formed value).
     ///
     /// # Errors
     /// See [`layout`].
     pub fn fresh_value(&mut self, stem: &str, ty: &FirType) -> Result<Vec<Leaf>, EncodeError> {
-        let leaves: Vec<Leaf> = layout(self.fir, ty)?.into_iter().map(|s| self.fresh(stem, s)).collect();
+        let sorts = layout(self.fir, ty)?;
+        if self.d.logic() == SmtLogic::Bv && sorts.contains(&LeafSort::Dec) {
+            return Err(DEC_NEEDS_LIA.to_string());
+        }
+        self.seq_dialect(ty)?;
+        let leaves: Vec<Leaf> = sorts.into_iter().map(|s| self.fresh(stem, s)).collect();
         self.well_formed(ty, &leaves)?;
         Ok(leaves)
     }
 
     // @sace-calls well_formed
     /// Asserts that `leaves` hold a well-formed value of `ty` (every runtime value is): each
-    /// choice tag names a variant and each slice length is non-negative.
+    /// choice tag names a variant, each slice / sequence length is non-negative, and each
+    /// sequence offset is `0`.
     fn well_formed(&mut self, ty: &FirType, leaves: &[Leaf]) -> Result<(), EncodeError> {
         let i64s = LeafSort::Int(IntWidth::Int64);
         let cmp = |d: &dyn Dialect, c: FirCmp, a: &Leaf, v: i128| d.prim(FirPrim::Cmp(c, Some(IntWidth::Int64)), &[a.clone(), Leaf { term: d.lit(v, IntWidth::Int64), sort: i64s }], EncoderBugs::default());
@@ -111,9 +124,12 @@ impl<'f> Encoder<'f> {
                 let fields = c.variants.iter().flat_map(|v| v.fields.iter().map(|(_, t)| t.clone()));
                 std::iter::once(FirType::Int(IntWidth::Int64)).chain(fields).collect()
             }
-            FirType::Slice(_) => {
+            FirType::Slice(_) | FirType::List(_) | FirType::Bytes | FirType::String => {
                 let len = leaves.first().ok_or("slice layout")?;
                 self.asserts.push(cmp(self.d, FirCmp::Ge, len, 0)?);
+                if let (Some(off), false) = (leaves.get(1), matches!(ty, FirType::Slice(_))) {
+                    self.asserts.push(cmp(self.d, FirCmp::Eq, off, 0)?);
+                }
                 return Ok(());
             }
             FirType::Record(n) => self.fir.records.get(n).ok_or_else(|| format!("unknown record {n}"))?.fields.iter().map(|(_, t)| t.clone()).collect(),
@@ -131,9 +147,11 @@ impl<'f> Encoder<'f> {
         Ok(())
     }
 
-    /// Names a compound term with a `define-fun` (atoms are kept as they are).
+    // @sace-calls lia_is_lit
+    /// Names a compound term with a `define-fun`. Atoms and negative integer literals (`(- 5)`)
+    /// are kept as they are, so `lia_prim` still sees `x * (-0.05)` as a linear literal product.
     pub fn define(&mut self, leaf: Leaf) -> Leaf {
-        if !leaf.term.contains(' ') {
+        if !leaf.term.contains(' ') || super::encode_lia::lia_is_lit(&leaf.term) {
             return leaf;
         }
         let name = format!("x{}", self.next);
@@ -142,21 +160,29 @@ impl<'f> Encoder<'f> {
         Leaf { term: name, sort: leaf.sort }
     }
 
+    // @sace-calls dec_lit
     // @sace-calls fresh
-    /// The all-zero leaves of `ty` (fresh constants for slice element arrays).
+    // @sace-calls seq_dialect
+    // @sace-calls seq_zero
+    /// The all-zero leaves of `ty` (fresh slice element arrays; the empty sequence of a sequence).
     ///
     /// # Errors
     /// See [`layout`].
     pub fn zero(&mut self, ty: &FirType) -> Result<Vec<Leaf>, EncodeError> {
+        self.seq_dialect(ty)?;
+        if let Some(empty) = self.seq_zero(ty) { return empty; }
         let sorts = layout(self.fir, ty)?;
-        Ok(sorts
+        sorts
             .into_iter()
-            .map(|s| match s {
-                LeafSort::Bool => Leaf { term: "false".into(), sort: s },
-                LeafSort::Int(w) => Leaf { term: self.d.lit(0, w), sort: s },
-                LeafSort::Arr(_) => self.fresh("z", s),
+            .map(|s| {
+                Ok(match s {
+                    LeafSort::Bool => Leaf { term: "false".into(), sort: s },
+                    LeafSort::Int(w) => Leaf { term: self.d.lit(0, w), sort: s },
+                    LeafSort::Dec => Leaf { term: self.d.dec_lit("0")?, sort: s },
+                    LeafSort::Arr(_) => self.fresh("z", s),
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Splits `leaves` into consecutive chunks for `tys`.
@@ -204,6 +230,8 @@ impl<'f> Encoder<'f> {
         Ok(out)
     }
 
+    // @sace-calls dec_lit
+    // @sace-calls dec_fixed_text
     // @sace-calls exprs
     // @sace-calls define
     // @sace-calls zero
@@ -246,6 +274,10 @@ impl<'f> Encoder<'f> {
             FirExpr::Lit(FirLit::Unit) => t(Vec::new(), FirType::Unit),
             FirExpr::Lit(FirLit::Bool(b)) => t(vec![Leaf { term: b.to_string(), sort: LeafSort::Bool }], FirType::Bool),
             FirExpr::Lit(FirLit::Int(v, w)) => t(vec![Leaf { term: self.d.lit(*v, *w), sort: LeafSort::Int(*w) }], FirType::Int(*w)),
+            FirExpr::Lit(FirLit::Dec(m, s)) => {
+                let fixed = dec_fixed_text(*m, *s).ok_or("a `Decimal` literal with scale above 28")?;
+                t(vec![Leaf { term: self.d.dec_lit(&fixed)?, sort: LeafSort::Dec }], FirType::Decimal)
+            }
             FirExpr::Var(v) => {
                 let (leaves, ty) = self.env.get(v).cloned().ok_or_else(|| format!("unbound v{}", v.0))?;
                 t(leaves, ty)

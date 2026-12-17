@@ -30,25 +30,23 @@ C-A lands §1.1 first, in one small slice. C-B rebases on it.
 
 ### 1.1 MIR representation (C-A, first slice)
 
-Lowering currently peels `Secret<T>` to `T` (`mir/lower.rs::resolve`, `ast_helpers::unwrap_unit_type`), so no
-backend can see a secret. C-A adds the variant `MirType::Secret(Box<MirType>)`:
+*Shipped design:* Rather than adding a `MirType::Secret` variant, lowering keeps `MirType`
+layout-transparent and records secret qualifications out-of-band in `ScrubTable` / `SecretQual`:
 
 * **Layout-transparent.** `size_of`, `align_of`, `mem_repr`, `scalar_repr`, `word_count`, `same_layout` and
-  `layout.rs` all treat `Secret(T)` exactly like `T`, and every value operation types through to `T`.
-* `resolve` keeps the wrapper and doesn't peel it. Closure taint and the `assertEq` and sink rules stay in the checker.
-* `secret_scrub::secret_payload` changes to the single arm `MirType::Secret(inner) => Some(inner)`. Delete
-  `SECRET_MARKER` and switch `secret_scrub/tests.rs::secret` to the variant. No other line of the
-  contract changes. `planner::layout` can then call `mir.size_of` / `mir.align_of` directly.
-* Emitters that reject `Secret` today (`sal-emit::mir_common::lower_for_emit`) keep rejecting it.
-
+  `layout.rs` operate directly on the underlying `MirType`, while `ScrubTable` tracks which locals,
+  record fields, choice variants, and boxes carry `SecretQual`.
+* Closure taint and the `assertEq` and sink rules stay in the checker.
+* `secret_scrub` queries `ScrubTable` / `SecretQual` and calls `mir.size_of` / `mir.align_of` directly.
+* Emitters that reject `Secret` (`sal-emit::mir_common::lower_for_emit`) keep rejecting it.
 ### 1.2 The plan API (locked, `sal_mir::mir::secret_scrub`)
 
 | Item | Meaning |
 |---|---|
-| `type_holds_secret(mir, ty)` | A `Secret` is reachable through `Record`, `Choice`, `Array`, `Own`, `Slice` or container args. |
+| `type_holds_secret(mir, ty)` | A `Secret` is reachable through `Record`, `Choice`, `Array`, `Own`, `Slice` or container args (via `ScrubTable` / `SecretQual`). |
 | `scrub_plan(mir, ty) -> Option<ScrubTarget>` | What to zero before the storage of a `ty` value dies. `None` means the value owns no secret storage. |
 | `secret_scrub_gap(mir, ty) -> Option<String>` | A secret the runtime can't scrub: `List`/`Map`/… contents, `Decimal`, opaque `Handle`, or a recursive `Own` payload. **The backend rejects the function**, with the message in a `MirError::Verify`. |
-| `fn_secret_locals(mir, f)` | Owned bindings with their plans: `take` params, every `let`, `for` var and `match` binding, in first-binding order. `read`/`edit` params are borrowed, so their owner scrubs them. |
+| `drop_scrub(...) -> ScrubOpPlan` | Computes the concrete `ScrubOpPlan` for a dropped binding from `ScrubTable` / `SecretQual` (`take` params, `let`, `for`, `match`; `read`/`edit` params are borrowed, so their owner scrubs them). |
 
 `ScrubTarget` semantics, mirroring `CryptoSecret.lean`'s `drop`, which zeroes every covered byte and then releases:
 
@@ -56,13 +54,12 @@ backend can see a secret. C-A adds the variant `MirType::Secret(Box<MirType>)`:
 * `HandleBuffer { kind: String | Bytes }`: call `sal_rt_secret_scrub_str(h)` / `sal_rt_secret_scrub_bytes(h)`,
   then volatile-zero the 8-byte handle slot.
 * `OwnBox { payload }`: if the handle is `0`, skip. Otherwise apply `payload` (offsets relative to the box payload:
-  handle words are read with `sal_rt_own_get_word(h, off / 8)`), call `sal_rt_own_scrub(h)`, which zeroes all
-  payload words, and then do the existing `Own` drop.
+  handle words are read with `sal_rt_own_get_word(h, off / 8)`), call `sal_rt_own_scrub(h)` (under Wave 3A CoW
+  `Own<T>`, marks the box secret and defers zeroing until `rc == 0`), and then do the existing `Own` drop.
 * `AggregateFields(fields)`: flat and ordered. Handle and box fields come first, by offset, then coalesced byte ranges.
   A field runs only if every `TagGuard { tag_offset, tag_bytes, tag }` matches the value's current tag bytes.
   Guards appear only on handle and box fields. Byte ranges of a dead value are always zeroed.
   Handles come first because the byte ranges may zero the very tags and handles the guards read.
-
 ### 1.3 Placement: every exit path (C-A)
 
 `mir/scope.rs` already emits `MirStmt::Drop(place)` for `needs_drop` locals on scope exit, overwrite,
@@ -128,20 +125,19 @@ call void asm sideeffect "", "r,~{memory}"(ptr %slot)                     ; esca
   at every `Drop`. `c_fn.rs::stmt` stops rejecting `Drop` for places that are secret-only. `Own` stays
   unsupported, so a secret `Own` is still rejected. Handle buffers in C11 are rejected as a gap until C has a
   runtime.
-* **WASM** (`sal-native/src/wasm/lower_ctrl.rs`). `Drop(_) => Ok(())` currently drops secret scrubs silently.
-  C-B replaces it with an explicit `memory.fill(slot, 0, N)` for `StackBytes` on linear-memory slots, and makes
-  every other plan fail closed (`heap_fail("Secret")`).
-
+* **WASM** (`sal-native/src/wasm/lower_ctrl.rs`). *(Superseded — shipped:)* In 1.1.4, WASM emitted
+  `memory.fill(slot, 0, N)` for `StackBytes` and failed closed (`heap_fail("Secret")`) on heap plans;
+  Phase 2 + Wave 3A subsequently shipped WASM linear-memory heap and `Secret<Own<T>>` zero-scrub parity.
 ### 1.7 Runtime (`sal-native/src/runtime`, C-B)
 
 * `sal_rt_secret_scrub_str(h: i64)`, `sal_rt_secret_scrub_bytes(h: i64)` and `sal_rt_own_scrub(h: i64)` set a
   **sticky secret bit** on the buffer.
-* If this owner is the last reference, the buffer is zeroed now. Otherwise the zeroing happens on the final release.
+* If this owner is the last reference, the buffer is zeroed now. Otherwise — including CoW-shared `Own<T>`
+  boxes in Wave 3A (`sal_rt_own_scrub`) — zeroing is deferred until the final `rc == 0` release.
   Arena and frame reclamation zeroes every buffer that has the bit set before reuse (`secret_scrubbed_on_reclaim`).
 * Zeroing is `buf.fill(0)` followed by `core::hint::black_box(&mut buf[..])`. The buffer stays in the handle
   table until its normal drop, so the stores stay observable. No `unsafe`.
 * Invalid or zero handles are a no-op that returns nothing. Live-allocation counts are unchanged.
-
 ### 1.8 Verification gates (Wave 1 exit)
 
 1. `cargo test -p sal-mir` passes, including the `secret_scrub` unit tests rewritten for `MirType::Secret`.
@@ -184,14 +180,13 @@ parse, I/O or usage error, or the comment-safety refusal below. Errors are repor
 
 **Comments**
 
-* `--` comments are dropped by the lexer today (`lexer/scan.rs`), so naive formatting deletes them.
-* D1 adds comment trivia: `scan_tokens` records `(Span, text)` for each `--` comment. The printer re-emits
-  full-line comments before the item or statement that follows them, and trailing comments at the end of the
-  printed line of the statement on the same source line.
-* Until trivia ships, `sal fmt` exits `2` with `comments would be lost` on any input that contains a comment.
+* `--` comments are preserved via lexer comment trivia: `scan_tokens` records `(Span, text)` for each `--`
+  comment, and the printer re-emits full-line comments before the item or statement that follows them and
+  trailing comments at the end of the printed line of the statement on the same source line. *(Superseded:
+  the interim "Until trivia ships, `sal fmt` exits `2` with `comments would be lost`" guard is no longer
+  needed now that comment trivia has shipped.)*
 * Tests (`crates/sal-cli/tests/fmt_cli.rs`): idempotence over every `.sal` fixture, AST round-trip, `--check`
   exit codes, comment preservation, and CRLF input normalized to LF.
-
 ## 3. Track D2: `-g` debug info and located traps
 
 **Flags.** `sal build -g ...` and `sal emit llvm -g ...` apply to the LLVM path (`--release` / `--size`). On the

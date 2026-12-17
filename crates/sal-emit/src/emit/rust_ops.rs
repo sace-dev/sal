@@ -64,10 +64,14 @@ pub fn rs_local(name: &str) -> String {
     }
 }
 
-/// Rust name of a record, choice, or function (`a::b::f` is mangled like the native linkers).
+/// Rust name of a record, choice, or function (`a::b::f` is mangled like the native linkers;
+/// the `--proofs` clone `f$proved` is `__sal_proved_f`, a name `rs_ident` reserves).
 // @sace-calls mir_ident_mangle
 // @sace-calls rs_ident
 pub fn rs_item_name(name: &str) -> String {
+    if let Some(base) = name.strip_suffix("$proved") {
+        return format!("__sal_proved_{}", rs_item_name(base));
+    }
     rs_ident(&mir_ident_mangle(name))
 }
 

@@ -1,0 +1,350 @@
+namespace stdlib.fs
+  private function durFile(take r: Result<File, FsError>) returns File
+  do
+    match r
+      case Ok(f)
+        return f
+      case Err(_)
+        assert(false)
+        return File(handle: 0)
+    end
+  end
+
+  private function durDir(take r: Result<Dir, FsError>) returns Dir
+  do
+    match r
+      case Ok(d)
+        return d
+      case Err(_)
+        assert(false)
+        return Dir(handle: 0)
+    end
+  end
+
+  private function durStaged(take r: Result<StagedWrite, FsError>) returns StagedWrite
+  do
+    match r
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return StagedWrite(handle: 0)
+    end
+  end
+
+  private function durSynced(take r: Result<SyncedWrite, FsError>) returns SyncedWrite
+  do
+    match r
+      case Ok(s)
+        return s
+      case Err(_)
+        assert(false)
+        return SyncedWrite(handle: 0)
+    end
+  end
+
+  private function durFileErr(take r: Result<File, FsError>) returns Option<FsError> effects [io]
+  do
+    match r
+      case Ok(f)
+        let _ = close(take f)
+        return None
+      case Err(e)
+        return Some(e)
+    end
+  end
+
+  private function durDirErr(take r: Result<Dir, FsError>) returns Option<FsError> effects [io]
+  do
+    match r
+      case Ok(d)
+        let _ = closeDir(take d)
+        return None
+      case Err(e)
+        return Some(e)
+    end
+  end
+
+  private function durStagedErr(take r: Result<StagedWrite, FsError>) returns Option<FsError>
+    effects [io]
+  do
+    match r
+      case Ok(s)
+        let _ = abortStaged(take s)
+        return None
+      case Err(e)
+        return Some(e)
+    end
+  end
+
+  private function durStrong(r: Result<AchievedDurability, FsError>) returns Bool
+  do
+    return r == Ok(AchievedDurability::PowerLoss) or r == Ok(AchievedDurability::Degraded)
+  end
+
+  private function durEntries(dir: String) returns Int effects [alloc, io]
+  do
+    return match walkDir(dir, 1)
+      case Ok(names)
+        listLength(names)
+      case Err(_)
+        -1
+    end
+  end
+
+  test "sync strengths and achieved codes never overstate durability" effects none
+  do
+    assertEq(syncCode(SyncStrength::Ordered), 0)
+    assertEq(syncCode(SyncStrength::PowerLoss), 1)
+    assertEq(achievedFromCode(0), AchievedDurability::Ordered)
+    assertEq(achievedFromCode(1), AchievedDurability::PowerLoss)
+    assertEq(achievedFromCode(2), AchievedDurability::Degraded)
+    assertEq(achievedFromCode(99), AchievedDurability::Degraded)
+    assertEq(achievedFromCode(-1), AchievedDurability::Degraded)
+  end
+
+  test "positioned reads and writes are exact and fail closed past EOF" effects [alloc, io]
+  do
+    let dir = scratch("positioned")
+    defer let _ = removeDirAll(dir)
+    let path = under(dir, "wal.log")
+    let base = sal_std_fs_open_file_count()
+    let r0 = createFile(path)
+    var f = durFile(take r0)
+    assertEq(sal_std_fs_open_file_count(), base + 1)
+    assertEq(fileLen(edit f), Ok(0))
+    assert(isOk(writeAllAt(edit f, 0, bytesFromString("hello world"))))
+    assertEq(readExactAt(edit f, 6, 5), Ok(bytesFromString("world")))
+    assert(isOk(writeAllAt(edit f, 4, bytesFromString("XYZ"))))
+    assertEq(readExactAt(edit f, 0, 11), Ok(bytesFromString("hellXYZorld")))
+    assert(isOk(writeAllAt(edit f, 13, bytesFromString("!"))))
+    assertEq(fileLen(edit f), Ok(14))
+    match readExactAt(edit f, 11, 2)
+      case Ok(hole)
+        assertEq(bytesLength(hole), 2)
+        assertEq(bytesGet(hole, 0), 0)
+        assertEq(bytesGet(hole, 1), 0)
+      case Err(_)
+        assert(false)
+    end
+    assertEq(readExactAt(edit f, 10, 10), Err(FsError::InvalidArg))
+    assertEq(readExactAt(edit f, 14, 0), Ok(bytesNew()))
+    assertEq(readExactAt(edit f, 15, 0), Err(FsError::InvalidArg))
+    assertEq(readExactAt(edit f, -1, 1), Err(FsError::InvalidArg))
+    assertEq(readExactAt(edit f, 0, -1), Err(FsError::InvalidArg))
+    assertEq(writeAllAt(edit f, -1, bytesFromString("x")), Err(FsError::InvalidArg))
+    assertEq(fileLen(edit f), Ok(14))
+    assertEq(close(take f), Ok())
+    assertEq(sal_std_fs_open_file_count(), base)
+  end
+
+  test "appendAll returns offsets, truncate resizes and contents survive reopening" effects [alloc, io]
+  do
+    let dir = scratch("append")
+    defer let _ = removeDirAll(dir)
+    let path = under(dir, "seg.log")
+    let base = sal_std_fs_open_file_count()
+    let r0 = createFile(path)
+    var f = durFile(take r0)
+    assertEq(appendAll(edit f, bytesFromString("ab")), Ok(0))
+    assertEq(appendAll(edit f, bytesFromString("cde")), Ok(2))
+    assertEq(fileLen(edit f), Ok(5))
+    assert(isOk(truncate(edit f, 2)))
+    assertEq(readExactAt(edit f, 0, 3), Err(FsError::InvalidArg))
+    assertEq(appendAll(edit f, bytesFromString("Z")), Ok(2))
+    assert(isOk(truncate(edit f, 4)))
+    assertEq(fileLen(edit f), Ok(4))
+    assertEq(truncate(edit f, -1), Err(FsError::InvalidArg))
+    assert(durStrong(sync(edit f, SyncStrength::PowerLoss)))
+    let ordered = sync(edit f, SyncStrength::Ordered)
+    assert(isOk(ordered))
+    assert(ordered != Ok(AchievedDurability::Degraded))
+    assertEq(close(take f), Ok())
+    let r1 = openFile(path)
+    var g = durFile(take r1)
+    match readExactAt(edit g, 0, 4)
+      case Ok(back)
+        assertEq(bytesGet(back, 0), 97)
+        assertEq(bytesGet(back, 1), 98)
+        assertEq(bytesGet(back, 2), 90)
+        assertEq(bytesGet(back, 3), 0)
+      case Err(_)
+        assert(false)
+    end
+    assertEq(close(take g), Ok())
+    assertEq(sal_std_fs_open_file_count(), base)
+  end
+
+  test "opening files and directories reports stable errors" effects [alloc, io]
+  do
+    let dir = scratch("opens")
+    defer let _ = removeDirAll(dir)
+    let base = sal_std_fs_open_file_count()
+    let dirs = sal_std_fs_open_dir_count()
+    let r0 = openFile(under(dir, "missing"))
+    assertEq(durFileErr(take r0), Some(FsError::NotFound))
+    let r1 = openFile(dir)
+    assertEq(durFileErr(take r1), Some(FsError::InvalidArg))
+    let r2 = createFile(under(dir, "no/such/f"))
+    assertEq(durFileErr(take r2), Some(FsError::NotFound))
+    let r3 = createFile(under(dir, "made"))
+    assertEq(durFileErr(take r3), None)
+    let r4 = openFile(under(dir, "made"))
+    assertEq(durFileErr(take r4), None)
+    let r5 = openDir(under(dir, "missing"))
+    assertEq(durDirErr(take r5), Some(FsError::NotFound))
+    let r6 = openDir(under(dir, "made"))
+    assertEq(durDirErr(take r6), Some(FsError::InvalidArg))
+    let r7 = openDir(dir)
+    assertEq(durDirErr(take r7), None)
+    assertEq(sal_std_fs_file_close(-7), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_dir_close(-7), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_open_file_count(), base)
+    assertEq(sal_std_fs_open_dir_count(), dirs)
+  end
+
+  test "directory sync is fail-closed" effects [alloc, io]
+  do
+    let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    defer let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    let dir = scratch("dirsync")
+    defer let _ = removeDirAll(dir)
+    let dirs = sal_std_fs_open_dir_count()
+    let r0 = openDir(dir)
+    var d = durDir(take r0)
+    assertEq(sal_std_fs_open_dir_count(), dirs + 1)
+    assert(durStrong(syncDir(edit d, SyncStrength::PowerLoss)))
+    assert(isOk(syncDir(edit d, SyncStrength::Ordered)))
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(syncDir(edit d, SyncStrength::PowerLoss), Err(FsError::Io))
+    assert(durStrong(syncDir(edit d, SyncStrength::PowerLoss)))
+    assertEq(closeDir(take d), Ok())
+    assertEq(sal_std_fs_open_dir_count(), dirs)
+    assert(durStrong(syncDirPath(dir, SyncStrength::PowerLoss)))
+    assertEq(syncDirPath(under(dir, "missing"), SyncStrength::Ordered), Err(FsError::NotFound))
+    assert(isOk(writeTextAtomic(under(dir, "f"), "x")))
+    assertEq(syncDirPath(under(dir, "f"), SyncStrength::Ordered), Err(FsError::InvalidArg))
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(syncDirPath(dir, SyncStrength::Ordered), Err(FsError::Io))
+  end
+
+  test "atomic writes propagate directory sync failures" effects [alloc, io]
+  do
+    let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    defer let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    let dir = scratch("atomic_dirsync")
+    defer let _ = removeDirAll(dir)
+    let path = under(dir, "state")
+    assert(durStrong(writeAtomicDurable(path, bytesFromString("v1"), SyncStrength::PowerLoss)))
+    assertEq(readText(path), Ok("v1"))
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(writeTextAtomic(path, "v2"), Err(FsError::Io))
+    assertEq(readText(path), Ok("v2"))
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(writeFileAtomic(path, bytesFromString("v3")), Err(FsError::Io))
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(writeAtomicDurable(path, bytesFromString("v4"), SyncStrength::Ordered), Err(FsError::Io))
+    assertEq(readText(path), Ok("v4"))
+    assert(isOk(writeAtomicDurable(path, bytesFromString("v5"), SyncStrength::Ordered)))
+    assertEq(readText(path), Ok("v5"))
+    assertEq(writeAtomicDurable(dir, bytesFromString("x"), SyncStrength::Ordered), Err(FsError::InvalidArg))
+    assertEq(writeAtomicDurable(under(dir, "no/d/f"), bytesFromString("x"), SyncStrength::Ordered), Err(FsError::NotFound))
+    assertEq(durEntries(dir), 1)
+  end
+
+  test "a staged write commits atomically into its directory" effects [alloc, io]
+  do
+    let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    defer let _ = sal_std_fs_reset_dir_sync_failures_for_test()
+    let dir = scratch("staged_commit")
+    defer let _ = removeDirAll(dir)
+    let dest = under(dir, "manifest")
+    assert(isOk(writeTextAtomic(dest, "old")))
+    let base = sal_std_fs_open_staged_count()
+    let r0 = stageWrite(dest)
+    var s = durStaged(take r0)
+    assertEq(sal_std_fs_open_staged_count(), base + 1)
+    assert(isOk(stagedWriteAll(edit s, bytesFromString("new "))))
+    assert(isOk(stagedWriteAll(edit s, bytesFromString("data"))))
+    assert(isOk(stagedWriteAt(edit s, 0, bytesFromString("NEW"))))
+    assertEq(stagedWriteAt(edit s, -1, bytesFromString("x")), Err(FsError::InvalidArg))
+    assertEq(readText(dest), Ok("old"))
+    assertEq(durEntries(dir), 2)
+    let r1 = syncStaged(take s, SyncStrength::PowerLoss)
+    let synced = durSynced(take r1)
+    let r2 = openDir(dir)
+    var d = durDir(take r2)
+    assert(durStrong(commitRename(take synced, edit d)))
+    assertEq(readText(dest), Ok("NEW data"))
+    assertEq(durEntries(dir), 1)
+    assertEq(sal_std_fs_open_staged_count(), base)
+    let r3 = stageWrite(under(dir, "fresh"))
+    var t = durStaged(take r3)
+    assert(isOk(stagedWriteAll(edit t, bytesFromString("1"))))
+    let r4 = syncStaged(take t, SyncStrength::Ordered)
+    let second = durSynced(take r4)
+    let _ = sal_std_fs_fail_next_dir_sync_for_test()
+    assertEq(commitRename(take second, edit d), Err(FsError::Io))
+    assertEq(readText(under(dir, "fresh")), Ok("1"))
+    assertEq(closeDir(take d), Ok())
+    assertEq(sal_std_fs_open_staged_count(), base)
+  end
+
+  test "aborted and refused staged writes leave no temp file" effects [alloc, io]
+  do
+    let dir = scratch("staged_abort")
+    defer let _ = removeDirAll(dir)
+    let dest = under(dir, "db")
+    assert(isOk(writeTextAtomic(dest, "keep")))
+    assert(isOk(mkdirAll(under(dir, "other"))))
+    let base = sal_std_fs_open_staged_count()
+    let r0 = stageWrite(dest)
+    var s = durStaged(take r0)
+    assert(isOk(stagedWriteAll(edit s, bytesFromString("junk"))))
+    assertEq(abortStaged(take s), Ok())
+    let r1 = stageWrite(dest)
+    var t = durStaged(take r1)
+    assert(isOk(stagedWriteAll(edit t, bytesFromString("junk"))))
+    let r2 = syncStaged(take t, SyncStrength::Ordered)
+    let synced = durSynced(take r2)
+    assertEq(abortSynced(take synced), Ok())
+    let r3 = stageWrite(dest)
+    var u = durStaged(take r3)
+    assert(isOk(stagedWriteAll(edit u, bytesFromString("wrong dir"))))
+    let r4 = syncStaged(take u, SyncStrength::Ordered)
+    let misplaced = durSynced(take r4)
+    let r5 = openDir(under(dir, "other"))
+    var other = durDir(take r5)
+    assertEq(commitRename(take misplaced, edit other), Err(FsError::InvalidArg))
+    assertEq(closeDir(take other), Ok())
+    assertEq(readText(dest), Ok("keep"))
+    assertEq(durEntries(dir), 2)
+    assertEq(sal_std_fs_open_staged_count(), base)
+    let r6 = stageWrite(dir)
+    assertEq(durStagedErr(take r6), Some(FsError::InvalidArg))
+    let r7 = stageWrite(under(dir, "no/such/f"))
+    assertEq(durStagedErr(take r7), Some(FsError::NotFound))
+    let r8 = stageWrite(under(dir, "unused"))
+    assertEq(durStagedErr(take r8), None)
+    assert(not exists(under(dir, "unused")))
+    assertEq(sal_std_fs_staged_abort(-3), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_open_staged_count(), base)
+  end
+
+  test "a handle of one kind is dead for every other kind" effects [alloc, io]
+  do
+    let dir = scratch("kinds")
+    defer let _ = removeDirAll(dir)
+    let r0 = createFile(under(dir, "f"))
+    var f = durFile(take r0)
+    let r1 = openDir(dir)
+    var d = durDir(take r1)
+    assertEq(sal_std_fs_dir_close(f.handle), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_staged_abort(f.handle), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_file_close(d.handle), stdlib::errInvalidHandle())
+    assertEq(sal_std_fs_staged_abort(d.handle), stdlib::errInvalidHandle())
+    assertEq(fileLen(edit f), Ok(0))
+    assertEq(close(take f), Ok())
+    assertEq(closeDir(take d), Ok())
+  end
+end

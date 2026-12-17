@@ -1,7 +1,7 @@
 //! Total `FIR` primitives as Lean 4 terms for `sal emit lean`: wrapping machine arithmetic,
 //! the `Bool` check predicates of `SalRt` (`addOk`, `countOk`, `inRange` ..), total conversions
-//! (`SalRt.cvt*`), the total array / slice accessors, operand types, and literal (`Int` /
-//! `Bool`) matches as `if` chains.
+//! (`SalRt.cvt*`), the total array / slice / `FIR` 3.2 sequence (`SalRt.seq*`) accessors,
+//! operand types, and literal (`Int` / `Bool`) matches as `if` chains.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +26,7 @@ pub(super) fn lean_type_of(cx: &LeanExprCx<'_>, e: &FirExpr) -> Option<FirType> 
         FirExpr::Lit(FirLit::Int(_, w)) => Some(FirType::Int(*w)),
         FirExpr::Lit(FirLit::Bool(_)) => Some(FirType::Bool),
         FirExpr::Lit(FirLit::Unit) => Some(FirType::Unit),
+        FirExpr::Lit(FirLit::Dec(..)) => Some(FirType::Decimal),
         FirExpr::Default(t) | FirExpr::Ctor { ty: t, .. } => Some(t.clone()),
         FirExpr::Field { base, field } => match lean_type_of(cx, base)? {
             FirType::Record(n) => cx.fir.records.get(&n)?.fields.iter().find(|(f, _)| f == field).map(|(_, t)| t.clone()),
@@ -51,7 +52,8 @@ pub(super) fn lean_width_of(cx: &LeanExprCx<'_>, e: &FirExpr) -> Result<IntWidth
 fn lean_prim_type(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr]) -> Option<FirType> {
     let first = || args.first().and_then(|a| lean_type_of(cx, a));
     let elem = |t: FirType| match t {
-        FirType::Array(e, _) | FirType::Slice(e) => Some(*e),
+        FirType::Array(e, _) | FirType::Slice(e) | FirType::List(e) => Some(*e),
+        FirType::Bytes | FirType::String => Some(FirType::Int(IntWidth::UInt8)),
         _ => None,
     };
     match op {
@@ -71,11 +73,12 @@ fn lean_prim_type(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr]) -> Option<
         | FirPrim::RotL(w)
         | FirPrim::RotR(w)
         | FirPrim::Cast { to: w, .. } => Some(FirType::Int(w)),
-        FirPrim::ArrayGet | FirPrim::SliceGet => first().and_then(elem),
+        FirPrim::DecAdd | FirPrim::DecSub | FirPrim::DecMul | FirPrim::DecNeg | FirPrim::DecFromInt(_) => Some(FirType::Decimal),
+        FirPrim::ArrayGet | FirPrim::SliceGet | FirPrim::SeqGet => first().and_then(elem),
         FirPrim::LoopNext | FirPrim::LoopBreak | FirPrim::LoopReturn => None,
-        FirPrim::ArraySet | FirPrim::SliceSet | FirPrim::SubSlice => first(),
+        FirPrim::ArraySet | FirPrim::SliceSet | FirPrim::SubSlice | FirPrim::SeqSet | FirPrim::SeqPush | FirPrim::SeqSlice => first(),
         FirPrim::AsSlice => first().and_then(elem).map(|e| FirType::Slice(Box::new(e))),
-        FirPrim::SliceLen | FirPrim::BitCount(..) => Some(FirType::Int(IntWidth::Int64)),
+        FirPrim::SliceLen | FirPrim::SeqLen | FirPrim::BitCount(..) => Some(FirType::Int(IntWidth::Int64)),
         _ => Some(FirType::Bool),
     }
 }
@@ -235,6 +238,23 @@ pub(super) fn lean_prim(cx: &LeanExprCx<'_>, op: FirPrim, args: &[FirExpr], xs: 
         }
         FirPrim::SubSliceOk => lean_sub_slice_ok(cx, args, three()?)?,
         FirPrim::SubSlice => three().map(|(s, a, b)| format!("SalRt.subSliceD {s} {} {}", index(1, &a), index(2, &b)))?,
+        FirPrim::DecAdd => infix("+")?,
+        FirPrim::DecSub => infix("-")?,
+        FirPrim::DecNeg => format!("(-{})", one()?),
+        FirPrim::DecMul => two().map(|(a, b)| format!("SalRt.decMul {a} {b}"))?,
+        FirPrim::DecFromInt(w) => format!("SalRt.decOfInt (SalRt.val{} {})", int_tag(w), one()?),
+        FirPrim::DecCmp(c) => two().map(|(a, b)| format!("_root_.Decidable.decide ({a} {} {b})", lean_cmp(c)))?,
+        FirPrim::DecAddOk => two().map(|(a, b)| format!("SalRt.decFits ({a} + {b})"))?,
+        FirPrim::DecSubOk => two().map(|(a, b)| format!("SalRt.decFits ({a} - {b})"))?,
+        FirPrim::DecMulOk => two().map(|(a, b)| format!("SalRt.decMulOk {a} {b}"))?,
+        FirPrim::SeqLen => format!("SalRt.seqLen {}", one()?),
+        FirPrim::SeqIndexOk => two().and_then(|(s, i)| Ok(format!("SalRt.indexOk {s}.length {}", lean_val(cx, last_arg, &i)?)))?,
+        FirPrim::SeqGet => two().map(|(s, i)| format!("SalRt.seqGetD {s} {}", index(1, &i)))?,
+        FirPrim::SeqSet => three().map(|(s, i, v)| format!("SalRt.seqSet {s} {} {v}", index(1, &i)))?,
+        FirPrim::SeqPush => two().map(|(s, v)| format!("SalRt.seqPush {s} {v}"))?,
+        FirPrim::SeqSliceOk => three().map(|(s, a, b)| format!("SalRt.seqSliceOk {s} {} {}", index(1, &a), index(2, &b)))?,
+        FirPrim::SeqSlice => three().map(|(s, a, b)| format!("SalRt.seqSlice {s} {} {}", index(1, &a), index(2, &b)))?,
+        FirPrim::SeqEq => two().map(|(a, b)| format!("_root_.Decidable.decide ({a} = {b})"))?,
     })
 }
 

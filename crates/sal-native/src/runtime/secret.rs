@@ -5,9 +5,10 @@
 //! `#[no_mangle]` is itself `unsafe_code`) set a sticky secret bit on the buffer behind a handle,
 //! and the buffer's *last* owner zeroes it:
 //!
-//! * `Own` boxes have exactly one owner, so `sal_rt_own_scrub` zeroes the payload at once
-//!   (child-link words stay until the box is freed, so the `sal_rt_own_drop` that follows still
-//!   releases the subtree); freeing a marked box zeroes every word.
+//! * `Own` boxes are copy-on-write and reference counted: `sal_rt_own_scrub` only marks the box,
+//!   whatever its `rc` (an `rc == 1` inner box may still be read through a shared parent).
+//!   Freeing a marked box (its last `rc == 0` release) zeroes every word, reclamation zeroes
+//!   every marked box still live, and a `make_unique` path copy of a marked box stays marked.
 //! * `String` / `Bytes` handles are copied freely and carry no reference count, so zeroing at a
 //!   scrub could corrupt a live alias. The bit defers it to the final release, which zeroes the
 //!   bytes right before freeing them: `sal_rt_bytes_drop`, or the compiler's scope-exit
@@ -36,7 +37,8 @@ pub(super) fn scrub_bytes(h: i64) {
 }
 
 // @sace-calls scrub_box
-/// `sal_rt_own_scrub`: zero box `h`'s payload now and the whole box when it is freed.
+/// `sal_rt_own_scrub`: mark box `h` secret; the whole box is zeroed when its last alias frees it
+/// (or at reclamation), never at the scrub itself.
 pub(super) fn scrub_own(h: i64) {
     with_state(|st| scrub_box(&mut st.owns, h));
 }

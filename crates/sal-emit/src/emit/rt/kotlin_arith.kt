@@ -99,8 +99,8 @@ private fun salShr(a: Long, n: Long, bits: Int, signed: Boolean): Long {
     val c = salCount(n, bits)
     return if (signed) a shr c else a ushr c
 }
-private fun salRot(a: Long, n: Long, bits: Int, left: Boolean): Long {
-    val c = salCount(n, bits)
+private fun salRot(a: Long, n: Long, bits: Int, left: Boolean): Long = salRotRaw(a, salCount(n, bits), bits, left)
+private fun salRotRaw(a: Long, c: Int, bits: Int, left: Boolean): Long {
     val u = if (bits == 64) a else a and ((1L shl bits) - 1L)
     val back = (bits - c) % bits
     return if (left) (u shl c) or (u ushr back) else (u ushr c) or (u shl back)

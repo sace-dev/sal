@@ -21,6 +21,23 @@ const RESULT_PREFIX: &str = "__sal_res_";
 /// Name prefix of a defunctionalized closure family (`__sal_fn_<S>`).
 const FAMILY_PREFIX: &str = "__sal_fn_";
 
+/// Name prefix of a synthesized structural `==` helper (`__sal_eq_<T>`).
+const EQ_HELPER_PREFIX: &str = "__sal_eq_";
+
+/// The first function or `extern` `module` declares whose name (or last `::` segment) is
+/// spelled like a synthesized structural `==` helper. Name-keyed consumers of the spec view
+/// (`FIR` sequence equality, Lean `decide (a = b)`, Quint `==`) read a call to one as derived
+/// structural equality, so the spec view refuses such a declaration instead of trusting a name.
+#[must_use]
+pub fn user_eq_helper(module: &Module) -> Option<&str> {
+    let is_eq = |name: &&str| name.rsplit("::").next().is_some_and(|last| last.starts_with(EQ_HELPER_PREFIX));
+    module.items.iter().filter_map(|item| match item {
+        Item::Fn(f) => Some(f.sig.name.as_str()),
+        Item::ExternFn(sig) => Some(sig.name.as_str()),
+        _ => None,
+    }).find(is_eq)
+}
+
 /// Who made a [`super::MirFunction`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MirFnOrigin {

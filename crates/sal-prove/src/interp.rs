@@ -4,7 +4,7 @@
 //! unique per owner, so `g#s0` in a callee is never mistaken for the caller's `f#s0`). SMT models of function obligations are replayed here (laws replay on
 //! the JIT), and the differential encoder check compares encodings against it.
 
-use sal_core::numeric::IntWidth;
+use sal_core::numeric::{Decimal128, IntWidth};
 use sal_mir::fir::{FaultKind, FirClause, FirExpr, FirLit, FirModule, FirPattern, FirType, FirVar, SiteId};
 use std::collections::BTreeMap;
 
@@ -14,12 +14,15 @@ pub enum FirVal {
     Unit,
     Bool(bool),
     Int(i128, IntWidth),
+    /// A `Decimal`: the runtime's own `Decimal128`, always in normal form.
+    Dec(Decimal128),
     /// Record name and fields in declaration order.
     Rec(String, Vec<FirVal>),
     /// Choice name, variant tag, and the variant's fields in declaration order.
     Choice(String, i64, Vec<FirVal>),
     Tuple(Vec<FirVal>),
     Array(Vec<FirVal>),
+    /// A slice, or a `FIR` 3.2 `List` / `Bytes` / `String` value (its elements in order).
     Slice(Vec<FirVal>),
 }
 
@@ -73,6 +76,7 @@ impl<'f> Interp<'f> {
             FirType::Unit => FirVal::Unit,
             FirType::Bool => FirVal::Bool(false),
             FirType::Int(w) => FirVal::Int(0, *w),
+            FirType::Decimal => FirVal::Dec(Decimal128::from_int(0)),
             FirType::Record(n) => {
                 let r = self.fir.records.get(n).map_or_else(|| unsupported(format!("record {n}")), Ok)?;
                 FirVal::Rec(n.clone(), r.fields.iter().map(|(_, t)| self.zero(t)).collect::<Result<_, _>>()?)
@@ -84,7 +88,7 @@ impl<'f> Interp<'f> {
                 FirVal::Choice(n.clone(), v.tag, v.fields.iter().map(|(_, t)| self.zero(t)).collect::<Result<_, _>>()?)
             }
             FirType::Array(t, n) => FirVal::Array((0..*n).map(|_| self.zero(t)).collect::<Result<_, _>>()?),
-            FirType::Slice(_) => FirVal::Slice(Vec::new()),
+            FirType::Slice(_) | FirType::List(_) | FirType::Bytes | FirType::String => FirVal::Slice(Vec::new()),
             FirType::Tuple(ts) => FirVal::Tuple(ts.iter().map(|t| self.zero(t)).collect::<Result<_, _>>()?),
         })
     }
@@ -178,6 +182,7 @@ impl<'f> Interp<'f> {
             FirExpr::Lit(FirLit::Unit) => Ok(FirVal::Unit),
             FirExpr::Lit(FirLit::Bool(b)) => Ok(FirVal::Bool(*b)),
             FirExpr::Lit(FirLit::Int(v, w)) => Ok(FirVal::Int(*v, *w)),
+            FirExpr::Lit(FirLit::Dec(m, s)) => Decimal128::from_scaled(*m, *s).map(|d| FirVal::Dec(d.normalize())).or_else(|_| unsupported("`Decimal` literal")),
             FirExpr::Var(v) => env.get(v).cloned().map_or_else(|| unsupported(format!("unbound v{}", v.0)), Ok),
             FirExpr::Default(ty) => self.zero(ty),
             FirExpr::Let { .. } | FirExpr::Ite { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => self.eval(e, env),

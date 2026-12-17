@@ -19,8 +19,9 @@ pub extern "C" fn sal_rt_secret_scrub_bytes(handle: i64) {
 }
 
 // @sace-calls scrub_own
-/// `Secret` payload of an `Own` box: zero its payload words now (child links stay for the
-/// following `sal_rt_own_drop`) and every word when the box is freed.
+/// `Secret` payload of an `Own` box: mark it; every word is zeroed when its last alias frees it
+/// (or at reclamation). Live aliases, including ones reaching it through a shared parent box,
+/// keep reading it until then.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_scrub(handle: i64) {
     secret::scrub_own(handle);

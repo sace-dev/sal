@@ -27,6 +27,8 @@ pub struct CUses {
     pub slice_typedefs: BTreeSet<String>,
     /// SAL functions defined `static` as `sal_impl_<name>` and exported through a wrapper.
     pub wrapped: BTreeSet<String>,
+    /// `--proofs`: executable `SAL-MIR` nodes whose runtime checks are certified (`c_proved`).
+    pub proved: sal_mir::elide::ProvedNodes,
 }
 
 impl CUses {

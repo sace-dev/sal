@@ -4,7 +4,7 @@
 
 use super::{
     LlvmArtifact, LlvmError, LlvmOptLevel, ModState, debug::ll_finish_module, debug::push_trap_stub,
-    elide_body::ProvedNodes, emit_ir_proved, escape_bytes, ffi_call, func, global, inline, linkage,
+    emit_ir_proved, escape_bytes, ffi_call, func, global, inline, linkage,
     param_list, range, ret_sig_llvm,
 };
 use crate::aot::run_tool_capture;
@@ -154,6 +154,7 @@ fn emit_ir_shard(
             inline: "",
             checked: checked.contains(f.name.as_str()),
             recursive: graph.reaches_itself(&f.name),
+            total: false,
         };
         bodies.push_str(&func::emit_function(mir, &mut st, f, attrs, fn_ranges)?);
         bodies.push('\n');
@@ -257,7 +258,7 @@ fn compile_sharded(
 // @sace-calls compile_mir_llvm_object_for_entries
 /// Emit `mir` as LLVM IR and compile it with `clang` into a native relocatable object.
 pub fn compile_mir_llvm_object(mir: &MirModule, opt: LlvmOptLevel) -> Result<LlvmArtifact, LlvmError> {
-    compile_mir_llvm_object_for_entries(mir, opt, None, ProvedNodes::new(), None)
+    compile_mir_llvm_object_for_entries(mir, opt, None, super::elide::ProofLink::default(), None)
 }
 
 // @sace-calls mangle_symbol
@@ -265,12 +266,12 @@ pub fn compile_mir_llvm_object(mir: &MirModule, opt: LlvmOptLevel) -> Result<Llv
 // @sace-calls compile_one_ll
 // @sace-calls compile_sharded
 /// Emit `mir` as LLVM IR (internalizing non-entry helpers when `entries` is `Some`, without the
-/// checks of the `proved` nodes) and compile with `clang` (with `-g` when `dbg` is set).
+/// checks `proof` certifies, marking its proved-total functions) and compile with `clang` (with `-g` when `dbg` is set).
 pub(super) fn compile_mir_llvm_object_for_entries(
     mir: &MirModule,
     opt: LlvmOptLevel,
     entries: Option<&[&str]>,
-    proved: ProvedNodes,
+    proof: super::elide::ProofLink,
     dbg: Option<super::debug::LlDebug>,
 ) -> Result<LlvmArtifact, LlvmError> {
     let start = Instant::now();
@@ -282,13 +283,14 @@ pub(super) fn compile_mir_llvm_object_for_entries(
     let can_shard = mir.functions.len() >= 128
         && entries.is_none()
         && !debug
-        && proved.is_empty()
+        && proof.nodes.is_empty()
+        && proof.total.is_empty()
         && mir.functions.iter().all(|f| f.linkage == MirLinkage::Export);
     let (ir, result) = if can_shard {
         let bytes = compile_sharded(mir, opt, &clang, &dir);
         (String::new(), bytes)
     } else {
-        let ir = emit_ir_proved(mir, opt, entries, proved, dbg)?;
+        let ir = emit_ir_proved(mir, opt, entries, proof, dbg)?;
         let ll_path = dir.join("module.ll");
         let obj_path = dir.join("module.o");
         let res = fs::write(&ll_path, &ir)

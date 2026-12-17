@@ -303,7 +303,7 @@ pub fn run_hosted_emitted(
             java.arg("-jar").arg(&jar);
             one(java).unwrap_or_default().lines().map(|l| (l != "TRAP").then(|| l.to_string())).collect()
         }
-        EmitTarget::Wgsl | EmitTarget::St => return None,
+        EmitTarget::Wgsl | EmitTarget::St | EmitTarget::Quint => return None,
     })
 }
 

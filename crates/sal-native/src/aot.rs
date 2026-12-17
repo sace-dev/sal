@@ -8,10 +8,12 @@ pub use link::{build_runtime_staticlib, object_needs_sal_runtime};
 
 use crate::jit::JitError;
 use crate::jit::driver::{ClifTargetMode, define_mir, mir_error, native_mir};
+use crate::jit::proofs::{ClifProofReport, ClifProofs};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 pub(crate) use link::run_tool_capture;
 use sal_core::ast::Module;
+use sal_mir::elide::ProvedNodes;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -187,7 +189,27 @@ pub fn ensure_runtime_staticlib_for_object(
 /// `llvm::compile_mir_llvm_object`) into a relocatable native object file (`.o`).
 pub fn compile_mir_object(mir: &sal_mir::mir::MirModule) -> Result<AotArtifact, AotError> {
     let isa_builder = cranelift_native::builder().map_err(|e| AotError::Isa(e.to_string()))?;
-    mir_object_for_isa(mir, isa_builder, Instant::now(), None)
+    mir_object_for_isa(mir, &ProvedNodes::new(), isa_builder, Instant::now(), None)
+}
+
+// @sace-calls compile_module_object_for_entries
+// @sace-calls clif_proved_mir
+// @sace-calls mir_object_for_isa
+/// [`compile_module_object_for_entries`] with the checks `proofs` certify left out (plain
+/// `sal build --proofs`, see [`crate::jit::proofs`]); `proofs: None` is exactly the plain build.
+///
+/// # Errors
+///
+/// Returns [`AotError`] if lowering, linking or compiling the module fails.
+pub fn compile_module_object_with_proofs(sal_mod: &Module, entries: Option<&[&str]>, proofs: Option<ClifProofs<'_>>) -> Result<(AotArtifact, ClifProofReport), AotError> {
+    let Some(proofs) = proofs else {
+        return compile_module_object_for_entries(sal_mod, entries).map(|a| (a, ClifProofReport::default()));
+    };
+    let start = Instant::now();
+    let isa_builder = cranelift_native::builder().map_err(|e| AotError::Isa(e.to_string()))?;
+    let p = crate::jit::proofs::clif_proved_mir(sal_mod, entries, proofs).map_err(|e| aot_error(mir_error(e)))?;
+    let artifact = mir_object_for_isa(&p.mir, &p.proved, isa_builder, start, entries)?;
+    Ok((artifact, p.report))
 }
 
 // @sace-calls lower_module_to_mir
@@ -199,7 +221,7 @@ fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder
     let start = Instant::now();
     let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
     let mir = sal_mir::mir::lower_module_to_mir(&sal_mod, entries).and_then(native_mir).map_err(|e| aot_error(mir_error(e)))?;
-    mir_object_for_isa(&mir, isa_builder, start, entries)
+    mir_object_for_isa(&mir, &ProvedNodes::new(), isa_builder, start, entries)
 }
 
 // @sace-calls aot_error
@@ -209,9 +231,10 @@ fn object_for_isa(sal_mod: &Module, isa_builder: cranelift_codegen::isa::Builder
 // @sace-calls define_aot_stack_floor
 /// Exports that take views get checked entry guards (see [`entry`]); SAL calls skip them.
 /// The thread-local recursion floor of the stack guard needs the object format's TLS model.
-/// With `entries`, only those functions are exported.
+/// With `entries`, only those functions are exported. No check is emitted at a `proved` node.
 fn mir_object_for_isa(
     mir: &sal_mir::mir::MirModule,
+    proved: &ProvedNodes,
     isa_builder: cranelift_codegen::isa::Builder,
     start: Instant,
     entries: Option<&[&str]>,
@@ -234,7 +257,7 @@ fn mir_object_for_isa(
         .map_err(|e| AotError::Module(e.to_string()))?;
     let mut obj_mod = ObjectModule::new(builder);
     let (declared, guards) = entry::declare_aot(&mut obj_mod, mir, ptr_ty, entries).map_err(aot_error)?;
-    define_mir(&mut obj_mod, mir, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
+    define_mir(&mut obj_mod, mir, proved, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
     entry::define_aot_guards(&mut obj_mod, mir, &declared, &guards, ptr_ty, frontend_config).map_err(aot_error)?;
     crate::jit::stack_guard::define_aot_stack_floor(&mut obj_mod).map_err(aot_error)?;
     let product = obj_mod.finish();

@@ -1,0 +1,53 @@
+function mathLane(a: Int, b: Int) returns Int
+  requires a >= 0 and a <= 65535
+  requires b >= 0 and b <= 255
+do
+  let q = (a * b + a / 8) / (b + 1)
+  let r = a * 7 % (b + 3)
+  return q - r * 16 + (a - b) * 3 >> 1
+end
+
+function mathBlend(a: Int, b: Int, c: Int, sel: Int) returns Int
+  requires a >= -65535 and a <= 65535
+  requires b >= -65535 and b <= 65535
+  requires c >= -65535 and c <= 65535
+  requires sel >= 0 and sel <= 63
+do
+  var taps = [a, b, c, a + b, b - c, c * 3, a * b >> 6, 29]
+  let i = sel % 8
+  let j = sel / 8
+  let d = arrayGet(taps, i) % 8192 - arrayGet(taps, j) % 8192
+  arraySet(edit taps, (i + j) % 8, d)
+  let num = arrayGet(taps, i) % 4096 * (arrayGet(taps, j) % 4096)
+  let den = arrayGet(taps, (i + 1) % 8) % 255 + 256
+  return num / den + arrayGet(taps, (i + j) % 8) % 97
+end
+
+function mathWindow(samples: Array<Int, 16>, base: Int) returns Int
+  requires base >= 0 and base <= 8
+do
+  let s0 = arrayGet(samples, base) % 4096
+  let s1 = arrayGet(samples, base + 1) % 4096
+  let s2 = arrayGet(samples, base + 3) % 4096
+  let s3 = arrayGet(samples, base + 7) % 4096
+  return s0 * 3 - s1 * 5 + s2 * 7 - s3 >> 2
+end
+
+function mathKernel(seed: Int, k: Int) returns Int
+  requires seed >= 0 and seed <= 1048575
+  requires k >= 0 and k <= 200
+do
+  let x0 = mathLane(seed % 65536, k) % 65536
+  let x1 = mathLane(seed / 16, k + 1) % 65536
+  let x2 = mathLane(seed / 256, k + 2) % 65536
+  let x3 = mathLane(seed * 3 % 65536, k + 55) % 65536
+  let m0 = mathBlend(x0, x1, x2, seed % 64) % 65536
+  let m1 = mathBlend(x1, x2, x3, seed / 64 % 64) % 65536
+  let m2 = mathBlend(x3, x0, x1, k % 64) % 65536
+  var samples = [0; 16]
+  arraySet(edit samples, seed % 16, m0)
+  arraySet(edit samples, k % 16, m1)
+  arraySet(edit samples, (seed + k) % 16, m2)
+  let w = mathWindow(samples, k % 9) % 65536
+  return (m0 + m1 * 2 - m2 + w) / (x3 % 7 + 8) + (x0 - x2) * (x1 % 16)
+end

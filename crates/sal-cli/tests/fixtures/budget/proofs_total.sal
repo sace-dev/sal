@@ -1,0 +1,32 @@
+function totalLo(x: Int) returns Int
+do
+  return x - x % 7
+end
+
+function totalLane(x: Int, k: Int) returns Int
+do
+  let a = x % 65536
+  let b = k % 256
+  let q = (a * b + a / 8) / (b % 16 + 17)
+  let r = a * 7 % (b % 8 + 9)
+  return q - r * 16 + (a - b) * 3 >> 1
+end
+
+function totalTaps(x: Int, y: Int, sel: Int) returns Int
+do
+  let t = [x % 4096, y % 4096, totalLo(x) / 7 % 4096, totalLo(y) % 4096, x % 97, y % 89, sel % 29, 31]
+  let i = sel % 4 + 3
+  let j = sel % 3 + 3
+  let p = arrayGet(t, i) % 4096 * (arrayGet(t, j) % 4096)
+  return p + arrayGet(t, sel % 2 + 1) % 512 - totalLo(sel) % 1000
+end
+
+function totalKernel(seed: Int, k: Int) returns Int
+do
+  let x0 = totalLane(seed, k) % 65536
+  let x1 = totalLane(seed / 16, k % 1000 + 1) % 65536
+  let x2 = totalLane(totalLo(seed) / 7, k % 1000 + 55) % 65536
+  let m0 = totalTaps(x0, x1, seed) % 1048576
+  let m1 = totalTaps(x2, totalLo(k), k) % 1048576
+  return (m0 + m1 * 2 - x2) / (x1 % 7 + 8) + (x0 - x2) * (x1 % 16) + totalLo(seed) / 7
+end

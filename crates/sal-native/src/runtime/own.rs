@@ -1,52 +1,46 @@
-//! Unique value-semantic `Own<T>` boxes with iterative (O(1) call stack) deep clone and drop,
-//! plus deterministic structural hash mixing. A box marked by `sal_rt_own_scrub` (`Secret<T>`
-//! payloads, see `secret`) is zeroed whenever it is freed.
+//! Copy-on-write value-semantic `Own<T>` boxes on a [`CowTable`] (Wave 3A), plus deterministic
+//! structural hash mixing. Every handle is one counted alias of a box slot (`rc` starts at `1`):
+//!
+//! * `sal_rt_own_clone` is an `O(1)` alias (`rc += 1`): no child traversal, no node copy.
+//! * In-place writes (`set_word`, `mark_child`, `take_child`) require `rc == 1` and trap
+//!   otherwise, so a shared box is never mutated; `sal_rt_own_make_unique` first gives a handle
+//!   a private box, copying only that one node (its child links retained, `O(width)`) when shared.
+//! * `sal_rt_own_drop` releases one alias; a box whose last alias goes frees its slot and
+//!   releases its child links through an explicit worklist (an `O(1)` call stack at any depth).
+//!
+//! A box marked by `sal_rt_own_scrub` (`Secret<T>` payloads, see `secret`) is zeroed only when
+//! its slot is freed (the final `rc == 0` release, or reclamation), never at the scrub itself,
+//! and a private copy keeps the mark.
 
+use super::cow::{CowTable, cow_alloc, cow_clone_live, cow_get, cow_get_mut_unique, cow_slot};
 use super::ordered::trap_zero;
-use crate::plan::{GOLDEN_GAMMA, SPLITMIX_STEPS};
 use super::secret::zero_words;
-use super::{RuntimeState, alloc_handle, with_state};
-use std::collections::{BTreeMap, BTreeSet};
+use super::with_state;
+use crate::plan::{GOLDEN_GAMMA, SPLITMIX_STEPS};
+
+#[path = "own_tree.rs"]
+mod tree;
+
+pub(super) use tree::{scrub_box, zero_secret_boxes};
+use tree::{make_unique, release_tree, replace_child};
 
 /// Upper bound on payload words per box (8 MiB), rejecting absurd allocation requests.
 const MAX_OWN_WORDS: usize = 1 << 20;
 
-/// Fixed-size owned box: `words` payload plus the sorted slot indices holding child `Own` handles.
+/// Fixed-size box payload: `words` plus the sorted slot indices holding child `Own` handles
+/// (each child word is this box's own counted alias of the child).
 #[derive(Clone)]
 pub struct OwnBox {
     words: Vec<i64>,
     child_own_slots: Vec<usize>,
-    /// Sticky `Secret<T>` bit (copied by deep clones): every word is zeroed when the box is freed.
+    /// Sticky `Secret<T>` bit (kept by private copies): every word is zeroed when the box is freed.
     secret: bool,
 }
 
 // @sace-calls zero_words
-/// Zero a removed secret box before it is freed.
+/// Zero a freed secret box before its storage is dropped.
 fn release(own: &mut OwnBox) {
     if own.secret {
-        zero_words(&mut own.words);
-    }
-}
-
-/// `sal_rt_own_scrub`: mark box `handle` secret and zero its payload now (a box has one owner).
-/// Child-link words stay until the box is freed, so its subtree is still released by the drop.
-pub(super) fn scrub_box(owns: &mut BTreeMap<i64, OwnBox>, handle: i64) {
-    let Some(OwnBox { words, child_own_slots, secret }) = owns.get_mut(&handle) else {
-        return;
-    };
-    *secret = true;
-    for (slot, word) in words.iter_mut().enumerate() {
-        if child_own_slots.binary_search(&slot).is_err() {
-            *word = 0;
-        }
-    }
-    std::hint::black_box(&mut words[..]);
-}
-
-// @sace-calls zero_words
-/// Reclamation: zero every secret box in place before the table is cleared.
-pub(super) fn zero_secret_boxes(owns: &mut BTreeMap<i64, OwnBox>) {
-    for own in owns.values_mut().filter(|own| own.secret) {
         zero_words(&mut own.words);
     }
 }
@@ -59,7 +53,15 @@ fn child_links(own: &OwnBox) -> impl Iterator<Item = (usize, i64)> + '_ {
         .filter(|&(_, child)| child != 0)
 }
 
-/// Allocate a zeroed `Own` box of `word_count` 64-bit words.
+// @sace-calls cow_get_mut_unique
+/// The box behind `handle` for an in-place write: `None` (the caller traps) unless `handle` is
+/// live with `rc == 1` (a shared box is never mutated in place).
+fn unique_box(owns: &mut CowTable<OwnBox>, handle: i64) -> Option<&mut OwnBox> {
+    cow_get_mut_unique(owns, handle)
+}
+
+// @sace-calls cow_alloc
+/// Allocate a zeroed `Own` box of `word_count` 64-bit words (`rc == 1`).
 ///
 /// Returns a handle `>= 1`, or `0` when `word_count` is negative, exceeds the per-box limit,
 /// or handles are exhausted.
@@ -72,26 +74,23 @@ pub extern "C" fn sal_rt_own_new(word_count: i64) -> i64 {
         return 0;
     };
     with_state(|st| {
-        let Some(id) = alloc_handle(st) else {
-            return 0;
-        };
         let own = OwnBox {
             words: vec![0; n],
             child_own_slots: Vec::new(),
             secret: false,
         };
-        st.owns.insert(id, own);
-        id
+        cow_alloc(&mut st.owns, &mut st.next_handle, own)
     })
 }
 
+// @sace-calls unique_box
 /// Record that word `slot` of `handle` holds a child `Own` handle (idempotent, `1` on success).
 ///
-/// Traps (sticky error + `0`) on invalid handle or out-of-bounds slot.
+/// Traps (sticky error + `0`) on an invalid or shared handle or an out-of-bounds slot.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_mark_child(handle: i64, slot: i64) -> i64 {
     with_state(|st| {
-        let Some(own) = st.owns.get_mut(&handle) else {
+        let Some(own) = unique_box(&mut st.owns, handle) else {
             return trap_zero();
         };
         let Some(i) = usize::try_from(slot).ok().filter(|&i| i < own.words.len()) else {
@@ -111,70 +110,27 @@ pub extern "C" fn sal_rt_own_get_word(handle: i64, slot: i64) -> i64 {
         return trap_zero();
     };
     with_state(|st| {
-        st.owns
-            .get(&handle)
+        cow_get(&st.owns, handle)
             .and_then(|own| own.words.get(i).copied())
             .unwrap_or_else(trap_zero)
     })
 }
 
-/// Every live box reachable from `root` (including `root`) via an explicit worklist; empty when
-/// `root` is null or dangling. Visited-set dedup makes cycles and aliasing terminate.
-fn subtree_nodes(owns: &BTreeMap<i64, OwnBox>, root: i64) -> BTreeSet<i64> {
-    let mut nodes = BTreeSet::new();
-    let mut worklist = vec![root];
-    while let Some(handle) = worklist.pop() {
-        let Some(own) = owns.get(&handle) else {
-            continue;
-        };
-        if nodes.insert(handle) {
-            worklist.extend(child_links(own).map(|(_, child)| child));
-        }
-    }
-    nodes
-}
-
-/// Store `val` into marked child slot `slot` of `handle`, freeing the displaced subtree `old`.
-///
-/// Traps without mutating when `val == handle` (self-cycle), or when the displaced subtree
-/// contains `handle` or `val` (freeing it would leave a dangling parent or stored child).
-fn replace_child(st: &mut RuntimeState, handle: i64, slot: usize, old: i64, val: i64) -> i64 {
-    if val == handle {
-        return trap_zero();
-    }
-    let displaced = if old == val {
-        BTreeSet::new()
-    } else {
-        subtree_nodes(&st.owns, old)
-    };
-    if displaced.contains(&handle) || displaced.contains(&val) {
-        return trap_zero();
-    }
-    let Some(word) = st.owns.get_mut(&handle).and_then(|own| own.words.get_mut(slot)) else {
-        return trap_zero();
-    };
-    *word = val;
-    for node in displaced {
-        if let Some(mut own) = st.owns.remove(&node) {
-            release(&mut own);
-        }
-    }
-    1
-}
-
-/// Write payload word `slot` (`1` on success), trapping (sticky error + `0`) on invalid handle
-/// or out-of-bounds slot.
-///
-/// Overwriting a marked child slot frees the displaced child subtree (no silent leak) and traps
-/// on self-cycles; use [`sal_rt_own_take_child`] to move a child out without freeing it.
+// @sace-calls unique_box
 // @sace-calls replace_child
+/// Write payload word `slot` of the unshared box `handle` (`1` on success), trapping (sticky
+/// error + `0`) on an invalid or shared handle or an out-of-bounds slot.
+///
+/// Storing into a marked child slot hands `val`'s reference to the box and releases the
+/// displaced child (no silent leak); see [`replace_child`] for the cycle checks. Use
+/// [`sal_rt_own_take_child`] to move a child out without releasing it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_set_word(handle: i64, slot: i64, val: i64) -> i64 {
     let Ok(i) = usize::try_from(slot) else {
         return trap_zero();
     };
     with_state(|st| {
-        let Some(own) = st.owns.get_mut(&handle) else {
+        let Some(own) = unique_box(&mut st.owns, handle) else {
             return trap_zero();
         };
         let is_child_slot = own.child_own_slots.binary_search(&i).is_ok();
@@ -186,21 +142,23 @@ pub extern "C" fn sal_rt_own_set_word(handle: i64, slot: i64, val: i64) -> i64 {
             return 1;
         }
         let old = *word;
-        replace_child(st, handle, i, old, val)
+        replace_child(&mut st.owns, handle, i, old, val)
     })
 }
 
-/// Move the child handle out of marked child slot `slot`, nulling the slot and returning the
-/// child (or `0` if the slot was already null) without freeing it.
+// @sace-calls unique_box
+/// Move the child handle out of marked child slot `slot` of the unshared box `handle`, nulling
+/// the slot and returning the child (or `0` if the slot was already null) without releasing it.
 ///
-/// Traps (sticky error + `0`) on invalid handle, out-of-bounds slot, or an unmarked slot.
+/// Traps (sticky error + `0`) on an invalid or shared handle, an out-of-bounds slot, or an
+/// unmarked slot.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_take_child(handle: i64, slot: i64) -> i64 {
     let Ok(i) = usize::try_from(slot) else {
         return trap_zero();
     };
     with_state(|st| {
-        let Some(own) = st.owns.get_mut(&handle) else {
+        let Some(own) = unique_box(&mut st.owns, handle) else {
             return trap_zero();
         };
         if own.child_own_slots.binary_search(&i).is_err() {
@@ -210,89 +168,52 @@ pub extern "C" fn sal_rt_own_take_child(handle: i64, slot: i64) -> i64 {
     })
 }
 
-/// Copy box `src` into a fresh handle, rejecting any source visited twice (cycle or aliasing
-/// would violate unique ownership) and any handle `>= pre_clone_limit`, which can only be a
-/// dangling reference that might collide with a copy allocated during this clone.
-fn copy_node(
-    st: &mut RuntimeState,
-    src: i64,
-    pre_clone_limit: i64,
-    seen: &mut BTreeSet<i64>,
-    created: &mut Vec<i64>,
-) -> Option<i64> {
-    if src >= pre_clone_limit || !seen.insert(src) {
-        return None;
-    }
-    let copy = st.owns.get(&src)?.clone();
-    let id = alloc_handle(st)?;
-    st.owns.insert(id, copy);
-    created.push(id);
-    Some(id)
-}
-
-/// Iterative worklist deep copy: each copied node's child slots are repointed at fresh copies.
-fn clone_tree(st: &mut RuntimeState, root: i64, created: &mut Vec<i64>) -> Option<i64> {
-    let pre_clone_limit = st.next_handle;
-    let mut seen = BTreeSet::new();
-    let new_root = copy_node(st, root, pre_clone_limit, &mut seen, created)?;
-    let mut worklist = vec![new_root];
-    while let Some(dst) = worklist.pop() {
-        let pending: Vec<(usize, i64)> = st
-            .owns
-            .get(&dst)
-            .map(|own| child_links(own).collect())
-            .unwrap_or_default();
-        for (slot, src_child) in pending {
-            let new_child = copy_node(st, src_child, pre_clone_limit, &mut seen, created)?;
-            if let Some(word) = st.owns.get_mut(&dst).and_then(|own| own.words.get_mut(slot)) {
-                *word = new_child;
-            }
-            worklist.push(new_child);
-        }
-    }
-    Some(new_root)
-}
-
-/// Deep-clone an `Own` tree into a fresh, fully independent tree (O(1) call stack).
-///
-/// Traps (sticky error + `0`, rolling back every partial copy) on invalid root, dangling child,
-/// cyclic/aliased children, or handle exhaustion.
+// @sace-calls cow_clone_live
+/// `O(1)` copy-on-write clone: a fresh alias of the same box (`rc += 1`), whatever the depth of
+/// its tree. Traps (sticky error + `0`) on a null or dead handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_clone(handle: i64) -> i64 {
-    with_state(|st| {
-        let mut created = Vec::new();
-        if let Some(new_root) = clone_tree(st, handle, &mut created) {
-            return new_root;
-        }
-        for partial in created {
-            if let Some(mut own) = st.owns.remove(&partial) {
-                release(&mut own);
-            }
-        }
-        trap_zero()
-    })
+    if handle == 0 {
+        return trap_zero();
+    }
+    with_state(|st| cow_clone_live(&mut st.owns, handle, &mut st.next_handle))
 }
 
-/// Free `root` and every transitively reachable child via an explicit worklist (no recursion).
-/// Null and already-freed child handles are ignored, so cycles and aliasing terminate safely.
-fn drop_tree(owns: &mut BTreeMap<i64, OwnBox>, root: i64) -> bool {
-    if !owns.contains_key(&root) {
-        return false;
-    }
-    let mut worklist = vec![root];
-    while let Some(handle) = worklist.pop() {
-        if let Some(mut own) = owns.remove(&handle) {
-            worklist.extend(child_links(&own).map(|(_, child)| child));
-            release(&mut own);
-        }
-    }
-    true
+// @sace-calls make_unique
+/// `make_unique`: a handle to an unshared box with the contents of `handle`, which it consumes.
+/// `rc == 1` returns `handle` itself (zero allocation); `rc > 1` gives `handle` a private copy of
+/// that single node (child links retained in `O(1)` each, never a subtree copy, the `Secret`
+/// mark kept) and leaves the shared box to its other aliases. Traps (sticky error + `0`, nothing
+/// changed) on a null or dead handle, a dead child link, or handle exhaustion.
+#[unsafe(no_mangle)]
+pub extern "C" fn sal_rt_own_make_unique(handle: i64) -> i64 {
+    with_state(|st| make_unique(&mut st.owns, &mut st.next_handle, handle).unwrap_or_else(trap_zero))
 }
 
-/// Drop an `Own` tree iteratively with an O(1) call stack (`1` if freed, `0` if invalid/null).
+// @sace-calls release_tree
+/// Release one alias of an `Own` box with an `O(1)` call stack (`1` if `handle` was live, `0`
+/// if null or dead); boxes whose last alias goes are freed with their now-unowned subtrees.
+///
+/// A dead non-null handle (double drop, stale or forged) deliberately returns `0` without a
+/// trap (pinned by `runtime_p112::own_words_children_and_traps`): every native alias is its
+/// own handle, released at most once, so a dead one names no box and the no-op is memory safe,
+/// and [`release_tree`] skips dead child links the same way. The WebAssembly `sal_rt_own_drop`
+/// (`wasm::heap_own_tree::drop_body`) traps instead, like the native container drops
+/// (`cow::cow_drop_live`): there every clone *is* the same generational handle, so a drop
+/// through a dead one means a reference count went wrong and must fail closed. Compiled code
+/// only drops live handles, so both agree on every well-formed program.
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_own_drop(handle: i64) -> i64 {
-    with_state(|st| i64::from(drop_tree(&mut st.owns, handle)))
+    with_state(|st| i64::from(release_tree(&mut st.owns, handle)))
+}
+
+// @sace-calls cow_slot
+/// `1` when `a` and `b` are live aliases of the same copy-on-write box, else `0` (never traps,
+/// moves no count): the `O(1)` fast path of a structural `==` whose payload compares
+/// reflexively (see `plan::own_eq`).
+#[unsafe(no_mangle)]
+pub extern "C" fn sal_rt_own_same(a: i64, b: i64) -> i64 {
+    with_state(|st| i64::from(cow_slot(&st.owns, a).is_some_and(|s| cow_slot(&st.owns, b) == Some(s))))
 }
 
 /// Return the deterministic structural hash seed (64-bit FNV-1a offset basis).
@@ -316,55 +237,4 @@ pub extern "C" fn sal_rt_hash_mix(acc: i64, word: i64) -> i64 {
     let folded = acc.cast_unsigned().wrapping_mul(crate::plan::FNV_PRIME)
         ^ word.cast_unsigned().wrapping_add(GOLDEN_GAMMA);
     splitmix_finalize(folded).cast_signed()
-}
-
-#[cfg(test)]
-mod secret_tests {
-    use super::{OwnBox, drop_tree, release, scrub_box, zero_secret_boxes};
-    use std::collections::BTreeMap;
-
-    fn boxed(words: Vec<i64>, child_own_slots: Vec<usize>) -> OwnBox {
-        OwnBox { words, child_own_slots, secret: false }
-    }
-
-    fn words(owns: &BTreeMap<i64, OwnBox>, h: i64) -> Option<(Vec<i64>, bool)> {
-        owns.get(&h).map(|o| (o.words.clone(), o.secret))
-    }
-
-    // @sace-calls boxed
-    // @sace-calls words
-    // @sace-calls scrub_box
-    // @sace-calls drop_tree
-    /// `sal_rt_own_scrub` zeroes the payload at once but keeps the child link, so the drop that
-    /// follows still frees the whole subtree; invalid handles are a no-op.
-    #[test]
-    fn own_scrub_zeroes_the_payload_and_keeps_child_links_for_the_drop() {
-        let mut owns = BTreeMap::from([(1, boxed(vec![0x5EC1, 2, 7], vec![1])), (2, boxed(vec![9], Vec::new()))]);
-        scrub_box(&mut owns, 1);
-        scrub_box(&mut owns, 0);
-        scrub_box(&mut owns, 99);
-        assert_eq!(words(&owns, 1), Some((vec![0, 2, 0], true)));
-        assert_eq!(words(&owns, 2), Some((vec![9], false)), "a child is scrubbed by its own plan");
-        assert_eq!(owns.len(), 2, "scrubbing allocates and frees nothing");
-        assert!(drop_tree(&mut owns, 1));
-        assert!(owns.is_empty(), "the subtree is still released");
-    }
-
-    // @sace-calls boxed
-    // @sace-calls words
-    // @sace-calls release
-    // @sace-calls zero_secret_boxes
-    #[test]
-    fn freed_and_reclaimed_secret_boxes_are_zeroed() {
-        let mut marked = boxed(vec![1, 2], Vec::new());
-        marked.secret = true;
-        let mut owns = BTreeMap::from([(1, marked.clone()), (2, boxed(vec![4], Vec::new()))]);
-        release(&mut marked);
-        assert_eq!(marked.words, [0, 0]);
-        let mut plain = boxed(vec![3], Vec::new());
-        release(&mut plain);
-        assert_eq!(plain.words, [3], "unmarked boxes are freed as before");
-        zero_secret_boxes(&mut owns);
-        assert_eq!((words(&owns, 1), words(&owns, 2)), (Some((vec![0, 0], true)), Some((vec![4], false))));
-    }
 }

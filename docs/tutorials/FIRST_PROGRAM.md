@@ -105,7 +105,7 @@ cargo run -p sal-cli -- prove ledger.sal
 cargo run -p sal-cli -- build --target wasm ledger.sal -o ledger.wasm
 ```
 
-Look for `ledger.wasm` and its JS loader `ledger.wasm.mjs`. For an LLVM `-O3` native object (and optional proof-carrying check elision with `--proofs`), run:
+Look for `ledger.wasm` and its JS loader `ledger.wasm.mjs` (or pass `--target web` to emit a self-contained browser bundle). For an LLVM `-O3` native object (and optional proof-carrying check elision with `--proofs`), run:
 
 ```bash
 cargo run -p sal-cli -- build --release ledger.sal -o ledger.o

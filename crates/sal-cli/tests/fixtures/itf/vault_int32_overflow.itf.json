@@ -1,0 +1,50 @@
+{
+ "#meta": {"format": "ITF", "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html", "source": "sal_itf_vault.qnt", "status": "violation"},
+ "vars": ["deposits", "mbt::actionTaken", "mbt::nondetPicks", "owner", "phase", "sealed", "slots", "total", "mbt::actionTaken", "mbt::nondetPicks"],
+ "states": [
+  {
+   "#meta": {"index": 0},
+   "deposits": {"#bigint": "0"},
+   "mbt::actionTaken": "init",
+   "mbt::nondetPicks": {"amount": {"tag": "None", "value": {"#tup": []}}, "slot": {"tag": "None", "value": {"#tup": []}}, "who": {"tag": "None", "value": {"#tup": []}}},
+   "owner": "escrow",
+   "phase": {"tag": "Open", "value": {"#tup": []}},
+   "sealed": false,
+   "slots": [{"#bigint": "0"}, {"#bigint": "0"}, {"#bigint": "0"}],
+   "total": {"#bigint": "0"}
+  },
+  {
+   "#meta": {"index": 1},
+   "deposits": {"#bigint": "1"},
+   "mbt::actionTaken": "deposit",
+   "mbt::nondetPicks": {"amount": {"tag": "Some", "value": {"#bigint": "1500000000"}}, "slot": {"tag": "Some", "value": {"#bigint": "2"}}, "who": {"tag": "Some", "value": {"#bigint": "9"}}},
+   "owner": "escrow",
+   "phase": {"tag": "Open", "value": {"#tup": []}},
+   "sealed": false,
+   "slots": [{"#bigint": "0"}, {"#bigint": "0"}, {"#bigint": "1500000000"}],
+   "total": {"#bigint": "1500000000"}
+  },
+  {
+   "#meta": {"index": 2},
+   "deposits": {"#bigint": "2"},
+   "mbt::actionTaken": "deposit",
+   "mbt::nondetPicks": {"amount": {"tag": "Some", "value": {"#bigint": "9"}}, "slot": {"tag": "Some", "value": {"#bigint": "0"}}, "who": {"tag": "Some", "value": {"#bigint": "2"}}},
+   "owner": "escrow",
+   "phase": {"tag": "Open", "value": {"#tup": []}},
+   "sealed": false,
+   "slots": [{"#bigint": "9"}, {"#bigint": "0"}, {"#bigint": "1500000000"}],
+   "total": {"#bigint": "1500000009"}
+  },
+  {
+   "#meta": {"index": 3},
+   "deposits": {"#bigint": "3"},
+   "mbt::actionTaken": "deposit",
+   "mbt::nondetPicks": {"amount": {"tag": "Some", "value": {"#bigint": "1500000000"}}, "slot": {"tag": "Some", "value": {"#bigint": "0"}}, "who": {"tag": "Some", "value": {"#bigint": "7"}}},
+   "owner": "escrow",
+   "phase": {"tag": "Open", "value": {"#tup": []}},
+   "sealed": false,
+   "slots": [{"#bigint": "1500000009"}, {"#bigint": "0"}, {"#bigint": "1500000000"}],
+   "total": {"#bigint": "3000000009"}
+  }
+ ]
+}

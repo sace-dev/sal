@@ -1,8 +1,8 @@
 # SAL Dogfood Report: Building Apollo Breaker 3D (`--target wasm`)
 
-Concrete developer-experience notes and compiler findings collected while building `examples/apollo_breaker_fb.sal` — a 960×600, 128-color pure-SAL 3D parallax software renderer + FM sound synthesizer deployed to `https://sal-lang.pages.dev/`.
+Concrete developer-experience notes and compiler findings collected while building `apollo_breaker_fb.sal` — a 960×600, 128-color pure-SAL 3D parallax software renderer + FM sound synthesizer deployed to `https://sal-lang.pages.dev/`.
 
-> **Update (Phase 2 Stage 1):** Several findings below have since been resolved — `--wasm-memory-pages <1..=1024>` (#6) shipped, `--release` / `--size` are no longer rejected on `--target wasm` (#3; WASM optimizations are always enabled), static `rodata` and the full lazy linear-memory heap shipped (`TargetProfile::WASM` matches Native row-for-row), and Apollo Breaker now builds to **`10,065 B`** with `0` bytes of heap runtime. See [Phase 2 web & SPA plan](../design/PHASE_2_WEB_SPA.md).
+> **Update (Resolved — All 6 Compiler Issues #1–#6):** Every compiler issue below has since been resolved: (#1) shared checked-`i32` helper functions, `wasm/range.rs` interval elision, and `--proofs` proof-carrying elision eliminate inline overflow-check bloat; (#2) `const_shift_count` emits zero-trap literal shifts; (#3) `--release` / `--size` are accepted on `--target wasm` (Wave 4 MIR thinning passes `--release`, `--size`, `--proofs` run on demand while plain dev WASM builds stay on the fast path); (#4) `demote_private_fns` suppresses private exports and ABI wrappers; (#5) static `rodata` and the full lazy linear-memory heap shipped (`TargetProfile::WASM` matches Native row-for-row); and (#6) `--wasm-memory-pages <1..=1024>` shipped. Note that `apollo_breaker_fb.sal` (and its **`10,065 B`** Phase 2 Stage 1 measurement with `0` bytes of heap runtime) was an external dogfood app, not a checked-in `examples/` file. See [Phase 2 web & SPA plan](../design/PHASE_2_WEB_SPA.md).
 
 ## Summary
 

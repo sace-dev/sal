@@ -89,7 +89,7 @@ impl FnEmitter<'_> {
         if matches!(op, BinOp::Eq | BinOp::Ne)
             && matches!(lhs.ty, MirType::Int(_))
             && let sal_mir::mir::MirExprKind::Binary { op: BinOp::Sub, lhs: a, rhs: b } = &lhs.kind
-            && self.ll_proved(lhs, SiteKind::SubOverflow)
+            && self.ll_certified(lhs, SiteKind::SubOverflow)
         {
             let a = self.scalar(a)?;
             let b = self.scalar(b)?;
@@ -131,7 +131,7 @@ impl FnEmitter<'_> {
     // @sace-calls contains
     // @sace-calls fits
     // @sace-calls binop_range
-    // @sace-calls ll_proved
+    // @sace-calls ll_certified
     // @sace-calls int_divrem
     // @sace-calls checked_integer_op
 /// Integer `op` on `l` / `r` (expression `node`); `operands` are their proved ranges when
@@ -158,7 +158,7 @@ impl FnEmitter<'_> {
                     BinOp::Sub => SiteKind::SubOverflow,
                     _ => SiteKind::MulOverflow,
                 };
-                if operands.and_then(|(a, b)| binop_range(op, a, b)).is_some_and(|out| out.fits(w)) || self.ll_proved(node, site) {
+                if operands.and_then(|(a, b)| binop_range(op, a, b)).is_some_and(|out| out.fits(w)) || self.ll_certified(node, site) {
                     let no_wrap = if signed { "nsw" } else { "nuw" };
                     return Ok(self.assign(&format!("{base} {no_wrap} {ty} {l}, {r}")));
                 }
@@ -171,7 +171,7 @@ impl FnEmitter<'_> {
     }
 
     // @sace-calls contains
-    // @sace-calls ll_proved
+    // @sace-calls ll_certified
     /// Integer `/` / `%` of expression `node`: the zero guard (`TRAP_DIV_ZERO`) and the signed
     /// `MIN / -1` guard (`TRAP_OVERFLOW`) are omitted when the operand ranges or the proofs rule
     /// them out. A signed division whose ranges prove `lhs >= 0` and `rhs > 0` (so neither guard
@@ -181,8 +181,8 @@ impl FnEmitter<'_> {
     fn int_divrem(&mut self, op: BinOp, w: IntWidth, (l, r): (&str, &str), operands: Option<(IntRange, IntRange)>, node: &MirExpr) -> String {
         let (ty, signed) = (int_ty(w), w.is_signed());
         let (zero_site, min_site) = if op == BinOp::Div { (SiteKind::DivZero, SiteKind::DivOverflow) } else { (SiteKind::RemZero, SiteKind::RemOverflow) };
-        let nonzero = operands.is_some_and(|(_, b)| !b.contains(0)) || self.ll_proved(node, zero_site);
-        let no_min_neg1 = operands.is_some_and(|(a, b)| !a.contains(w.min_val()) || !b.contains(-1)) || self.ll_proved(node, min_site);
+        let nonzero = operands.is_some_and(|(_, b)| !b.contains(0)) || self.ll_certified(node, zero_site);
+        let no_min_neg1 = operands.is_some_and(|(a, b)| !a.contains(w.min_val()) || !b.contains(-1)) || self.ll_certified(node, min_site);
         if !nonzero {
             let zero = self.assign(&format!("icmp eq {ty} {r}, 0"));
             self.trap_if(&zero, TRAP_DIV_ZERO);

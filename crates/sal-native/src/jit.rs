@@ -49,6 +49,9 @@ mod lower;
 mod own;
 
 #[forbid(unsafe_code)]
+pub mod proofs;
+
+#[forbid(unsafe_code)]
 pub(crate) mod secret_scrub;
 
 #[forbid(unsafe_code)]
@@ -62,6 +65,7 @@ mod trap_code_tests;
 
 pub use entry::{TestOutcomes, run_module_tests_native};
 pub use law_prop::{LawCallOutcome, LawHarnessModule, compile_law_harnesses_native};
+pub use proofs::{ClifProofReport, ClifProofs, compile_module_native_with_proofs, proved_report_native};
 use sal_mir::mir::{MirModule, MirType, lower_module_to_mir};
 use cranelift_codegen::ir::{Type, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
@@ -283,6 +287,8 @@ struct JitBuildState {
     frontend_config: TargetFrontendConfig,
     registered_symbols: BTreeSet<&'static str>,
     mir: MirModule,
+    /// `--proofs` certified nodes of `mir` (empty without `--proofs`).
+    proved: sal_mir::elide::ProvedNodes,
 }
 
 impl JitBuildState {
@@ -322,7 +328,7 @@ impl JitBuildState {
             builder.symbol(name, ptr);
             registered_symbols.insert(name);
         }
-        Ok(Self { jit_module: JITModule::new(builder), target_triple, ptr_ty, frontend_config, registered_symbols, mir })
+        Ok(Self { jit_module: JITModule::new(builder), target_triple, ptr_ty, frontend_config, registered_symbols, mir, proved: sal_mir::elide::ProvedNodes::new() })
     }
 
     // @sace-calls declare_mir
@@ -331,7 +337,7 @@ impl JitBuildState {
     fn finish(mut self, start: Instant) -> Result<CompiledModule, JitError> {
         let registered = &self.registered_symbols;
         let declared = declare_mir(&mut self.jit_module, &self.mir, self.ptr_ty, |s| registered.contains(s))?;
-        define_mir(&mut self.jit_module, &self.mir, &declared, self.ptr_ty, self.frontend_config, ClifTargetMode::Jit)?;
+        define_mir(&mut self.jit_module, &self.mir, &self.proved, &declared, self.ptr_ty, self.frontend_config, ClifTargetMode::Jit)?;
         self.jit_module.finalize_definitions().map_err(|e| JitError::Module(e.to_string()))?;
         let mut exports = BTreeMap::new();
         for f in &self.mir.functions {

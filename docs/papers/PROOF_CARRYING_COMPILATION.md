@@ -3,10 +3,10 @@
   <img src="../../assets/logo/sal-apollo-mark-light.svg" alt="SAL" width="40" />
 </picture>
 
-# Proof-Carrying Compilation in SAL: From Imperative Mutable Value Semantics to Kernel-Checked Lean 4 Proofs and Zero-Overhead LLVM
+# Proof-Carrying Compilation in SAL: From Imperative Mutable Value Semantics to Kernel-Checked Lean 4 Proofs and Zero-Overhead Multi-Target Codegen
 
-**Target System:** SAL Compiler · Functional IR (`FIR` v2.5) · Lean 4.36.0 · Bitwuzla / Z3 · LLVM
-**Verified Suites:** `proofs/SAL/Prove/` (7 files, 22 theorems) · `proofs/SAL/Extract/` (18 files, 147 theorems) · `models/sal_proof_cache.qnt` (4 invariants, 5 planted bugs)
+**Target System:** SAL Compiler · Functional IR (`FIR` 3.3) · Lean 4.36.0 · Bitwuzla / Z3 · Shared MIR Proof Seam (10 Targets)
+**Verified Suites:** `proofs/SAL/Prove/` (7 files, 22 theorems) · `proofs/SAL/Extract/` (25 files, 162 theorems) · `models/sal_proof_cache.qnt` (4 invariants, 5 planted bugs)
 
 ## Abstract
 
@@ -17,16 +17,19 @@ undefined behavior. Deductive verifiers remove such checks only by demanding han
 scripts or by trusting opaque SMT solvers whose encodings can drift from executable machine code.
 
 This paper presents SAL's **proof-carrying compilation pipeline**, which connects imperative Mutable
-Value Semantics (MVS) source code to Lean 4.36 kernel-checked certificates and zero-overhead LLVM
-machine code. A single pure A-normal intermediate representation (`FIR`) feeds every verification
-tier: a 5 ms JIT property pre-filter with a soundness tripwire, sound Tier 0 interval abstract
-interpretation, a persistent Bitwuzla/Z3 SMT worker pool with differential encoder self-checking and
-mandatory concrete replay, and automated Lean 4.36 extraction with Houdini inductive loop synthesis.
-Discharged obligations serialize as HMAC-SHA256–authenticated `sal-proved-facts/1` artifacts bound
-to transitive canonical `FIR` digests (`fir_fn_hash`) and `prover_build_id()`. The LLVM backend
-consumes these certificates fail-closed to elide `requires`, `ensures`, and exact body trap sites,
-emit per-call-site `f$proved` clones, propagate `WideInt` intervals into `nsw`/`nuw` and guarded 4×
-unrolled loops, and isolate foreign C-ABI callers behind descriptor and overlap validators. On
+Value Semantics (MVS) source code to Lean 4.36 kernel-checked certificates and zero-overhead
+multi-target codegen. A single pure A-normal intermediate representation (`FIR` 3.3) feeds every
+verification tier: a 5 ms JIT property pre-filter with a soundness tripwire, sound Tier 0 interval
+abstract interpretation, a persistent Bitwuzla/Z3 SMT worker pool with differential encoder
+self-checking and mandatory concrete replay, and automated Lean 4.36 extraction with Houdini
+inductive loop synthesis and recursive ADT support. Discharged obligations serialize as
+HMAC-SHA256–authenticated `sal-proved-facts/1` artifacts bound to transitive canonical `FIR` digests
+(`fir_fn_hash`) and `prover_build_id()`. A shared MIR proof seam
+(`crates/sal-mir/src/elide/{mod,body,contracts,total}.rs`) consumes these certificates fail-closed
+for **all 10 targets** (LLVM, Cranelift JIT, WASM, and 7 source emitters) to elide `requires`,
+`ensures`, and exact body trap sites, emit per-call-site `f$proved` clones, eliminate `abort` in
+proved-total functions, drive Wave 4 MIR thinning passes and LLVM `WideInt` `nsw`/`nuw` unrolling,
+and isolate foreign C-ABI callers behind descriptor and overlap validators. On
 `worth-authz` and `worth-signal`, SAL certifies 39/39 and 184/184 core obligations at Lean kernel
 trust, runs at `0.43×–0.79×` the time of `rustc -O` on ARM64 and x86-64, and compiles unchanged to
 `1,772 B` of `.text` at `29.5` cycles/check on bare-metal ESP32-P4 RISC-V.
@@ -38,8 +41,8 @@ contract checks everywhere and pay branch, code-size, and register-pressure over
 overflow checks in release builds and trade soundness for throughput; or (iii) maintain an external
 formal model in a proof assistant and risk specification-to-code drift. SAL resolves this trilemma
 around one engineering thesis: **making pointer aliasing, hidden effects, and unchecked faults
-impossible at compile time enables automated kernel-checked proofs that directly unlock LLVM
-optimizations unavailable to unchecked code.**
+impossible at compile time enables automated kernel-checked proofs that directly unlock
+multi-target optimizations unavailable to unchecked code.**
 
 Three architectural invariants make automated proof-carrying compilation practical without manual
 proof scripts:
@@ -49,29 +52,31 @@ proof scripts:
 2. **One pure Functional IR (`FIR`) serves every verification tier.** Property testing (`sal-prop`),
    interval analysis (`tier0`), SMT encoding (`QF_ABV` / `QF_LIA`), and Lean 4.36 extraction
    (`sal emit lean`) all execute over the same expression AST and deterministic `SiteId` table.
-3. **Fail-closed cryptographic certificates guard every elision.** LLVM drops a runtime check only
-   when an HMAC-authenticated `sal-proved-facts/1` artifact matches the recomputed transitive `FIR`
-   hash, build identity, trust level, and lockstep executable `SAL-MIR` site sequence.
+3. **Fail-closed cryptographic certificates guard every elision.** The shared MIR proof seam drops a
+   runtime check across all 10 targets only when an HMAC-authenticated `sal-proved-facts/1` artifact
+   matches the recomputed transitive `FIR` hash, build identity, trust level, and lockstep
+   executable `SAL-MIR` site sequence.
 
 ```mermaid
 flowchart LR
   sal_src["SAL Source<br/>MVS + requires / ensures / law"] --> sal_mir["Monomorphized SAL-MIR<br/>Deterministic SiteId Walk"]
-  sal_mir --> fir_ir["Shared Pure FIR v2.5<br/>Check(SiteId, cond, FaultKind)"]
+  sal_mir --> fir_ir["Shared Pure FIR 3.3<br/>Check(SiteId, cond, FaultKind)"]
   fir_ir --> prop_pre["5 ms JIT Pre-Filter<br/>sal-prop + Tripwire"]
   fir_ir --> tier0_ai["Tier 0 Interval AI<br/>SAL.Prove.Interval"]
   fir_ir --> smt_pool["Bitwuzla / Z3 / cross<br/>QF_ABV + QF_LIA + Replay"]
-  fir_ir --> lean_ker["Lean 4.36 Extraction<br/>SalRt + Houdini + toKernelEnv"]
+  fir_ir --> lean_ker["Lean 4.36 Extraction<br/>SalRt + Houdini + lean_adt"]
   tier0_ai --> cache_db["Split Shallow / Deep<br/>HMAC-SHA256 Proof Cache"]
   smt_pool --> cache_db
   lean_ker --> cache_db
   cache_db --> facts_art["Signed sal-proved-facts/1<br/>fir_fn_hash + SAL-FACTS-MAC"]
-  facts_art --> llvm_opt["Fail-Closed LLVM Backend<br/>f$proved + Body Elision + WideInt"]
-  sal_mir --> llvm_opt
-  llvm_opt --> c_abi["C-ABI Edge Hardening<br/>slice_entry + Bool != 0"]
-  c_abi --> native_bin["Native Machine Code<br/>ARM64 / x86-64 / RISC-V"]
+  facts_art --> mir_seam["Shared MIR Proof Seam<br/>elide/{mod,body,contracts,total}.rs"]
+  sal_mir --> mir_seam
+  mir_seam --> targets["All 10 Targets<br/>LLVM · JIT · WASM · 7 Source Emitters"]
+  targets --> c_abi["C-ABI Edge Hardening<br/>slice_entry + Bool != 0"]
+  c_abi --> native_bin["Verified Outputs<br/>ARM64 / x86-64 / RISC-V / WASM / Host"]
 ```
 
-## 2. Shared Functional IR (FIR v2.5) and Deterministic Site Identity
+## 2. Shared Functional IR (FIR 3.3) and Deterministic Site Identity
 
 Post-monomorphization, post-optimization `SAL-MIR` lowers into `FIR` (`crates/sal-mir/src/fir.rs`),
 a pure A-normal expression language shared by `sal emit lean`, `sal-prove`, and `sal-prop`. Every
@@ -100,10 +105,12 @@ guarded by `a`):
   `FirExpr::While` folds carrying explicit `state`, `init`, `invariants`, `clause_sites`, and
   optional `decreases` expressions. Loops with `break` or early `return` encode an explicit state
   machine via unary constructors `FirPrim::{LoopNext, LoopBreak, LoopReturn}`.
-- **Wide integers and quantifiers:** 128-bit arithmetic (`Int128`/`UInt128`, backed by exact
-  `WideInt` in `crates/sal-core/src/numeric/wide.rs`) and bounded quantifiers (`FirExpr::Forall`,
-  `FirExpr::Exists`) are native `FIR` nodes. Features outside v2.5 (`Own`, floats, `Decimal`,
-  `extern`, unannotated `while`) fail closed with `FirError::Unsupported` rather than approximating.
+- **Wide integers, quantifiers, and FIR 3.1–3.3 types:** 128-bit arithmetic (`Int128`/`UInt128`,
+  backed by exact `WideInt` in `crates/sal-core/src/numeric/wide.rs`), bounded quantifiers
+  (`FirExpr::Forall`, `FirExpr::Exists`), `Decimal128` + `sliceSet` (FIR 3.1), value-semantic
+  sequences `List`/`Bytes`/`String` (FIR 3.2), and erased CoW `Own<T>` recursive ADTs (FIR 3.3) are
+  native `FIR` nodes. Features outside FIR 3.3 (floats, `extern`, unannotated `while`) fail closed
+  with `FirError::Unsupported` rather than approximating.
 
 Soundness of downstream elision depends on two deterministic identities. First,
 `crates/sal-mir/src/mir/sites.rs` assigns every `ObligationSite` a unique `SiteId` via one canonical
@@ -156,6 +163,10 @@ Two synthesis passes scale automation across loops and multi-function call graph
    unproven callee specs, each caller synthesizes a local rule `have «$calli»` backed by
    `SalRt.exitWP` and the callee's preceding kernel-proved `noFault` / `«$total»` and
    `ensures_j_holds` theorems.
+3. **Recursive ADTs and erased CoW `Own<T>` (`crates/sal-emit/src/emit/lean_adt.rs`):** Lowers
+   recursive `choice`/`record` graphs over `Own<T>` to value-level Lean `inductive`/`mutual` types,
+   emits `termination_by structural` on structurally recursive functions, and closes recursive
+   proofs by `induction p`.
 
 ### 3.2 Fail-Closed Kernel Gate and Worked Example
 
@@ -263,7 +274,7 @@ are proved in Lean, and the full cache/elision/solver state machine is verified 
 `models/sal_proof_cache.qnt` (4 invariants, 5 planted bugs—stale key, omitted callee, exported
 elision, solver desync, and forged MAC—all caught).
 
-## 5. Proof-Carrying LLVM Compilation and C-ABI Hardening
+## 5. Shared MIR Proof Seam, Multi-Target Elision, and C-ABI Hardening
 
 ### 5.1 Signed Facts, `f$proved` Specialization, and Exact Body-Site Elision
 
@@ -278,24 +289,28 @@ $[0, 255]$), or `SmtChecked` (dual-solver `cross`; requires explicit `--elide=sm
 is never admitted for body-site elision). Any missing, tampered, or cross-build MAC fails closed and
 elides nothing.
 
-The LLVM backend consumes verified facts at three progressively finer granularities:
-1. **Contract-clause elision (`llvm/elide.rs`):** Drops `ensures` clause $i$ iff every site of that
-   clause is certified, and drops `requires` clause $i$ of an internal (non-`--entry`) function iff
-   every call site's `requires i of f` obligation and the clause's own well-definedness are
+Rather than duplicating elision logic per backend, the shared MIR proof seam
+(`crates/sal-mir/src/elide/{mod,body,contracts,total}.rs`) computes verified elision plans once and
+feeds **all 10 targets**: `llvm/proof_seam.rs`, `jit/proofs.rs`, `wasm/proofs.rs`, and the 7
+source-emitter proof modules (`c_proved`, `rust_proofs`, `swift_proofs`, `kotlin_proved`,
+`js_proofs`, `st_proofs`, `wgsl_proofs`). It operates at three progressively finer granularities:
+1. **Contract-clause elision (`elide/contracts.rs`):** Drops `ensures` clause $i$ iff every site of
+   that clause is certified, and drops `requires` clause $i$ of an internal (non-`--entry`) function
+   iff every call site's `requires i of f` obligation and the clause's own well-definedness are
    certified. `proofs/SAL/Prove/CheckElisionSoundness.lean` proves `elide_sound`, `elide_keeps_post`,
    and `elide_requires_sound`, while `requires_elision_needs_internal` proves that exported entry
    points must always retain `requires` against arbitrary foreign callers.
-2. **Per-call-site `f$proved` specialization (`llvm/elide.rs`, `elide_body.rs`):** When a single
-   unproved caller prevents dropping `f`'s `requires` globally, LLVM emits an internal `requires`-free
-   clone `f$proved` (requiring `--entry` resolution and `Certified` well-definedness of each kept
-   clause) and rewires every aligned call site whose `requires i of f` obligations are `Certified`
-   to call `f$proved`, leaving unproved sibling calls on the checked `f`.
-3. **Exact body-site elision (`llvm/elide_body.rs`):** For any current non-generic function with no
-   runtime `ensures` remaining, LLVM verifies that its executable `SAL-MIR` site list equals its
+2. **Per-call-site `f$proved` specialization (`elide/contracts.rs`, `elide/body.rs`):** When a single
+   unproved caller prevents dropping `f`'s `requires` globally, backends emit an internal
+   `requires`-free clone `f$proved` (requiring `--entry` resolution and `Certified` well-definedness
+   of each kept clause) and rewire every aligned call site whose `requires i of f` obligations are
+   `Certified` to call `f$proved`, leaving unproved sibling calls on the checked `f`.
+3. **Exact body-site elision (`elide/body.rs`):** For any current non-generic function with no
+   runtime `ensures` remaining, the seam verifies that its executable `SAL-MIR` site list equals its
    kept `requires` prefix sites (each followed by its `Contract` trap) plus its spec body sites in
    exact lockstep—count, order, `SiteKind`, callee, and clause. Only matched `Certified` arithmetic,
-   cast, division, shift, rotate, and bounds sites (`SiteNode`) lower to unchecked LLVM instructions;
-   any alignment mismatch disables body elision for the entire function.
+   cast, division, shift, rotate, and bounds sites (`SiteNode`) lower to unchecked target ops; any
+   alignment mismatch disables body elision for the entire function.
 
 ### 5.2 `WideInt` Range Propagation, Trap-Safe `select`, and C-ABI Isolation
 
@@ -318,6 +333,17 @@ descriptor (alignment, non-negative length, byte-span overflow), rejects pairwis
 spans, and canonicalizes foreign `Bool` words via `!= 0` (`crates/sal-native/tests/rt4_ffi_hardening.rs`)
 so exhaustive `switch ... default unreachable` lowering remains sound across FFI.
 
+### 5.3 Proved-Total `abort` Elimination and Wave 4 MIR Thinning
+
+- **Proved-total `abort` elimination (`crates/sal-mir/src/elide/total.rs`):** When every fault site
+  in a pure function's transitive call closure is certified (leaving zero reachable traps), the seam
+  marks the function total so LLVM omits trap stubs and drops the `abort` symbol import altogether.
+- **Wave 4 MIR thinning passes:** Before target lowering (`--release`, `--size`, `--proofs`), six
+  MIR passes exploit MVS exclusivity and proved ranges across backends: `variant_thin` (tag/payload
+  compaction), `stack_promo` (stack promotion of non-escaping aggregates), `excl_cow` (in-place CoW
+  for uniquely owned values), `int_narrow` (proven-range width narrowing), `specialize` (hot-path
+  specialization), and `fuse` (loop/pipeline fusion).
+
 ## 6. Trusted Computing Base (TCB) and Soundness Boundaries
 
 Table 1 delineates what is machine-checked inside Lean's kernel, what relies on independent solvers
@@ -327,11 +353,11 @@ or bounded model checking, and what remains in the unverified TCB.
 | --- | --- | --- |
 | Tier 0 interval soundness & SMT VC / replay equivalence | **Lean 4.36 Kernel-Proved** | `SAL.Prove.Interval:tier0_sound`, `SmtVcSoundness:{enc_correct,vc_sound,model_replays}` |
 | Contract elision & proof-cache key framing / soundness | **Lean 4.36 Kernel-Proved** | `CheckElisionSoundness:{elide_sound,requires_elision_needs_internal}`, `ProofCacheSoundness:{lookup_sound,calleeBodyFree_sound}` |
-| `SalRt` ↔ `SAL.Numeric` arithmetic & 56 cast bridge | **Lean 4.36 Kernel-Proved** | `SAL.Extract.RtBridge.{Signed,Unsigned,CastSigned,CastUnsigned}` |
-| Extracted program `noFault`, `ensures`, `law`, loop goals | **Lean 4.36 Kernel-Proved** | `lean_check.rs`: `(← getEnv).toKernelEnv`, axioms $\subseteq \{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$ |
+| `SalRt` ↔ `SAL.Numeric` arithmetic, casts & FIR 3.1–3.3 bridges | **Lean 4.36 Kernel-Proved** | `SAL.Extract.RtBridge.{Signed,Unsigned,Cast*,Decimal*,Seq,OwnAdt}` |
+| Extracted program `noFault`, `ensures`, `law`, loop & ADT goals | **Lean 4.36 Kernel-Proved** | `lean_check.rs`: `(← getEnv).toKernelEnv`, axioms $\subseteq \{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$ |
 | Dual-solver `SmtChecked` obligations (`--elide=smt`) | **Two Independent SMT Solvers** | Bitwuzla + Z3 `unsat` agreement + `smt/diffcheck.rs` + `replay.rs` |
 | Cache invalidation, MAC forgery & export elision protocol | **Quint Bounded / Sim Checked** | `models/sal_proof_cache.qnt` (4 invariants, 5 planted bugs caught) |
-| `SAL-MIR` ↔ `FIR` lowering, `SiteId` walk & `elide_body.rs` | **Unverified TCB (Tested)** | Mitigated by lockstep `SiteKind` matching, `engine_tripwire`, and parity suites |
+| `SAL-MIR` ↔ `FIR` lowering, `elide/{mod,body,contracts,total}.rs` & 10 target seams | **Unverified TCB (Tested)** | Mitigated by lockstep `SiteKind` matching, `engine_tripwire`, and parity suites |
 | `rustc`, LLVM optimizer/backend, `clang`, Lean 4.36 kernel | **Unverified TCB** | Standard toolchain trust; SAL `.olean` proofs replayed by `leanchecker --fresh` |
 | `extern` FFI bodies, OS/hardware, local HMAC key storage | **Unverified TCB** | Isolated at C-ABI edge by `slice_entry.rs` & `Bool != 0` canonicalization |
 
@@ -363,7 +389,11 @@ All measurements below are recorded in `docs/explanation/SAFETY_DRIVES_SPEED.md`
 Per-call-site `f$proved` specialization also eliminated the multi-export regression in
 `worth-signal`'s combined six-benchmark object (`allx`): `check` improved from `0.97×` to
 **`0.74×`** (`0.91 → 0.71 ns`) and `window` from `1.37×` to **`1.06×`** (`1.09 → 0.83 ns`, `0.92×`
-vs. checked Rust), matching solo builds.
+vs. checked Rust), matching solo builds. Two CI budget gates pin cross-target regressions:
+`ci_budgets/proofs_wasm.rs` enforces `>= 40%` `.wasm` shrinkage (`MIN_WASM_SHRINK_PCT = 40`) and
+`0 B` added static memory under Tier-0 `--proofs` on `proofs_math.sal`, while
+`ci_budgets/proofs_total.rs` enforces that Lean-certified `--release --proofs` on `proofs_total.sal`
+drops the `abort` import and shrinks both object and `.text` size with exact runtime parity.
 
 ### 7.2 Exact Theorem Ledger (`SAL.Prove` and `SAL.Extract.RtBridge`)
 
@@ -374,6 +404,9 @@ vs. checked Rust), matching solo builds.
 | `Prove/CheckElisionSoundness.lean` | `elide_sound`, `elide_keeps_post`, `elide_requires_sound`, `requires_elision_needs_internal` |
 | `Prove/ProofCacheSoundness.lean` | `encodeFields_injective`, `encode_injective`, `lookup_sound`, `calleeBodyFree_sound`, `contractOnlyKey_unsound` |
 | `Extract/RtBridge/{Signed,Unsigned,Cast*}.lean` | 8-width arithmetic bridges (`add_I8`..`rem_U64`) and 56 checked cast bridges (`cast_I8I16`..`cast_U64I64`) to `SAL.Numeric` |
+| `Extract/RtBridge/Decimal{,Converse,Iff}.lean` | `decAdd_bridge`, `decSub_bridge`, `decMul_bridge`, `decAdd_ok_iff`, `valid_of_decFits` (`Decimal128` ↔ `SalRt`) |
+| `Extract/RtBridge/Seq.lean` | `seqLen_array`, `seqGet_checked`, `seqSet_in_range`, `seqSlice_checked`, `seqGetD_set_eq` (`List`/`Bytes`/`String`) |
+| `Extract/RtBridge/OwnAdt.lean` | `decode_unique`, `decode_exists`, `cowClone_decode`, `cowEdit_decode`, `ptree_edit_val` (erased CoW `Own<T>` ADTs) |
 
 ### 7.3 Related Work
 
@@ -384,7 +417,7 @@ vs. checked Rust), matching solo builds.
 | **Dafny** | Boogie + Z3 (SMT TCB) | Manual invariants | Ghost erasure | C#/Go/C++ runtimes |
 | **F\* / HACL\*** | F\* + Z3 (SMT TCB) | Manual / SMT | Low\* → C extraction | Hand-audited C boundary |
 | **Vale** | Lean / F\* / Dafny on ASM | Manual ASM proofs | Verified assembly | Direct assembly ABI |
-| **SAL (this work)** | **Lean 4.36 kernel** (+ optional `cross` SMT) | **Houdini `Base`/`Step`** | **Authenticated LLVM elision + `f$proved`** | **LLVM + `slice_entry.rs` C-ABI hardening** |
+| **SAL (this work)** | **Lean 4.36 kernel** (+ optional `cross` SMT) | **Houdini `Base`/`Step` + `lean_adt`** | **Shared MIR proof seam (10 targets) + `f$proved` + `total`** | **10 targets + `slice_entry.rs` C-ABI hardening** |
 
 **CompCert** achieves a far smaller compiler TCB than LLVM but neither verifies source-level
 functional contracts nor matches LLVM's aggressive unrolling and vectorization. **Verus**, **Kani**,
@@ -392,5 +425,6 @@ and **Creusot** verify Rust code via SMT solvers without feeding authenticated k
 back into LLVM check elision. **Dafny** and **F\*/HACL\*** deliver high-assurance libraries (such as
 verified cryptography in Low\*), yet keep Z3 inside the proof TCB and rely heavily on manual loop
 invariants and ghost annotations. **Vale** attains verified assembly speed by working directly at
-assembly level. SAL occupies a complementary point: it pairs LLVM's code generation with automated
-Lean 4.36 kernel synthesis over MVS and fail-closed proof-carrying check elision.
+assembly level. SAL occupies a complementary point: it pairs a shared MIR proof seam across 10 targets (LLVM, JIT,
+WASM, and 7 source emitters) with automated Lean 4.36 kernel synthesis over MVS and fail-closed
+proof-carrying check and `abort` elision.

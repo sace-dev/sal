@@ -238,20 +238,26 @@ const FOR_OK_SIMP: &str = "simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt
     SalRt.bind_error, SalRt.bind_ret, ↓reduceIte, ite_true, ite_false, SalRt.ite_prop_both, SalRt.ite_prop_false, \
     SalRt.ite_prop_true_r, SalRt.ite_prop_true_l]";
 
-/// One loop: apply [`FOR_OK`], then normalize the index bounds and the exact `Int64` index.
+/// One loop: apply [`FOR_OK`], then normalize the index bounds (a `seqLen` bound to the
+/// sequence's length) and the exact `Int64` index.
 const FOR_OK_STEP: &str = "(apply «$SalProof».«$vc».forRange_ok; intro «$j» «$t» «$h1» «$h2»; \
-    simp only [SalRt.tripCount, SalRt.valI64] at «$h1» «$h2»; (try simp at «$h1» «$h2»); \
+    simp only [SalRt.tripCount, SalRt.valI64, SalRt.seqLen_toInt] at «$h1» «$h2»; (try simp at «$h1» «$h2»); \
     (try simp (disch := omega) only [«$SalProof».«$vc».valI64_ofInt]))";
+
+/// Closes a loop-body branch by its `Int64` arithmetic and index checks (a bounded counter).
+const FOR_OK_ARITH: &str = "(simp_all [SalRt.indexOk, SalRt.addOkI64, SalRt.subOkI64, SalRt.inRangeI64, SalRt.valI64, \
+    Int64.lt_iff_toInt_lt, Int64.le_iff_toInt_le] <;> grind)";
 
 /// The `noFault` fallback for plain `for` loops when [`for_ok_rule`] was emitted (else empty):
 /// reduce to `exitWP`, apply [`FOR_OK`] at every loop (a second pass reaches loops nested in a
-/// loop body), then close each body branch.
+/// loop body), then close each body branch (last: unfold the `Int64` checks for `grind`, which
+/// knows the `Int64` range of a loop-carried state).
 pub(in crate::emit::lean) fn for_ok_alt(prior: &[String]) -> String {
     if !prior.iter().any(|t| t == FOR_OK) {
         return String::new();
     }
     let rep = format!("repeat' (first | {FOR_OK_STEP} | (intro) | (apply And.intro) | (split) | {FOR_OK_SIMP})");
-    format!(" | (solve | ({FOR_OK_NF}; {FOR_OK_SIMP}; {rep}; all_goals (try {rep}); all_goals (first | trivial | (simp_all [SalRt.indexOk]) | omega)))")
+    format!(" | (solve | ({FOR_OK_NF}; {FOR_OK_SIMP}; {rep}; all_goals (try {rep}); all_goals (first | trivial | (solve | simp_all [SalRt.indexOk]) | omega | {FOR_OK_ARITH})))")
 }
 
 /// Emits [`FOR_OK_RULES`] once, before the obligations, when the module has a plain `for` loop

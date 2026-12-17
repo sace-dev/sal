@@ -6,6 +6,7 @@ use super::rust_expr::{RsCx, is_grouped, place_path, rs_expr, rs_operand, rs_ty}
 use super::rust_ops::{TARGET, rs_ident, rs_int_lit, rs_item_name, rs_local};
 use super::rust_runtime::{rs_index_helper, rs_trap_message};
 use super::super::{EmitError, unsupported};
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArm, MirExpr, MirExprKind, MirPattern, MirPlace, MirStmt, MirType, ViewOp};
 use std::fmt::Write as _;
 
@@ -38,10 +39,12 @@ fn lhs(cx: &RsCx<'_>, place: &MirPlace) -> String {
 // @sace-calls rs_local
 // @sace-calls rs_expr
 // @sace-calls rs_operand
+// @sace-calls rs_use_views
 fn rs_mut_view(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
     Ok(match &e.kind {
         MirExprKind::View { op: ViewOp::AsSlice, args } if args.len() == 1 => format!("&mut ({})[..]", rs_operand(cx, &args[0])?),
         MirExprKind::View { op: ViewOp::SubSlice, args } if args.len() == 3 => {
+            super::rust_runtime::rs_use_views(&mut cx.uses);
             format!("sal_slice_sub_mut({}, {}, {})", rs_mut_view(cx, &args[0])?, rs_expr(cx, &args[1])?, rs_expr(cx, &args[2])?)
         }
         MirExprKind::Local(l) if cx.mut_slices.contains(l) => format!("&mut *{}", rs_local(l)),
@@ -63,6 +66,8 @@ pub fn rs_block(cx: &mut RsCx<'_>, out: &mut String, body: &[MirStmt], indent: u
 // @sace-calls head
 // @sace-calls lhs
 // @sace-calls rs_mut_view
+// @sace-calls proved_stmt
+// @sace-calls proved_trap
 fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -> Result<(), EmitError> {
     let pad = " ".repeat(indent);
     match stmt {
@@ -110,8 +115,14 @@ fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -
         }
         MirStmt::Break => out.push_str(&format!("{pad}break;\n")),
         MirStmt::Continue => out.push_str(&format!("{pad}continue;\n")),
-        MirStmt::ArraySet { place, index, value } => rs_array_set(cx, out, (place, index, value), &pad)?,
+        MirStmt::ArraySet { place, index, value } => {
+            let kind = if matches!(place.ty, MirType::Slice(_)) { SiteKind::SliceBounds } else { SiteKind::ArrayBounds };
+            let proved = cx.proved_stmt(stmt, kind);
+            rs_array_set(cx, out, (place, index, value), &pad, proved)?;
+        }
         MirStmt::Match { scrutinee, arms } => rs_match(cx, out, scrutinee, arms, indent)?,
+        // A certified check never fires: neither it nor its condition is emitted.
+        MirStmt::TrapIf { code, .. } if cx.proved_trap(stmt, *code) => {}
         MirStmt::TrapIf { cond, code } => {
             cx.uses.uses_trap = true;
             let _ = writeln!(out, "{pad}if {} {{ sal_trap(\"{}\"); }}", head(rs_expr(cx, cond)?), rs_trap_message(*code));
@@ -139,12 +150,12 @@ fn rs_stmt(cx: &mut RsCx<'_>, out: &mut String, stmt: &MirStmt, indent: usize) -
 }
 
 /// `arraySet`: index, then value (bound to reserved `__sal_*` temporaries), then the bounds
-/// check and the store — the evaluation order every `SAL-MIR` backend shares.
+/// check (none when `proved`) and the store — the evaluation order every `SAL-MIR` backend shares.
 // @sace-calls rs_index_helper
 // @sace-calls rs_ty
 // @sace-calls rs_expr
 // @sace-calls lhs
-fn rs_array_set(cx: &mut RsCx<'_>, out: &mut String, (place, index, value): (&MirPlace, &MirExpr, &MirExpr), pad: &str) -> Result<(), EmitError> {
+fn rs_array_set(cx: &mut RsCx<'_>, out: &mut String, (place, index, value): (&MirPlace, &MirExpr, &MirExpr), pad: &str, proved: bool) -> Result<(), EmitError> {
     let MirType::Int(iw) = &index.ty else {
         return Err(unsupported(TARGET, "`arraySet` with a non-integer index"));
     };
@@ -155,10 +166,14 @@ fn rs_array_set(cx: &mut RsCx<'_>, out: &mut String, (place, index, value): (&Mi
     };
     let (it, et) = (rs_ty(&index.ty, &mut cx.uses)?, rs_ty(elem, &mut cx.uses)?);
     let (i, v) = (rs_expr(cx, index)?, rs_expr(cx, value)?);
-    let check = rs_index_helper(&mut cx.uses, *iw);
     let target = lhs(cx, place);
     let target = if target.starts_with('*') { format!("({target})") } else { target };
     let _ = writeln!(out, "{pad}{{\n{pad}    let __sal_ai: {it} = {i};\n{pad}    let __sal_av: {et} = {v};");
+    if proved {
+        let _ = writeln!(out, "{pad}    {target}[(__sal_ai) as usize] = __sal_av;\n{pad}}}");
+        return Ok(());
+    }
+    let check = rs_index_helper(&mut cx.uses, *iw);
     if let Some(n) = fixed_len {
         let _ = writeln!(out, "{pad}    {target}[{check}(__sal_ai, {n})] = __sal_av;\n{pad}}}");
     } else {

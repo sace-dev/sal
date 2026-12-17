@@ -128,7 +128,11 @@ impl FnCx<'_> {
     // @sace-calls rv_kind
     // @sace-calls may_fault
     // @sace-calls fault_guard
+    // @sace-calls proved_rv
     pub fn rv(&mut self, e: &MirExpr, pre: &mut Vec<String>) -> Out {
+        if let Some(done) = self.proved_rv(e, pre)? {
+            return Ok(done);
+        }
         let (code, eff) = self.rv_kind(e, pre)?;
         if self.uses.fault_flag && may_fault(e) {
             return Ok((self.fault_guard(&e.ty, code, pre)?, true));

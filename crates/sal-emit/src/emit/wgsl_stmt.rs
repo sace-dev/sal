@@ -12,7 +12,8 @@ use super::wgsl_call::wgsl_array_set;
 use super::wgsl_check::wgsl_type_of;
 use super::wgsl_expr::{WgslFn, wgsl_capture, wgsl_emit_expr, wgsl_flush, wgsl_local, wgsl_new_temp, wgsl_place_ref};
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirStmt, MirType};
+use sal_mir::fir::SiteKind;
+use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirStmt, MirType, TRAP_CONTRACT};
 use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
 
@@ -202,6 +203,7 @@ fn wgsl_return(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, value: Optio
 // @sace-calls wgsl_expr_stmt
 // @sace-calls wgsl_capture
 // @sace-calls wgsl_poll_after
+// @sace-calls proved_stmt
 pub(super) fn wgsl_emit_stmt(out: &mut String, stmt: &MirStmt, indent: usize, f: &mut WgslFn<'_, '_>) -> Result<(), EmitError> {
     let (pad, calls_before) = (" ".repeat(indent), f.fault_calls);
     match stmt {
@@ -236,7 +238,11 @@ pub(super) fn wgsl_emit_stmt(out: &mut String, stmt: &MirStmt, indent: usize, f:
         MirStmt::Continue => {
             let _ = writeln!(out, "{pad}continue;");
         }
-        MirStmt::ArraySet { place, index, value } => wgsl_array_set(out, &pad, f, (place, index, value))?,
+        MirStmt::ArraySet { place, index, value } => {
+            let proved = f.proved_stmt(stmt, SiteKind::ArrayBounds);
+            wgsl_array_set(out, &pad, f, (place, index, value), proved)?;
+        }
+        MirStmt::TrapIf { code: TRAP_CONTRACT, .. } if f.proved_stmt(stmt, SiteKind::Contract) => {}
         MirStmt::TrapIf { cond, .. } => {
             let cond = wgsl_emit_expr(f, cond)?;
             wgsl_flush(f, out, &pad);

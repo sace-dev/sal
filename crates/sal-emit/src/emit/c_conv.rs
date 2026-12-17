@@ -41,12 +41,24 @@ pub fn may_fault(e: &MirExpr) -> bool {
 }
 
 /// Registers the checked `shl` / `shr` / `rotl` / `rotr` helper for a value and count width.
+// @sace-calls shift_fn
+pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> String {
+    shift_fn(uses, op, w, cw, true)
+}
+
+/// Registers the unguarded `_proved` helper of a shift / rotate whose count is certified.
+// @sace-calls shift_fn
+pub fn shift_helper_proved(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> String {
+    shift_fn(uses, op, w, cw, false)
+}
+
+/// The `shl` / `shr` / `rotl` / `rotr` helper, guarded by the count check when `checked`.
 // @sace-calls c_width_suffix
 // @sace-calls c_width_type
 // @sace-calls unsigned_width
 // @sace-calls trap
-pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> String {
-    let name = format!("sal_{op}_{}_{}", c_width_suffix(w), c_width_suffix(cw));
+fn shift_fn(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth, checked: bool) -> String {
+    let name = format!("sal_{op}_{}_{}{}", c_width_suffix(w), c_width_suffix(cw), if checked { "" } else { "_proved" });
     let (t, ct, ut) = (c_width_type(w), c_width_type(cw), c_width_type(unsigned_width(w)));
     let bits = w.bit_width();
     let carrier = if bits == 128 { ut } else { "uint64_t" };
@@ -58,8 +70,8 @@ pub fn shift_helper(uses: &mut CUses, op: &str, w: IntWidth, cw: IntWidth) -> St
         "rotl" => format!("{carrier} u = ({ut})a; return ({t})({ut})((u << n) | (u >> (({bits} - n) % {bits})));"),
         _ => format!("{carrier} u = ({ut})a; return ({t})({ut})((u >> n) | (u << (({bits} - n) % {bits})));"),
     };
-    let ov = trap(uses, 1, " 0");
-    uses.p111_helpers.insert(format!("static inline {t} {name}({t} a, {ct} n) {{ if ({neg}n >= {bits}) {ov} {body} }}"));
+    let guard = if checked { format!("if ({neg}n >= {bits}) {} ", trap(uses, 1, " 0")) } else { String::new() };
+    uses.p111_helpers.insert(format!("static inline {t} {name}({t} a, {ct} n) {{ {guard}{body} }}"));
     name
 }
 

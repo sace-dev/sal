@@ -28,7 +28,7 @@ fn run(src: &str, cases: &[(&str, &[i64], Exp)]) {
 fn own_linked_lists_clone_sum_mutate_and_free_every_node() {
     run(NODE_SAL, &[
         ("ownLeaks", &[300], Exp::V(400)), ("ownLeaks", &[0], Exp::V(0)), ("ownLeaks", &[1], Exp::V(101)),
-        ("liveDuring", &[300], Exp::V(600)), ("liveDuring", &[0], Exp::V(0)),
+        ("liveDuring", &[300], Exp::V(300)), ("liveDuring", &[0], Exp::V(0)),
     ]);
 }
 

@@ -55,8 +55,8 @@ pub use ordered::{
     sal_rt_set_rc, sal_rt_set_remove,
 };
 pub use own::{
-    sal_rt_hash_init, sal_rt_hash_mix, sal_rt_own_clone, sal_rt_own_drop, sal_rt_own_get_word,
-    sal_rt_own_mark_child, sal_rt_own_new, sal_rt_own_set_word, sal_rt_own_take_child,
+    sal_rt_hash_init, sal_rt_hash_mix, sal_rt_own_clone, sal_rt_own_drop, sal_rt_own_get_word, sal_rt_own_make_unique,
+    sal_rt_own_mark_child, sal_rt_own_new, sal_rt_own_same, sal_rt_own_set_word, sal_rt_own_take_child,
 };
 pub use pool::{
     sal_rt_pool_alloc, sal_rt_pool_capacity, sal_rt_pool_drop, sal_rt_pool_free, sal_rt_pool_get,
@@ -94,7 +94,7 @@ pub(crate) struct RuntimeState {
     pub(crate) maps: CowTable<OrderedMap>,
     pub(crate) sets: CowTable<OrderedSet>,
     pub(crate) queues: CowTable<VecDeque<i64>>,
-    pub(crate) owns: BTreeMap<i64, OwnBox>,
+    pub(crate) owns: CowTable<OwnBox>,
     pub(crate) decimals: BTreeMap<i64, Decimal128>,
     pub(crate) bytes: BTreeMap<i64, Vec<u8>>,
     pub(crate) words: WordsState,
@@ -116,7 +116,7 @@ thread_local! {
             maps: cow_new(),
             sets: cow_new(),
             queues: cow_new(),
-            owns: BTreeMap::new(),
+            owns: cow_new(),
             decimals: BTreeMap::new(),
             bytes: BTreeMap::new(),
             words: WordsState::new(),
@@ -237,7 +237,7 @@ pub fn reset_runtime_state() {
         cow_clear(&mut st.maps);
         cow_clear(&mut st.sets);
         cow_clear(&mut st.queues);
-        st.owns.clear();
+        cow_clear(&mut st.owns);
         st.decimals.clear();
         st.bytes.clear();
         st.words.clear();
@@ -418,7 +418,7 @@ pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
         sal_rt_pool_new, sal_rt_pool_new_bounded, sal_rt_pool_drop, sal_rt_pool_alloc, sal_rt_pool_get,
         sal_rt_pool_set, sal_rt_pool_free, sal_rt_pool_is_live, sal_rt_pool_len, sal_rt_pool_capacity,
         sal_rt_own_new, sal_rt_own_mark_child, sal_rt_own_get_word, sal_rt_own_set_word, sal_rt_own_take_child,
-        sal_rt_own_clone, sal_rt_own_drop, sal_rt_dec_from_int, sal_rt_dec_from_u64, sal_rt_dec_from_scaled,
+        sal_rt_own_clone, sal_rt_own_drop, sal_rt_own_make_unique, sal_rt_own_same, sal_rt_dec_from_int, sal_rt_dec_from_u64, sal_rt_dec_from_scaled,
         sal_rt_dec_from_str, sal_rt_dec_from_f64, sal_rt_dec_add, sal_rt_dec_sub, sal_rt_dec_mul,
         sal_rt_dec_neg, sal_rt_dec_eq, sal_rt_dec_lt, sal_rt_dec_cmp, sal_rt_dec_hash, sal_rt_dec_mantissa,
         sal_rt_dec_scale, sal_rt_dec_to_int, sal_rt_dec_to_u64, sal_rt_dec_to_f64, sal_rt_dec_drop,

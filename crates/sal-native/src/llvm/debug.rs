@@ -21,7 +21,7 @@ use super::{LlvmBuildOptions, LlvmError, ModState, callable_symbol, escape_bytes
 use sal_core::ast::{Module, Span};
 use sal_mir::debug_map::{DebugSources, MirDebugMap, carry_spans, for_each_stmt, lower_module_to_mir_debug};
 use sal_mir::mir::{MirError, MirFnOrigin, MirFunction, MirModule, MirStmt, lower_module_to_mir, mangle_symbol};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 const TRAP_STUB: &str = "\
@@ -84,7 +84,7 @@ impl LlDebug {
     // @sace-calls lower_module_to_mir_debug
     /// `module` lowered for `entries` like [`ll_lower`] lowers the emitted module (with `-g` in
     /// `dbg`, also its spans), before the native step: the `--proofs` clones' `requires`-free
-    /// module (see `super::elide_body::link_proved`).
+    /// module (see [`sal_mir::elide::link_proved`]).
     pub(super) fn lower_free(dbg: Option<&Self>, module: &Module, entries: Option<&[&str]>) -> Result<(MirModule, Option<MirDebugMap>), MirError> {
         match dbg {
             Some(d) => lower_module_to_mir_debug(module, entries, &d.sources).map(|(mir, map)| (mir, Some(map))),
@@ -106,12 +106,20 @@ impl LlDebug {
 // @sace-calls lower_module_to_mir_debug
 // @sace-calls carry_spans
 // @sace-calls native_mir
+// @sace-calls promote_stack_locals_except
+// @sace-calls certify_exclusive_boxes
 /// The native `SAL-MIR` of `module` (with `--proofs`, the elided one) and, with `-g`
 /// (`options.debug`), its spans: lowering records them and the native step carries them, so
-/// they number exactly the module this returns (see the module docs).
-pub(super) fn ll_lower(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<(MirModule, Option<LlDebug>), LlvmError> {
+/// they number exactly the module this returns (see the module docs). LLVM builds are always
+/// `--release` / `--size`, so the native step also certifies `Exclusive` boxes (`excl_cow`).
+/// Functions in `certified` (with `--proofs`, those carrying a body certificate) are never
+/// stack-promoted: their certified sites must still align in `link_proved_thin`.
+pub(super) fn ll_lower(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>, certified: &BTreeSet<String>) -> Result<(MirModule, Option<LlDebug>), LlvmError> {
     let native = |m: &mut MirModule| -> Result<(), MirError> {
+        // Wave 4B: every LLVM build is `--release` / `--size`; promote heap locals first.
+        sal_mir::stack_promo::promote_stack_locals_except(m, certified);
         *m = crate::jit::driver::native_mir(std::mem::take(m))?;
+        sal_mir::excl_cow::certify_exclusive_boxes(m);
         Ok(())
     };
     let Some(sources) = &options.debug else {

@@ -40,10 +40,10 @@ impl FnEmitter<'_> {
     // @sace-calls bytes_literal
     // @sace-calls own_scalar
     // @sace-calls view_scalar
-    // @sace-calls ll_proved
+    // @sace-calls ll_certified
     // @sace-calls words_runtime
     /// Emit a scalar expression and return its SSA operand (without the checks the proofs
-    /// certify for this node, see [`super::elide_body`]).
+    /// certify for this node, see [`super::proof_seam`]).
     pub // @sace-calls ll_wrapping
     fn scalar(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
         match &e.kind {
@@ -73,18 +73,18 @@ impl FnEmitter<'_> {
                 let addr = self.field_addr(base, field)?;
                 Ok(self.load(&e.ty, &addr))
             }
-            MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.ll_proved(e, SiteKind::NegOverflow)),
-            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.ll_proved(e, SiteKind::RotateCount)),
+            MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.ll_certified(e, SiteKind::NegOverflow)),
+            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.ll_certified(e, SiteKind::RotateCount)),
             MirExprKind::BitCount(kind, value) => self.ll_pop_count(*kind, value),
             MirExprKind::Wrapping { op, lhs, rhs } => super::bitwise::ll_wrapping(self, *op, lhs, rhs),
             MirExprKind::ArrayGet { array, index } => {
-                let addr = self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds))?;
+                let addr = self.array_get_addr(array, index, self.ll_certified(e, SiteKind::ArrayBounds))?;
                 Ok(self.load(&e.ty, &addr))
             }
             MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e),
             MirExprKind::Cast(inner) => {
                 let fits = e.ty.int_width().zip(self.expr_range(inner)).is_some_and(|(dw, r)| r.fits(dw));
-                let in_range = fits || self.ll_proved(e, SiteKind::CastOverflow);
+                let in_range = fits || self.ll_certified(e, SiteKind::CastOverflow);
                 let v = self.scalar(inner)?;
                 self.cast(&v, &inner.ty, &e.ty, in_range)
             }
@@ -266,7 +266,7 @@ impl FnEmitter<'_> {
 
     // @sace-calls array_get_addr
     // @sace-calls slice_get_addr
-    // @sace-calls ll_proved
+    // @sace-calls ll_certified
     /// Address of an aggregate value (an existing place when possible, else a fresh temporary).
     // @sace-calls cache_constructed
     pub fn agg_ptr(&mut self, e: &MirExpr) -> Result<String, LlvmError> {
@@ -276,7 +276,7 @@ impl FnEmitter<'_> {
                 None => self.err(format!("unknown local `{name}`")),
             },
             MirExprKind::Field { base, field } => self.field_addr(base, field),
-            MirExprKind::ArrayGet { array, index } => self.array_get_addr(array, index, self.ll_proved(e, SiteKind::ArrayBounds)),
+            MirExprKind::ArrayGet { array, index } => self.array_get_addr(array, index, self.ll_certified(e, SiteKind::ArrayBounds)),
             MirExprKind::View { op: ViewOp::SliceGet, .. } => self.slice_get_addr(e),
             // @sace-calls array_lit_ptr
             MirExprKind::ArrayLit(elems) => self.array_lit_ptr(elems, &e.ty),

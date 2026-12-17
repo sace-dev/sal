@@ -13,7 +13,9 @@ use crate::replay::replay_fir;
 use sal_mir::fir::{FirModule, FirType};
 use std::collections::BTreeMap;
 
+// @sace-calls dec_fixed_text
 // @sace-calls zero
+// @sace-calls seq_elem_ty
 /// Ground values of `v`'s leaves (in layout order), integers as `bits`-wide patterns when
 /// `bv`, else as integers.
 fn diff_leaves(fir: &FirModule, ty: &FirType, v: &FirVal, bv: bool, out: &mut Vec<TVal>) -> Result<(), String> {
@@ -22,6 +24,10 @@ fn diff_leaves(fir: &FirModule, ty: &FirType, v: &FirVal, bv: bool, out: &mut Ve
         (FirType::Unit, _) => {}
         (FirType::Bool, FirVal::Bool(b)) => out.push(TVal::Bool(*b)),
         (FirType::Int(w), FirVal::Int(x, _)) => out.push(int(*x, *w)),
+        (FirType::Decimal, FirVal::Dec(d)) => {
+            let fixed = sal_mir::fir::dec_fixed_text(d.mantissa(), d.scale()).and_then(|t| t.parse::<i128>().ok());
+            out.push(TVal::Int(fixed.ok_or("a `Decimal` beyond the evaluator's i128")?));
+        }
         (FirType::Record(n), FirVal::Rec(_, vs)) => {
             let r = fir.records.get(n).ok_or("record")?;
             for ((_, t), x) in r.fields.iter().zip(vs) {
@@ -60,6 +66,18 @@ fn diff_leaves(fir: &FirModule, ty: &FirType, v: &FirVal, bv: bool, out: &mut Ve
                 let entries = per.iter().enumerate().filter_map(|(i, l)| Some((i128::try_from(i).ok()?, l.get(k)?.clone()))).collect();
                 out.push(TVal::Arr { default: Box::new(TVal::Bool(false)), entries });
             }
+        }
+        (FirType::List(_) | FirType::Bytes | FirType::String, FirVal::Slice(vs)) => {
+            let elem = super::encode_seq::seq_elem_ty(ty).ok_or("sequence element type")?;
+            out.extend([int(i128::try_from(vs.len()).unwrap_or(0), sal_core::numeric::IntWidth::Int64), int(0, sal_core::numeric::IntWidth::Int64)]);
+            let mut entries = BTreeMap::new();
+            for (k, x) in vs.iter().enumerate() {
+                let mut leaf = Vec::new();
+                diff_leaves(fir, &elem, x, bv, &mut leaf)?;
+                entries.insert(i128::try_from(k).unwrap_or(0), leaf.pop().ok_or("sequence element leaf")?);
+            }
+            let default = if let FirType::Int(w) = elem { int(0, w) } else { TVal::Bool(false) };
+            out.push(TVal::Arr { default: Box::new(default), entries });
         }
         _ => return Err(format!("value {v:?} does not have type {ty:?}")),
     }

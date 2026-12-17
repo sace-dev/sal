@@ -80,7 +80,7 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
 ## 7. Kernel-Certified Contract, `f$proved` Call-Site, Body-Site & `certified-byte` Check Elision
 
 - **What SAL makes impossible:** Spec-to-code drift, stale or forged proof reuse, eliding an unaligned site, or dropping `requires` on exported entry points.
-- **Optimization unlocked** (`crates/sal-mir/src/mir/sites.rs`, `crates/sal-native/src/llvm/elide.rs`, `elide_body.rs`; see [Formal Verification](FORMAL_VERIFICATION.md) and [Proof-Carrying Compilation](../papers/PROOF_CARRYING_COMPILATION.md) for prover internals):
+- **Optimization unlocked** (`crates/sal-mir/src/mir/sites.rs`, `crates/sal-mir/src/elide/`, `crates/sal-native/src/llvm/proof_seam.rs`; see [Formal Verification](FORMAL_VERIFICATION.md) and [Proof-Carrying Compilation](../papers/PROOF_CARRYING_COMPILATION.md) for prover internals):
   1. **Contract & `f$proved` call-site elision:** `sal build --release --proofs` drops certified `ensures` and all-call-site-certified internal `requires`. When a callee still has unproved callers (such as multi-export objects), it emits an internal `f$proved` clone so certified call sites jump to the unchecked clone while unproved and exported callers keep the checked entry.
   2. **Exact body-site elision:** On verified HMAC, transitive `FIR` hash, and exact `SiteId`/`SiteKind` alignment, certified overflow, cast, `/` & `%`, shift/rotate, array, and slice bounds checks (including Houdini-inductive `for`-loop sites) emit plain instructions; any mismatch fails closed.
   3. **`certified-byte` range feedback:** A cast certified to fit `UInt8` receives a signed `certified-byte` fact, letting `range.rs` intersect that matched cast with `0..=255` to unlock further loop versioning.
@@ -88,7 +88,6 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
 - **Measured evidence:** `worth-authz` certifies **36/36 theorems → 39/39 obligations at `kernel` trust** (~4.3 s cold, ~160 ms cached). `worth-signal` court certifies **184/184 at `kernel` trust in 7.3 s** (263/391 proved, 224 `kernel`, with all 6 benches). Contract elision measured **~10% faster** on `worth-signal/src/kernel/` (`387.8 ns → 347.2 ns`); body-site + `f$proved` elision shed 4 checks from `benchWindow` (`0.93 → 0.83 ns/iter`, **`1.05×`** `rustc -O` / **`0.92×`** overflow-checked, vs. `0.99×` for hand-written trap-free IR) and brought multi-export `allx` (`check` `0.97× → 0.74×`, `window` `1.37× → 1.06×`) to match solo builds.
 
 ---
-
 ## 8. MVS Zero-Copy Parameters + Entry Tree-Shaking → Inlining Without the Multi-Export Cliff & `--size` Below `--release`
 
 - **What SAL makes impossible:** Aliasing between a `read` aggregate and anything the callee writes, or unknown external callers of `internal` helpers outside `--entry`.
@@ -126,7 +125,30 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
 - **What SAL makes impossible:** Foreign C callers silently breaking MVS aliasing, passing null/negative-length/list-tagged slice descriptors, or injecting non-canonical `Bool` bytes (`2`, `255`) into exhaustive matches — without imposing wrapper overhead on internal SAL-to-SAL calls.
 - **Optimization unlocked:** `crates/sal-native/src/llvm/slice_entry.rs` splits exported slice-taking functions into an unattributed public C entry wrapper and a private `.sal.body.*` implementation carrying full `noalias`/`readonly` attributes. The wrapper checks fixed-object non-nullness, `len >= 0`, `list == 0`, nonempty non-null base, checked stride/end overflow, and pairwise overlap against every `edit` span once at the FFI edge; internal SAL callers jump straight to `.sal.body.*` with zero wrapper checks. Every native backend also canonicalizes foreign `Bool` loads (`!= 0`) at FFI boundaries so internal `switch` + `unreachable` stays sound.
 - **Proof & verification:** `crates/sal-cli/tests/llvm_slice_entry.rs` (foreign null, negative-length, list-tagged, and overlapping `edit` slices trap even on proved bodies; read-only overlap succeeds), `crates/sal-cli/tests/fir2_mutable_slice_cli.rs`, `crates/sal-native/tests/rt4_ffi_hardening.rs` (record/array/`edit`/`sret` `Bool` bytes `2`/`255` and negative foreign slices on LLVM `-O3`/`-Oz` and Cranelift AOT), and `crates/sal-native/tests/cranelift_bool_ffi.rs`.
-- **Measured evidence:** In `elide_body.rs` unit tests, C-entry validation runs once in the wrapper (`icmp slt`, `icmp ne`, `icmp eq`) while the proved `.sal.body.*` implementation emits **0** descriptor checks and **0** bounds traps on certified accesses.
+- **Measured evidence:** In `crates/sal-mir/src/elide/body.rs` and `crates/sal-native/src/llvm/proof_seam.rs` tests, C-entry validation runs once in the wrapper (`icmp slt`, `icmp ne`, `icmp eq`) while the proved `.sal.body.*` implementation emits **0** descriptor checks and **0** bounds traps on certified accesses.
+
+---
+## 12. Shared Proof Seam (10/10 Targets), Proved-Total `abort` Elimination & WASM `--proofs`
+
+- **What SAL makes impossible:** Divergent elision logic across backends, dropping trap handlers on functions with unproved sites, or inflating WASM linear memory on zero-alloc kernels.
+- **Optimization unlocked:** `crates/sal-mir/src/elide/` (`mod.rs`, `contracts.rs`, `body.rs`, `total.rs`) performs fail-closed `ProvedFacts` linking once in `SAL-MIR` and feeds **all 10 targets** (LLVM, Cranelift JIT/AOT, WASM/web, C11, Rust, Swift 6, Kotlin, ES2022 JS, PLC ST, WGSL). When every obligation in a function is certified, `elide/total.rs` marks `ProofLink::is_total`, eliminating cold trap/`abort` blocks; WASM `--proofs` elides certified checks with zero static memory growth.
+- **Proof & verification:** `crates/sal-mir/src/elide/`, `crates/sal-cli/tests/ci_budgets/proofs_total.rs`, and `crates/sal-cli/tests/ci_budgets/proofs_wasm.rs`.
+- **Measured evidence:** Proved-total `abort` elimination shrinks `-O3` `.o` size by **`-7.3%`** and `--size` `.o` size by **`-8.8%`**. WASM `--proofs` shrinks `proofs_math.sal` from **`5,005 → 1,643 B` (`-67%`)** and `kernel.sal` from **`1,352 → 993 B` (`-26%`)** with **`0 B` static memory delta**.
+
+---
+
+## 13. Wave 4 Bounded Release Passes & Fast-Path Firewall
+
+- **What SAL makes impossible:** Dev-loop latency regressions from release optimizers, unbounded global fixed-point compile stalls, exported ABI breaks, or unsound loop fusion across potential traps.
+- **Optimization unlocked** (`crates/sal-mir/src/opt.rs`, `crates/sal-mir/src/opt/`): Six bounded, fail-closed `SAL-MIR` passes run strictly behind the **Fast-Path Firewall** (`ThinProfile::thins()` — active only under `--release`, `--size`, or `--proofs`, never in `sal check`, `sal run`, `sal test`, or plain dev builds):
+  1. **`variant_thin` (4A, `--proofs`):** prunes dead `Err`/`None` arms, unboxes internal always-`Ok`/`Some` helpers, and erases single-variant internal choices while re-anchoring certificates.
+  2. **`stack_promo` (4B):** promotes non-escaping plain `Own<T>` and bounded straight-line scalar `List<T>`/`Bytes` locals onto the stack, unlocking zero-heap runtime stripping when no heap traffic remains.
+  3. **`excl_cow` (4B-2):** proves single-function `Exclusive` (`rc == 1`) `Own<T>` boxes so consuming `unbox(take b)` detaches children in place without `sal_rt_own_make_unique`.
+  4. **`int_narrow` (4C):** narrows locals, `for` counters, and private record fields via bounded `WideInt` intervals.
+  5. **`specialize` (4D):** clones small internal callees (`<= MAX_SPEC_STMTS`) per distinct literal constant argument (`Bool`, `Int*`, unit-only `choice` tags) up to `MAX_SPEC_CLONES`.
+  6. **`fuse` (4D, `--proofs`):** fuses adjacent pure producer-consumer `ForRange` loops over a local scalar `Array<T, N>` when every site is certified (`ProofLink::nodes` + `ProofLink::is_total`), eliminating the intermediate array.
+- **Proof & verification:** Every pass re-verifies `SAL-MIR` (`verify_mir`) and rolls back on failure; dev-path isolation and release budgets are enforced by `crates/sal-cli/tests/ci_budgets.rs` (`ThinProfile::thins()`).
+- **Measured evidence:** Zero compile-time overhead on dev `sal check`/`run`/`test`; `--release`/`--size`/`--proofs` builds shrink code and eliminate redundant runtime calls while preserving bit-identical parity.
 
 ---
 
@@ -146,3 +168,5 @@ SAL’s core engineering thesis: **making entire bug classes impossible at compi
 | `worth-signal` · `hot_loop` | Solo (`--proofs`) | median of 7 | vs. `rustc -O` / `overflow-checks=on` | **`0.43×`** / **`0.43×`** |
 | `worth-signal` · `cone` | Solo (`--proofs`) | median of 7 | vs. `rustc -O` / `overflow-checks=on` | **`0.47×`** / **`0.45×`** |
 | `worth-signal` · Size (`--size`) | Solo / 13 exports `__TEXT` | `3,136 B` / `8,104 B` | `3,428 B` (`--release`) / `13,416 B` (Rust `-Oz`) | `alloc = 0`; `--size` smaller than `--release` |
+| `proofs_total` · Native `.o` | `-O3` / `--size` (`--proofs`) | **`-7.3%`** / **`-8.8%`** `.o` size | vs. unproved `-O3` / `--size` | Proved-total `abort` elimination (`elide/total.rs`, `ci_budgets.rs`) |
+| `proofs_wasm` · WASM `.wasm` | `proofs_math` / `kernel` (`--proofs`) | `1,643 B` / `993 B` | `5,005 B` / `1,352 B` (unproved) | **`-67%`** / **`-26%`**, `0 B` static mem delta (`ci_budgets.rs`) |

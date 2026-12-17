@@ -8,9 +8,8 @@
 use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_decl_name, lean_ident, lean_ref};
 use super::{EmitError, lean_unsupported};
 use sal_core::numeric::IntWidth;
-use sal_mir::fir::{FirChoice, FirModule, FirPattern, FirRecord, FirType};
+use sal_mir::fir::{FirChoice, FirModule, FirPattern, FirRecord, FirType, FirVariant};
 use sal_mir::mir::MirChoiceOrigin;
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Lean core type names a SAL record or choice may not take (they would shadow the prelude).
@@ -79,7 +78,7 @@ fn lean_payload(c: &FirChoice, tag: i64) -> Result<&FirType, EmitError> {
 // @sace-calls of_variants
 /// The built-in origin of `FIR` choice `c`: `FIR` keeps no `SAL-MIR` origin, so it is read off the
 /// variant spelling (see [`MirChoiceOrigin::of_variants`]; a user `__sal_opt_*` choice stays a user type).
-fn lean_choice_origin(c: &FirChoice) -> MirChoiceOrigin {
+pub(super) fn lean_choice_origin(c: &FirChoice) -> MirChoiceOrigin {
     MirChoiceOrigin::of_variants(&c.name, c.variants.iter().map(|v| v.name.as_str()))
 }
 
@@ -105,6 +104,7 @@ pub(super) fn lean_type(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitE
         FirType::Unit => "Unit".to_string(),
         FirType::Bool => "Bool".to_string(),
         FirType::Int(w) => int_lean(*w).to_string(),
+        FirType::Decimal => "Int".to_string(),
         FirType::Record(n) => lean_ref(fir, n),
         FirType::Choice(n) => match choice_kind(fir, n)? {
             ChoiceKind::Option(t) => format!("(Option {})", lean_type(fir, t)?),
@@ -112,6 +112,8 @@ pub(super) fn lean_type(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitE
             ChoiceKind::User(_) => lean_ref(fir, n),
         },
         FirType::Array(t, _) | FirType::Slice(t) => format!("(Array {})", lean_type(fir, t)?),
+        FirType::List(t) => format!("(List {})", lean_type(fir, t)?),
+        FirType::Bytes | FirType::String => "(List UInt8)".to_string(),
         FirType::Tuple(ts) if ts.is_empty() => "Unit".to_string(),
         FirType::Tuple(ts) => {
             let parts = ts.iter().map(|t| lean_type(fir, t)).collect::<Result<Vec<_>, _>>()?;
@@ -120,15 +122,17 @@ pub(super) fn lean_type(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitE
     })
 }
 
-/// SAL's zero value of `ty` (`FIR` `Default`): `0`, `false`, tag 0 with zero payloads, and
-/// fixed arrays of zeros.
+/// SAL's zero value of `ty` (`FIR` `Default`): `0`, `false`, tag 0 with zero payloads, fixed
+/// arrays of zeros, and empty slices / sequences.
 pub(super) fn lean_default(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, EmitError> {
     Ok(match ty {
         FirType::Unit => "()".to_string(),
         FirType::Bool => "false".to_string(),
         FirType::Int(w) => format!("(0 : {})", int_lean(*w)),
+        FirType::Decimal => "(0 : Int)".to_string(),
         FirType::Array(t, n) => format!("(Array.replicate {n} {})", lean_default(fir, t)?),
         FirType::Slice(_) => format!("(#[] : {})", lean_type(fir, ty)?),
+        FirType::List(_) | FirType::Bytes | FirType::String => format!("([] : {})", lean_type(fir, ty)?),
         FirType::Tuple(ts) if ts.is_empty() => "()".to_string(),
         FirType::Tuple(ts) => {
             let parts = ts.iter().map(|t| lean_default(fir, t)).collect::<Result<Vec<_>, _>>()?;
@@ -139,7 +143,7 @@ pub(super) fn lean_default(fir: &LeanFir<'_>, ty: &FirType) -> Result<String, Em
 }
 
 /// Declared types `ty` mentions directly (through `Option` / `Result` / arrays / tuples).
-fn lean_type_deps(fir: &FirModule, ty: &FirType, out: &mut Vec<String>) -> Result<(), EmitError> {
+pub(super) fn lean_type_deps(fir: &FirModule, ty: &FirType, out: &mut Vec<String>) -> Result<(), EmitError> {
     match ty {
         FirType::Record(n) => out.push(n.clone()),
         FirType::Choice(n) => match choice_kind(fir, n)? {
@@ -150,63 +154,15 @@ fn lean_type_deps(fir: &FirModule, ty: &FirType, out: &mut Vec<String>) -> Resul
             }
             ChoiceKind::User(_) => out.push(n.clone()),
         },
-        FirType::Array(t, _) | FirType::Slice(t) => lean_type_deps(fir, t, out)?,
+        FirType::Array(t, _) | FirType::Slice(t) | FirType::List(t) => lean_type_deps(fir, t, out)?,
         FirType::Tuple(ts) => {
             for t in ts {
                 lean_type_deps(fir, t, out)?;
             }
         }
-        FirType::Unit | FirType::Bool | FirType::Int(_) => {}
+        FirType::Unit | FirType::Bool | FirType::Int(_) | FirType::Decimal | FirType::Bytes | FirType::String => {}
     }
     Ok(())
-}
-
-/// Depth-first post-order over declared types (dependencies first); recursion is rejected.
-// @sace-calls lean_type_deps
-// @sace-calls lean_unsupported
-fn lean_type_visit(
-    fir: &FirModule,
-    name: &str,
-    active: &mut BTreeSet<String>,
-    done: &mut BTreeSet<String>,
-    order: &mut Vec<String>,
-) -> Result<(), EmitError> {
-    if done.contains(name) {
-        return Ok(());
-    }
-    if !active.insert(name.to_string()) {
-        return Err(lean_unsupported(format!("recursive type `{name}`")));
-    }
-    let mut deps = Vec::new();
-    if let Some(r) = fir.records.get(name) {
-        for (_, t) in &r.fields {
-            lean_type_deps(fir, t, &mut deps)?;
-        }
-    } else if let Some(c) = fir.choices.get(name) {
-        for v in &c.variants {
-            for (_, t) in &v.fields {
-                lean_type_deps(fir, t, &mut deps)?;
-            }
-        }
-    }
-    for d in deps {
-        lean_type_visit(fir, &d, active, done, order)?;
-    }
-    active.remove(name);
-    done.insert(name.to_string());
-    order.push(name.to_string());
-    Ok(())
-}
-
-// @sace-calls lean_choice_origin
-/// Every record and user choice of `fir`, dependencies first.
-fn lean_type_order(fir: &FirModule) -> Result<Vec<String>, EmitError> {
-    let (mut active, mut done, mut order) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    let user = fir.choices.values().filter(|c| lean_choice_origin(c) == MirChoiceOrigin::User).map(|c| &c.name);
-    for name in fir.records.keys().chain(user) {
-        lean_type_visit(fir, name, &mut active, &mut done, &mut order)?;
-    }
-    Ok(order)
 }
 
 /// `structure` + zero-value `Inhabited` instance for record `r`.
@@ -230,49 +186,72 @@ fn lean_record_decl(fir: &LeanFir<'_>, r: &FirRecord, out: &mut String) -> Resul
     Ok(())
 }
 
-/// `inductive` (variants in tag order) + tag-0 zero-value `Inhabited` instance for choice `c`.
+/// `inductive` header and variants (in tag order) of choice `c`; a field whose type is a member
+/// of the recursive group `scc` names it relative (the declaration's own local).
 // @sace-calls lean_decl_name
-// @sace-calls lean_ref
-// @sace-calls lean_default
 // @sace-calls lean_ident
 // @sace-calls lean_type
-// @sace-calls lean_unsupported
-fn lean_choice_decl(fir: &LeanFir<'_>, c: &FirChoice, out: &mut String) -> Result<(), EmitError> {
-    let name = lean_decl_name(&c.name);
+pub(super) fn lean_choice_inductive<'c>(fir: &LeanFir<'_>, c: &'c FirChoice, scc: &[String], out: &mut String) -> Result<Vec<&'c FirVariant>, EmitError> {
     let mut variants: Vec<_> = c.variants.iter().collect();
     variants.sort_by_key(|v| v.tag);
-    let _ = writeln!(out, "inductive {name} where");
+    let _ = writeln!(out, "inductive {} where", lean_decl_name(&c.name));
     for v in &variants {
         let mut line = format!("  | {}", lean_ident(&v.name));
         for (field, ty) in &v.fields {
-            let _ = write!(line, " ({} : {})", lean_ident(field), lean_type(fir, ty)?);
+            let t = match ty {
+                FirType::Choice(m) if scc.contains(m) => lean_decl_name(m),
+                _ => lean_type(fir, ty)?,
+            };
+            let _ = write!(line, " ({} : {t})", lean_ident(field));
         }
         let _ = writeln!(out, "{line}");
     }
-    let _ = writeln!(out, "  deriving Repr, DecidableEq, BEq\n");
-    let first = variants.first().ok_or_else(|| lean_unsupported(format!("choice `{}` without variants", c.name)))?;
+    Ok(variants)
+}
+
+/// The `Inhabited` instance of choice `c` whose `default` is variant `v` with zero payloads.
+// @sace-calls lean_ref
+// @sace-calls lean_default
+// @sace-calls lean_ident
+pub(super) fn lean_choice_inhabited(fir: &LeanFir<'_>, c: &FirChoice, v: &FirVariant, out: &mut String) -> Result<(), EmitError> {
     let c_ref = lean_ref(fir, &c.name);
-    let mut zero = format!("{c_ref}.{}", lean_ident(&first.name));
-    for (_, ty) in &first.fields {
+    let mut zero = format!("{c_ref}.{}", lean_ident(&v.name));
+    for (_, ty) in &v.fields {
         let _ = write!(zero, " {}", lean_default(fir, ty)?);
     }
     let _ = writeln!(out, "instance : Inhabited {c_ref} := ⟨{zero}⟩\n");
     Ok(())
 }
 
-/// Every record and user choice of `fir` as Lean declarations, dependencies first.
+/// `inductive` (variants in tag order) + tag-0 zero-value `Inhabited` instance for choice `c`.
+// @sace-calls lean_choice_inductive
+// @sace-calls lean_choice_inhabited
+// @sace-calls lean_unsupported
+fn lean_choice_decl(fir: &LeanFir<'_>, c: &FirChoice, out: &mut String) -> Result<(), EmitError> {
+    let variants = lean_choice_inductive(fir, c, &[], out)?;
+    let _ = writeln!(out, "  deriving Repr, DecidableEq, BEq\n");
+    let first = variants.first().ok_or_else(|| lean_unsupported(format!("choice `{}` without variants", c.name)))?;
+    lean_choice_inhabited(fir, c, first, out)
+}
+
+/// Every record and user choice of `fir` as Lean declarations, dependencies first; a recursive
+/// group of choices as one `inductive` (see `lean_adt`).
 // @sace-calls lean_choice_decl
 // @sace-calls lean_record_decl
-// @sace-calls lean_type_order
+// @sace-calls lean_type_sccs
+// @sace-calls lean_scc_recursive
+// @sace-calls lean_rec_type_decls
 // @sace-calls lean_unsupported
 pub(super) fn lean_type_decls(fir: &LeanFir<'_>, out: &mut String) -> Result<(), EmitError> {
-    for name in lean_type_order(fir)? {
-        if LEAN_CORE_TYPES.contains(&name.as_str()) {
+    for scc in super::lean_adt::lean_type_sccs(fir)? {
+        if let Some(name) = scc.iter().find(|n| LEAN_CORE_TYPES.contains(&n.as_str())) {
             return Err(lean_unsupported(format!("a type named `{name}` (shadows a Lean core type)")));
         }
-        if let Some(r) = fir.records.get(&name) {
+        if super::lean_adt::lean_scc_recursive(fir, &scc)? {
+            super::lean_adt::lean_rec_type_decls(fir, &scc, out)?;
+        } else if let Some(r) = scc.first().and_then(|n| fir.records.get(n)) {
             lean_record_decl(fir, r, out)?;
-        } else if let Some(c) = fir.choices.get(&name) {
+        } else if let Some(c) = scc.first().and_then(|n| fir.choices.get(n)) {
             lean_choice_decl(fir, c, out)?;
         }
     }

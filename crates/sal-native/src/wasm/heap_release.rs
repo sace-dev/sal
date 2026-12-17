@@ -300,7 +300,9 @@ fn scrub_secrets_body(c: &mut CodeBuf, _env: &HeapEnv) {
     c.local_get(1);
     c.load_val(I32, slot::PTR);
     c.local_set(2);
-    // `(1 << tag) & {STR, BYTES, OWN}` and `aux & SECRET` and `rc < IMMORTAL_RC` and `ptr != 0`.
+    // `(1 << tag) & {STR, BYTES, OWN}` and `aux & SECRET` and `(tag != STR or rc < IMMORTAL_RC)`
+    // and `ptr != 0`: only an interned `String` literal is immortal, so an `Own` box (or `Bytes`)
+    // is scrubbed at any `rc`.
     c.i32_const(1);
     c.local_get(1);
     c.load_val(I32, slot::TAG);
@@ -315,9 +317,14 @@ fn scrub_secrets_body(c: &mut CodeBuf, _env: &HeapEnv) {
     c.op(0x71);
     c.op(0x71);
     c.local_get(1);
+    c.load_val(I32, slot::TAG);
+    c.i32_const(tag::STR);
+    c.op(0x47); // i32.ne
+    c.local_get(1);
     c.load_val(I32, slot::RC);
     c.i32_const(IMMORTAL_RC);
     c.op(0x49); // i32.lt_u
+    c.op(0x72); // i32.or
     c.op(0x71);
     c.local_get(2);
     c.i32_const(0);

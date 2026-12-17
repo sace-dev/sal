@@ -1,25 +1,53 @@
 //! Certified proof-fact consumption for the WebAssembly 1.0 backend.
 //!
-//! Temporary direct bridge onto `crate::llvm::{elide, elide_body}` before Step 0 lifts both into
-//! `sal-mir::elide`. All soundness rules stay identical: fail-closed `FIR` hash matching for
-//! `TargetId::Wasm`, exact `SiteNode` alignment, and `FactTrust::Certified` body elision.
+//! Consumes the shared `SAL-MIR` proof seam ([`sal_mir::elide`]) with the same fail-closed
+//! rules as every backend: exact `FIR` hash matching for `TargetId::Wasm`, exact `SiteNode`
+//! alignment, and `FactTrust::Certified` body elision.
 
 #![forbid(unsafe_code)]
 
 use super::lower::WasmEmitter;
 use super::{WasmBuildOptions, WasmError, mir_error, prepare_mir};
-use crate::llvm::elide::{ElisionReport, elide_proved};
-use crate::llvm::elide_body::{ProvedNodes, link_proved};
+use sal_mir::elide::{ElisionReport, PlainLowering, ProvedNodes, elide_proved_for_target};
 use sal_core::ast::Module;
 use sal_mir::facts::ProvedFacts;
 use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirExpr, MirModule, MirStmt, SiteNode};
+use sal_mir::opt::link_proved_thin;
 
-// @sace-calls elide_proved
-// @sace-calls prepare_mir
-// @sace-calls link_proved
+// @sace-calls thin_module
+// @sace-calls carry_proved
 // @sace-calls mir_error
-/// Lower `module` to WASM-resolved `SAL-MIR`, applying `opts.proved_facts` fail-closed when set.
+/// Wave 4 thinning ([`sal_mir::opt`]) of the `SAL-MIR` [`lower_wasm_mir_with_proofs`] returns, for
+/// a `--release`, `--size` or `--proofs` build only (never a dev build: the Fast-Path Firewall),
+/// carrying the certified `nodes` along ([`sal_mir::opt::int_narrow::carry_proved`]).
+///
+/// # Errors
+///
+/// Returns [`WasmError`] if a thinning pass fails after its own verification succeeded.
+pub(super) fn wasm_thin(mir: &mut MirModule, opts: &WasmBuildOptions, nodes: &mut ProvedNodes) -> Result<(), WasmError> {
+    let profile = sal_mir::opt::ThinProfile { release: opts.release, size: opts.opt_size, proofs: opts.proved_facts.is_some() };
+    if let Some(report) = sal_mir::opt::thin_module(mir, profile, &sal_mir::opt::NarrowConfig::default()).map_err(mir_error)? {
+        sal_mir::opt::int_narrow::carry_proved(nodes, &report);
+    }
+    Ok(())
+}
+
+// @sace-calls elide_proved_for_target
+// @sace-calls prepare_mir
+// @sace-calls link_proved_thin
+// @sace-calls mir_error
+// @sace-calls certify_exclusive_boxes
+// @sace-calls fuse_linked
+// @sace-calls specialize_constants
+// @sace-calls promote_stack_locals
+// @sace-calls promote_stack_locals_except
+/// Lower `module` to WASM-resolved `SAL-MIR`, applying `opts.proved_facts` fail-closed when set;
+/// `--release` / `--size` / `--proofs` builds also certify `Exclusive` `Own` boxes (`excl_cow`),
+/// and `--release` / `--size` builds with facts fuse certified pure loops (`fuse`). In between,
+/// the same builds run Wave 4D constant specialization ([`sal_mir::opt::specialize`]) with the
+/// certified nodes kept aligned, so `excl_cow` also covers the clones. Every build with facts
+/// variant-thins first ([`sal_mir::opt::variant_thin`]).
 pub(super) fn lower_wasm_mir_with_proofs(
     module: &Module,
     entries: Option<&[&str]>,
@@ -28,21 +56,36 @@ pub(super) fn lower_wasm_mir_with_proofs(
     let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
     let Some(facts) = opts.proved_facts.as_ref() else {
         let mut mir = sal_mir::mir::lower_module_to_mir(&resolved, entries).map_err(mir_error)?;
+        if opts.release || opts.opt_size {
+            sal_mir::stack_promo::promote_stack_locals(&mut mir);
+        }
         prepare_mir(&mut mir, &resolved, entries);
+        if opts.release || opts.opt_size {
+            sal_mir::opt::specialize_constants(&mut mir, None);
+            sal_mir::excl_cow::certify_exclusive_boxes(&mut mir);
+        }
         return Ok((mir, ProvedNodes::new()));
     };
-    let el = elide_proved(&resolved, sal_core::TargetId::Wasm, facts, entries, opts.elide_smt);
+    let mut el = elide_proved_for_target(&resolved, sal_core::TargetId::Wasm, facts, entries, opts.elide_smt);
     let mut mir = sal_mir::mir::lower_module_to_mir(&el.module, entries).map_err(mir_error)?;
+    // Certified bodies keep their heap calls: promotion would misalign their proved sites.
+    sal_mir::stack_promo::promote_stack_locals_except(&mut mir, &el.certs.keys().cloned().collect());
     prepare_mir(&mut mir, &el.module, entries);
-    let (proved, _lines) = link_proved(&mut mir, &el, entries, None).map_err(mir_error)?;
-    Ok((mir, proved))
+    let (link, _) = link_proved_thin(&mut mir, &mut el, entries, &mut PlainLowering).map_err(mir_error)?;
+    let mut link = sal_mir::fuse::fuse_linked(link, &mut mir, opts.release || opts.opt_size);
+    sal_mir::opt::specialize_constants(&mut mir, Some(&mut link.nodes));
+    sal_mir::excl_cow::certify_exclusive_boxes(&mut mir);
+    Ok((mir, link.nodes))
 }
 
-// @sace-calls elide_proved
+// @sace-calls elide_proved_for_target
 // @sace-calls prepare_mir
-// @sace-calls link_proved
+// @sace-calls link_proved_thin
+// @sace-calls lines
 // @sace-calls mir_error
-/// Report elided contracts and certified body checks for a `TargetId::Wasm` build.
+// @sace-calls promote_stack_locals_except
+/// Report elided contracts, certified body checks and variant thinning for a `TargetId::Wasm`
+/// build.
 ///
 /// # Errors
 ///
@@ -54,11 +97,14 @@ pub fn proved_report(
     allow_smt: bool,
 ) -> Result<(ElisionReport, Vec<String>), WasmError> {
     let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
-    let el = elide_proved(&resolved, sal_core::TargetId::Wasm, facts, entries, allow_smt);
+    let mut el = elide_proved_for_target(&resolved, sal_core::TargetId::Wasm, facts, entries, allow_smt);
     let mut mir = sal_mir::mir::lower_module_to_mir(&el.module, entries).map_err(mir_error)?;
+    // Certified bodies keep their heap calls: promotion would misalign their proved sites.
+    sal_mir::stack_promo::promote_stack_locals_except(&mut mir, &el.certs.keys().cloned().collect());
     prepare_mir(&mut mir, &el.module, entries);
-    let (_proved, lines) = link_proved(&mut mir, &el, entries, None).map_err(mir_error)?;
-    Ok((el.report, lines))
+    let (mut link, thin) = link_proved_thin(&mut mir, &mut el, entries, &mut PlainLowering).map_err(mir_error)?;
+    link.lines.extend(thin.lines());
+    Ok((el.report, link.lines))
 }
 
 impl WasmEmitter<'_> {

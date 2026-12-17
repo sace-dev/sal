@@ -260,7 +260,7 @@ fn encode_smt_bin(
                 let width = match l.sort {
                     LeafSort::Int(w) => Some(w),
                     LeafSort::Bool => None,
-                    LeafSort::Arr(_) => return Err("cannot compare arrays in refinement".to_string()),
+                    LeafSort::Arr(_) | LeafSort::Dec => return Err("cannot compare arrays or decimals in refinement".to_string()),
                 };
                 let t = d.prim(FirPrim::Cmp(cmp, width), &[l, r], bugs)?;
                 return Ok(Leaf { term: t, sort: LeafSort::Bool });

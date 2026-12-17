@@ -42,7 +42,7 @@ fn host_tool(target: EmitTarget) -> Option<(&'static str, &'static str, Tool<'st
         EmitTarget::Js => node_available().then_some(("js", "js", Tool::Js, TargetCounter::Js)),
         EmitTarget::Swift => swiftc_bin().map(|b| ("swift", "swift", Tool::Swift(b), TargetCounter::Swift)),
         EmitTarget::Kotlin => kotlin_bins().map(|(kc, java)| ("kotlin", "kt", Tool::Kotlin(kc, java), TargetCounter::Kotlin)),
-        EmitTarget::St | EmitTarget::Wgsl => None,
+        EmitTarget::St | EmitTarget::Wgsl | EmitTarget::Quint => None,
     }
 }
 

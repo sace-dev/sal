@@ -5,11 +5,14 @@
 
 use super::rust_ops::{TARGET, rs_cast, rs_decimal_lit, rs_float_lit, rs_ident, rs_int_lit, rs_item_name, rs_local};
 use super::rust_call::{rs_array_get, rs_call};
+use super::rust_proofs::{rs_proved_binary, rs_proved_cast, rs_proved_neg, rs_proved_rotate, rs_proved_view};
 use super::rust_runtime::{RsUses, rs_int_info, rs_shift_helper, rs_use_views};
 use super::super::mir_common::mir_local_path;
 use super::super::p112_views::{render_view, view_type};
 use super::super::float_math::{FloatLang, render_float_math};
 use super::super::{EmitError, unsupported};
+use sal_mir::elide::ProvedNodes;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirType, ViewOp};
 use sal_core::ast::{BinOp, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +31,8 @@ pub struct RsCx<'m> {
     pub mut_slices: BTreeSet<String>,
     /// `__sal_h<n>` operand snapshots taken so far in the current function.
     pub temps: usize,
+    /// Certified nodes of `mir` (`--proofs`): their checks are elided.
+    pub proofs: Option<&'m ProvedNodes>,
 }
 
 /// The Rust type of `ty` (`unit` aliases are already resolved by `SAL-MIR`).
@@ -126,6 +131,9 @@ fn cloned(text: &str) -> String {
 // @sace-calls rs_array_get
 // @sace-calls rs_shift_helper
 // @sace-calls render_float_math
+// @sace-calls rs_proved_cast
+// @sace-calls rs_proved_rotate
+// @sace-calls proved
 pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
     match &e.kind {
         MirExprKind::Int(n) => match &e.ty {
@@ -145,22 +153,32 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
             };
             Ok(if needs_clone(&e.ty) { cloned(&text) } else { text })
         }
-        MirExprKind::Unary { op, operand } => rs_unary(cx, *op, operand),
-        MirExprKind::Binary { op, lhs, rhs } => rs_binary(cx, *op, lhs, rhs),
+        MirExprKind::Unary { op, operand } => rs_unary(cx, e, *op, operand),
+        MirExprKind::Binary { op, lhs, rhs } => rs_binary(cx, e, *op, lhs, rhs),
         MirExprKind::Cast(inner) => {
             let text = rs_expr(cx, inner)?;
-            rs_cast(&inner.ty, &e.ty, &text, &mut cx.uses)
+            match rs_proved_cast(cx, e, &inner.ty, &text) {
+                Some(unchecked) => Ok(unchecked),
+                None => rs_cast(&inner.ty, &e.ty, &text, &mut cx.uses),
+            }
         }
         MirExprKind::Call { callee, args } => rs_call(cx, callee, args),
         MirExprKind::Runtime { symbol, args, .. } => rs_runtime(cx, symbol, args),
         MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_) => rs_aggregate(cx, e),
-        MirExprKind::ArrayGet { array, index } => rs_array_get(cx, array, index, &e.ty),
+        MirExprKind::ArrayGet { array, index } => {
+            let proved = cx.proved(e, SiteKind::ArrayBounds);
+            rs_array_get(cx, (array, index), &e.ty, proved)
+        }
         MirExprKind::Rotate { left, value, count } => {
             let (MirType::Int(w), MirType::Int(cw)) = (&value.ty, &count.ty) else {
                 return Err(unsupported(TARGET, "non-integer rotate"));
             };
+            let (v, c) = (rs_expr(cx, value)?, rs_expr(cx, count)?);
+            if let Some(unchecked) = rs_proved_rotate(cx, e, *left, &v, &c) {
+                return Ok(unchecked);
+            }
             let helper = rs_shift_helper(&mut cx.uses, if *left { "rotl" } else { "rotr" }, *w, *cw);
-            Ok(format!("{helper}({}, {})", rs_expr(cx, value)?, rs_expr(cx, count)?))
+            Ok(format!("{helper}({v}, {c})"))
         }
         MirExprKind::Wrapping { op, lhs, rhs } => {
             use sal_mir::mir::WrapOp;
@@ -176,7 +194,7 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
             };
             Ok(format!("i64::from(({}).{method}())", rs_expr(cx, value)?))
         }
-        MirExprKind::View { op, args } => rs_view(cx, *op, args),
+        MirExprKind::View { op, args } => rs_view(cx, e, *op, args),
         MirExprKind::FloatMath { op, args } => {
             let vals = args.iter().map(|a| rs_expr(cx, a)).collect::<Result<Vec<_>, _>>()?;
             render_float_math(FloatLang::Rust, TARGET, *op, e.ty == MirType::Float32, &vals)
@@ -187,8 +205,14 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
 
 // @sace-calls rs_int_info
 // @sace-calls is_grouped
-fn rs_unary(cx: &mut RsCx<'_>, op: UnaryOp, operand: &MirExpr) -> Result<String, EmitError> {
+// @sace-calls rs_proved_neg
+fn rs_unary(cx: &mut RsCx<'_>, e: &MirExpr, op: UnaryOp, operand: &MirExpr) -> Result<String, EmitError> {
     let x = rs_expr(cx, operand)?;
+    if matches!((op, &operand.ty), (UnaryOp::Neg, MirType::Int(w)) if w.is_signed())
+        && let Some(unchecked) = rs_proved_neg(cx, e, &x)
+    {
+        return Ok(unchecked);
+    }
     Ok(match (op, &operand.ty) {
         (UnaryOp::Not, _) if is_grouped(&x) => format!("!{x}"),
         (UnaryOp::Not, _) => format!("!({x})"),
@@ -208,7 +232,8 @@ fn rs_unary(cx: &mut RsCx<'_>, op: UnaryOp, operand: &MirExpr) -> Result<String,
 
 // @sace-calls rs_shift_helper
 // @sace-calls rs_int_info
-fn rs_binary(cx: &mut RsCx<'_>, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
+// @sace-calls rs_proved_binary
+fn rs_binary(cx: &mut RsCx<'_>, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
     let compare = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
     let (l, r) = if compare { (rs_operand(cx, lhs)?, rs_operand(cx, rhs)?) } else { (rs_expr(cx, lhs)?, rs_expr(cx, rhs)?) };
     let tag = match op {
@@ -219,6 +244,11 @@ fn rs_binary(cx: &mut RsCx<'_>, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Resu
         BinOp::Rem => "rem",
         _ => "",
     };
+    if let (MirType::Int(w), MirType::Int(_)) = (&lhs.ty, &rhs.ty)
+        && let Some(unchecked) = rs_proved_binary(cx, e, op, *w, &l, &r)
+    {
+        return Ok(unchecked);
+    }
     Ok(match (op, &lhs.ty, &rhs.ty) {
         (BinOp::And, ..) => format!("({l} && {r})"),
         (BinOp::Or, ..) => format!("({l} || {r})"),
@@ -270,15 +300,21 @@ fn rs_runtime(cx: &mut RsCx<'_>, symbol: &str, args: &[MirExpr]) -> Result<Strin
 /// `Slice<T>` views as `&[T]` through the shared `render_view` spellings.
 // @sace-calls rs_use_views
 // @sace-calls render_view
-fn rs_view(cx: &mut RsCx<'_>, op: ViewOp, args: &[MirExpr]) -> Result<String, EmitError> {
+// @sace-calls rs_proved_view
+fn rs_view(cx: &mut RsCx<'_>, e: &MirExpr, op: ViewOp, args: &[MirExpr]) -> Result<String, EmitError> {
     if !matches!(op, ViewOp::AsSlice | ViewOp::SubSlice | ViewOp::SliceGet | ViewOp::SliceLength) {
         return Err(unsupported(TARGET, "StrSlice views"));
     }
     if op == ViewOp::AsSlice && args.first().and_then(mir_local_path).is_none() {
         return Err(unsupported(TARGET, "`asSlice` over a temporary array (bind it with `let` and borrow the variable)"));
     }
-    rs_use_views(&mut cx.uses);
     let ops = args.iter().map(|a| rs_operand(cx, a)).collect::<Result<Vec<String>, EmitError>>()?;
+    if let Some(unchecked) = rs_proved_view(cx, e, op, &ops) {
+        return Ok(unchecked);
+    }
+    if matches!(op, ViewOp::SliceGet | ViewOp::SubSlice) {
+        rs_use_views(&mut cx.uses);
+    }
     render_view(TARGET, op, &ops, "", 0).ok_or_else(|| unsupported(TARGET, format!("`{op:?}` with {} operand(s)", ops.len())))
 }
 

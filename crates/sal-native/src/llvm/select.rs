@@ -48,7 +48,7 @@ fn pure_scalar(cx: &FnEmitter<'_>, env: &range::RangeEnv, e: &MirExpr) -> bool {
                     BinOp::Sub => SiteKind::SubOverflow,
                     _ => SiteKind::MulOverflow,
                 };
-                cx.ll_proved(e, site) || cx.rcx.eval(lhs, env).zip(cx.rcx.eval(rhs, env))
+                cx.ll_certified(e, site) || cx.rcx.eval(lhs, env).zip(cx.rcx.eval(rhs, env))
                     .and_then(|(l, r)| range::binop_range(*op, l, r)).is_some_and(|out| out.fits(w))
             }
             _ => false,

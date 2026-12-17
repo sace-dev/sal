@@ -60,7 +60,7 @@ fn generics_option_result_try_and_helpers_run_natively() {
 fn own_list_of_ten_thousand_nodes_clones_sums_mutates_and_drops() {
     let cases: &[Case] = &[
         ("ownLeaks", &[10_000], Exp::V(10_100)), ("ownLeaks", &[0], Exp::V(0)), ("ownLeaks", &[1], Exp::V(101)),
-        ("liveDuring", &[10_000], Exp::V(20_000)),
+        ("liveDuring", &[10_000], Exp::V(10_000)),
     ];
     run_native("p112_own", NODE_SAL, cases);
 }

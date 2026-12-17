@@ -117,13 +117,18 @@ fn cli_wasm_memory_pages_and_release_size_flags() {
     );
 }
 
+/// Post-Wave-1A `--elide` / `--proofs` handling: WASM consumes verified facts like the native
+/// backends, `--elide=certified|smt` without `--proofs` is a harmless note, and an unknown mode
+/// still fails with the inline flag echoed back.
 #[test]
-fn cli_wasm_rejects_elide_certified_and_formats_unknown_flags() {
+fn cli_wasm_accepts_proofs_and_elide_modes_and_formats_unknown_flags() {
     let tmp = common::TempDir::new("wasm_elide_flags");
     let src = tmp.0.join("app.sal");
     fs::write(
         &src,
-        "function add(a: Int, b: Int) returns Int\n\
+        "function add(a: Int32, b: Int32) returns Int32\n\
+           requires a >= 0 and a <= 100 and b >= 0 and b <= 100\n\
+         do\n\
            return a + b\n\
          end\n",
     )
@@ -131,14 +136,36 @@ fn cli_wasm_rejects_elide_certified_and_formats_unknown_flags() {
 
     for args in [
         &["build", "--target", "wasm", "--elide=certified"][..],
-        &["build", "--target", "wasm", "--release", "--elide=certified"][..],
+        &["build", "--target", "wasm", "--release", "--elide=smt"][..],
         &["build", "--target", "native", "--elide=certified"][..],
     ] {
         let out = tmp.0.join("out.bin");
         let res = run_sal(args, &[&src, Path::new("-o"), &out]);
-        assert!(!res.status.success(), "{args:?} must fail cleanly");
         let stderr = String::from_utf8_lossy(&res.stderr);
-        assert!(stderr.contains("--elide"), "expected --elide diagnostic for {args:?}, got: {stderr}");
+        assert!(res.status.success(), "{args:?} must build: {stderr}");
+        assert!(stderr.contains("`--elide` has no effect without `--proofs"), "expected --elide note for {args:?}, got: {stderr}");
+    }
+
+    let key = tmp.0.join("cache.key");
+    let facts = tmp.0.join("app.facts");
+    let prove = Command::new(env!("CARGO_BIN_EXE_sal"))
+        .env("SAL_CACHE_KEY_FILE", &key)
+        .args(["prove", "--solver", "rust", "--no-cache", "--emit-facts"])
+        .arg(&facts)
+        .arg(&src)
+        .output()
+        .expect("run sal prove");
+    assert!(prove.status.success(), "sal prove --emit-facts failed: {}", String::from_utf8_lossy(&prove.stderr));
+    for elide in [None, Some("--elide=certified"), Some("--elide=smt")] {
+        let out = tmp.0.join("proved.wasm");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sal"));
+        cmd.env("SAL_CACHE_KEY_FILE", &key).args(["build", "--target", "wasm", "--proofs"]).arg(&facts).args(elide);
+        let res = cmd.arg(&src).arg("-o").arg(&out).output().expect("run sal build");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(res.status.success(), "wasm --proofs {elide:?} must build: {stderr}");
+        assert!(!stderr.contains("no effect without"), "--proofs given, no --elide note expected: {stderr}");
+        let bytes = fs::read(&out).expect("read proved.wasm");
+        assert!(bytes.starts_with(b"\0asm\x01\0\0\0"), "wasm --proofs {elide:?} wrote an invalid module");
     }
 
     let out_bad = tmp.0.join("bad_opt.wasm");

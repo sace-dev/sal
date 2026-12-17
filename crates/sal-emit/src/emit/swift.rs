@@ -15,6 +15,11 @@ mod swift_expr;
 #[path = "swift_ops.rs"]
 mod swift_ops;
 
+#[path = "swift_proofs.rs"]
+mod swift_proofs;
+
+pub(super) use swift_proofs::emit_swift_with_proofs;
+
 #[path = "swift_rt.rs"]
 mod swift_rt;
 
@@ -32,6 +37,7 @@ use super::mir_common::{
     MirTargetFeatures, gate_mir, lower_for_emit, mir_hash_use, mir_ident_mangle, mir_uses_decimal, mir_uses_views, topo_type_order,
 };
 use super::{EmitError, p112, p112_views};
+use sal_mir::elide::ProvedNodes;
 use sal_mir::mir::{MirChoice, MirExtern, MirFunction, MirModule, MirParam, MirRecord, MirType, extern_symbol};
 use sal_core::ast::{Module, ParamMode};
 
@@ -169,6 +175,14 @@ fn name_temp_view(e: EmitError) -> EmitError {
 // @sace-calls check_module_escaping_temp_views
 // @sace-calls lower_for_emit
 // @sace-calls name_temp_view
+// @sace-calls print_module
+pub fn emit_swift_from_module(module: &Module) -> Result<String, EmitError> {
+    p112_views::check_module_escaping_temp_views(module, TARGET)?;
+    let mir = lower_for_emit(module, TARGET).map_err(name_temp_view)?;
+    print_module(&mir, &ProvedNodes::new())
+}
+
+/// Prints lowered `mir` (gated for Swift) with the checks of the `proved` nodes elided.
 // @sace-calls gate_mir
 // @sace-calls mir_uses_decimal
 // @sace-calls push_prelude
@@ -179,26 +193,24 @@ fn name_temp_view(e: EmitError) -> EmitError {
 // @sace-calls mir_uses_views
 // @sace-calls attach_hash_helpers
 // @sace-calls mir_hash_use
-pub fn emit_swift_from_module(module: &Module) -> Result<String, EmitError> {
-    p112_views::check_module_escaping_temp_views(module, TARGET)?;
-    let mir = lower_for_emit(module, TARGET).map_err(name_temp_view)?;
-    gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Swift))?;
+fn print_module(mir: &MirModule, proved: &ProvedNodes) -> Result<String, EmitError> {
+    gate_mir(mir, TARGET, &MirTargetFeatures::from_target(TargetId::Swift))?;
     let mut out = String::new();
     let has_types = !(mir.records.is_empty() && mir.choices.is_empty());
-    let uses_dec = mir_uses_decimal(&mir);
+    let uses_dec = mir_uses_decimal(mir);
     swift_rt::push_prelude(&mut out, !mir.functions.is_empty(), has_types, uses_dec);
     // Transcendental float intrinsics (`sin`, `pow`, ...) come from Foundation (Darwin / Glibc).
-    if !uses_dec && mir_uses_float_math(&mir, |op| !op.is_exact()) {
+    if !uses_dec && mir_uses_float_math(mir, |op| !op.is_exact()) {
         out.push_str("import Foundation\n\n");
     }
-    emit_declarations(&mut out, &mir)?;
+    emit_declarations(&mut out, mir)?;
     let mut fns: Vec<&MirFunction> = mir.functions.iter().collect();
     fns.sort_by(|a, b| a.name.cmp(&b.name));
     for f in fns {
-        swift_stmt::emit_fn(&mut out, &mir, f)?;
+        swift_stmt::emit_fn(&mut out, mir, f, proved)?;
     }
-    let out = p112_views::attach_view_helpers(TARGET, out, mir_uses_views(&mir));
-    Ok(p112::attach_hash_helpers(TARGET, out, mir_hash_use(&mir)))
+    let out = p112_views::attach_view_helpers(TARGET, out, mir_uses_views(mir));
+    Ok(p112::attach_hash_helpers(TARGET, out, mir_hash_use(mir)))
 }
 
 /// Units, then records / choices (each after the types it holds by value), then the externs

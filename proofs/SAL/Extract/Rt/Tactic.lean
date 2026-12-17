@@ -2,8 +2,8 @@ import SAL.Extract.Rt.Seq
 import SAL.Extract.Rt.Wide
 import SAL.Extract.Rt.CastSigned
 import SAL.Extract.Rt.CastUnsigned
-import SAL.Extract.Rt.LeadingWidth
 import SAL.Extract.Rt.CastWide
+import SAL.Extract.Rt.Decimal
 /-!
 # `sal_ok`: the proof script of `sal emit lean` obligations
 
@@ -94,7 +94,7 @@ macro "sal_ok" : tactic => `(tactic| (
     | (simp_all only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.holds_ok, SalRt.holds_error, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq, SalRt.modLtU64_of_one_le])
     | split)
   all_goals (first
-    | ((try simp_all) <;> sal_bits)
+    | (solve | sal_dec) | ((try simp_all) <;> sal_bits)
     | (solve | (simp_all [SalRt.nonZeroU64, SalRt.divOkU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, SalRt.inRangeU64, SalRt.valU64, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow] <;> (try simp only [SalRt.countOk, Int.toNat_natCast, decide_eq_true_eq, decide_eq_false_iff_not, Nat.reduceMod, Nat.reducePow] at *) <;> omega))
     | (solve | ((try simp only [SalRt.bind_ite] at *); simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_inj.symm] <;> (open scoped SalRt in grind [SalRt.modLt_nat, UInt64.toNat_lt])))
     | (solve | ((try simp only [SalRt.bind_ite] at *); simp_all [SalRt.nonZeroU64, SalRt.addOkU64_nat, SalRt.subOkU64_nat, SalRt.valU64, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow, UInt64.toNat_inj.symm, -UInt64.toNat_and, -UInt64.toNat_xor, -UInt64.toNat_or, -UInt64.toNat_shiftLeft] <;> (try simp only [SalRt.countOk, SalRt.valU64, Int.toNat_natCast, decide_eq_true_eq, decide_eq_false_iff_not, Nat.reduceMod, Nat.reducePow] at *) <;> (open scoped SalRt SalRt.Bits in grind (ematch := 2) [SalRt.modLt_nat, Nat.mod_eq_of_lt, UInt64.toNat_lt, UInt32.toNat_lt])))
@@ -113,7 +113,7 @@ macro "sal_ok" : tactic => `(tactic| (
         SalRt.cvtU64I16, SalRt.cvtU64I32, SalRt.cvtU64I64, SalRt.cvtU64U8, SalRt.cvtU64U16, SalRt.cvtU64U32]) <;> grind)
     | grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat]
     | (simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.addOkI64, SalRt.valU64, SalRt.inRangeU64, SalRt.addOkU64, SalRt.subOkU64] <;> grind [SalRt.cvtI64U64_toNat, SalRt.cvtU64I64_toInt, SalRt.cvtU32U64_toNat])
-    | ((try simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.valU8, SalRt.valU16, SalRt.valU32, SalRt.addOkI64, SalRt.subOkI64]) <;> grind [SalRt.cvtU8I64_toInt, SalRt.cvtU16I64_toInt, SalRt.cvtU32I64_toInt])
+    | ((try simp_all [SalRt.valI64, SalRt.inRangeI64, SalRt.valU8, SalRt.valU16, SalRt.valU32, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.indexOk, SalRt.seqSliceOk]) <;> grind [SalRt.cvtU8I64_toInt, SalRt.cvtU16I64_toInt, SalRt.cvtU32I64_toInt])
     | (solve | (simp_all [-Int64.toInt_div, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, SalRt.divI64_toInt_of_nonneg, SalRt.inRangeU64, SalRt.valI64, SalRt.mulOkU64_nat, SalRt.cvtI64U64_toNat] <;> (try simp only [Int64.toNatClampNeg] at *) <;> omega))
     | (solve | (simp_all [-Int64.toInt_div, -Int64.toInt_mod, -Int64.toInt_add, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.inRangeI64, SalRt.valI64] <;> simp (disch := omega) only [SalRt.addI64_toInt, Int64.toInt_mod, Int.tmod_eq_emod_of_nonneg] at * <;> first | omega | exact Int.emod_lt_of_pos _ (by omega) | (rename_i h; exact absurd h (Int.not_lt.mpr (Int.emod_nonneg _ (by omega))))))
     | (solve | sal_lit)

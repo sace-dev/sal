@@ -30,6 +30,8 @@ pub(crate) struct LowerEnv<'a> {
     pub frontend_config: TargetFrontendConfig,
     pub mode: ClifTargetMode,
     pub recursive: &'a BTreeSet<String>,
+    /// `--proofs`: executable-MIR nodes whose runtime check is certified (empty otherwise).
+    pub proved: &'a sal_mir::elide::ProvedNodes,
 }
 
 /// Where a memory-resident value lives.
@@ -289,7 +291,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     // @sace-calls emit_for_range
     // @sace-calls emit_loop_exit
     // @sace-calls emit_match
-    // @sace-calls lower_array_set
+    // @sace-calls clif_checked_stmt
     // @sace-calls emit_drop
     // @sace-calls assign
     // @sace-calls clif_bind_scalar
@@ -312,12 +314,8 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
             MirStmt::ForRange { var, ty, start, end, body } => self.emit_for_range(var, ty, start, end, body)?,
             MirStmt::Break => self.emit_loop_exit(true)?,
             MirStmt::Continue => self.emit_loop_exit(false)?,
-            MirStmt::ArraySet { place, index, value } => self.lower_array_set(place, index, value)?,
+            MirStmt::ArraySet { .. } | MirStmt::TrapIf { .. } => self.clif_checked_stmt(stmt)?,
             MirStmt::Match { scrutinee, arms } => self.emit_match(scrutinee, arms)?,
-            MirStmt::TrapIf { cond, code } => {
-                let c = self.scalar(cond)?;
-                self.trap_if(c, *code);
-            }
             MirStmt::Return(value) => self.emit_return(value.as_ref())?,
             MirStmt::Expr(e) if e.ty.is_aggregate() => {
                 let tmp = self.temp(&e.ty);

@@ -5,7 +5,9 @@
 //!
 //! Indices are `Int64`, `Int32` (sign-extended) or `UInt32` (zero-extended) and widened to
 //! `i64`; one unsigned `idx >= len` compare then traps (`TRAP_BOUNDS`) on both negative and
-//! too-large indices, exactly like the LLVM backend.
+//! too-large indices, exactly like the LLVM backend. An `ArrayBounds` / `SliceBounds` site
+//! certified by `--proofs` addresses the element with no index compare (a view's negative
+//! length and list-backing guards stay: they defend against malformed foreign views).
 
 use super::JitError;
 use super::lower::FnLowerer;
@@ -198,14 +200,19 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
 
     // @sace-calls err
     // @sace-calls trap_if
-    /// Bounds-checked address of element `index` (of type `index_ty`) in the array at `base`.
-    pub fn checked_elem_ptr(&mut self, base: Value, arr_ty: &MirType, index: Value, index_ty: &MirType) -> Result<Value, JitError> {
+    /// Bounds-checked (unless `proved`) address of element `index` (of type `index_ty`) in the
+    /// array at `base`.
+    pub fn checked_elem_ptr(&mut self, base: Value, arr_ty: &MirType, index: Value, index_ty: &MirType, proved: bool) -> Result<Value, JitError> {
         if let MirType::Slice(elem) = arr_ty {
             let idx = self.widen_i64(index, index_ty);
             let len = self.load_word(base, 8);
             let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, len, 0);
-            let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
-            let bad = self.b.ins().bor(neg, oob);
+            let bad = if proved {
+                neg
+            } else {
+                let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+                self.b.ins().bor(neg, oob)
+            };
             self.trap_if(bad, TRAP_BOUNDS);
             let ptr = self.view_base(base);
             return Ok(self.index_addr(ptr, idx, self.mir().size_of(elem)));
@@ -214,20 +221,22 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             return self.err(format!("element access on non-array {arr_ty:?}"));
         };
         let idx = self.widen_i64(index, index_ty);
-        let len = i64::try_from(*len).unwrap_or(i64::MAX);
-        let oob = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, idx, len);
-        self.trap_if(oob, TRAP_BOUNDS);
+        if !proved {
+            let len = i64::try_from(*len).unwrap_or(i64::MAX);
+            let oob = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+            self.trap_if(oob, TRAP_BOUNDS);
+        }
         let stride = self.mir().size_of(elem);
         Ok(self.index_addr(base, idx, stride))
     }
 
     // @sace-calls scalar
     // @sace-calls checked_elem_ptr
-    /// Address of `array[index]` (array first, then index, then the bounds check).
-    pub fn array_elem_ptr(&mut self, array: &MirExpr, index: &MirExpr) -> Result<Value, JitError> {
+    /// Address of `array[index]` (array first, then index, then the bounds check unless `proved`).
+    pub fn array_elem_ptr(&mut self, array: &MirExpr, index: &MirExpr, proved: bool) -> Result<Value, JitError> {
         let base = self.agg_ptr(array)?;
         let i = self.scalar(index)?;
-        self.checked_elem_ptr(base, &array.ty, i, &index.ty)
+        self.checked_elem_ptr(base, &array.ty, i, &index.ty, proved)
     }
 
     // @sace-calls write_agg
@@ -238,8 +247,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls clif_store_scalar
     // @sace-calls elem_scrub
     // @sace-calls clif_elem_store
-    /// `arraySet(edit place, index, value)`: index, then value, then bounds check and store.
-    pub fn lower_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), JitError> {
+    /// `arraySet(edit place, index, value)`: index, then value, then bounds check (unless
+    /// `proved`) and store.
+    pub fn lower_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr, proved: bool) -> Result<(), JitError> {
         let (MirType::Array(elem, _) | MirType::Slice(elem)) = &place.ty else {
             return self.err(format!("`arraySet` on non-array {:?}", place.ty));
         };
@@ -256,7 +266,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             self.scalar(value)?
         };
         let (base, ty) = self.place_addr(place)?;
-        let at = self.checked_elem_ptr(base, &ty, i, &index.ty)?;
+        let at = self.checked_elem_ptr(base, &ty, i, &index.ty, proved)?;
         if elem.is_aggregate() {
             self.clif_elem_store(scrub.as_ref(), at, staged, elem)?;
         } else {

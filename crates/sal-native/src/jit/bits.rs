@@ -7,7 +7,8 @@
 //! in its own width (catching negative and too-large counts alike, `TRAP_OVERFLOW`), after
 //! which a count of a different width is truncated or zero-extended to the value width.
 //! `>>` is arithmetic for signed and logical for unsigned values; shifted-out bits are
-//! discarded, matching the interpreter and `SAL-MIR` constant folding.
+//! discarded, matching the interpreter and `SAL-MIR` constant folding. A `ShiftCount` /
+//! `RotateCount` site certified by `--proofs` skips the count compare and its trap branch.
 
 use super::JitError;
 use super::driver::scalar_type;
@@ -22,8 +23,9 @@ use std::cmp::Ordering;
 
 impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls checked_count
-    /// `&`, `|`, `^`, `<<`, `>>` on integer operands (left operand evaluated first).
-    pub fn bitwise(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<Value, JitError> {
+    /// `&`, `|`, `^`, `<<`, `>>` on integer operands (left operand evaluated first); `proved`:
+    /// the shift count is certified in range.
+    pub fn bitwise(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, proved: bool) -> Result<Value, JitError> {
         let MirType::Int(w) = lhs.ty else {
             return self.err(format!("bitwise `{op}` on non-integer {:?}", lhs.ty));
         };
@@ -34,11 +36,11 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             BinOp::BitOr => self.b.ins().bor(l, r),
             BinOp::BitXor => self.b.ins().bxor(l, r),
             BinOp::Shl => {
-                let c = self.checked_count(r, &rhs.ty, w)?;
+                let c = self.checked_count(r, &rhs.ty, w, proved)?;
                 self.b.ins().ishl(l, c)
             }
             BinOp::Shr => {
-                let c = self.checked_count(r, &rhs.ty, w)?;
+                let c = self.checked_count(r, &rhs.ty, w, proved)?;
                 if w.is_signed() { self.b.ins().sshr(l, c) } else { self.b.ins().ushr(l, c) }
             }
             _ => return self.err(format!("`{op}` is not a bitwise operator")),
@@ -46,18 +48,21 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     }
 
     // @sace-calls scalar_type
-    /// Trap unless `0 <= count < bits(w)`, then return the count in the value's width.
-    fn checked_count(&mut self, count: Value, count_ty: &MirType, w: IntWidth) -> Result<Value, JitError> {
+    /// Trap unless `0 <= count < bits(w)` (unless `proved`), then return the count in the
+    /// value's width.
+    fn checked_count(&mut self, count: Value, count_ty: &MirType, w: IntWidth, proved: bool) -> Result<Value, JitError> {
         let MirType::Int(cw) = count_ty else {
             return self.err(format!("shift / rotate count of type {count_ty:?}"));
         };
-        let bad = if cw.bit_width() == 128 {
-            let limit = self.wide_const(i128::from(w.bit_width()));
-            self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, count, limit)
-        } else {
-            self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, count, i64::from(w.bit_width()))
-        };
-        self.trap_if(bad, TRAP_OVERFLOW);
+        if !proved {
+            let bad = if cw.bit_width() == 128 {
+                let limit = self.wide_const(i128::from(w.bit_width()));
+                self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, count, limit)
+            } else {
+                self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, count, i64::from(w.bit_width()))
+            };
+            self.trap_if(bad, TRAP_OVERFLOW);
+        }
         let w = if w.bit_width() == 128 { IntWidth::UInt64 } else { w };
         let vt = scalar_type(&MirType::Int(w));
         Ok(match cw.bit_width().cmp(&w.bit_width()) {
@@ -68,14 +73,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     }
 
     // @sace-calls checked_count
-    /// `rotateLeft` (`left`) / `rotateRight` of `value` by a checked `count`.
-    pub fn rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr) -> Result<Value, JitError> {
+    /// `rotateLeft` (`left`) / `rotateRight` of `value` by a checked (or `proved`) `count`.
+    pub fn rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr, proved: bool) -> Result<Value, JitError> {
         let MirType::Int(w) = value.ty else {
             return self.err(format!("rotate of non-integer {:?}", value.ty));
         };
         let v = self.scalar(value)?;
         let c = self.scalar(count)?;
-        let c = self.checked_count(c, &count.ty, w)?;
+        let c = self.checked_count(c, &count.ty, w, proved)?;
         if w.bit_width() == 128 {
             let inverse = self.b.ins().ineg(c);
             let (l, r) = if left { (c, inverse) } else { (inverse, c) };

@@ -23,13 +23,17 @@ pub fn array_parts(ty: &MirType) -> Result<(&MirType, usize), EmitError> {
     }
 }
 
-/// `&` `|` `^` `<<` `>>` on the integer type `ty`.
+/// `&` `|` `^` `<<` `>>` of node `e` on its integer type (a certified shift count is unchecked).
 // @sace-calls kt_to_method
-pub fn bitwise(op: BinOp, lhs: &MirExpr, rhs: &MirExpr, ty: &MirType, cx: &FnCx<'_>) -> Result<String, EmitError> {
-    let MirType::Int(w) = ty else {
-        return Err(unsupported(TARGET, format!("bitwise `{op}` on `{ty:?}`")));
+// @sace-calls direct_shift
+pub fn bitwise(e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+    let MirType::Int(w) = &e.ty else {
+        return Err(unsupported(TARGET, format!("bitwise `{op}` on `{:?}`", e.ty)));
     };
     let (a, b, bits) = (expr(lhs, cx)?, expr(rhs, cx)?, w.bit_width());
+    if let Some(direct) = super::kotlin_proved::direct_shift(e, op, *w, (&a, &b), cx) {
+        return Ok(direct);
+    }
     let wide = match op {
         BinOp::BitAnd => format!("(({a}).toLong() and ({b}).toLong())"),
         BinOp::BitOr => format!("(({a}).toLong() or ({b}).toLong())"),
@@ -57,13 +61,15 @@ pub fn kt_pop_count(op: sal_mir::mir::BitCount, value: &MirExpr, cx: &FnCx<'_>) 
     })
 }
 
-/// `rotateLeft` / `rotateRight` (the count traps outside `0..bits`).
-pub fn rotate(left: bool, value: &MirExpr, count: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+/// `rotateLeft` / `rotateRight` of node `e` (the count traps outside `0..bits` unless certified).
+// @sace-calls direct_rotate
+pub fn rotate(e: &MirExpr, left: bool, value: &MirExpr, count: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
     let MirType::Int(w) = value.ty else {
         return Err(unsupported(TARGET, format!("rotate of `{:?}`", value.ty)));
     };
     let (v, n) = (expr(value, cx)?, expr(count, cx)?);
-    Ok(format!("salRot(({v}).toLong(), ({n}).toLong(), {}, {left}).{}()", w.bit_width(), kt_to_method(w)))
+    Ok(super::kotlin_proved::direct_rotate(e, left, w, (&v, &n), cx)
+        .unwrap_or_else(|| format!("salRot(({v}).toLong(), ({n}).toLong(), {}, {left}).{}()", w.bit_width(), kt_to_method(w))))
 }
 
 /// `[e0, e1, ...]` as a fresh `arrayOf<T>` (aggregate elements are copied in).
@@ -80,11 +86,15 @@ pub fn array_lit(items: &[MirExpr], ty: &MirType, cx: &FnCx<'_>) -> Result<Strin
     Ok(format!("arrayOf<{}>({})", kt_type(elem)?, vals.join(", ")))
 }
 
-/// The bounds-checked element slot `array[index]` (an element reference for aggregates).
+/// The element slot `array[index]` of node `e` (an element reference for aggregates), bounds
+/// checked unless its `ArrayBounds` site is certified.
 // @sace-calls array_parts
-pub fn array_get(array: &MirExpr, index: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+// @sace-calls direct_index
+pub fn array_get(e: &MirExpr, array: &MirExpr, index: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
     let (_, len) = array_parts(&array.ty)?;
-    Ok(format!("({})[salIdx(({}).toLong(), {len})]", expr(array, cx)?, expr(index, cx)?))
+    let idx = expr(index, cx)?;
+    let slot = super::kotlin_proved::direct_index(e, &idx, cx).unwrap_or_else(|| format!("salIdx(({idx}).toLong(), {len})"));
+    Ok(format!("({})[{slot}]", expr(array, cx)?))
 }
 
 /// A `Slice<T>` view operation (bounds checked by the `salSubSlice` / `salSliceGet` helpers);

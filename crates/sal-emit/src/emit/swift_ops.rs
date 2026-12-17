@@ -119,8 +119,15 @@ impl FnCx<'_> {
     // @sace-calls expr
     // @sace-calls checked
     // @sace-calls int_name
-    pub(super) fn unary(&self, op: UnaryOp, operand: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls unchecked_neg
+    /// Operator `op` of node `e` on `operand` (a certified negation wraps, see `swift_proofs`).
+    pub(super) fn unary(&self, e: &MirExpr, op: UnaryOp, operand: &MirExpr) -> Result<String, EmitError> {
         let x = self.expr(operand)?;
+        if op == UnaryOp::Neg
+            && let Some(raw) = self.unchecked_neg(e, &operand.ty, &x)
+        {
+            return Ok(raw);
+        }
         Ok(match (op, &operand.ty) {
             (UnaryOp::Not, MirType::Bool) => format!("!({x})"),
             (UnaryOp::Not, _) => format!("(({x}) == 0)"),
@@ -133,17 +140,22 @@ impl FnCx<'_> {
     }
 
     /// Checked integer / exact `Decimal` arithmetic, checked shifts, UTF-8 `String` order,
-    /// `SalEq` aggregate equality, and native operators for the rest.
+    /// `SalEq` aggregate equality, and native operators for the rest. Every check of node `e`
+    /// certified prints its unchecked form instead (see `swift_proofs`).
     // @sace-calls cond
     // @sace-calls expr
     // @sace-calls op_token
     // @sace-calls checked
-    pub(super) fn binary(&self, op: BinOp, l: &MirExpr, r: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls unchecked_binary
+    pub(super) fn binary(&self, e: &MirExpr, op: BinOp, l: &MirExpr, r: &MirExpr) -> Result<String, EmitError> {
         let tok = op_token(op);
         if matches!(op, BinOp::And | BinOp::Or) {
             return Ok(format!("(({}) {tok} ({}))", self.cond(l)?, self.cond(r)?));
         }
         let (a, b) = (self.expr(l)?, self.expr(r)?);
+        if let Some(raw) = self.unchecked_binary(e, op, &l.ty, (&a, &b)) {
+            return Ok(raw);
+        }
         let flag = |x: &str| format!("(({x}) ? 1 : 0)");
         Ok(match (&l.ty, op) {
             (MirType::Int(w), BinOp::Add) => checked(*w, &format!("({a}).addingReportingOverflow({b})")),
@@ -166,12 +178,18 @@ impl FnCx<'_> {
         })
     }
 
-    /// Checked conversion of `inner` into `dst` (out-of-range integers, NaN and out-of-range
-    /// floats, and non-finite / overflowing `Decimal`s all trap).
+    /// Checked conversion of `inner` into the type of cast node `e` (out-of-range integers, NaN
+    /// and out-of-range floats, and non-finite / overflowing `Decimal`s all trap; a certified
+    /// narrowing integer cast truncates, see `swift_proofs`).
     // @sace-calls expr
     // @sace-calls swift_ty
-    pub(super) fn cast(&self, inner: &MirExpr, dst: &MirType) -> Result<String, EmitError> {
+    // @sace-calls unchecked_cast
+    pub(super) fn cast(&self, e: &MirExpr, inner: &MirExpr) -> Result<String, EmitError> {
+        let dst = &e.ty;
         let (x, d) = (self.expr(inner)?, swift_ty(dst)?);
+        if let Some(raw) = self.unchecked_cast(e, &inner.ty, (dst, &d), &x) {
+            return Ok(raw);
+        }
         let float = |t: &MirType| matches!(t, MirType::Float32 | MirType::Float64);
         Ok(match (&inner.ty, dst) {
             (src, _) if src == dst => x,

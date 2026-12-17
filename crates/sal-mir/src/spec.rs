@@ -73,6 +73,8 @@ pub struct MirContract {
     pub old_params: Vec<String>,
     /// `true` when `ensures` predicates take a trailing `result` parameter.
     pub has_result: bool,
+    /// `true` when an `ensures` snapshot `old(e)` is not surely a scalar (see `spec_old_scalar`).
+    pub old_opaque: bool,
 }
 
 impl MirContract {
@@ -96,6 +98,8 @@ pub struct SpecModule {
     pub laws: Vec<MirLaw>,
     /// Qualified base function names that declare at least one `target(...)` override.
     pub target_overridden: BTreeSet<String>,
+    /// MIR names of the functions whose only effect is `alloc` (`FIR` 3.2 pure sequences).
+    pub alloc_only: BTreeSet<String>,
 }
 
 impl SpecModule {
@@ -108,6 +112,13 @@ impl SpecModule {
     #[must_use]
     pub fn requires_count(&self, function: &str) -> u32 {
         self.contract(function).map_or(0, |c| u32::try_from(c.requires.len()).unwrap_or(u32::MAX))
+    }
+
+    /// `true` when `FIR` may lower `f`: `effects none`, or `alloc` alone (allocation is not
+    /// observable in value semantics; every runtime builtin `FIR` cannot model fails closed).
+    #[must_use]
+    pub fn fir_pure(&self, f: &crate::mir::MirFunction) -> bool {
+        f.pure || self.alloc_only.contains(&f.name)
     }
 }
 
@@ -183,12 +194,14 @@ fn spec_err(function: &str, message: impl Into<String>) -> MirError {
 // @sace-calls index_spec_overrides
 // @sace-calls resolve_spec_entries
 // @sace-calls spec_reachable_fixpoint
+// @sace-calls user_eq_helper
 /// Lower the spec view of `module` (see module docs), keeping transitive `target(...)` overrides.
 ///
 /// # Errors
-/// Returns [`MirError`] if monomorphization, lowering, or verification fails, or if a
-/// parameter name collides with a synthesized `__old_<p>` / `result` parameter.
+/// Returns [`MirError`] if monomorphization, lowering, or verification fails, if a parameter name
+/// collides with a synthesized `__old_<p>` / `result`, or for a user `__sal_eq_*` function.
 pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Result<SpecModule, MirError> {
+    if let Some(name) = crate::mir::origin::user_eq_helper(module) { return Err(spec_err(name, "a user function named like a synthesized structural `==` helper (`__sal_eq_*`) would be verified as derived equality: rename it")); }
     let expanded = sal_core::expand_module_target_overrides_for_spec_cow(module);
     let idx = crate::spec_reach::index_spec_overrides(module, expanded.as_ref());
     let resolved = entries.map(|list| crate::spec_reach::resolve_spec_entries(&idx, list)).transpose()?;
@@ -205,9 +218,13 @@ pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Re
     let mono = crate::refined::propagate_refined_contracts(&mono).into_owned();
     let mut items = Vec::with_capacity(mono.items.len());
     let mut contracts = BTreeMap::new();
+    let mut alloc_only = BTreeSet::new();
     for item in mono.items {
         match item {
             Item::Fn(mut f) => {
+                if f.sig.effects.effects.len() == 1 && f.sig.effects.contains_any(&["alloc"]) {
+                    alloc_only.insert(spec_mir_name(&f.sig));
+                }
                 let (preds, contract) = spec_predicates(&f)?;
                 f.contracts.clear();
                 items.push(Item::Fn(f));
@@ -237,7 +254,7 @@ pub fn lower_module_to_spec_mir(module: &Module, entries: Option<&[&str]>) -> Re
             return Err(spec_err(&law.name, format!("law predicate `{m}` was not lowered")));
         }
     }
-    Ok(SpecModule { mir, contracts, laws, target_overridden: idx.target_overridden })
+    Ok(SpecModule { mir, contracts, laws, target_overridden: idx.target_overridden, alloc_only })
 }
 
 // @sace-calls spec_predicate_fn
@@ -266,13 +283,8 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
         ens_params.push(Param { mode: ParamMode::Read, name: SPEC_RESULT.to_string(), ty: sig.ret.clone(), span: sig.span });
     }
     let mut preds = Vec::new();
-    let mut contract = MirContract {
-        function: function.clone(),
-        requires: Vec::new(),
-        ensures: Vec::new(),
-        old_params: edits.iter().map(|p| p.name.clone()).collect(),
-        has_result,
-    };
+    let old_params = edits.iter().map(|p| p.name.clone()).collect();
+    let mut contract = MirContract { function: function.clone(), requires: Vec::new(), ensures: Vec::new(), old_params, has_result, old_opaque: false };
     for clause in &f.contracts {
         let (pred, list) = match clause {
             ContractClause::Requires(e, _) => {
@@ -281,7 +293,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
             }
             ContractClause::Ensures(e, _) => {
                 let mut e = e.clone();
-                spec_strip_old(&mut e, &renames).map_err(|m| spec_err(&function, m))?;
+                spec_strip_old(&mut e, &renames, &mut contract.old_opaque).map_err(|m| spec_err(&function, m))?;
                 let name = format!("{SPEC_ENSURES_PREFIX}{function}#{}", contract.ensures.len());
                 (spec_predicate_fn(sig, name, &ens_params, e), &mut contract.ensures)
             }
@@ -305,15 +317,33 @@ fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr) -> 
 
 // @sace-calls spec_rename_vars
 // @sace-calls spec_walk_children
-/// Replaces every `old(e)` in `e` by `e` with each `edit` parameter read as its `__old_` copy.
-fn spec_strip_old(e: &mut Expr, renames: &BTreeMap<String, String>) -> Result<(), String> {
+// @sace-calls spec_old_scalar
+/// Replaces every `old(e)` in `e` by `e` with each `edit` parameter read as its `__old_` copy
+/// (`opaque`: set when one `e` is not surely a scalar).
+fn spec_strip_old(e: &mut Expr, renames: &BTreeMap<String, String>, opaque: &mut bool) -> Result<(), String> {
     if let Expr::Old { expr: inner, .. } = e {
         let mut inner = std::mem::replace(inner.as_mut(), Expr::BoolLit(false, sal_core::ast::Span::new(0, 0)));
+        *opaque |= !spec_old_scalar(&inner);
         spec_rename_vars(&mut inner, renames)?;
         *e = inner;
         return Ok(());
     }
-    spec_walk_children(e, &mut |child| spec_strip_old(child, renames))
+    spec_walk_children(e, &mut |child| spec_strip_old(child, renames, opaque))
+}
+
+/// `true` when `old(e)` surely snapshots a scalar (a literal, an operator, or an integer / `Bool`
+/// builtin: `old(bytesLength(b))`), never a `Bytes` / `List` handle an in-place update changes.
+fn spec_old_scalar(e: &Expr) -> bool {
+    use sal_core::builtins::ContainerRole::{B, I};
+    match e {
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::Unary { .. } | Expr::Binary { .. } => true,
+        Expr::Cast { expr, .. } | Expr::UnitWrap { expr, .. } => spec_old_scalar(expr),
+        Expr::Call { callee, .. } => sal_core::builtins::lookup_builtin(callee).is_some_and(|b| {
+            b.container.is_none_or(|c| matches!(c.ret, I | B))
+                && matches!(b.ret, "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Bool")
+        }),
+        _ => false,
+    }
 }
 
 // @sace-calls spec_walk_children
@@ -385,26 +415,13 @@ fn spec_check_binders(e: &Expr, renames: &BTreeMap<String, String>) -> Result<()
 /// Applies `f` to every direct sub-expression of `e` (including those inside its blocks).
 fn spec_walk_children(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> Result<(), String>) -> Result<(), String> {
     match e {
-        Expr::UnitWrap { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::Unary { expr, .. }
-        | Expr::FieldAccess { base: expr, .. }
-        | Expr::Try { expr, .. }
-        | Expr::Old { expr, .. } => f(expr),
+        Expr::UnitWrap { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { expr, .. } | Expr::FieldAccess { base: expr, .. }
+        | Expr::Try { expr, .. } | Expr::Old { expr, .. } => f(expr),
         Expr::Binary { lhs, rhs, .. } => f(lhs).and_then(|()| f(rhs)),
         Expr::Call { args, .. } => args.iter_mut().try_for_each(|a| f(&mut a.expr)),
-        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
-            f(receiver)?;
-            args.iter_mut().try_for_each(|a| f(&mut a.expr))
-        }
-        Expr::If { cond, then_body, else_body, .. } => {
-            f(cond)?;
-            then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            f(scrutinee)?;
-            arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))
-        }
+        Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => f(receiver).and_then(|()| args.iter_mut().try_for_each(|a| f(&mut a.expr))),
+        Expr::If { cond, then_body, else_body, .. } => f(cond).and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
+        Expr::Match { scrutinee, arms, .. } => f(scrutinee).and_then(|()| arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Expr::ArrayLit { elements, .. } => elements.iter_mut().try_for_each(f),
         Expr::Closure { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => Ok(()),
@@ -421,9 +438,7 @@ fn spec_walk_stmt(stmt: &mut Stmt, f: &mut dyn FnMut(&mut Expr) -> Result<(), St
         Stmt::While { cond: e, body, .. } | Stmt::ForEach { iter: e, body, .. } => {
             f(e).and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)))
         }
-        Stmt::ForRange { start, end, body, .. } => f(start)
-            .and_then(|()| f(end))
-            .and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f))),
+        Stmt::ForRange { start, end, body, .. } => f(start).and_then(|()| f(end)).and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f))),
         Stmt::Match { scrutinee, arms, .. } => f(scrutinee)
             .and_then(|()| arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => f(e),

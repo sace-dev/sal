@@ -5,8 +5,8 @@
 
 # Verified Mutable Value Semantics, Symbol-Addressed Locality, and Defense-in-Depth Oracles in SAL
 
-**Target System:** SAL Core Language · SACE Symbol Graph · 20 Lean 4.36 Suites · 10 Quint Models · 4-Layer Oracle
-**Verified Corpus:** `proofs/SAL/` (191 files, 717 theorems, 0 `sorry`) · `models/check.sh` (10 models, 51 invariants, 26 planted bugs)
+**Target System:** SAL Core Language · SACE Symbol Graph · 20 Lean 4.36 Suites · 14 Quint Models · 4-Layer Oracle
+**Verified Corpus:** `proofs/SAL/` (206 files, 768 theorems, 0 `sorry`; 188 audited `SAL.*` modules, 8,663 decls, 476 lake jobs) · `models/check.sh` (14 models, 71 named invariants / 70 in `InvAll`, 33 planted bugs)
 
 ## Abstract
 
@@ -18,13 +18,13 @@ separating-logic proof obligations that scale poorly across module boundaries.
 This monograph presents SAL's **verified core architecture**, which decouples language semantics
 from both source files (via SACE, a typed symbol-addressed dependency graph) and mutable aliasing
 (via Mutable Value Semantics, MVS). We formalize and machine-check 20 Lean 4.36 suites comprising
-**191 files and 717 theorems**—covering core type/effect/linearity/`Secret<T>` soundness, Phase 1
+**206 files and 768 theorems** (188 audited `SAL.*` modules, 8,663 declarations, 476 lake jobs)—covering core type/effect/linearity/`Secret<T>` soundness, Phase 1
 structured cancellation, `may_suspend` polymorphism, task-scoped regions, and post-quantum policy
 enforcement; observational equivalence between refcounted Copy-on-Write (CoW) and deep-copy value
 semantics; $O(1)$-symbol edit locality, epoch-pinned live hot-swap, and WASM/WGSL refinement. Because
 `0 sorry` is necessary but insufficient, SAL pairs kernel-level axiom auditing (`sal-axiom-audit`)
 and fresh `leanchecker --fresh` replay (with 5 adversarial negative probes, including a zero-axiom
-`debug.skipKernelTC` proof of `False`) with **10 Quint models, 51 named invariants, and 26 planted
+`debug.skipKernelTC` proof of `False`) with **14 Quint models, 71 named invariants (70 in `InvAll`), and 33 planted
 negative bugs**, plus a four-layer differential execution oracle (compiled `sal-lean-oracle`
 answering 10,003 queries in 22 ms, Quint ITF trace replay, Decimal128/multi-target voting, and
 metamorphic determinism). Validated across 96-core AWS burn-in Runs 1–4, this defense-in-depth stack
@@ -51,8 +51,8 @@ binaries.
 
 ```mermaid
 flowchart TB
-  lean_suites["20 Lean 4.36 Suites<br/>191 Files · 717 Theorems · 0 sorry"] --> axiom_gate["Axiom Audit + leanchecker --fresh<br/>Std3 Only · 5 Negative Probes"]
-  quint_models["10 Quint State-Machine Models<br/>51 Invariants · 26 Planted Bugs"] --> apalache_bmc["Apalache BMC + Simulation<br/>1.12M Traces · 38/38 Depth Checks"]
+  lean_suites["20 Lean 4.36 Suites<br/>206 Files · 768 Theorems · 0 sorry"] --> axiom_gate["Axiom Audit + leanchecker --fresh<br/>Std3 Only · 5 Negative Probes"]
+  quint_models["14 Quint State-Machine Models<br/>71 Invariants · 33 Planted Bugs"] --> apalache_bmc["Apalache BMC + Simulation<br/>1.12M Traces · 38/38 Depth Checks"]
   lean_suites --> lean_oracle["Compiled sal-lean-oracle<br/>BatchChecker · BatchPolicy · 10k/22ms"]
   quint_models --> itf_replay["Quint ITF Trace Replay<br/>quint_trace_replay.rs"]
   lean_oracle --> itf_replay
@@ -94,7 +94,7 @@ expression core with explicit effect budgets, unit-tagged integers, linear `must
 
 ### 2.2 Phase 1 Concurrency, Regions, Post-Quantum Crypto, and Arenas
 
-`proofs/SAL/Phase1.lean` (7 files, 30 theorems) and `proofs/SAL/ChoiceAndArena.lean` (8 files, 27
+`proofs/SAL/Phase1.lean` (8 files, 30 theorems) and `proofs/SAL/ChoiceAndArena.lean` (9 files, 27
 theorems) extend the verified metatheory to SAL's Phase 1 language mechanisms:
 - **Closures and structured cancellation (`ClosuresCancel.lean`, `CancelSafety.lean`):**
   `closure_capture_exclusivity` and `no_edit_alias` forbid aliased `edit` captures across concurrent
@@ -119,8 +119,8 @@ theorems) extend the verified metatheory to SAL's Phase 1 language mechanisms:
 
 ## 3. Mutable Value Semantics and Copy-on-Write Equivalence
 
-SAL's memory model (`proofs/SAL/MvsMemory.lean` and 18 modules under `proofs/SAL/Mvs/`, totaling 71
-theorems) proves that value-semantic mutation can execute in-place with zero garbage collection and
+SAL's memory model (`proofs/SAL/MvsMemory.lean` and 26 modules under `proofs/SAL/Mvs/`, including
+`CowOwn*`, totaling 107 theorems) proves that value-semantic mutation can execute in-place with zero garbage collection and
 zero `'a` lifetime annotations.
 
 **Copy-on-Write Observational Simulation.** The formal model pairs a high-level deep-copy value
@@ -231,8 +231,8 @@ theorem SALKernelProbe.falseProof : False := SALKernelProbe.probe
 SAL defeats all three vectors in `burnin/lean_verify.sh` and `burnin/lean_kernel_check.sh`:
 1. **Direct body-walking axiom audit (`proofs/SAL/AxiomAudit.lean`):** `lake exe sal-axiom-audit`
    ignores `.olean` axiom summaries and transitively walks the raw `type` and `value` expressions of
-   every declaration under `SAL` (7,736 declarations across 169 compiled modules in the verified
-   gate), failing if any axiom leaves $\{\texttt{propext}, \texttt{Classical.choice},
+   every declaration under `SAL` (8,663 declarations across 188 audited `SAL.*` modules and 476
+   `lake` jobs; up from 7,736 declarations / 169 modules in the Run 4 snapshot), failing if any axiom leaves $\{\texttt{propext}, \texttt{Classical.choice},
    \texttt{Quot.sound}\}$. Every run self-tests against **4 compiled negative probes** (`NativeDecide`,
    `BvDecide`, `Sorry`, `CustomAxiom`) and fails if any probe is not rejected with `AXIOM_AUDIT FAIL`.
 2. **Independent fresh kernel replay (`burnin/lean_kernel_check.sh`):** Aggregates all SAL modules
@@ -241,11 +241,11 @@ SAL defeats all three vectors in `burnin/lean_verify.sh` and `burnin/lean_kernel
    rejected by both the forbidden-token scanner and `leanchecker` with
    `(kernel) declaration type mismatch`.
 
-### 5.2 Ten Quint Models, 51 Invariants, and 26 Planted Negative Bugs
+### 5.2 Fourteen Quint Models, 71 Named Invariants, and 33 Planted Negative Bugs
 
 Formal state-machine specs are prone to vacuous invariants that pass only because transitions are
 over-constrained. `models/check.sh` therefore enforces a **planted-bug contract**: every one of
-SAL's 10 Quint models pairs its safety invariants with concrete mutated bug modules (`*_bug.qnt`)
+SAL's 14 Quint models pairs its safety invariants with concrete mutated bug modules (`*_bug.qnt`)
 that break one specific guard and must trigger `error: Invariant violated` with the exact expected
 `❌ Inv*` counterexample trace.
 
@@ -261,7 +261,11 @@ that break one specific guard and must trigger `error: Invariant violated` with 
 | 8 | `sal_closures_regions.qnt` | 6 | 6 (`alias`, `cancel_must`, `suspend_poly`, `effect_poly`, `region_escape`, `region_reclaim`) | `InvCaptureExclusivity`, `InvMustConservation`, `InvNonSuspendingNeverSuspends`, `InvEffectPolymorphism`, `InvRegionNonEscape`, `InvCollectiveReclaim` |
 | 9 | `sal_crypto_policy.qnt` | 3 | 3 (`downgrade`, `nonce`, `keyring`) | `InvStrictNoDowngrade`, `InvNonceSingleUse`, `InvKeyRingAtomic` |
 | 10 | `sal_proof_cache.qnt` | 4 | 5 (`stale`, `callee`, `export`, `desync`, `forgery`) | `InvNoStaleProof`, `InvElidedRequiresHold`, `InvNoDesyncedVerdict`, `InvNoForgedProof` |
-| | **Total** | **51** | **26 nondeterministic planted bugs** | **All 10 models + 26/26 bugs verified; 38/38 Apalache depth checks (`NoError`)** |
+| 11 | `sal_container_slots.qnt` | 5 | 1 (`bug`) | `InvRefcountConservation` (+ `InvExactWordCount`, `InvNoUseAfterFree`, `InvNoLeakedChild`, `InvBufferRc`) |
+| 12 | `sal_direct_own.qnt` | 6 | 2 (`bug`, `noop_bug`) | `InvExclusiveUnique` (+ `InvInPlaceExclusive`, `InvDirectFreeExclusive`, `InvNoDoubleFree`, `InvExactRefcounts`) |
+| 13 | `sal_cow_own.qnt` | 6 | 3 (`inplace_bug`, `kidrc_bug`, `secret_bug`) | `InvInPlaceUnique`, `InvExactRefcounts`, `InvSecretKept` (+ `InvIsolation`, `InvSecretScrubbed`) |
+| 14 | `sal_itf_vault.qnt` | 3 (2 in `InvAll`) | 1 (`overdraft_bug`) | `InvNoOverdraft` (+ `InvTotalMatchesSlots`, `InvTotalFitsInt32`) |
+| | **Total** | **71 (70 in `InvAll`)** | **33 nondeterministic planted bugs** | **All 14 models + 33/33 bugs verified; 38/38 Apalache depth checks (`NoError`)** |
 
 **BMC Encoding Lesson.** Under Apalache symbolic model checking (`burnin/quint_burnin.sh`), dynamic
 `.indices()` calls and maps nested inside map keys caused >35-minute solver timeouts on
@@ -287,7 +291,7 @@ models and binaries through a four-layer execution oracle (`docs/explanation/FOR
    Python's independent Decimal128 implementation (`sal_interp_oracle.rs`) and runs differential
    parity across SAL's 10 runtime/host/device targets (`TargetId` in `crates/sal-mir/src/targets.rs`:
    Cranelift JIT, Cranelift AOT, WASM, C11, Rust, Swift 6, Kotlin/JVM, JS/V8, IEC 61131-3 ST, and
-   WGSL) alongside the LLVM and Lean 4 backends (12 backends total).
+   WGSL) alongside the LLVM, Lean 4, Quint (`EmitTarget::Quint`), and GLSL ES 3.00 (`glsl.rs`) backends/extractors.
 4. **Metamorphic and Determinism Oracles (`metamorphic.rs`, `quality_suites/roundtrip.rs`):**
    Checks algebraic equivalences, formatter round trips (**128/128** with execution parity), and
    SACE insertion-order determinism (**8/8** emitted artifacts byte-identical under reversed order).
@@ -318,21 +322,21 @@ red-team review and oracle expansion far higher-yield than multi-hour fuzzing.
 
 | Assurance Layer | What It Guarantees | Remaining Gap / Unverified TCB |
 | --- | --- | --- |
-| **Lean 4.36 Metatheory** (`191 files / 717 thms`) | Unbounded semantic properties under model hypotheses; replayed by `leanchecker --fresh` | Model-to-Rust gap; Lean 4.36 kernel & `leanchecker` binary |
+| **Lean 4.36 Metatheory** (`206 files / 768 thms`) | Unbounded semantic properties under model hypotheses; replayed by `leanchecker --fresh` | Model-to-Rust gap; Lean 4.36 kernel & `leanchecker` binary |
 | **Executable Bridges** (`sal-lean-oracle`, `quint_trace_replay`) | Differential conformance of Rust checkers & Quint ITF traces against compiled Lean models | Finite sampled queries/traces; does not exhaust all Rust control paths |
-| **Quint + Apalache BMC** (`10 models / 51 invs / 26 bugs`) | State-machine safety at configured BMC depths (4–6) and 1.12M traces; non-vacuity via planted bugs | Bounded depth & finite domain encodings (`models/bmc/`) |
+| **Quint + Apalache BMC** (`14 models / 71 invs / 33 bugs`) | State-machine safety at configured BMC depths (4–6) and 1.12M traces; non-vacuity via planted bugs | Bounded depth & finite domain encodings (`models/bmc/`) |
 | **4-Layer Oracle & AWS Run 4** (`0 bugs`, 10 live targets) | End-to-end execution parity across live toolchains on tested Phase 0 core | Untested inputs, Phase 1+ live runtimes, external compilers (`rustc`/LLVM/Cranelift) |
 
 SAL narrows—without claiming to erase—the model-to-implementation gap via `lean_checker_oracle.rs`,
 `p113_lean_checker_parity.rs`, `quint_trace_replay.rs`, and `SAL.Extract.RtBridge`.
 
-### 7.2 Complete 20-Suite Lean 4.36 Theorem Inventory (`191 Files / 717 Theorems`)
+### 7.2 Complete 20-Suite Lean 4.36 Theorem Inventory (`206 Files / 768 Theorems`)
 
 | Verification Suite Group (`proofs/SAL/...`) | Files | Theorems | Headline Kernel-Checked Results (`0 sorry`, Std3 Axioms) |
 | --- | ---: | ---: | --- |
 | Core Semantics & Safety (`CoreSoundness`, `Safety`, `Host*`) | 15 | 47 | `type_soundness`, `effect_soundness`, `pure_determinism`, `secret_sink_nonflow`, `linear_must_total_conservation` |
 | Algorithmic Type/Effect Checker (`Check/`) | 7 | 13 | `check_iff_hasType`, `compile_checked_sound`, `compile_closed_sound` |
-| Mutable Value Semantics & CoW (`MvsMemory`, `Mvs/`) | 19 | 71 | `simulate`, `mvs_cow_value_semantics`, `mvs_zero_gc_memory_safety`, `exclusive_pairwise` |
+| Mutable Value Semantics & CoW (`MvsMemory`, `Mvs/`) | 27 | 107 | `simulate`, `mvs_cow_value_semantics`, `mvs_zero_gc_memory_safety`, `exclusive_pairwise`, `CowOwn*` |
 | SACE Locality & Complexity (`Sace/`, `Complexity/`) | 17 | 49 | `body_edit_locality_o1`, `contract_edit_exact_impact`, `order_independence`, `body_edit_single_symbol_linear` |
 | Exhaustive `choice` & Gen. Pool (`ChoiceAndArena`, `Choice/`) | 9 | 27 | `exhaustive_match_progress`, `pool_bounds_and_oom_atomicity`, `pool_generational_aba_safety` |
 | WASM Codegen Refinement (`CodegenRefinement`, `Codegen/`) | 7 | 11 | `wasm_refines_evalErased`, `wasm_sp_conservation`, `checked_source_to_wasm_sound` |
@@ -340,10 +344,10 @@ SAL narrows—without claiming to erase—the model-to-implementation gap via `l
 | Numeric & Decimal128 Semantics (`Numeric/`) | 9 | 60 | Exact 8-width checked arithmetic, narrowing casts, and Decimal128 operational laws |
 | WGSL GPU Shader Safety (`GpuShader*`) | 3 | 11 | `gpu_shader_zero_alloc`, `gpu_shader_race_free_lanes`, `gpu_shader_terminating_call_depth` |
 | Phase 1 Extensions (`Phase1/`) | 8 | 30 | `closure_capture_exclusivity`, `cancel_leaves_no_orphan`, `non_suspending_never_suspends`, `region_non_escape`, `secret_scrubbed_on_drop` |
-| Lean Extraction Prelude & Bridge (`Extract/Rt*`) | 18 | 147 | 8-width `SalRt` ↔ `SAL.Numeric` op bridges & 56 checked cast bridges |
+| Lean Extraction Prelude & Bridge (`Extract/Rt*`) | 25 | 162 | 8-width `SalRt` ↔ `SAL.Numeric` ops, 56 casts, plus `Decimal`, `Seq`, and `OwnAdt` bridges |
 | `sal prove` Soundness (`Prove/`) | 7 | 22 | `tier0_sound`, `enc_correct`, `vc_sound`, `elide_sound`, `lookup_sound`, `calleeBodyFree_sound` |
 | Executable Batch Oracle & Audit (`Oracle/`, `AxiomAudit`, `SAL`) | 18 | 59 | `mvs_disjoint_accepts_siblings`, `captureCheck_sound`, `ledgerRun_conserved`, `policyList_strict_non_downgrade` |
-| **Total (20 root imports in `proofs/SAL.lean`)** | **191** | **717** | **0 `sorry`, 0 custom axioms; 5 negative audit/kernel probes rejected** |
+| **Total (20 root imports in `proofs/SAL.lean`)** | **206** | **768** | **188 audited `SAL.*` modules, 8,663 decls, 476 lake jobs; 0 `sorry`, 5 probes rejected** |
 
 ### 7.3 Related Work
 
@@ -354,7 +358,7 @@ SAL narrows—without claiming to erase—the model-to-implementation gap via `l
 | **Unison** | Pure functional (GC) | Content-addressed AST hashes | Static typing; no verified systems hot-swap |
 | **IronFleet** | Managed C# / Dafny verification | File-based | TLA-style refinement + Dafny/Z3 proofs |
 | **TLA+ / Apalache** | Protocol-level state machines | Specification modules | Symbolic BMC / TLC; separate from compiler |
-| **SAL (this work)** | **Verified MVS + CoW (`MvsMemory.lean`)** | **SACE symbol graph + epoch hot-swap** | **717 Lean 4 thms + 10 Quint (26 bugs) + 4-layer oracle** |
+| **SAL (this work)** | **Verified MVS + CoW (`MvsMemory.lean`)** | **SACE symbol graph + epoch hot-swap** | **768 Lean 4 thms + 14 Quint (33 bugs) + 4-layer oracle** |
 
 **Hylo** pioneered practical MVS projections to avoid borrow-checker lifetimes; SAL adds a
 machine-checked CoW observational simulation (`MvsMemory.lean`), linear `must` conservation across
@@ -365,4 +369,4 @@ emission. **Unison** introduced content-addressed codebases; SACE adapts symbol-
 compilation to systems code with contract-boundary locality (`body_edit_locality_o1`) and
 epoch-pinned hot-swap (`UnifiedSoundness.lean`). **IronFleet** and **TLA+/Apalache** established
 state-machine refinement and symbolic BMC; SAL pairs Quint/Apalache with mandatory planted negative
-bugs (26/26 caught) and direct Quint ITF trace replay against its compiled Lean 4 oracle.
+bugs (33/33 caught) and direct Quint ITF trace replay against its compiled Lean 4 oracle.

@@ -161,13 +161,17 @@ pub fn cond(e: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
 
 // @sace-calls format_kt_int
 // @sace-calls kt_int_tag
-fn unary(op: UnaryOp, v: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+// @sace-calls direct_neg
+/// Unary `op` of node `e` on `v` (a certified signed negation is unchecked).
+fn unary(e: &MirExpr, op: UnaryOp, v: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
     let x = expr(v, cx)?;
     Ok(match (op, &v.ty) {
         (UnaryOp::Not, MirType::Int(w)) => format!("(({x}) == {})", format_kt_int(*w, 0)),
         (UnaryOp::Not, MirType::Bool) => format!("!({x})"),
         (UnaryOp::Neg, MirType::Decimal) => format!("salDecNeg({x})"),
-        (UnaryOp::Neg, MirType::Int(w)) if w.is_signed() => format!("salNeg{}({x})", kt_int_tag(*w)),
+        (UnaryOp::Neg, MirType::Int(w)) if w.is_signed() => {
+            super::kotlin_proved::direct_neg(e, *w, &x, cx).unwrap_or_else(|| format!("salNeg{}({x})", kt_int_tag(*w)))
+        }
         (UnaryOp::Neg, MirType::Int(w)) => {
             let z = format_kt_int(*w, 0);
             format!("(if (({x}) != {z}) throw ArithmeticException(\"SAL unsigned negation overflow\") else {z})")
@@ -192,7 +196,9 @@ const fn compare_token(op: BinOp) -> Option<&'static str> {
 
 // @sace-calls compare_token
 // @sace-calls kt_int_tag
-fn binary(op: BinOp, lhs: &MirExpr, rhs: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
+// @sace-calls direct_arith
+/// Binary `op` of node `e` (certified integer arithmetic is a direct Kotlin operator).
+fn binary(e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
     if matches!(op, BinOp::And | BinOp::Or) {
         let tok = if op == BinOp::And { "&&" } else { "||" };
         return Ok(format!("(({}) {tok} ({}))", cond(lhs, cx)?, cond(rhs, cx)?));
@@ -213,7 +219,8 @@ fn binary(op: BinOp, lhs: &MirExpr, rhs: &MirExpr, cx: &FnCx<'_>) -> Result<Stri
         (MirType::String, Some(tok), _) if matches!(op, BinOp::Eq | BinOp::Ne) => Ok(format!("(({a}) {tok} ({b}))")),
         (MirType::String, Some(tok), _) => Ok(format!("(salStrCmp({a}, {b}) {tok} 0)")),
         (MirType::Int(_) | MirType::Float32 | MirType::Float64 | MirType::Bool, Some(tok), _) => Ok(format!("(({a}) {tok} ({b}))")),
-        (MirType::Int(w), None, Some((name, _))) => Ok(format!("sal{name}{}({a}, {b})", kt_int_tag(*w))),
+        (MirType::Int(w), None, Some((name, _))) => Ok(super::kotlin_proved::direct_arith(e, op, *w, (&a, &b), cx)
+            .unwrap_or_else(|| format!("sal{name}{}({a}, {b})", kt_int_tag(*w)))),
         (MirType::Float32 | MirType::Float64, None, Some((name, tok))) if name != "Rem" => Ok(format!("(({a}) {tok} ({b}))")),
         _ => Err(denied()),
     }
@@ -248,17 +255,17 @@ pub fn expr(e: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
         MirExprKind::Zero => zero(&e.ty, cx.mir)?,
         MirExprKind::Local(n) => cx.names.local(n),
         MirExprKind::Field { base, field } => format!("{}.{}", expr(base, cx)?, kt_ident(field)),
-        MirExprKind::Unary { op, operand } => unary(*op, operand, cx)?,
-        MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => p111::bitwise(*op, lhs, rhs, &e.ty, cx)?,
-        MirExprKind::Binary { op, lhs, rhs } => binary(*op, lhs, rhs, cx)?,
-        MirExprKind::Cast(inner) => call::cast(inner, &e.ty, cx)?,
+        MirExprKind::Unary { op, operand } => unary(e, *op, operand, cx)?,
+        MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => p111::bitwise(e, *op, lhs, rhs, cx)?,
+        MirExprKind::Binary { op, lhs, rhs } => binary(e, *op, lhs, rhs, cx)?,
+        MirExprKind::Cast(inner) => call::cast(e, inner, cx)?,
         MirExprKind::Call { callee, args } => call::call(callee, args, cx)?,
         MirExprKind::Runtime { symbol, args, .. } => call::runtime(symbol, args, cx)?,
         MirExprKind::Record { name, fields } => call::ctor(&kt_name(name), fields, cx)?,
         MirExprKind::Variant { choice, tag, fields } => call::variant(choice, *tag, fields, cx)?,
         MirExprKind::ArrayLit(items) => p111::array_lit(items, &e.ty, cx)?,
-        MirExprKind::ArrayGet { array, index } => p111::array_get(array, index, cx)?,
-        MirExprKind::Rotate { left, value, count } => p111::rotate(*left, value, count, cx)?,
+        MirExprKind::ArrayGet { array, index } => p111::array_get(e, array, index, cx)?,
+        MirExprKind::Rotate { left, value, count } => p111::rotate(e, *left, value, count, cx)?,
         MirExprKind::BitCount(kind, value) => p111::kt_pop_count(*kind, value, cx)?,
         MirExprKind::Wrapping { op, lhs, rhs } => {
             use sal_mir::mir::WrapOp;

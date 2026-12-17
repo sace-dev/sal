@@ -135,6 +135,7 @@ fn glsl_error(e: EmitError) -> EmitError {
 // @sace-calls gpu_stage_entries
 // @sace-calls topo_fn_order
 // @sace-calls gpu_module_parts
+/// GLSL never consumes `--proofs` facts: every runtime check is kept.
 // @sace-calls glsl_helpers
 // @sace-calls glsl_fragment
 // @sace-calls glsl_points

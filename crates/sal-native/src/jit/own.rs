@@ -1,5 +1,6 @@
 //! `Own<T>` boxes in Cranelift IR over the `sal_rt_own_*` runtime: packing a value into a fresh
-//! box word by word, peeking / consuming `unbox`, deep clones, and `Drop`.
+//! box word by word, peeking / consuming `unbox` (a consumed box with child links is first made
+//! unique, so a shared box is never detached in place), `O(1)` copy-on-write clones, and `Drop`.
 //!
 //! A `T` occupies `word_count(T)` 64-bit words (its in-memory layout zero-padded to whole
 //! words; scalars are one extended / bit-cast word, `Int128` / `UInt128` two: low, high). Aggregates are staged through a zeroed
@@ -21,7 +22,7 @@ use cranelift_module::Module as ClifModule;
 enum OwnVisit {
     /// Free the child tree and zero the slot.
     Drop,
-    /// Replace the handle by a deep copy.
+    /// Replace the handle by an `O(1)` copy-on-write alias.
     Clone,
     /// Mark the slot's word as a child of the box.
     Mark(Value),
@@ -214,6 +215,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     /// is freed (scrubbed first when it holds a secret).
     fn unbox_into(&mut self, boxed: &MirExpr, take: bool, ty: &MirType, dst: Value) -> Result<(), JitError> {
         let h = self.scalar(boxed)?;
+        let h = if take && self.mir().needs_drop(ty) { self.rt("sal_rt_own_make_unique", &[h])? } else { h };
         let mir = self.mir();
         let (words, size) = (mir.word_count(ty), mir.size_of(ty));
         let direct = size == words * 8 && mir.align_of(ty) == 8;
@@ -258,9 +260,11 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         match &e.kind {
             MirExprKind::OwnNew(inner) => self.own_new(inner),
             MirExprKind::Unbox { boxed, take } => {
+                let detach = *take && matches!(e.ty, MirType::Own(_));
                 let h = self.scalar(boxed)?;
+                let h = if detach { self.rt("sal_rt_own_make_unique", &[h])? } else { h };
                 let zero = self.b.ins().iconst(types::I64, 0);
-                let symbol = if *take && matches!(e.ty, MirType::Own(_)) { "sal_rt_own_take_child" } else { "sal_rt_own_get_word" };
+                let symbol = if detach { "sal_rt_own_take_child" } else { "sal_rt_own_get_word" };
                 let w = self.rt(symbol, &[h, zero])?;
                 let w = if e.ty.fits_word64() {
                     w

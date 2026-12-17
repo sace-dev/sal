@@ -35,13 +35,13 @@ single source of truth, and they must stay 1:1:
   `listDrop` becomes `sal_rt_list_drop`, and so on in `sal_core::builtins::BUILTIN_SPECS`).
   They are lowered to `MirExprKind::Runtime { symbol, .. }`. `MirStmt::Drop` only covers `Own`
   (`MirModule::needs_drop`).
-- **`Own<T>` is already unique.** Every copy is a `DeepClone`, so every live `Own` handle is
-  `Exclusive` by construction, and `sal_rt_own_drop` already is a `DirectFree`. Track B adds
-  **no** `Own` symbols. In the pass, `OwnNew` / `DeepClone` are allocations.
+- **`Own<T>` (1.1.4 baseline → Wave 3A/4B-2 upgrade).** In 1.1.4, every copy was a `DeepClone`,
+  so `Own` was always unique and Track B added no `Own` symbols. *Post-1.1.4 update:* `Own<T>`
+  was upgraded to CoW (`CowTable<OwnBox>`) in Wave 3A, with Wave 4B-2 `excl_cow` restoring direct
+  in-place writes/drops when statically exclusive.
 - **Threads.** The runtime never spawns threads. `sal-burnin/src/concurrency.rs` hammers the
   runtime from many threads, but each handle stays on the thread that created it.
   Handles are therefore safely **thread-affine**, as decimals already are.
-
 ## 2. The locked state machine (`own_state.rs`)
 
 `OwnState = Exclusive | Shared | MaybeNull | Borrowed | Moved | Uninit` forms a join-semilattice.
@@ -106,12 +106,9 @@ violation, not a use-after-move. Both `RejectBorrowed` and `TrapUseAfterMove` ar
 
 - **R1 Alloc.** `*_new`, `OwnNew`, `DeepClone`, and the result of any `Runtime` call returning a
   fresh handle give `Exclusive`.
-- **R2 Copy.** `sal_rt_{list,map,set,queue}_clone(x)` applies `on_copy`. If the copy is `x`'s
-  last use, lower it as R3 instead:
-  - drop the clone call and the later `sal_rt_*_drop(x)`;
-  - the destination inherits `x`'s state.
-
-  This is where reuse comes from.
+- **R2 Copy.** `sal_rt_{list,map,set,queue}_clone(x)` applies `on_copy`. *(Implementation note:
+  last-use clone elision — converting a final-use copy into R3 — is intentionally unimplemented
+  and fails closed in `own_pass.rs`, keeping `on_copy` sound without liveness-driven deletion.)*
 - **R3 Move.** A `take` argument, a `return`, or a last use applies `on_move`. The source
   becomes `Moved`, and the existing MIR zeroing stays in place.
 - **R4 Borrow.**
@@ -141,7 +138,6 @@ violation, not a use-after-move. Both `RejectBorrowed` and `TrapUseAfterMove` ar
   Otherwise the call stays as `DecRefOrFree`.
 - **R9 Unknown handle-taking symbols** join the state with `Shared` (fail closed); the result
   of any call or load that is not a fresh allocation or a clone of a tracked local is `MaybeNull`.
-
 ## 3. Runtime design: direct, lock-free, and 100% safe Rust (Wave 1 Agent B)
 
 1. **Remove the mutex.** Replace `static RUNTIME: LazyLock<Mutex<RuntimeState>>` with
@@ -188,8 +184,8 @@ violation, not a use-after-move. Both `RejectBorrowed` and `TrapUseAfterMove` ar
 
 Every symbol is registered in `runtime_symbols()` and re-exported from `runtime.rs`, so JIT
 registration and `libsal_rt.a` pick it up. `runtime_rt::runtime_symbols_are_complete_and_unique`
-gains the 12 names. `Pool` (generational, never aliased) and `Own` (always unique) are unchanged.
-
+gains the 12 names. `Pool` (generational, never aliased) is unchanged; `Own<T>` was later
+upgraded to CoW (`CowTable<OwnBox>`) in Wave 3A, paired with Wave 4B-2 `excl_cow` direct paths.
 ## 4. Wave 1 task split (disjoint file ownership)
 
 **Agent A: MIR uniqueness and reuse pass** (`sal-mir` only)
@@ -234,8 +230,9 @@ gains the 12 names. `Pool` (generational, never aliased) and `Own` (always uniqu
   - `aot.rs` (`compile_module_object`);
   - make sure `rt_call` declares the new externs and that `needs_sal_runtime` still matches them;
   - new `crates/sal-native/tests/p114_direct_own.rs`;
-  - `models/check.sh` section 11 (below).
-- WASM is out of scope: `wasm/p112.rs::reject_heap_value` already rejects heap values.
+  - `models/check.sh` section 12 (below).
+- *(Historical — pre-Phase 2:)* WASM was out of scope in 1.1.4 because `wasm/p112.rs::reject_heap_value`
+  rejected heap values; Phase 2 Stage 1 later shipped the lazy WASM linear-memory heap.
 - Tests (JIT == LLVM O3 == LLVM Oz == AOT parity on 10+ SAL programs): IR for unique programs
   contains `_unique` / `_drop_direct` and IR for aliased programs does not;
   `sal_rt_live_allocations() == 0` read in a caller frame; no new traps.
@@ -246,7 +243,6 @@ gains the 12 names. `Pool` (generational, never aliased) and `Own` (always uniqu
 - State semantics are frozen by `own_state.rs` and the Quint model.
 - B's runtime traps on `rc != 1`, so any A/C mismatch surfaces as a deterministic test failure,
   never as silent aliasing.
-
 ## 5. Verification bar
 
 - `cargo test -p sal-mir`, `cargo clippy --workspace --all-targets -- -D warnings`, and
@@ -255,7 +251,7 @@ gains the 12 names. `Pool` (generational, never aliased) and `Own` (always uniqu
   final `printf`):
 
 ```bash
-printf '\n=== 11. Direct Ownership & Uniqueness Model ===\n'
+printf '\n=== 12. Direct Ownership & Uniqueness Model ===\n'
 quint test sal_direct_own.qnt --seed=0x5a1
 quint run sal_direct_own.qnt --invariant=InvAll --max-samples=2000 --max-steps=40 \
   --seed=0x5a1 --n-threads=1 --verbosity=1

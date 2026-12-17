@@ -6,10 +6,13 @@
 //! `0 <= start <= stop <= len`; element reads trap unless `0 <= i < len` (one unsigned compare
 //! of the widened index), all with `TRAP_BOUNDS` like array bounds. A list-backed view of a
 //! multi-word (`SAL-7` `InlineWords`) element uses the list's `*_words` length and reader.
+//! A `SliceBounds` site certified by `--proofs` skips its index / range compare (never the
+//! negative-length or list-backing guards of a possibly foreign view).
 
 use super::JitError;
 use super::lower::FnLowerer;
 use sal_core::numeric::IntWidth;
+use sal_mir::fir::SiteKind;
 use sal_mir::lower_abi::words_op_plan;
 use sal_mir::mir::{MirExpr, MirExprKind, MirType, TRAP_BOUNDS, ViewOp, module_slices_lists};
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -28,8 +31,13 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         }
     }
 
-    /// Trap unless `0 <= start <= stop <= len`.
-    fn check_range(&mut self, start: Value, stop: Value, len: Value) {
+    /// Trap unless `0 <= start <= stop <= len` (when `proved`, keeps the `len < 0` foreign-view guard).
+    fn check_range(&mut self, start: Value, stop: Value, len: Value, proved: bool) {
+        if proved {
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, len, 0);
+            self.trap_if(neg, TRAP_BOUNDS);
+            return;
+        }
         let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, start, 0);
         let rev = self.b.ins().icmp(IntCC::SignedGreaterThan, start, stop);
         let past = self.b.ins().icmp(IntCC::SignedGreaterThan, stop, len);
@@ -41,14 +49,18 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     /// View operand `s` (its address) and the widened index `i`, trapping unless `i` is below
     /// the view's length word `len_word`, or that word is negative (a malformed foreign view
     /// whose `len = -1` would pass every unsigned index compare).
-    fn view_index(&mut self, s: &MirExpr, i: &MirExpr, len_word: i32) -> Result<(Value, Value), JitError> {
+    fn view_index(&mut self, s: &MirExpr, i: &MirExpr, len_word: i32, proved: bool) -> Result<(Value, Value), JitError> {
         let addr = self.agg_ptr(s)?;
         let raw = self.scalar(i)?;
         let idx = self.widen_i64(raw, &i.ty);
         let len = self.load_word(addr, len_word * 8);
-        let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
         let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, len, 0);
-        let oob = self.b.ins().bor(oob, neg);
+        let oob = if proved {
+            neg
+        } else {
+            let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+            self.b.ins().bor(oob, neg)
+        };
         self.trap_if(oob, TRAP_BOUNDS);
         Ok((addr, idx))
     }
@@ -72,6 +84,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls index_addr
     // @sace-calls module_slices_lists
     // @sace-calls clif_list_elem_slot
+    // @sace-calls clif_proved
     /// Address of the checked `sliceGet` element: the array element itself, or a slot holding the
     /// list read of a list-backed view (through the `*_words` reader for a multi-word element).
     pub fn slice_elem_ptr(&mut self, e: &MirExpr) -> Result<Value, JitError> {
@@ -79,7 +92,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             return self.err("expected `sliceGet`");
         };
         let [s, i] = args.as_slice() else { return self.err("`sliceGet` expects 2 operands") };
-        let (addr, idx) = self.view_index(s, i, 1)?;
+        let (addr, idx) = self.view_index(s, i, 1, self.clif_proved(e, SiteKind::SliceBounds))?;
         let stride = self.mir().size_of(&e.ty);
         // Like LLVM, a module that never slices a `List` reads multi-word elements in place (a
         // foreign list-backed view traps), so its object needs no runtime list reader.
@@ -110,9 +123,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls ptr_word
     /// `subSlice` of the view at `addr` into `dst`: range check, then the shifted base (bytes
     /// over an array, list indices over a list) with `len = stop - start` and the same list.
-    fn sub_slice_into(&mut self, elem: &MirType, addr: Value, start: Value, stop: Value, dst: Value) {
+    fn sub_slice_into(&mut self, elem: &MirType, addr: Value, (start, stop): (Value, Value), dst: Value, proved: bool) {
         let (count, list) = (self.load_word(addr, 8), self.load_word(addr, 16));
-        self.check_range(start, stop, count);
+        self.check_range(start, stop, count, proved);
         let len = self.b.ins().isub(stop, start);
         let first = self.load_word(addr, 0);
         let stride = i64::from(self.mir().size_of(elem));
@@ -129,9 +142,11 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls sub_slice_into
     // @sace-calls slice_elem_ptr
     // @sace-calls words_op_plan
+    // @sace-calls clif_proved
     /// Materialize a view-valued operation (or an aggregate slice element) into `dst`.
     pub fn view_agg_into(&mut self, e: &MirExpr, dst: Value) -> Result<(), JitError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
+        let proved = self.clif_proved(e, SiteKind::SliceBounds);
         match (op, args.as_slice()) {
             (ViewOp::AsSlice, [src]) => {
                 if let MirType::Array(_, len) = &src.ty {
@@ -153,7 +168,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let addr = self.agg_ptr(view)?;
                 let (start, stop) = (self.scalar(lo)?, self.scalar(hi)?);
                 let [w0, w1, w2] = self.view_words(addr);
-                self.check_range(start, stop, w2);
+                self.check_range(start, stop, w2, proved);
                 let len = self.b.ins().isub(stop, start);
                 let from = self.b.ins().iadd(w1, start);
                 self.store_view(dst, [w0, from, len]);
@@ -162,7 +177,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let MirType::Slice(elem) = &view.ty else { return self.err("`subSlice` of a non-slice") };
                 let addr = self.agg_ptr(view)?;
                 let (start, stop) = (self.scalar(lo)?, self.scalar(hi)?);
-                self.sub_slice_into(elem, addr, start, stop, dst);
+                self.sub_slice_into(elem, addr, (start, stop), dst, proved);
             }
             (ViewOp::AsStrSlice, [text]) => {
                 let text = self.scalar(text)?;
@@ -183,6 +198,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls view_words
     // @sace-calls slice_elem_ptr
     // @sace-calls str_view_equals
+    // @sace-calls clif_proved
     /// A scalar view operation: lengths, element / byte reads, and `strSliceEquals`.
     pub fn view_scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let MirExprKind::View { op, args } = &e.kind else { return self.err("expected a view operation") };
@@ -195,7 +211,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 Ok(len)
             }
             (ViewOp::StrByteAt, [view, index]) => {
-                let (addr, idx) = self.view_index(view, index, 2)?;
+                let (addr, idx) = self.view_index(view, index, 2, self.clif_proved(e, SiteKind::SliceBounds))?;
                 let [text, start, _] = self.view_words(addr);
                 let at = self.b.ins().iadd(start, idx);
                 let byte = self.rt("sal_rt_str_byte_at", &[text, at])?;

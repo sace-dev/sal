@@ -15,7 +15,9 @@ private func salCount<C: BinaryInteger>(_ n: C, _ bits: Int) -> Int {
 private func salShl<T: FixedWidthInteger, C: BinaryInteger>(_ a: T, _ n: C) -> T { return a &<< salCount(n, T.bitWidth) }
 private func salShr<T: FixedWidthInteger, C: BinaryInteger>(_ a: T, _ n: C) -> T { return a &>> salCount(n, T.bitWidth) }
 private func salRot<T: FixedWidthInteger, C: BinaryInteger>(_ a: T, _ n: C, left: Bool) -> T {
-    let c = salCount(n, T.bitWidth)
+    return salRotBits(a, salCount(n, T.bitWidth), left: left)
+}
+private func salRotBits<T: FixedWidthInteger>(_ a: T, _ c: Int, left: Bool) -> T {
     if c == 0 { return a }
     let u = T.Magnitude(truncatingIfNeeded: a)
     let r = left ? (u &<< c) | (u &>> (T.bitWidth - c)) : (u &>> c) | (u &<< (T.bitWidth - c))

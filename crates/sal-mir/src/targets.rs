@@ -16,6 +16,9 @@ pub enum EmitTarget {
     St,
     /// WebGPU Shading Language (WGSL) GPU compute subset (pure, acyclic, 32-bit, zero-alloc).
     Wgsl,
+    /// Quint (`.qnt`) model of the pure `FIR` fragment for `quint run` / `quint verify`: a
+    /// verification extraction like `sal emit lean`, not a compilation target (no [`TargetSpec`]).
+    Quint,
 }
 
 impl EmitTarget {
@@ -152,6 +155,9 @@ pub const TARGET_SPECS: &[TargetSpec] = &[
 #[must_use]
 pub fn parse_emit_target(raw: &str) -> Option<EmitTarget> {
     let lower = raw.to_ascii_lowercase();
+    if matches!(lower.as_str(), "quint" | "qnt") {
+        return Some(EmitTarget::Quint);
+    }
     TARGET_SPECS
         .iter()
         .find(|spec| spec.emit_target.is_some() && spec.aliases.contains(&lower.as_str()))
@@ -185,6 +191,8 @@ mod tests {
             }
         }
         assert_eq!(TARGET_SPECS.len(), 10);
+        assert_eq!(parse_emit_target("Quint"), Some(EmitTarget::Quint));
+        assert!(TARGET_SPECS.iter().all(|s| s.emit_target != Some(EmitTarget::Quint)), "Quint has no capability row");
     }
 
     /// Every spec is its `sal_core::targets` row, every core row has a spec, and source emitters

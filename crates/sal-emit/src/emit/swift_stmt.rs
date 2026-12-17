@@ -10,6 +10,8 @@ use super::{TARGET, heap_error, param_sig, swift_ty, type_ident};
 use crate::emit::EmitError;
 use crate::emit::mir_common::{MirNode, walk_block};
 use crate::emit::common::unsupported;
+use sal_mir::elide::ProvedNodes;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType};
 use sal_core::ast::ParamMode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +36,8 @@ pub(super) struct FnCx<'m> {
     pub(super) ret: &'m MirType,
     /// View locals and the array place / view each borrows (`swift_view` writes them back).
     pub(super) views: BTreeMap<String, &'m MirExpr>,
+    /// Certified nodes of the module being printed (`swift_proofs`; empty without `--proofs`).
+    pub(super) proved: &'m ProvedNodes,
 }
 
 impl<'m> FnCx<'m> {
@@ -42,7 +46,7 @@ impl<'m> FnCx<'m> {
     // @sace-calls fresh
     // @sace-calls view_root
     // @sace-calls mark_view_roots
-    fn new(mir: &'m MirModule, f: &'m MirFunction) -> Self {
+    fn new(mir: &'m MirModule, f: &'m MirFunction, proved: &'m ProvedNodes) -> Self {
         let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
         let (mut mutated, mut views) = (BTreeSet::new(), BTreeMap::new());
         walk_block(&f.body, &mut |node| match node {
@@ -66,7 +70,7 @@ impl<'m> FnCx<'m> {
         });
         super::swift_view::mark_view_roots(&views, &mut mutated);
         let taken = locals.iter().filter(|n| is_plain(n)).map(|n| (*n).to_string()).collect();
-        let mut cx = Self { mir, names: BTreeMap::new(), taken, mutated, loops: 0, ret: &f.ret, views };
+        let mut cx = Self { mir, names: BTreeMap::new(), taken, mutated, loops: 0, ret: &f.ret, views, proved };
         for name in locals.into_iter().filter(|n| !is_plain(n)) {
             let fresh = cx.fresh(&format!("sal_{}", name.replace('$', "").replace('.', "_")));
             cx.names.insert(name.to_string(), fresh);
@@ -111,6 +115,8 @@ impl<'m> FnCx<'m> {
     // @sace-calls switch
     // @sace-calls heap_error
     // @sace-calls reads_place
+    // @sace-calls elided_trap
+    // @sace-calls swift_proved
     pub(super) fn stmt(&mut self, out: &mut String, s: &MirStmt, ind: usize) -> Result<(), EmitError> {
         let pad = " ".repeat(ind);
         match s {
@@ -132,8 +138,14 @@ impl<'m> FnCx<'m> {
                 let kw = if matches!(s, MirStmt::Break) { "break" } else { "continue" };
                 let _ = writeln!(out, "{pad}{kw} salLoop{depth}");
             }
-            MirStmt::ArraySet { place, index, value } => self.array_set(out, place, (index, value), &pad)?,
+            MirStmt::ArraySet { place, index, value } => {
+                let kind = if matches!(place.ty, MirType::Slice(_)) { SiteKind::SliceBounds } else { SiteKind::ArrayBounds };
+                let proved = self.swift_proved(MirNode::Stmt(s), kind);
+                self.array_set(out, place, (index, value), &pad, proved)?;
+            }
             MirStmt::Match { scrutinee, arms } => self.switch(out, scrutinee, arms, ind)?,
+            // A certified check whose condition cannot fault itself prints nothing.
+            MirStmt::TrapIf { .. } if self.elided_trap(s) => {}
             MirStmt::TrapIf { cond, code } => {
                 let _ = writeln!(out, "{pad}if {} {{ salTrap({code}) }}", self.cond(cond)?);
             }
@@ -219,28 +231,29 @@ impl<'m> FnCx<'m> {
     /// `place[salIdx(i, N)] = v`, binding index then value first unless both are plain reads
     /// (the bounds check runs after both are evaluated). A `sliceSet` on an `ArraySlice` view
     /// binds both, then applies `salSliceGet`'s bounds check and stores at the view's own
-    /// `startIndex + i`.
+    /// `startIndex + i`. A `proved` (certified) store drops the bounds check: a direct subscript.
     // @sace-calls expr
     // @sace-calls place
     // @sace-calls fresh
     // @sace-calls is_plain_read
-    fn array_set(&mut self, out: &mut String, place: &MirPlace, (index, value): (&MirExpr, &MirExpr), pad: &str) -> Result<(), EmitError> {
+    fn array_set(&mut self, out: &mut String, place: &MirPlace, (index, value): (&MirExpr, &MirExpr), pad: &str, proved: bool) -> Result<(), EmitError> {
         let (i, v, slot) = (self.expr(index)?, self.expr(value)?, self.place(place));
         let len = match &place.ty {
             MirType::Array(_, len) => *len,
             MirType::Slice(_) => {
                 let (ti, tv) = (self.fresh("sal_si"), self.fresh("sal_sv"));
-                let check = format!("guard {ti} >= 0, {ti} < Int64({slot}.count) else {{ fatalError(\"SAL slice index out of bounds\") }}");
-                let _ = writeln!(out, "{pad}do {{ let {ti} = Int64({i}); let {tv} = {v}; {check}; {slot}[{slot}.startIndex + Int({ti})] = {tv} }}");
+                let check = if proved { String::new() } else { format!("guard {ti} >= 0, {ti} < Int64({slot}.count) else {{ fatalError(\"SAL slice index out of bounds\") }}; ") };
+                let _ = writeln!(out, "{pad}do {{ let {ti} = Int64({i}); let {tv} = {v}; {check}{slot}[{slot}.startIndex + Int({ti})] = {tv} }}");
                 return Ok(());
             }
             other => return Err(unsupported(TARGET, format!("`arraySet` on `{other:?}`"))),
         };
+        let idx = |i: &str| if proved { format!("Int(truncatingIfNeeded: {i})") } else { format!("salIdx({i}, {len})") };
         if super::swift_expr::is_plain_read(index) && super::swift_expr::is_plain_read(value) {
-            let _ = writeln!(out, "{pad}{slot}[salIdx({i}, {len})] = {v}");
+            let _ = writeln!(out, "{pad}{slot}[{}] = {v}", idx(&i));
         } else {
             let (ti, tv) = (self.fresh("sal_ai"), self.fresh("sal_av"));
-            let _ = writeln!(out, "{pad}do {{ let {ti} = {i}; let {tv} = {v}; {slot}[salIdx({ti}, {len})] = {tv} }}");
+            let _ = writeln!(out, "{pad}do {{ let {ti} = {i}; let {tv} = {v}; {slot}[{}] = {tv} }}", idx(&ti));
         }
         Ok(())
     }
@@ -313,8 +326,9 @@ impl<'m> FnCx<'m> {
     }
 }
 
-/// `public func name(_ p: T, _ q: inout U) -> R { .. }`; read / take parameters the body
-/// mutates are rebound as `var`, and a body Swift cannot prove returns ends in a trap.
+/// `public func` / `private func` `name(_ p: T, _ q: inout U) -> R { .. }`; read / take
+/// parameters the body mutates are rebound as `var`, and a body Swift cannot prove returns ends
+/// in a trap.
 // @sace-calls new
 // @sace-calls local
 // @sace-calls param_sig
@@ -322,10 +336,11 @@ impl<'m> FnCx<'m> {
 // @sace-calls swift_ty
 // @sace-calls block
 // @sace-calls ends
-pub(super) fn emit_fn(out: &mut String, mir: &MirModule, f: &MirFunction) -> Result<(), EmitError> {
-    let mut cx = FnCx::new(mir, f);
+pub(super) fn emit_fn(out: &mut String, mir: &MirModule, f: &MirFunction, proved: &ProvedNodes) -> Result<(), EmitError> {
+    let mut cx = FnCx::new(mir, f, proved);
     let params: Result<Vec<String>, EmitError> = f.params.iter().map(|p| param_sig(&cx.local(&p.name), p)).collect();
-    let _ = writeln!(out, "public func {}({}) -> {} {{", type_ident(&f.name), params?.join(", "), swift_ty(&f.ret)?);
+    let vis = if f.linkage == sal_mir::mir::MirLinkage::Internal { "private" } else { "public" };
+    let _ = writeln!(out, "{vis} func {}({}) -> {} {{", type_ident(&f.name), params?.join(", "), swift_ty(&f.ret)?);
     for p in f.params.iter().filter(|p| p.mode != ParamMode::Edit && cx.mutated.contains(&p.name)) {
         let _ = writeln!(out, "    var {0} = {0}", cx.local(&p.name));
     }

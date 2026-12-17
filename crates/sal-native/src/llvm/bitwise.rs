@@ -21,7 +21,7 @@ use std::cmp::Ordering;
 
 impl FnEmitter<'_> {
     // @sace-calls checked_count
-    // @sace-calls ll_proved
+    // @sace-calls ll_certified
     /// `&`, `|`, `^`, `<<`, `>>` on integer operands (left operand evaluated first) of `node`.
     pub(super) fn bitwise(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, node: &MirExpr) -> Result<String, LlvmError> {
         let MirType::Int(w) = lhs.ty else {
@@ -39,7 +39,7 @@ impl FnEmitter<'_> {
             BinOp::Shr => "lshr",
             _ => return self.err(format!("`{op}` is not a bitwise operator")),
         };
-        let r = if matches!(op, BinOp::Shl | BinOp::Shr) { self.checked_count(&r, rhs, w, self.ll_proved(node, SiteKind::ShiftCount))? } else { r };
+        let r = if matches!(op, BinOp::Shl | BinOp::Shr) { self.checked_count(&r, rhs, w, self.ll_certified(node, SiteKind::ShiftCount))? } else { r };
         Ok(self.assign(&format!("{instr} {lt} {l}, {r}")))
     }
 

@@ -42,10 +42,14 @@ fn fir_ty(t: &FirType) -> String {
         FirType::Unit => "Unit".to_string(),
         FirType::Bool => "Bool".to_string(),
         FirType::Int(w) => format!("{w:?}"),
+        FirType::Decimal => "Decimal".to_string(),
         FirType::Record(n) => format!("record:{n}"),
         FirType::Choice(n) => format!("choice:{n}"),
         FirType::Array(e, n) => format!("(Array {} {n})", fir_ty(e)),
         FirType::Slice(e) => format!("(Slice {})", fir_ty(e)),
+        FirType::List(e) => format!("(List {})", fir_ty(e)),
+        FirType::Bytes => "Bytes".to_string(),
+        FirType::String => "String".to_string(),
         FirType::Tuple(ts) => format!("(Tuple{})", ts.iter().map(|t| format!(" {}", fir_ty(t))).collect::<String>()),
     }
 }
@@ -199,6 +203,9 @@ impl Printer {
             FirExpr::Lit(FirLit::Int(n, w)) => {
                 let _ = write!(self.out, "{n}:{w:?}");
             }
+            FirExpr::Lit(FirLit::Dec(m, s)) => {
+                let _ = write!(self.out, "{m}e-{s}:Decimal");
+            }
             FirExpr::Var(v) => self.out.push_str(&self.var(*v)),
             FirExpr::Default(t) => {
                 let _ = write!(self.out, "(default {})", fir_ty(t));
@@ -326,7 +333,7 @@ impl Printer {
                         roots.extend(c.variants.iter().flat_map(|v| v.fields.iter().map(|(_, t)| t.clone())));
                     }
                 }
-                FirType::Array(e, _) | FirType::Slice(e) => roots.push(*e),
+                FirType::Array(e, _) | FirType::Slice(e) | FirType::List(e) => roots.push(*e),
                 FirType::Tuple(ts) => roots.extend(ts),
                 _ => {}
             }

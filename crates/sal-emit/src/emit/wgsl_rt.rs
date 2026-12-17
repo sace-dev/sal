@@ -156,8 +156,8 @@ fn wgsl_helper_body(helper: WgslHelper) -> Option<String> {
     extract_wgsl_block(&[WGSL_ARITH, WGSL_CONV], wgsl_helper_name(helper))
 }
 
-/// Writes `var<private> sal_fault` (when `needs_fault` or any checked helper is used) and
-/// every helper in `used`. `sal_div_f32` alone never faults.
+/// Writes `var<private> sal_fault` (when `needs_fault` or any faulting helper is used) and
+/// every helper in `used`. `sal_div_f32` and the rotates never fault.
 ///
 /// # Errors
 /// [`EmitError::Unsupported`] when a used helper is missing from the embedded WGSL runtime.
@@ -168,6 +168,7 @@ pub(super) fn emit_wgsl_helpers(out: &mut String, used: &BTreeSet<WgslHelper>, n
 }
 
 // @sace-calls wgsl_helper_name
+// @sace-calls wgsl_helper_faults
 /// [`emit_wgsl_helpers`] over `body_of`: a used helper without a body fails closed instead of
 /// being skipped (which would emit WGSL calling an undefined function).
 fn write_wgsl_helpers(
@@ -176,7 +177,7 @@ fn write_wgsl_helpers(
     needs_fault: bool,
     body_of: fn(WgslHelper) -> Option<String>,
 ) -> Result<(), EmitError> {
-    if needs_fault || used.iter().any(|&h| h != WgslHelper::DivF32) {
+    if needs_fault || used.iter().any(|&h| wgsl_helper_faults(h)) {
         out.push_str("var<private> sal_fault: u32 = 0u;\n\n");
     }
     for &helper in used {

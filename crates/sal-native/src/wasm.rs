@@ -83,7 +83,7 @@ pub(crate) struct ModCtx<'m> {
     pub(crate) mem_bytes: u32,
     /// First dynamic-heap byte (`align8(mem_bytes + rodata_len)`), used once a body calls a heap helper.
     pub(crate) heap_base: u32,
-    pub(crate) proved: crate::llvm::elide_body::ProvedNodes,
+    pub(crate) proved: sal_mir::elide::ProvedNodes,
 }
 
 // @sace-calls mir_error_parts
@@ -110,7 +110,7 @@ fn reserved(function: &str, message: String) -> WasmError {
 // @sace-calls reserved
 // @sace-calls collect_rodata
 /// Call targets plus the interned function type index of every defined function.
-fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32, proved: crate::llvm::elide_body::ProvedNodes) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
+fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32, proved: sal_mir::elide::ProvedNodes) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
     let helper_base = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
     let heap_base = heap::heap_base(mem_bytes, u32::try_from(rodata.bytes.len()).unwrap_or(u32::MAX));
     let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes, heap_base, proved };
@@ -294,6 +294,7 @@ fn demote_private_fns(mir: &mut MirModule, module: &Module, entries: Option<&[&s
 fn prepare_mir(mir: &mut MirModule, module: &Module, entries: Option<&[&str]>) {
     demote_private_fns(mir, module, entries);
     sal_mir::mir::own_pass::insert_scope_releases(mir);
+    crate::plan::own_eq::short_circuit_own_eq(mir);
 }
 
 mod rodata;
@@ -334,6 +335,7 @@ pub fn compile_module_wasm_with_options(module: &Module, opts: WasmBuildOptions)
 }
 
 // @sace-calls lower_wasm_mir_with_proofs
+// @sace-calls wasm_thin
 // @sace-calls resolve_heap
 // @sace-calls is_used
 // @sace-calls globals
@@ -356,7 +358,8 @@ pub fn compile_module_wasm_for_entries_with_options(
             "invalid WASM initial memory pages `{p}`: expected {MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}"
         )));
     }
-    let (mir, proved) = proofs::lower_wasm_mir_with_proofs(module, entries, &opts)?;
+    let (mut mir, mut proved) = proofs::lower_wasm_mir_with_proofs(module, entries, &opts)?;
+    proofs::wasm_thin(&mut mir, &opts, &mut proved)?;
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut rodata = rodata::collect_rodata(&mir, &ordered);

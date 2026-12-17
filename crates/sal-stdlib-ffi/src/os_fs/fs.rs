@@ -3,17 +3,21 @@
 //!
 //! [`write_atomic`] never leaves a partial destination: it writes a fresh `O_CREAT | O_EXCL`
 //! temp file `.sal_tmp_<pid>_<seq>` in the destination's own directory (same filesystem, so the
-//! `rename` is atomic), `fsync`s it, renames it over the destination and then `fsync`s the
-//! directory (best effort). Any failure before the rename removes the temp file.
+//! `rename` is atomic), syncs it, renames it over the destination and then syncs the directory
+//! (see [`super::staged::write_atomic_durable`]). Any failure before the rename removes the temp
+//! file, and a directory sync failure is returned, never swallowed.
 //!
 //! [`walk_sorted`] never follows a symbolic link (it lists the link itself), so link loops are
 //! harmless; its result is sorted by relative UTF-8 path, independent of directory order.
 
+use super::durable::SyncStrength;
+use super::staged::write_atomic_durable;
 use crate::ffi_helpers;
 use crate::handles::{ERR_INVALID_ARG, ERR_INVALID_HANDLE, ERR_LIMIT, ERR_OK, HandleTable};
 use crate::rt_bridge::{read_sal_bytes, read_sal_str};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,15 +33,32 @@ const TMP_ATTEMPTS: u32 = 64;
 /// Most entries one walk may list.
 pub const MAX_WALK_ENTRIES: usize = 1 << 20;
 
+/// Sets `file`'s permission bits to `mode`, removing temp file `tmp` on failure.
+fn widen_temp(tmp: &Path, file: &File, mode: u32) -> io::Result<()> {
+    file.set_permissions(Permissions::from_mode(mode)).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
+}
+
+// @sace-calls widen_temp
 /// Creates a fresh temp file in `dir` with `O_CREAT | O_EXCL` (never reuses an existing file).
-fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
+///
+/// With `keep = Some(mode)` (replacing a regular file) the temp file is created `0o600` and only
+/// then set to `mode`, so it is never readable by anyone the replaced file did not admit. With
+/// `None` (a new file) it is created `0o666` minus the umask, the default of any new file.
+pub(crate) fn create_temp(dir: &Path, keep: Option<u32>) -> io::Result<(PathBuf, File)> {
     let pid = std::process::id();
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
     for _ in 0..TMP_ATTEMPTS {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!(".sal_tmp_{pid}_{seq}"));
-        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(file) => return Ok((tmp, file)),
+        match OpenOptions::new().write(true).create_new(true).mode(if keep.is_some() { 0o600 } else { 0o666 }).open(&tmp) {
+            Ok(file) => {
+                if let Some(mode) = keep {
+                    widen_temp(&tmp, &file, mode)?;
+                }
+                return Ok((tmp, file));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
             Err(e) => return Err(e),
         }
@@ -45,45 +66,17 @@ fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
     Err(last)
 }
 
-/// Fills the temp file (keeping an existing destination's permissions), `fsync`s and closes it,
-/// then renames it over `dest`.
-fn fill_and_rename(mut file: File, tmp: &Path, dest: &Path, data: &[u8]) -> io::Result<()> {
-    if let Ok(meta) = fs::metadata(dest)
-        && meta.is_file()
-    {
-        file.set_permissions(meta.permissions())?;
-    }
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(tmp, dest)
-}
-
-// @sace-calls create_temp
-// @sace-calls fill_and_rename
-/// Atomically replaces (or creates) `dest` with `data`: readers see either the old file or the
-/// complete new one, and a failure leaves neither a partial destination nor a temp file.
+// @sace-calls write_atomic_durable
+/// Atomically replaces (or creates) `dest` with `data`, synced as `SyncStrength::PowerLoss`:
+/// readers see either the old file or the complete new one, a failure before the rename leaves
+/// neither a partial destination nor a temp file, and directory sync errors are returned.
 ///
 /// # Errors
 ///
-/// `InvalidInput` when `dest` has no file name; otherwise the failing step's OS error.
+/// `InvalidInput` when `dest` has no file name or is a directory; otherwise the failing step's
+/// OS error (including the directory open or sync).
 pub fn write_atomic(dest: &Path, data: &[u8]) -> io::Result<()> {
-    if dest.file_name().is_none() {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    let dir = match dest.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let (tmp, file) = create_temp(dir)?;
-    if let Err(e) = fill_and_rename(file, &tmp, dest, data) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    write_atomic_durable(dest, data, SyncStrength::PowerLoss).map(drop)
 }
 
 // @sace-calls io_status

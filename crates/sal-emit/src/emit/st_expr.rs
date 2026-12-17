@@ -10,7 +10,10 @@ use super::st_checked::{
 };
 use super::st_frame::st_field;
 use super::st_p111::st_wrapping;
+use super::st_proofs::{st_float_to_int_unchecked, st_op_sites};
 use crate::emit::{EmitError, unsupported};
+use sal_mir::elide::ProvedNodes;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirPlace, MirType};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -42,6 +45,10 @@ pub struct StFn<'m> {
     /// The `FUNCTION`'s own result variable.
     pub fn_var: String,
     pub unit_ret: bool,
+    /// Executable-MIR nodes whose check is certified (`--proofs`; empty otherwise).
+    pub proved: &'m ProvedNodes,
+    /// Checks elided so far (an operand that elided one is never evaluated eagerly).
+    pub elided: usize,
 }
 
 /// `n` as an ST integer literal (`LINT` minimum spelled without overflowing the literal).
@@ -145,19 +152,29 @@ impl StFn<'_> {
         self.call(out, ind, &st_helper_name(helper), &format!("{args}, {ST_FAULT_ARGS}"), st_int_width(w))
     }
 
+    /// `inner as e.ty` (node `e`): a narrowing cast certified in range converts directly.
     // @sace-calls checked
-    fn cast(&mut self, out: &mut String, ind: usize, inner: &MirExpr, dst: &MirType) -> Result<String, EmitError> {
+    // @sace-calls elide
+    // @sace-calls st_pure_call
+    // @sace-calls st_float_to_int_unchecked
+    fn cast(&mut self, out: &mut String, ind: usize, e: &MirExpr, inner: &MirExpr) -> Result<String, EmitError> {
         let v = self.expr(out, ind, inner)?;
         let real = |is_f32: bool| if is_f32 { "REAL" } else { "LREAL" };
+        let dst = &e.ty;
+        // Only a faulting (narrowing or float-to-integer) cast has a `CastOverflow` site.
+        let proved = self.elide(e, &[SiteKind::CastOverflow]);
         Ok(match (&inner.ty, dst) {
             (src, dst) if src == dst => v,
-            (MirType::Int(s), MirType::Int(d)) if IntWidth::can_widen(*s, *d) => format!("{}_TO_{}({v})", st_int_width(*s), st_int_width(*d)),
+            (MirType::Int(s), MirType::Int(d)) if proved || IntWidth::can_widen(*s, *d) => format!("{}_TO_{}({v})", st_int_width(*s), st_int_width(*d)),
             (MirType::Int(s), MirType::Int(d)) => self.checked(out, ind, StHelper::IntCast(*s, *d), &v, *d),
             (MirType::Float32, MirType::Float64) => format!("REAL_TO_LREAL({v})"),
             (MirType::Float64, MirType::Float32) => format!("LREAL_TO_REAL({v})"),
             (MirType::Int(s), MirType::Float32 | MirType::Float64) => format!("{}_TO_{}({v})", st_int_width(*s), real(*dst == MirType::Float32)),
             (MirType::Bool, MirType::Int(d)) => format!("BOOL_TO_{}({v})", st_int_width(*d)),
             (MirType::Int(_), MirType::Bool) => format!("({v} <> 0)"),
+            (MirType::Float32 | MirType::Float64, MirType::Int(d)) if proved => {
+                self.st_pure_call(st_float_to_int_unchecked(inner.ty == MirType::Float32, *d), &v)
+            }
             (MirType::Float32 | MirType::Float64, MirType::Int(d)) => {
                 let helper = StHelper::FloatToInt { is_f32: inner.ty == MirType::Float32, dst: *d };
                 self.checked(out, ind, helper, &v, *d)
@@ -166,16 +183,17 @@ impl StFn<'_> {
         })
     }
 
-    /// `and` / `or`: a right operand with hoisted setup, or one that divides (a PLC may fault on
-    /// a `REAL` division by zero), runs only when it decides the result (ST `AND` / `OR` are
-    /// not guaranteed to short-circuit).
+    /// `and` / `or`: a right operand with hoisted setup, one that divides (a PLC may fault on
+    /// a `REAL` division by zero), or one with an elided check (certified only where `lhs`
+    /// lets it run) runs only when it decides the result (ST `AND` / `OR` are not guaranteed
+    /// to short-circuit).
     // @sace-calls st_divides
     fn logical(&mut self, out: &mut String, ind: usize, and: bool, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
         let l = self.expr(out, ind, lhs)?;
-        let start = out.len();
+        let (start, elided) = (out.len(), self.elided);
         let r = self.expr(out, ind, rhs)?;
         let kw = if and { "AND" } else { "OR" };
-        if start == out.len() && !st_divides(rhs) {
+        if start == out.len() && !st_divides(rhs) && self.elided == elided {
             return Ok(format!("({l} {kw} {r})"));
         }
         let setup = out.split_off(start);
@@ -190,9 +208,12 @@ impl StFn<'_> {
         Ok(result)
     }
 
+    /// `lhs op rhs` (node `e`): a checked helper call, or the plain operator when certified.
     // @sace-calls checked
     // @sace-calls operands
-    fn binary(&mut self, out: &mut String, ind: usize, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls elide
+    // @sace-calls st_op_sites
+    fn binary(&mut self, out: &mut String, ind: usize, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
         let [l, r] = <[String; 2]>::try_from(self.operands(out, ind, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "binary operands"))?;
         if let MirType::Int(w) = lhs.ty {
             let helper = match op {
@@ -203,7 +224,8 @@ impl StFn<'_> {
                 BinOp::Rem => Some(StHelper::Mod(w)),
                 _ => None,
             };
-            if let Some(helper) = helper {
+            // A certified node falls through to the plain ST operator below.
+            if let Some(helper) = helper.filter(|_| !self.elide(e, st_op_sites(op, w))) {
                 return Ok(self.checked(out, ind, helper, &format!("{l}, {r}"), w));
             }
         }
@@ -312,6 +334,7 @@ impl StFn<'_> {
     // @sace-calls aggregate_temp
     // @sace-calls st_wrapping
     // @sace-calls st_field
+    // @sace-calls elide
     pub fn expr(&mut self, out: &mut String, ind: usize, e: &MirExpr) -> Result<String, EmitError> {
         match &e.kind {
             MirExprKind::Int(n) => st_int_lit(*n),
@@ -325,19 +348,19 @@ impl StFn<'_> {
             MirExprKind::Unary { op: UnaryOp::Neg, operand } => {
                 let v = self.expr(out, ind, operand)?;
                 match operand.ty {
-                    MirType::Int(w) => Ok(self.checked(out, ind, StHelper::Neg(w), &v, w)),
+                    MirType::Int(w) if !self.elide(e, &[SiteKind::NegOverflow]) => Ok(self.checked(out, ind, StHelper::Neg(w), &v, w)),
                     _ => Ok(format!("-({v})")),
                 }
             }
             MirExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => self.logical(out, ind, *op == BinOp::And, lhs, rhs),
-            MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => self.bitwise(out, ind, *op, lhs, rhs),
-            MirExprKind::Binary { op, lhs, rhs } => self.binary(out, ind, *op, lhs, rhs),
-            MirExprKind::Cast(inner) => self.cast(out, ind, inner, &e.ty),
+            MirExprKind::Binary { op, lhs, rhs } if op.is_bitwise() => self.bitwise(out, ind, e, *op, lhs, rhs),
+            MirExprKind::Binary { op, lhs, rhs } => self.binary(out, ind, e, *op, lhs, rhs),
+            MirExprKind::Cast(inner) => self.cast(out, ind, e, inner),
             MirExprKind::Call { callee, args } => self.user_call(out, ind, callee, args, &e.ty),
             MirExprKind::Record { .. } | MirExprKind::ArrayLit(_) => self.aggregate_temp(out, ind, e),
             MirExprKind::Variant { choice, tag, fields } if fields.is_empty() => self.variant(choice, *tag),
-            MirExprKind::ArrayGet { array, index } => self.array_get(out, ind, array, index),
-            MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, *left, value, count),
+            MirExprKind::ArrayGet { array, index } => self.array_get(out, ind, e, array, index),
+            MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, e, *left, value, count),
             MirExprKind::BitCount(kind, value) => self.st_pop_count(out, ind, *kind, value),
             MirExprKind::FloatMath { op, args } => self.st_float_math(out, ind, *op, args, &e.ty),
             MirExprKind::Wrapping { op, lhs, rhs } => {

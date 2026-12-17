@@ -1,7 +1,8 @@
 //! `Own<T>` boxes in WebAssembly 1.0 over the linear-memory heap (`heap/heap_own.rs`), mirroring
 //! the Cranelift JIT (`jit/own.rs`): a box handle is an `i64`, `own(v)` packs `v` word by word
-//! (aggregates through a zeroed padded frame slot), `unbox` peeks or consumes, deep clones and
-//! `Drop` walk every inline `Own` slot of a value ([`crate::plan::walk_own_slots`]: records field
+//! (aggregates through a zeroed padded frame slot), `unbox` peeks or consumes (a consumed box
+//! with child links is first made unique), `O(1)` copy-on-write clones and `Drop` walk every
+//! inline `Own` slot of a value ([`crate::plan::walk_own_slots`]: records field
 //! by field, arrays element by element, choices only through the active variant). A secret
 //! `Drop` runs its `sal-mir` `ScrubOpPlan` (`sal_rt_own_scrub` behind its guards, the release,
 //! then the zeroing); `String` / `Bytes` scrubs fail closed until those families land here.
@@ -9,7 +10,7 @@
 
 use super::checked::trap_if_top;
 use super::encode::ValType;
-use super::heap::heap_own::{OWN_CLONE, OWN_DROP, OWN_GET_WORD, OWN_MARK_CHILD, OWN_NEW, OWN_SCRUB, OWN_SET_WORD, OWN_TAKE_CHILD};
+use super::heap::heap_own::{OWN_CLONE, OWN_DROP, OWN_GET_WORD, OWN_MAKE_UNIQUE, OWN_MARK_CHILD, OWN_NEW, OWN_SCRUB, OWN_SET_WORD, OWN_TAKE_CHILD};
 use super::layout::{heap_note, is_mem, type_name, wasm_supports};
 use super::lower::{MemLoc, WasmEmitter};
 use super::lower_ctrl::PlaceRef;
@@ -33,7 +34,7 @@ pub(crate) fn module_uses_own(mir: &sal_mir::mir::MirModule) -> bool {
 enum OwnVisit {
     /// Free the child tree and zero the slot.
     Drop,
-    /// Replace the handle by a deep copy.
+    /// Replace the handle by an `O(1)` copy-on-write alias.
     Clone,
     /// Mark the slot's word as a child of the box in this `i64` local.
     Mark(u32),
@@ -284,6 +285,14 @@ impl WasmEmitter<'_> {
         Ok(WasmScalar::Int(sal_core::numeric::IntWidth::Int64))
     }
 
+    /// `h = make_unique(h)` (`i64` local): the consumed box of an `unbox(take ..)` whose children
+    /// are detached is unshared first, so a shared box is never written in place.
+    fn own_make_unique(&mut self, h: u32) {
+        self.code.local_get(h);
+        self.code.call_internal(OWN_MAKE_UNIQUE);
+        self.code.local_set(h);
+    }
+
     // @sace-calls secret_own_box
     /// Frees the consumed box `h` of `unbox(take boxed)` once its value was copied out; a box
     /// holding a secret is `sal_rt_own_scrub`bed first, so its payload words are zeroed.
@@ -299,8 +308,10 @@ impl WasmEmitter<'_> {
 
     // @sace-calls own_new
     // @sace-calls own_handle
+    // @sace-calls own_make_unique
     // @sace-calls own_take_box
     // @sace-calls narrow_word
+    // @sace-calls is_unique
     /// Scalar `own` / `unbox` / deep clone (of an `Own<..>` handle).
     pub fn own_scalar(&mut self, e: &MirExpr) -> Result<WasmScalar, WasmError> {
         match &e.kind {
@@ -309,10 +320,14 @@ impl WasmEmitter<'_> {
                 let Some(scalar) = scalar_of(&e.ty) else {
                     return self.fail(format!("unsupported WASM `unbox` of `{}`", type_name(&e.ty)));
                 };
+                let detach = *take && matches!(e.ty, MirType::Own(_));
                 let h = self.own_handle(boxed)?;
+                if detach && !self.mir.excl_cow.is_unique(&self.f.name, boxed) {
+                    self.own_make_unique(h);
+                }
                 self.code.local_get(h);
                 self.code.i64_const(0);
-                self.code.call_internal(if *take && matches!(e.ty, MirType::Own(_)) { OWN_TAKE_CHILD } else { OWN_GET_WORD });
+                self.code.call_internal(if detach { OWN_TAKE_CHILD } else { OWN_GET_WORD });
                 let w = self.fresh_local(I64);
                 self.code.local_set(w);
                 if *take {
@@ -338,7 +353,9 @@ impl WasmEmitter<'_> {
     // @sace-calls own_staging_scrub
     // @sace-calls own_walk
     // @sace-calls own_take_box
+    // @sace-calls own_make_unique
     // @sace-calls agg_into
+    // @sace-calls is_unique
     /// Aggregate `unbox` (through a padded slot unless `T` is whole 8-aligned words; a consumed
     /// box hands its children over to `dst` and is freed) / deep clone into `dst`.
     pub fn own_agg_into(&mut self, e: &MirExpr, dst: &MemLoc) -> Result<(), WasmError> {
@@ -353,6 +370,9 @@ impl WasmEmitter<'_> {
             _ => return self.fail("expected an aggregate `Own` operation"),
         };
         let h = self.own_handle(boxed)?;
+        if take && self.mir.needs_drop(ty) && !self.mir.excl_cow.is_unique(&self.f.name, boxed) {
+            self.own_make_unique(h);
+        }
         let (words, size) = (self.mir.word_count(ty), self.mir.size_of(ty));
         let direct = size == words.saturating_mul(8) && self.mir.align_of(ty) == 8;
         let buf = if direct { dst.clone() } else { MemLoc::Frame(self.reserve_frame(words.saturating_mul(8))?) };

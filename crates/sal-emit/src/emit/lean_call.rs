@@ -391,7 +391,7 @@ pub(super) fn finite_u8_proof(o: &LeanObligation) -> Option<String> {
 /// unfolding its body again.
 fn has_modular_no_fault(f: &FirFn) -> bool {
     !f.name.starts_with(LEAN_PROOF_NS) && !super::lean_is_eq_helper(&f.name)
-        && matches!(f.ret, FirType::Int(_) | FirType::Bool | FirType::Record(_) | FirType::Choice(_))
+        && matches!(f.ret, FirType::Int(_) | FirType::Decimal | FirType::Bool | FirType::Record(_) | FirType::Choice(_))
 }
 
 // @sace-calls lean_unsupported

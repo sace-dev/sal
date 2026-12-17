@@ -5,7 +5,8 @@
 //! casts trap on NaN, infinities, and out-of-range values using the exact bounds of
 //! [`sal_core::numeric::float_to_int_bounds_f32`] / `_f64` (shared with the LLVM backend and the
 //! reference interpreter), then convert with a saturating instruction that can no longer
-//! saturate. `Decimal128` conversions call the runtime and check its sticky error flag.
+//! saturate. `Decimal128` conversions call the runtime and check its sticky error flag. A
+//! `CastOverflow` site certified by `--proofs` converts with no range check or trap branch.
 
 use super::JitError;
 use super::driver::scalar_type;
@@ -22,13 +23,13 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls int_to_float
     // @sace-calls dec_from_f64
     // @sace-calls dec_to_f64
-    /// Checked conversion of `v` from `src` to `dst`.
-    pub fn cast(&mut self, v: Value, src: &MirType, dst: &MirType) -> Result<Value, JitError> {
+    /// Checked conversion of `v` from `src` to `dst` (`proved`: its range check is certified).
+    pub fn cast(&mut self, v: Value, src: &MirType, dst: &MirType, proved: bool) -> Result<Value, JitError> {
         Ok(match (src, dst) {
             _ if src == dst => v,
-            (MirType::Int(sw), MirType::Int(dw)) => self.int_cast(v, *sw, *dw),
+            (MirType::Int(sw), MirType::Int(dw)) => self.int_cast(v, *sw, *dw, proved),
             (MirType::Int(sw), MirType::Float32 | MirType::Float64) => self.int_to_float(v, *sw, dst),
-            (MirType::Float32 | MirType::Float64, MirType::Int(dw)) => self.float_to_int(v, src, *dw),
+            (MirType::Float32 | MirType::Float64, MirType::Int(dw)) => self.float_to_int(v, src, *dw, proved),
             (MirType::Float32, MirType::Float64) => self.b.ins().fpromote(types::F64, v),
             (MirType::Float64, MirType::Float32) => self.b.ins().fdemote(types::F32, v),
             (MirType::Bool, MirType::Int(_)) => self.narrow_i64(v, dst),
@@ -48,7 +49,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                     if dw.is_signed() { ("sal_rt_dec_to_int", IntWidth::Int64) } else { ("sal_rt_dec_to_u64", IntWidth::UInt64) };
                 let raw = self.rt(sym, &[v])?;
                 self.check_rt_error()?;
-                self.int_cast(raw, from, *dw)
+                self.int_cast(raw, from, *dw, false)
             }
             (MirType::Float32 | MirType::Float64, MirType::Decimal) => {
                 let wide = if *src == MirType::Float32 { self.b.ins().fpromote(types::F64, v) } else { v };
@@ -63,7 +64,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         })
     }
 
-    fn int_cast(&mut self, v: Value, sw: IntWidth, dw: IntWidth) -> Value {
+    fn int_cast(&mut self, v: Value, sw: IntWidth, dw: IntWidth, proved: bool) -> Value {
         let dt = scalar_type(&MirType::Int(dw));
         if sw == dw || (sw.bit_width() == dw.bit_width() && IntWidth::can_widen(sw, dw)) {
             return v;
@@ -73,6 +74,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         }
         if sw.bit_width() == 128 || dw.bit_width() == 128 {
             let wide = if sw.bit_width() == 128 { v } else { self.b.ins().sextend(types::I128, v) };
+            if proved {
+                return if dt == types::I128 { wide } else { self.b.ins().ireduce(dt, wide) };
+            }
             let max = self.wide_const(dw.max_val());
             if sw.is_signed() {
                 let min = self.wide_const(dw.min_val());
@@ -87,6 +91,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             return if dt == types::I128 { wide } else { self.b.ins().ireduce(dt, wide) };
         }
         let v64 = self.widen_i64(v, &MirType::Int(sw));
+        if proved {
+            return if dw.bit_width() < 64 { self.b.ins().ireduce(dt, v64) } else { v64 };
+        }
         #[allow(clippy::cast_possible_truncation)]
         let max = self.b.ins().iconst(types::I64, dw.max_val() as i64);
         let bad = match (sw.is_signed(), dw.is_signed()) {
@@ -122,9 +129,21 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         if sw.is_signed() { self.b.ins().fcvt_from_sint(ft, wide) } else { self.b.ins().fcvt_from_uint(ft, wide) }
     }
 
+    // @sace-calls float_range_check
+    fn float_to_int(&mut self, v: Value, src: &MirType, dw: IntWidth, proved: bool) -> Value {
+        if !proved {
+            self.float_range_check(v, src, dw);
+        }
+        let dt = scalar_type(&MirType::Int(dw));
+        let conv = if dw.bit_width() < 32 { types::I32 } else { dt };
+        let iv = if dw.is_signed() { self.b.ins().fcvt_to_sint_sat(conv, v) } else { self.b.ins().fcvt_to_uint_sat(conv, v) };
+        if dw.bit_width() < 32 { self.b.ins().ireduce(dt, iv) } else { iv }
+    }
+
     // @sace-calls float_to_int_bounds_f32
     // @sace-calls float_to_int_bounds_f64
-    fn float_to_int(&mut self, v: Value, src: &MirType, dw: IntWidth) -> Value {
+    /// Trap (`TRAP_CAST`) unless float `v` (of type `src`) converts exactly into `dw`.
+    fn float_range_check(&mut self, v: Value, src: &MirType, dw: IntWidth) {
         let (lo_inclusive, lo, hi) = if *src == MirType::Float32 {
             let bounds = float_to_int_bounds_f32(dw);
             (bounds.lo_inclusive, self.b.ins().f32const(bounds.lo), self.b.ins().f32const(bounds.hi))
@@ -138,9 +157,5 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
         let ok = self.b.ins().band(lo_ok, hi_ok);
         let bad = self.b.ins().icmp_imm_s(IntCC::Equal, ok, 0);
         self.trap_if(bad, TRAP_CAST);
-        let dt = scalar_type(&MirType::Int(dw));
-        let conv = if dw.bit_width() < 32 { types::I32 } else { dt };
-        let iv = if dw.is_signed() { self.b.ins().fcvt_to_sint_sat(conv, v) } else { self.b.ins().fcvt_to_uint_sat(conv, v) };
-        if dw.bit_width() < 32 { self.b.ins().ireduce(dt, iv) } else { iv }
     }
 }

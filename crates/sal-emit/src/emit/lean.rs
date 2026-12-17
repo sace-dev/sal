@@ -12,6 +12,9 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "lean_adt.rs"]
+mod lean_adt;
+
 #[path = "lean_expr.rs"]
 mod lean_expr;
 
@@ -28,7 +31,7 @@ mod lean_thm;
 mod lean_types;
 
 use super::EmitError;
-use lean_expr::{LEAN_M, LeanExprCx, lean_callees, lean_indent, lean_is_eq_helper, lean_monadic};
+use lean_expr::{LEAN_M, LeanExprCx, lean_indent, lean_is_eq_helper, lean_monadic};
 use lean_names::{LeanFir, LeanVars, lean_bind_param, lean_decl_name, lean_ident};
 pub use lean_names::{LEAN_PROOF_NS, lean_proof_name};
 use lean_types::{LEAN_CORE_TYPES, lean_type};
@@ -114,17 +117,17 @@ impl LeanTheoremTarget {
 /// The `SalRt` prelude parts in import (inlining) order, read straight from the proved sources
 /// `proofs/SAL/Extract/Rt/*.lean` (built and axiom-audited by `lake`): the single source of
 /// truth, never a copy (`tests/lean_rt_embed.rs` checks the order against `Rt.lean`).
-const LEAN_RT_PARTS: [&str; 11] = [
+const LEAN_RT_PARTS: [&str; 13] = [
     include_str!("../../../../proofs/SAL/Extract/Rt/Core.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/Seq.lean"),
-    include_str!("../../../../proofs/SAL/Extract/Rt/Slice.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/Slice.lean"), include_str!("../../../../proofs/SAL/Extract/Rt/List.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/Signed.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/Unsigned.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/Wide.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/CastWide.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/CastSigned.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/CastUnsigned.lean"),
-    include_str!("../../../../proofs/SAL/Extract/Rt/LeadingWidth.lean"),
+    include_str!("../../../../proofs/SAL/Extract/Rt/LeadingWidth.lean"), include_str!("../../../../proofs/SAL/Extract/Rt/Decimal.lean"),
     include_str!("../../../../proofs/SAL/Extract/Rt/Tactic.lean"),
 ];
 
@@ -179,11 +182,12 @@ pub fn emit_lean_from_module(module: &Module, entries: Option<&[&str]>, opts: &L
     emit_lean(&fir, opts)
 }
 
-/// Emits `fir` as one self-contained Lean 4 file.
+/// Emits `fir` as one self-contained Lean 4 file. Recursive choices are `inductive`s and
+/// structurally recursive functions are proved by induction (see `lean_adt`).
 ///
 /// # Errors
-/// [`EmitError::Unsupported`] for recursion, recursive types, names that shadow Lean core
-/// types or malformed contracts.
+/// [`EmitError::Unsupported`] for non-structural recursion, a recursive type nested in a
+/// container, names that shadow Lean core types or malformed contracts.
 // @sace-calls lean_emit_with
 pub fn emit_lean(fir: &FirModule, opts: &LeanEmitOptions) -> Result<LeanEmitted, EmitError> {
     lean_emit_with(fir, opts, None).map(|(e, _)| e)
@@ -205,7 +209,7 @@ pub fn emit_lean_goals(fir: &FirModule, opts: &LeanEmitOptions, plan: &LeanGoalP
 // @sace-calls lean_check_names
 // @sace-calls lean_check_collisions
 // @sace-calls lean_fn_defs
-// @sace-calls lean_fn_order
+// @sace-calls lean_def_order
 // @sace-calls lean_law_defs
 // @sace-calls lean_obligations
 // @sace-calls lean_goal_items
@@ -221,7 +225,7 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     lean_check_names(fir)?;
     let fir = &LeanFir { fir, ns: &ns };
     lean_types::lean_type_decls(fir, &mut out)?;
-    let fns = lean_fn_order(fir)?;
+    let fns = lean_adt::lean_def_order(fir)?;
     let mut defs = String::new();
     for f in &fns {
         lean_fn_defs(fir, f, &mut defs)?;
@@ -264,70 +268,34 @@ fn lean_emit_with(fir: &FirModule, opts: &LeanEmitOptions, plan: Option<&LeanGoa
     Ok((emitted, goals))
 }
 
-/// Functions in definition order (callees first); recursion is rejected.
-// @sace-calls lean_callees
-// @sace-calls lean_is_eq_helper
-// @sace-calls lean_unsupported
-// @sace-calls visit
-fn lean_fn_order(fir: &FirModule) -> Result<Vec<&FirFn>, EmitError> {
-    // @sace-calls lean_callees
-    // @sace-calls lean_is_eq_helper
-    // @sace-calls lean_unsupported
-    fn visit<'a>(
-        fir: &'a FirModule,
-        f: &'a FirFn,
-        active: &mut BTreeSet<String>,
-        done: &mut BTreeSet<String>,
-        order: &mut Vec<&'a FirFn>,
-    ) -> Result<(), EmitError> {
-        if done.contains(&f.name) {
-            return Ok(());
-        }
-        let mut deps = BTreeSet::new();
-        lean_callees(&f.body, &mut deps);
-        f.requires.iter().for_each(|c| lean_callees(&c.body, &mut deps));
-        // The body and `requires` precede `def f`'s end, and a `def` cannot name itself (no
-        // `partial` / termination proof): fail closed instead of emitting `Unknown identifier`.
-        if !active.insert(f.name.clone()) || deps.contains(&f.name) {
-            return Err(lean_unsupported(format!("recursive function `{}`", f.name)));
-        }
-        f.ensures.iter().for_each(|c| lean_callees(&c.body, &mut deps));
-        for d in deps.iter().filter(|d| **d != f.name) {
-            let g = fir.function(d).ok_or_else(|| lean_unsupported(format!("call to unknown function `{d}`")))?;
-            visit(fir, g, active, done, order)?;
-        }
-        active.remove(&f.name);
-        done.insert(f.name.clone());
-        order.push(f);
-        Ok(())
-    }
-    let (mut active, mut done, mut order) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    for f in fir.functions.iter().filter(|f| !lean_is_eq_helper(&f.name)) {
-        visit(fir, f, &mut active, &mut done, &mut order)?;
-    }
-    Ok(order)
-}
-
-/// `def name (p : T) .. : Except SalRt.SalFault ret :=` + body.
+/// `def name (p : T) .. : Except SalRt.SalFault ret :=` + body; `rec` = `(function, i)` for a
+/// function recursing structurally on parameter `i` (its `termination_by` clause follows).
 // @sace-calls lean_bind_param
 // @sace-calls lean_indent
 // @sace-calls lean_monadic
+// @sace-calls lean_rec_tail
 // @sace-calls lean_type
-fn lean_def(fir: &LeanFir<'_>, name: &str, params: &[FirBind], ret: &FirType, body: &FirExpr, out: &mut String) -> Result<(), EmitError> {
+fn lean_def(fir: &LeanFir<'_>, name: &str, params: &[FirBind], ret: &FirType, body: &FirExpr, rec: Option<(&str, usize)>, out: &mut String) -> Result<(), EmitError> {
     let mut cx = LeanExprCx { fir, vars: LeanVars::default() };
     let mut head = format!("def {name}");
+    let mut names = Vec::new();
     for p in params {
         let n = lean_bind_param(&mut cx.vars, p);
         let _ = write!(head, " ({n} : {})", lean_type(fir, &p.ty)?);
+        names.push(n);
     }
+    let tail = match rec.and_then(|(raw, i)| Some((raw, names.get(i)?))) {
+        Some((raw, param)) => lean_adt::lean_rec_tail(&mut cx.vars, raw, &names, param)?,
+        None => String::new(),
+    };
     let body = lean_monadic(&mut cx, body)?;
-    let _ = writeln!(out, "{head} : {LEAN_M} {} :=\n  {}\n", lean_type(fir, ret)?, lean_indent(&body, 2));
+    let _ = writeln!(out, "{head} : {LEAN_M} {} :=\n  {}{tail}\n", lean_type(fir, ret)?, lean_indent(&body, 2));
     Ok(())
 }
 
 /// Contract clause `kind_<index>` of `owner`.
 fn lean_clause_def(fir: &LeanFir<'_>, owner: &str, kind: &str, c: &FirClause, out: &mut String) -> Result<(), EmitError> {
-    lean_def(fir, &format!("{owner}.{kind}_{}", c.index), &c.params, &FirType::Bool, &c.body, out)
+    lean_def(fir, &format!("{owner}.{kind}_{}", c.index), &c.params, &FirType::Bool, &c.body, None, out)
 }
 
 // @sace-calls bind
@@ -335,6 +303,7 @@ fn lean_clause_def(fir: &LeanFir<'_>, owner: &str, kind: &str, c: &FirClause, ou
 // @sace-calls lean_clause_def
 // @sace-calls lean_decl_name
 // @sace-calls lean_def
+// @sace-calls lean_rec_param
 fn lean_fn_defs(fir: &LeanFir<'_>, f: &FirFn, out: &mut String) -> Result<(), EmitError> {
     let name = lean_decl_name(&f.name);
     let _ = writeln!(out, "-- source: fn `{}`", f.name);
@@ -344,7 +313,8 @@ fn lean_fn_defs(fir: &LeanFir<'_>, f: &FirFn, out: &mut String) -> Result<(), Em
     let edits: Vec<FirType> = f.params.iter().filter(|p| p.edit).map(|p| p.bind.ty.clone()).collect();
     let ret = if edits.is_empty() { f.ret.clone() } else { FirType::Tuple([vec![f.ret.clone()], edits].concat()) };
     let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
-    lean_def(fir, &name, &params, &ret, &f.body, out)?;
+    let rec = lean_adt::lean_rec_param(fir, f).map(|i| (f.name.as_str(), i));
+    lean_def(fir, &name, &params, &ret, &f.body, rec, out)?;
     for c in &f.ensures {
         lean_clause_def(fir, &name, "ensures", c, out)?;
     }

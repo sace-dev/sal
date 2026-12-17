@@ -211,7 +211,7 @@ pub extern "C" fn sal_rt_live_allocations() -> i64 {
             .saturating_add(st.pools.len())
             .saturating_add(st.decimals.len())
             .saturating_add(st.bytes.len())
-            .saturating_add(st.owns.len())
+            .saturating_add(cow_live_buffers(&st.owns))
             .saturating_add(st.words.live());
         count_i64(total)
     })

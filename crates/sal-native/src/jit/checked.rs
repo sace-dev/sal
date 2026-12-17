@@ -3,12 +3,15 @@
 //! Integer `+ - *` trap on overflow (narrow widths compute in `i64` and range-check; 64-bit
 //! widths use the XOR sign test, unsigned carry / borrow, and the high product word); `/` and
 //! `%` guard `b == 0` and `MIN / -1`. Comparisons produce a 64-bit `Bool` (`0` / `1`), and
-//! `Decimal128` operators call the runtime and check its sticky error flag.
+//! `Decimal128` operators call the runtime and check its sticky error flag. A check whose
+//! `SAL-MIR` node `--proofs` certified (see `super::proofs`) is not emitted: the raw `iadd` /
+//! `isub` / `imul` / `ineg` / `sdiv` / `udiv` / `srem` / `urem` runs with no trap branch.
 
 use super::JitError;
 use super::driver::scalar_type;
 use super::expr::int_imm;
 use super::lower::FnLowerer;
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirExpr, MirType, TRAP_DIV_ZERO, TRAP_OVERFLOW};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, Value, types};
@@ -39,7 +42,8 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     }
 
     // @sace-calls bool_of
-    pub fn unary(&mut self, op: UnaryOp, operand: &MirExpr) -> Result<Value, JitError> {
+    /// `op operand`; `no_ovf`: the `NegOverflow` check of this node is certified.
+    pub fn unary(&mut self, op: UnaryOp, operand: &MirExpr, no_ovf: bool) -> Result<Value, JitError> {
         let v = self.scalar(operand)?;
         match (op, &operand.ty) {
             (UnaryOp::Not, _) => {
@@ -57,10 +61,12 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let ty = scalar_type(&operand.ty);
                 if ty == types::I128 {
                     let zero = self.wide_const(0);
-                    return Ok(self.wide_arith(BinOp::Sub, *w, zero, v));
+                    return Ok(if no_ovf { self.b.ins().isub(zero, v) } else { self.wide_arith(BinOp::Sub, *w, zero, v) });
                 }
-                let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, v, int_imm(w.min_val(), ty));
-                self.trap_if(is_min, TRAP_OVERFLOW);
+                if !no_ovf {
+                    let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, v, int_imm(w.min_val(), ty));
+                    self.trap_if(is_min, TRAP_OVERFLOW);
+                }
                 Ok(self.b.ins().ineg(v))
             }
             (_, other) => self.err(format!("cannot negate {other:?}")),
@@ -71,12 +77,14 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls bitwise
     // @sace-calls decimal_binop
     // @sace-calls int_binop
-    pub fn binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<Value, JitError> {
+    // @sace-calls clif_proved
+    /// `lhs op rhs`, the operands of expression `node` (whose certified checks are skipped).
+    pub fn binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, node: &MirExpr) -> Result<Value, JitError> {
         if matches!(op, BinOp::And | BinOp::Or) {
             return self.logical(op, lhs, rhs);
         }
         if op.is_bitwise() {
-            return self.bitwise(op, lhs, rhs);
+            return self.bitwise(op, lhs, rhs, self.clif_proved(node, SiteKind::ShiftCount));
         }
         let l = self.scalar(lhs)?;
         let r = self.scalar(rhs)?;
@@ -99,26 +107,41 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let flag = self.b.ins().fcmp(cc, l, r);
                 Ok(self.bool_of(flag))
             }
-            MirType::Int(w) => self.int_binop(op, *w, l, r),
-            _ => self.int_binop(op, IntWidth::Int64, l, r),
+            MirType::Int(w) => self.int_binop(op, *w, l, r, node),
+            _ => self.int_binop(op, IntWidth::Int64, l, r, node),
         }
     }
 
     // @sace-calls checked_add_sub_mul
     // @sace-calls checked_div_rem
     // @sace-calls wide_arith
-    fn int_binop(&mut self, op: BinOp, w: IntWidth, l: Value, r: Value) -> Result<Value, JitError> {
+    // @sace-calls clif_proved
+    // @sace-calls clif_raw_arith
+    fn int_binop(&mut self, op: BinOp, w: IntWidth, l: Value, r: Value, node: &MirExpr) -> Result<Value, JitError> {
         if let Some(cc) = int_cc(op, w.is_signed()) {
             let flag = self.b.ins().icmp(cc, l, r);
             return Ok(self.bool_of(flag));
+        }
+        let (ovf_site, zero_site) = match op {
+            BinOp::Add => (SiteKind::AddOverflow, None),
+            BinOp::Sub => (SiteKind::SubOverflow, None),
+            BinOp::Mul => (SiteKind::MulOverflow, None),
+            BinOp::Div => (SiteKind::DivOverflow, Some(SiteKind::DivZero)),
+            BinOp::Rem => (SiteKind::RemOverflow, Some(SiteKind::RemZero)),
+            _ => return self.err(format!("unsupported integer operator `{op}`")),
+        };
+        // An unsigned `/` / `%` has no `MIN / -1` site: its overflow check is vacuous.
+        let no_ovf = self.clif_proved(node, ovf_site) || (zero_site.is_some() && !w.is_signed());
+        let no_zero = zero_site.is_some_and(|k| self.clif_proved(node, k));
+        if let Some(raw) = self.clif_raw_arith(op, w, (l, r), no_ovf) {
+            return Ok(raw);
         }
         if w.bit_width() == 128 {
             return Ok(self.wide_arith(op, w, l, r));
         }
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => Ok(self.checked_add_sub_mul(op, w, l, r)),
-            BinOp::Div | BinOp::Rem => Ok(self.checked_div_rem(op, w, l, r)),
-            _ => self.err(format!("unsupported integer operator `{op}`")),
+            _ => Ok(self.checked_div_rem(op, w, l, r, (no_zero, no_ovf))),
         }
     }
 
@@ -188,13 +211,16 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     }
 
     /// `l / r` or `l % r`, trapping on `r == 0` (`TRAP_DIV_ZERO`) and on signed `MIN / -1` or
-    /// `MIN % -1` (`TRAP_OVERFLOW`, matching `sal_core::numeric` and Lean `SAL.Numeric`).
-    fn checked_div_rem(&mut self, op: BinOp, w: IntWidth, l: Value, r: Value) -> Value {
+    /// `MIN % -1` (`TRAP_OVERFLOW`, matching `sal_core::numeric` and Lean `SAL.Numeric`), except
+    /// where `(no_zero, no_ovf)` says that check is certified.
+    pub(super) fn checked_div_rem(&mut self, op: BinOp, w: IntWidth, l: Value, r: Value, (no_zero, no_ovf): (bool, bool)) -> Value {
         let signed = w.is_signed();
         let ty = scalar_type(&MirType::Int(w));
-        let zero = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
-        self.trap_if(zero, TRAP_DIV_ZERO);
-        if signed {
+        if !no_zero {
+            let zero = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+            self.trap_if(zero, TRAP_DIV_ZERO);
+        }
+        if signed && !no_ovf {
             let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, l, int_imm(w.min_val(), ty));
             let is_m1 = self.b.ins().icmp_imm_s(IntCC::Equal, r, int_imm(-1, ty));
             let both = self.b.ins().band(is_min, is_m1);

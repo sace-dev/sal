@@ -10,6 +10,12 @@ mod common;
 #[path = "os_fs/cli.rs"]
 mod cli;
 
+#[path = "os_fs/durable.rs"]
+mod durable;
+
+#[path = "os_fs/durable_audit.rs"]
+mod durable_audit;
+
 #[path = "os_fs/sys.rs"]
 mod sys;
 
@@ -65,8 +71,8 @@ fn every_os_fs_export_is_registered_once() {
     assert_eq!(unique.len(), names.len(), "duplicate JIT symbol: {names:?}");
     assert!(stdlib_jit_symbols().iter().all(|(_, addr)| !addr.is_null()));
     let ours: Vec<&str> = names.iter().copied().filter(|n| n.starts_with("sal_std_os_") || n.starts_with("sal_std_fs_")).collect();
-    assert_eq!(ours.len(), 32, "{ours:?}");
-    for want in ["sal_std_fs_write_atomic", "sal_std_fs_lock", "sal_std_fs_walk_open", "sal_std_os_install_shutdown_handler"] {
+    assert_eq!(ours.len(), 56, "{ours:?}");
+    for want in ["sal_std_fs_write_atomic", "sal_std_fs_lock", "sal_std_fs_walk_open", "sal_std_os_install_shutdown_handler", "sal_std_fs_staged_commit", "sal_std_fs_dir_sync"] {
         assert!(ours.contains(&want), "{want} missing: {ours:?}");
     }
 }

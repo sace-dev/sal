@@ -31,9 +31,8 @@ mod lean_call;
 struct LeanObligation {
     name: String, binders: String, hyps: Vec<String>, stmt: String, intro: &'static str,
     cases: Vec<(String, String)>, unfold: Vec<String>, calls: Vec<lean_call::Rule>,
-    range_index: Option<String>, loop_index: Option<String>,
-    quantified: bool, partial_loop: bool, opaque_override: bool,
-    target: Option<LeanTheoremTarget>,
+    range_index: Option<String>, loop_index: Option<String>, induct: Option<(String, Vec<String>)>,
+    quantified: bool, partial_loop: bool, opaque_override: bool, target: Option<LeanTheoremTarget>,
 }
 
 /// The `rcases` pattern splitting a value of `ty` (`None`: no split), `depth` levels deep.
@@ -65,7 +64,7 @@ fn lean_rcases_pattern(fir: &FirModule, ty: &FirType, depth: u32) -> Result<Opti
 /// Every user function reachable from `roots` (bodies and contract clauses).
 // @sace-calls lean_callees
 // @sace-calls lean_is_eq_helper
-fn lean_fn_closure(fir: &FirModule, roots: BTreeSet<String>) -> BTreeSet<String> {
+pub(super) fn lean_fn_closure(fir: &FirModule, roots: BTreeSet<String>) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut work: Vec<String> = roots.into_iter().collect();
     while let Some(name) = work.pop() {
@@ -87,6 +86,7 @@ fn lean_fn_closure(fir: &FirModule, roots: BTreeSet<String>) -> BTreeSet<String>
 // @sace-calls lean_ref
 // @sace-calls lean_callees
 // @sace-calls lean_is_eq_helper
+// @sace-calls lean_is_rec
 fn lean_unfold_set(fir: &LeanFir<'_>, owner: Option<&str>, roots: BTreeSet<String>, extra: &[String]) -> (Vec<String>, bool) {
     let (mut out, mut seen, mut opaque) = (extra.to_vec(), BTreeSet::new(), false);
     let mut work: Vec<String> = roots.into_iter().collect();
@@ -101,7 +101,7 @@ fn lean_unfold_set(fir: &LeanFir<'_>, owner: Option<&str>, roots: BTreeSet<Strin
             f.requires.iter().chain(&f.ensures).for_each(|c| lean_callees(&c.body, &mut next));
             work.extend(next);
         }
-        if skip_body { opaque = true; } else { out.push(lean); }
+        if skip_body { opaque = true; } else if !super::lean_adt::lean_is_rec(fir, &name) { out.push(lean); }
     }
     (out, opaque)
 }
@@ -208,6 +208,7 @@ fn range_precondition(f: &FirFn) -> Option<String> {
 // @sace-calls lean_may_fault
 // @sace-calls lean_unfold_set
 // @sace-calls lean_unsupported
+// @sace-calls lean_induction
 fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_loops: bool) -> Result<Vec<LeanObligation>, EmitError> {
     let params: Vec<FirBind> = f.params.iter().map(|p| p.bind.clone()).collect();
     let (binders, args, cases) = lean_binders(fir, &params)?;
@@ -219,12 +220,12 @@ fn lean_fn_obligations(fir: &LeanFir<'_>, f: &FirFn, called: bool, per_clause_lo
     let calls = lean_call::rules(fir, f)?;
     let mut out = Vec::new();
     let base = |target: Option<LeanTheoremTarget>, oname: String, stmt: String, intro: &'static str, roots: BTreeSet<String>, extra: &[String]| {
-        let quantified = closure_quantified(fir, &roots);
+        let (quantified, induct) = (closure_quantified(fir, &roots), super::lean_adt::lean_induction(fir, f, &roots));
         let (unfold, opaque_override) = lean_unfold_set(fir, Some(f.name.as_str()), roots, extra);
         LeanObligation {
             name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro, cases: cases.clone(),
             unfold, calls: calls.clone(), range_index: range_precondition(f), loop_index: loop_index_param(f),
-            quantified, partial_loop: false, opaque_override, target,
+            quantified, partial_loop: false, opaque_override, induct, target,
         }
     };
     if super::lean_expr::lean_loop::annotated(&f.body) {
@@ -291,7 +292,7 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
         let (unfold, opaque_override) = lean_unfold_set(fir, None, roots.clone(), &extra);
         out.push(LeanObligation {
             name: oname, binders: binders.clone(), hyps: hyps.clone(), stmt, intro: "", cases: cases.clone(),
-            calls: calls.clone(), range_index: None, loop_index: None, quantified, partial_loop: false, opaque_override,
+            calls: calls.clone(), range_index: None, loop_index: None, quantified, partial_loop: false, opaque_override, induct: None,
             target: Some(LeanTheoremTarget::LawEnsures(law.name.clone(), c.index)), unfold,
         });
         extra.pop();
@@ -302,13 +303,13 @@ fn lean_law_obligations(fir: &LeanFir<'_>, law: &FirLaw) -> Result<Vec<LeanOblig
 /// `o` as a theorem with its `sal_ok` proof.
 // @sace-calls finite_u8_proof
 // @sace-calls for_ok_alt
+// @sace-calls lean_induction_theorem
 fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     let hyp_names: Vec<String> = (0..o.hyps.len()).map(|i| format!("«$hreq_{i}»")).collect();
     let mut sig = format!("theorem {}", o.name);
     if !o.binders.is_empty() { let _ = write!(sig, " {}", o.binders); }
-    for (h, prop) in hyp_names.iter().zip(&o.hyps) {
-        let _ = write!(sig, " ({h} : {prop} = .ok true)");
-    }
+    for (h, prop) in hyp_names.iter().zip(&o.hyps) { let _ = write!(sig, " ({h} : {prop} = .ok true)"); }
+    if o.induct.as_ref().is_some_and(|(v, eqns)| super::lean_adt::lean_induction_theorem(v, eqns, &o.unfold, &o.stmt, &sig, out)) { return; }
     let mut tactic = String::from(o.intro);
     for (var, pat) in &o.cases {
         let _ = write!(tactic, "rcases {var} with {pat} <;> ");
@@ -320,8 +321,7 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     } else {
         format!("first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok{for_alt}")
     };
-    let range_tactic;
-    let quant_tactic;
+    let (range_tactic, quant_tactic);
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
         "(first | ((try simp) <;> apply SalRt.exitRule) | (repeat' (first | (with_reducible apply SalRt.exitRule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.valU128, SalRt.valI128, SalRt.inRangeU128, SalRt.addOkU128, SalRt.subOkU128, SalRt.mulOkU128, SalRt.inRangeI128, SalRt.addOkI128, SalRt.subOkI128, SalRt.mulOkI128] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
     } else if o.name.ends_with(".«$total»") {

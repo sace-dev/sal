@@ -1,0 +1,214 @@
+namespace stdlib.fs
+  private function syncCode(strength: SyncStrength) returns Int
+  do
+    return match strength
+      case SyncStrength::Ordered
+        0
+      case SyncStrength::PowerLoss
+        1
+    end
+  end
+
+  private function achievedFromCode(code: Int) returns AchievedDurability
+  do
+    if code == 1
+      return AchievedDurability::PowerLoss
+    end
+    if code == 0
+      return AchievedDurability::Ordered
+    end
+    return AchievedDurability::Degraded
+  end
+
+  private function fsAchieved(r: Result<Int, Int32>) returns Result<AchievedDurability, FsError>
+  do
+    return match r
+      case Ok(code)
+        Ok(achievedFromCode(code))
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  private function fsInt(r: Result<Int, Int32>) returns Result<Int, FsError>
+  do
+    return match r
+      case Ok(v)
+        Ok(v)
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  private function fsOpenFile(path: String, create: Int) returns Result<File, FsError> effects [io]
+  do
+    return match sal_std_fs_file_open(path, create)
+      case Ok(h)
+        Ok(File(handle: h))
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function openFile(path: String) returns Result<File, FsError> effects [io]
+  do
+    return fsOpenFile(path, 0)
+  end
+
+  function createFile(path: String) returns Result<File, FsError> effects [io]
+  do
+    return fsOpenFile(path, 1)
+  end
+
+  function readExactAt(edit file: File, offset: Int, len: Int) returns Result<Bytes, FsError>
+    effects [alloc, io]
+  do
+    match sal_std_fs_file_read_exact_at(file.handle, offset, len)
+      case Ok(data)
+        return Ok(data)
+      case Err(code)
+        if code == stdlib::errEof()
+          return Err(FsError::InvalidArg)
+        end
+        return Err(fsError(code))
+    end
+  end
+
+  function writeAllAt(edit file: File, offset: Int, data: Bytes) returns Result<Unit, FsError>
+    effects [io]
+  do
+    return fsUnit(sal_std_fs_file_write_all_at(file.handle, offset, data))
+  end
+
+  function appendAll(edit file: File, data: Bytes) returns Result<Int, FsError> effects [io]
+  do
+    return fsInt(sal_std_fs_file_append_all(file.handle, data))
+  end
+
+  function truncate(edit file: File, len: Int) returns Result<Unit, FsError> effects [io]
+  do
+    return fsUnit(sal_std_fs_file_truncate(file.handle, len))
+  end
+
+  function fileLen(edit file: File) returns Result<Int, FsError> effects [io]
+  do
+    return fsInt(sal_std_fs_file_len(file.handle))
+  end
+
+  function sync(edit file: File, strength: SyncStrength) returns Result<AchievedDurability, FsError>
+    effects [io]
+  do
+    return fsAchieved(sal_std_fs_file_sync(file.handle, syncCode(strength)))
+  end
+
+  function close(take file: File) returns Result<Unit, FsError> effects [io]
+  do
+    let File(handle: h) = take file
+    return fsUnit(sal_std_fs_file_close(h))
+  end
+
+  function openDir(path: String) returns Result<Dir, FsError> effects [io]
+  do
+    return match sal_std_fs_dir_open(path)
+      case Ok(h)
+        Ok(Dir(handle: h))
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function syncDir(edit dir: Dir, strength: SyncStrength) returns Result<AchievedDurability, FsError>
+    effects [io]
+  do
+    return fsAchieved(sal_std_fs_dir_sync(dir.handle, syncCode(strength)))
+  end
+
+  function syncDirPath(
+    path: String,
+    strength: SyncStrength
+  ) returns Result<AchievedDurability, FsError>
+    effects [io]
+  do
+    return fsAchieved(sal_std_fs_dir_sync_path(path, syncCode(strength)))
+  end
+
+  function closeDir(take dir: Dir) returns Result<Unit, FsError> effects [io]
+  do
+    let Dir(handle: h) = take dir
+    return fsUnit(sal_std_fs_dir_close(h))
+  end
+
+  function stageWrite(dest: String) returns Result<StagedWrite, FsError> effects [io]
+  do
+    return match sal_std_fs_stage(dest)
+      case Ok(h)
+        Ok(StagedWrite(handle: h))
+      case Err(code)
+        Err(fsError(code))
+    end
+  end
+
+  function stagedWriteAll(edit staged: StagedWrite, data: Bytes) returns Result<Unit, FsError>
+    effects [io]
+  do
+    return fsUnit(sal_std_fs_staged_append(staged.handle, data))
+  end
+
+  function stagedWriteAt(
+    edit staged: StagedWrite,
+    offset: Int,
+    data: Bytes
+  ) returns Result<Unit, FsError>
+    effects [io]
+  do
+    return fsUnit(sal_std_fs_staged_write_at(staged.handle, offset, data))
+  end
+
+  function syncStaged(
+    take staged: StagedWrite,
+    strength: SyncStrength
+  ) returns Result<SyncedWrite, FsError>
+    effects [io]
+  do
+    let StagedWrite(handle: h) = take staged
+    match sal_std_fs_staged_sync(h, syncCode(strength))
+      case Ok(_)
+        return Ok(SyncedWrite(handle: h))
+      case Err(code)
+        let _ = sal_std_fs_staged_abort(h)
+        return Err(fsError(code))
+    end
+  end
+
+  function commitRename(
+    take synced: SyncedWrite,
+    edit dir: Dir
+  ) returns Result<AchievedDurability, FsError>
+    effects [io]
+  do
+    let SyncedWrite(handle: h) = take synced
+    return fsAchieved(sal_std_fs_staged_commit(h, dir.handle))
+  end
+
+  function abortStaged(take staged: StagedWrite) returns Result<Unit, FsError> effects [io]
+  do
+    let StagedWrite(handle: h) = take staged
+    return fsUnit(sal_std_fs_staged_abort(h))
+  end
+
+  function abortSynced(take synced: SyncedWrite) returns Result<Unit, FsError> effects [io]
+  do
+    let SyncedWrite(handle: h) = take synced
+    return fsUnit(sal_std_fs_staged_abort(h))
+  end
+
+  function writeAtomicDurable(
+    path: String,
+    data: Bytes,
+    strength: SyncStrength
+  ) returns Result<AchievedDurability, FsError>
+    effects [io]
+  do
+    return fsAchieved(sal_std_fs_write_atomic_durable(path, data, syncCode(strength)))
+  end
+end

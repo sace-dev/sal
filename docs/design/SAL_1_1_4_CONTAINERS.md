@@ -29,7 +29,8 @@ lazily emitted with generational handles and `TargetProfile::WASM.heap = true`) 
 | `MirType` | Storage | Map key / Set elem |
 |---|---|---|
 | `Int8`..`Int64`, `UInt8`..`UInt64`, `Bool` | `Word64` | yes (existing rule) |
-| `Float32/64`, `String`, `Bytes`, `Handle`, `Unit`, `Pool`, `Id` | `Word64` | no |
+| `Float32/64`, `Bytes`, `Handle`, `Unit`, `Pool`, `Id` | `Word64` | no |
+| `String` *(post-1.1.4 amendment: `ChildKind::Str = 5`)* | `InlineWords { words: 1, has_handles: true }` (owned handle) | no |
 | a bare child `List`, `Map`, `Set` or `Queue` (e.g. `List<List<Int>>`) | `InlineWords { words: 1, has_handles: true }` | no |
 | `Int128`, `UInt128` | `InlineWords { words: 2, has_handles: false }` | yes |
 | `Record`, `Choice`, `Array` | `InlineWords { words: ceil(size_of / 8), has_handles }` | iff every leaf, in every variant, is an integer or `Bool` |
@@ -39,13 +40,13 @@ lazily emitted with generational handles and `TargetProfile::WASM.heap = true`) 
 
 - `byte_size` / `byte_align` are the natural `MirModule::size_of` / `align_of` (one
   `layout.rs` authority, no second layout table). A slot is always `slot_words() * 8` bytes.
-- `has_handles` is true when some word, in some variant, holds an owned `List`, `Map`, `Set` or
-  `Queue` handle (`ChildKind::of`). `String` handles are immortal interned words and `Id` is a
-  packed index, so both are plain data. Neither can be a key: `String` compares by content and
-  `Id` keeps today's rule.
+- `has_handles` is true when some word, in some variant, holds an owned `List`, `Map`, `Set`,
+  `Queue`, or `String` handle (`ChildKind::of`). **Post-1.1.4 amendment:** `ChildKind::Str = 5`
+  shipped so `String` container elements and record fields are owned `InlineWords` handles with
+  `has_handles: true` (reclaimed on container drop on both Native and WASM); `Id` remains a
+  packed index. Neither can be a key: `String` compares by content and `Id` keeps today's rule.
 - Keys compare canonical words for equality. Floats (`-0.0 == 0.0`, NaN), `String`, `Unit` and
   handles are never keys.
-
 ## 3. Canonical word image (all backends, bit-identical)
 
 1. `words = ceil(size_of(T) / 8)`. Word `i` holds bytes `[8i, 8i + 8)` of the value's MIR
@@ -58,12 +59,12 @@ lazily emitted with generational handles and `TargetProfile::WASM.heap = true`) 
 3. **Unpack**: copy exactly `byte_size` bytes out of the `out` buffer into the destination.
    Never write past `size_of(T)` (the same rule as `Own` boxes in `llvm/own.rs`).
 4. **kinds** (only when `has_handles`): one byte per word, `ChildKind as u8`:
-   `0` plain, `1` List, `2` Map, `3` Set, `4` Queue. Fill it by walking the value like
-   `walk_own`: record fields, array elements, and only the *active* variant of a choice. Words
-   of an inactive variant, and null (`0`) handles, are `0`. `kinds == null` means all plain.
+   `0` plain, `1` List, `2` Map, `3` Set, `4` Queue, `5` Str (`ChildKind::Str`, added post-1.1.4
+   for owned `String` elements/fields). Fill it by walking the value like `walk_own`: record
+   fields, array elements, and only the *active* variant of a choice. Words of an inactive
+   variant, and null (`0`) handles, are `0`. `kinds == null` means all plain.
 5. A `Word64` key or value inside a words map is one word, extended exactly like the existing
    single-word ABI.
-
 ## 4. Child-handle ownership state machine (`models/sal_container_slots.qnt`)
 
 The runtime owns **one reference per stored child word** (`kinds[i] != 0`, `word != 0`).
@@ -183,7 +184,7 @@ fn sal_rt_pool_capacity_words(h: i64) -> i64;
 - Checker (`native_word_violation`): accepts exactly what `elem_slot_layout` accepts, at the AST
   level, and keeps opaque type parameters for MIR after monomorphization.
 
-## 7. Wave 1 split (4 parallel Track A agents)
+## 7. Wave 1 split (4 parallel Track A agents) — ✅ Shipped in SAL 1.1.4
 
 All 4 agents share the same rules:
 
@@ -208,7 +209,6 @@ Ordering:
 - After all four tracks land, the coordinator runs one cross-backend parity matrix:
   `List<Pt>`, `Map<Pt, Shape>`, `Set<Int128>`, `Queue<Option<Int>>`, `Pool<Holder>`,
   CoW split, child drop.
-
 ## 8. Verification commands (Ubuntu, `sgp test`)
 
 ```bash

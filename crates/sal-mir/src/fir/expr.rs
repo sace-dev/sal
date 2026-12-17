@@ -49,6 +49,8 @@ impl Builder {
     }
 }
 
+// @sace-calls fir_seq_type
+// @sace-calls fir_own_type
 /// The `FIR` type of a `SAL-MIR` type, or the unsupported feature it needs.
 pub(super) fn fir_type(ty: &MirType) -> Result<FirType, String> {
     Ok(match ty {
@@ -60,18 +62,15 @@ pub(super) fn fir_type(ty: &MirType) -> Result<FirType, String> {
         MirType::Array(e, n) => FirType::Array(Box::new(fir_type(e)?), *n),
         MirType::Slice(e) => FirType::Slice(Box::new(fir_type(e)?)),
         MirType::Float32 | MirType::Float64 => return Err("floating-point values".to_string()),
-        MirType::Decimal => return Err("`Decimal` values".to_string()),
-        MirType::String | MirType::StrSlice => return Err("strings".to_string()),
-        MirType::Bytes => return Err("`Bytes`".to_string()),
-        MirType::Own(_) => return Err("`Own` boxes".to_string()),
-        MirType::Container(n, _) => return Err(format!("runtime container `{n}`")),
+        MirType::Decimal => FirType::Decimal,
+        MirType::String | MirType::Bytes | MirType::Container(..) => super::seq::fir_seq_type(ty)?,
+        MirType::StrSlice => return Err("`StrSlice` string views".to_string()),
+        MirType::Own(inner) => super::adt::fir_own_type(inner)?,
         MirType::Handle => return Err("opaque runtime handles".to_string()),
     })
 }
 
-fn prim(op: FirPrim, args: Vec<FirExpr>) -> FirExpr {
-    FirExpr::Prim { op, args }
-}
+fn prim(op: FirPrim, args: Vec<FirExpr>) -> FirExpr { FirExpr::Prim { op, args } }
 
 // @sace-calls unsupported
 fn int_width(cx: &FnCx<'_>, ty: &MirType) -> Result<IntWidth, FirError> {
@@ -81,7 +80,7 @@ fn int_width(cx: &FnCx<'_>, ty: &MirType) -> Result<IntWidth, FirError> {
 impl FnCx<'_> {
     // @sace-calls internal
     // @sace-calls lookup
-        /// Pushes the check of site `(addr, kind, sub)` that `cond` holds.
+    /// Pushes the check of site `(addr, kind, sub)` that `cond` holds.
     pub(super) fn fir_check(&mut self, b: &mut Builder, addr: usize, kind: SiteKind, sub: u32, cond: FirExpr) -> Result<(), FirError> {
         let site = self.sites.lookup((addr, kind, sub)).ok_or_else(|| internal(&self.fn_name, format!("no {kind:?} site numbered here")))?;
         b.items.push(BItem::Check(site, cond, crate::trap::TrapCode::of_site(kind)));
@@ -119,7 +118,7 @@ impl FnCx<'_> {
         self.write_back_view(&place.local, updated, b, env)
     }
 
-    // @sace-calls fir_fields
+    // @sace-calls fir_parts
     // @sace-calls internal
     // @sace-calls site_addr
     // @sace-calls unsupported
@@ -129,6 +128,12 @@ impl FnCx<'_> {
     // @sace-calls fir_view
     // @sace-calls fir_check
     // @sace-calls atom
+    // @sace-calls fir_dec_lit
+    // @sace-calls fir_dec_neg
+    // @sace-calls fir_str_lit
+    // @sace-calls fir_seq_runtime
+    // @sace-calls fir_zero
+    // @sace-calls fir_own_expr
     /// Lowers `e`, pushing its operand bindings and checks onto `b`.
     pub(super) fn fir_lower_expr(&mut self, e: &MirExpr, b: &mut Builder, env: &mut Env) -> Result<FirExpr, FirError> {
         Ok(match &e.kind {
@@ -139,9 +144,9 @@ impl FnCx<'_> {
             },
             MirExprKind::Bool(v) => FirExpr::Lit(FirLit::Bool(*v)),
             MirExprKind::Float(_) | MirExprKind::FloatMath { .. } => return Err(unsupported(&self.fn_name, "floating-point values")),
-            MirExprKind::Str(_) => return Err(unsupported(&self.fn_name, "strings")),
-            MirExprKind::DecLit(_) => return Err(unsupported(&self.fn_name, "`Decimal` values")),
-            MirExprKind::Zero => FirExpr::Default(self.ty(&e.ty)?),
+            MirExprKind::Str(text) => self.fir_str_lit(text)?,
+            MirExprKind::DecLit(text) => self.fir_dec_lit(text)?,
+            MirExprKind::Zero => self.fir_zero(&e.ty)?,
             MirExprKind::Local(n) => {
                 let (var, _) = env.get(n).ok_or_else(|| internal(&self.fn_name, format!("local `{n}` unbound")))?;
                 FirExpr::Var(*var)
@@ -155,6 +160,7 @@ impl FnCx<'_> {
                 match op {
                     UnaryOp::Not if operand.ty == MirType::Bool => prim(FirPrim::Not, vec![v]),
                     UnaryOp::BitNot => prim(FirPrim::BitNot(int_width(self, &operand.ty)?), vec![v]),
+                    UnaryOp::Neg if operand.ty == MirType::Decimal => self.fir_dec_neg(e, v, b)?,
                     UnaryOp::Neg => {
                         let w = int_width(self, &operand.ty)?;
                         let v = b.atom(self, v, FirType::Int(w), "$neg");
@@ -167,24 +173,18 @@ impl FnCx<'_> {
             MirExprKind::Binary { op, lhs, rhs } => self.fir_binary(e, *op, lhs, rhs, b, env)?,
             MirExprKind::Cast(inner) => self.fir_cast(e, inner, b, env)?,
             MirExprKind::Call { callee, args } => self.fir_call(e, callee, args, b, env)?,
-            MirExprKind::Runtime { symbol, .. } => return Err(unsupported(&self.fn_name, format!("runtime builtin `{symbol}`"))),
+            MirExprKind::Runtime { symbol, args, .. } => self.fir_seq_runtime(e, symbol, args, b, env)?,
             MirExprKind::Record { name, fields } => {
-                let fields = self.fir_fields(fields, b, env)?;
+                let fields = fields.iter().map(|(n, _)| n.clone()).zip(self.fir_parts(fields.iter().map(|(_, v)| v), b, env)?).collect();
                 FirExpr::Ctor { ty: FirType::Record(name.clone()), variant: None, fields }
             }
             MirExprKind::Variant { choice, tag, fields } => {
                 let name = self.spec.mir.choices.get(choice).and_then(|c| c.variants.iter().find(|v| v.tag == *tag)).map(|v| v.name.clone());
                 let name = name.ok_or_else(|| internal(&self.fn_name, format!("unknown variant tag {tag} of `{choice}`")))?;
-                let fields = self.fir_fields(fields, b, env)?;
+                let fields = fields.iter().map(|(n, _)| n.clone()).zip(self.fir_parts(fields.iter().map(|(_, v)| v), b, env)?).collect();
                 FirExpr::Ctor { ty: FirType::Choice(choice.clone()), variant: Some((name, *tag)), fields }
             }
-            MirExprKind::ArrayLit(items) => {
-                let mut out = Vec::new();
-                for item in items {
-                    out.push(self.fir_lower_expr(item, b, env)?);
-                }
-                FirExpr::Array(out)
-            }
+            MirExprKind::ArrayLit(items) => FirExpr::Array(self.fir_parts(items.iter(), b, env)?),
             MirExprKind::ArrayGet { array, index } => {
                 let MirType::Array(_, len) = &array.ty else { return Err(internal(&self.fn_name, "array read of a non-array")) };
                 let a = self.fir_lower_expr(array, b, env)?;
@@ -212,20 +212,18 @@ impl FnCx<'_> {
                 let w = int_width(self, &value.ty)?;
                 prim(FirPrim::BitCount(*kind, w), vec![self.fir_lower_expr(value, b, env)?])
             }
-            MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
-                return Err(unsupported(&self.fn_name, "`Own` boxes"));
-            }
+            MirExprKind::OwnNew(x) | MirExprKind::Unbox { boxed: x, .. } | MirExprKind::DeepClone(x) => self.fir_own_expr(e, x, b, env)?,
             MirExprKind::View { op, args } => self.fir_view(e, *op, args, b, env)?,
         })
     }
 
     // @sace-calls fir_lower_expr
-    fn fir_fields(&mut self, fields: &[(String, MirExpr)], b: &mut Builder, env: &mut Env) -> Result<Vec<(String, FirExpr)>, FirError> {
-        let mut out = Vec::new();
-        for (name, value) in fields {
-            out.push((name.clone(), self.fir_lower_expr(value, b, env)?));
-        }
-        Ok(out)
+    // @sace-calls fir_fresh_operands
+    /// Constructor fields / array elements in order; a later one may not update in place a local
+    /// an earlier one read (`Pair(xs: xs, n: listPush(xs, 1))` would keep the stale `xs`).
+    fn fir_parts<'m>(&mut self, items: impl Iterator<Item = &'m MirExpr> + Clone, b: &mut Builder, env: &mut Env) -> Result<Vec<FirExpr>, FirError> {
+        self.fir_fresh_operands(&items.clone().map(|v| (Some(v), None::<&str>)).collect::<Vec<_>>())?;
+        items.map(|v| self.fir_lower_expr(v, b, env)).collect()
     }
 
     // @sace-calls int_width
@@ -235,7 +233,9 @@ impl FnCx<'_> {
     // @sace-calls fir_check
     // @sace-calls atom
     // @sace-calls wrap
+    // @sace-calls fir_dec_binary
     fn fir_binary(&mut self, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, b: &mut Builder, env: &mut Env) -> Result<FirExpr, FirError> {
+        if lhs.ty == MirType::Decimal && !matches!(op, BinOp::And | BinOp::Or) { return self.fir_dec_binary(e, op, lhs, rhs, b, env); }
         if matches!(op, BinOp::And | BinOp::Or) {
             if lhs.ty != MirType::Bool || rhs.ty != MirType::Bool {
                 return Err(unsupported(&self.fn_name, "`and` / `or` on non-`Bool` operands"));
@@ -309,8 +309,10 @@ impl FnCx<'_> {
     // @sace-calls fir_lower_expr
     // @sace-calls fir_check
     // @sace-calls atom
+    // @sace-calls fir_dec_cast
     fn fir_cast(&mut self, e: &MirExpr, inner: &MirExpr, b: &mut Builder, env: &mut Env) -> Result<FirExpr, FirError> {
         let v = self.fir_lower_expr(inner, b, env)?;
+        if e.ty == MirType::Decimal && inner.ty != MirType::Decimal { return self.fir_dec_cast(inner, v); }
         let (MirType::Int(from), MirType::Int(to)) = (&inner.ty, &e.ty) else {
             if inner.ty == e.ty {
                 return Ok(v);
@@ -339,13 +341,16 @@ impl FnCx<'_> {
     // @sace-calls atom
     // @sace-calls fresh
     // @sace-calls push_let
+    // @sace-calls fir_seq_call
+    // @sace-calls fir_pure
     /// A pure user call: arguments, each callee `requires` clause check, the call, then the
     /// write-back of `edit` arguments.
     fn fir_call(&mut self, e: &MirExpr, callee: &str, args: &[MirArg], b: &mut Builder, env: &mut Env) -> Result<FirExpr, FirError> {
         let Some(f) = self.spec.mir.function(callee) else {
             return Err(unsupported(&self.fn_name, format!("a call to `extern` / unknown `{callee}`")));
         };
-        if !f.pure {
+        if let Some(v) = self.fir_seq_call(callee, args, b, env)? { return Ok(v); }
+        if !self.spec.fir_pure(f) {
             return Err(unsupported(&self.fn_name, format!("a call to effectful `{callee}`")));
         }
         let mut vals = Vec::new();
@@ -370,12 +375,8 @@ impl FnCx<'_> {
         if edits.is_empty() {
             return Ok(b.atom(self, call, ret, "$call"));
         }
-        if self.cond_depth > 0 {
-            return Err(unsupported(&self.fn_name, "an `edit` call inside a short-circuit operand"));
-        }
-        if edits.len() != places.len() {
-            return Err(internal(&self.fn_name, format!("`{callee}` takes {} edit argument(s), got {}", edits.len(), places.len())));
-        }
+        if self.cond_depth > 0 { return Err(unsupported(&self.fn_name, "an `edit` call inside a short-circuit operand")); }
+        if edits.len() != places.len() { return Err(internal(&self.fn_name, format!("`{callee}` takes {} edit argument(s), got {}", edits.len(), places.len()))); }
         let r = self.fresh(ret, "$call");
         let mut binds = vec![r.clone()];
         for p in &edits {

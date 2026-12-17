@@ -27,14 +27,13 @@ mod compile;
 mod container_words;
 mod control;
 mod debug;
-pub mod elide;
-pub(crate) mod elide_body;
 mod expr;
 mod ffi_call;
 mod func;
 pub(crate) mod inline;
 mod linkage;
 mod own;
+mod proof_seam;
 mod range;
 mod range_field;
 mod range_loop;
@@ -44,12 +43,11 @@ mod small_ret;
 mod view;
 
 pub use compile::{compile_mir_llvm_object, find_clang};
-use debug::{ll_finish_module, ll_lower, push_trap_stub};
+pub use sal_mir::elide;
+use debug::{ll_finish_module, ll_lower};
 use sal_mir::mir::{EntryExports, MirError, MirLinkage, MirModule, MirParam, MirType, ScalarRepr, extern_symbol, lower_module_to_mir, mangle_symbol};
-use sal_core::ast::{Module, ParamMode};
-use sal_core::numeric::IntWidth;
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use sal_core::{ast::{Module, ParamMode}, numeric::IntWidth};
+use std::{collections::BTreeMap, fmt::Write as _};
 use thiserror::Error;
 
 /// Errors raised while emitting or compiling LLVM IR.
@@ -121,7 +119,8 @@ impl LlvmArtifact {
     }
 }
 
-/// Lower a checked module to native `SAL-MIR` (tree-shaken to `entries`) and emit LLVM IR text.
+/// Lower a checked module to native `SAL-MIR` (tree-shaken to `entries`) and emit LLVM IR text
+/// before any release thinning (see [`emit_module_llvm_ir_with`]).
 pub fn emit_module_llvm_ir(module: &Module, entries: Option<&[&str]>) -> Result<String, LlvmError> {
     let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
     let mir = lower_module_to_mir(&module, entries).and_then(crate::jit::driver::native_mir)?;
@@ -129,25 +128,26 @@ pub fn emit_module_llvm_ir(module: &Module, entries: Option<&[&str]>) -> Result<
 }
 
 /// Native `SAL-MIR`, certified nodes, one line per certified fn, and `-g` state (of the module lowered).
-type Lowered = (MirModule, elide_body::ProvedNodes, Vec<String>, Option<debug::LlDebug>);
+type Lowered = (MirModule, elide::ProofLink, Option<debug::LlDebug>);
 
-// @sace-calls elide_proved
-// @sace-calls link_proved
+// @sace-calls elide_proved_for_target
+// @sace-calls ll_link_proved
 // @sace-calls ll_lower
-/// Native `SAL-MIR` of `module` (direct ownership first: certified nodes are keyed by address;
-/// the `requires`-free clones keep CoW) with the clauses `options.proved_facts` prove dropped and
-/// certified calls sent to those clones, and the rest of [`Lowered`] (with `-g`, spans numbered
-/// on exactly this module, clones included).
+// @sace-calls ll_specialize
+// @sace-calls ll_thin
+/// Native `SAL-MIR` of `module` (direct ownership first: certified nodes are keyed by address; the
+/// `requires`-free clones keep `CoW`), clauses `options.proved_facts` prove dropped, certified calls
+/// sent to those clones (4A-thinned first), 4D-specialized, 4C-narrowed, and the rest of [`Lowered`].
 fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Option<&[&str]>) -> Result<Lowered, LlvmError> {
     let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
     let Some(facts) = options.proved_facts.as_ref() else {
-        let (mir, dbg) = ll_lower(&module, options, entries)?;
-        return Ok((mir, elide_body::ProvedNodes::new(), Vec::new(), dbg));
+        let (mir, dbg) = ll_lower(&module, options, entries, &std::collections::BTreeSet::new())?;
+        return proof_seam::ll_thin(proof_seam::ll_specialize((mir, elide::ProofLink::default(), dbg)));
     };
-    let el = elide::elide_proved(&module, sal_core::TargetId::Native, facts, entries, options.elide_smt);
-    let (mut mir, mut dbg) = ll_lower(&el.module, options, entries)?;
-    let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries, dbg.as_mut())?;
-    Ok((mir, proved, lines, dbg))
+    let mut el = elide::elide_proved_for_target(&module, sal_core::TargetId::Native, facts, entries, options.elide_smt);
+    let (mut mir, mut dbg) = ll_lower(&el.module, options, entries, &el.certs.keys().cloned().collect())?;
+    let link = sal_mir::fuse::fuse_linked(proof_seam::ll_link_proved(&mut mir, &mut el, entries, dbg.as_mut())?, &mut mir, dbg.is_none());
+    proof_seam::ll_thin(proof_seam::ll_specialize((mir, link, dbg)))
 }
 
 /// Lower, emit, and compile a checked module into a native object with `clang` (first dropping
@@ -155,8 +155,8 @@ fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Optio
 // @sace-calls lower_with_proofs
 pub fn compile_module_llvm_object(module: &Module, options: &LlvmBuildOptions) -> Result<LlvmArtifact, LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    let (mir, proved, _, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
-    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref(), proved, dbg)
+    let (mir, link, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
+    compile::compile_mir_llvm_object_for_entries(&mir, options.opt, entries.as_deref(), link, dbg)
 }
 
 // @sace-calls lower_with_proofs
@@ -164,7 +164,7 @@ pub fn compile_module_llvm_object(module: &Module, options: &LlvmBuildOptions) -
 /// check(s)"` when [`compile_module_llvm_object`] drops them, or why it drops none.
 pub fn proved_body_report(module: &Module, options: &LlvmBuildOptions) -> Result<Vec<String>, LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    Ok(lower_with_proofs(module, options, entries.as_deref())?.2)
+    Ok(lower_with_proofs(module, options, entries.as_deref())?.1.lines)
 }
 
 // @sace-calls lower_with_proofs
@@ -173,8 +173,9 @@ pub fn proved_body_report(module: &Module, options: &LlvmBuildOptions) -> Result
 /// certified body checks are elided (`"<fn>: <n> body check(s)"`, or why none are).
 pub fn emit_module_llvm_ir_with(module: &Module, options: &LlvmBuildOptions) -> Result<(String, Vec<String>), LlvmError> {
     let entries: Option<Vec<&str>> = options.entries.as_ref().map(|v| v.iter().map(String::as_str).collect());
-    let (mir, proved, lines, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
-    Ok((emit_ir_proved(&mir, options.opt, entries.as_deref(), proved, dbg)?, lines))
+    let (mir, mut link, dbg) = lower_with_proofs(module, options, entries.as_deref())?;
+    let lines = std::mem::take(&mut link.lines);
+    Ok((emit_ir_proved(&mir, options.opt, entries.as_deref(), link, dbg)?, lines))
 }
 
 /// Module-wide IR state shared by every function: string constants and declarations.
@@ -193,8 +194,9 @@ pub(crate) struct ModState {
     /// Some function slices a `List` (see [`sal_mir::mir::module_slices_lists`]); otherwise
     /// `sliceGet` never calls into the runtime.
     pub(super) list_slices: bool,
-    /// Nodes of the emitted module whose body check is certified (see [`elide_body`]).
-    pub(super) proved: elide_body::ProvedNodes,
+    /// Certified nodes and proved-total functions of the emitted module (see [`proof_seam`]).
+    pub(super) proved: elide::ProvedNodes,
+    total: std::collections::BTreeSet<String>,
     dbg: Option<debug::LlDebug>,
 }
 
@@ -355,7 +357,7 @@ pub fn emit_mir_llvm_ir_for_entries(
     opt: LlvmOptLevel,
     entries: Option<&[&str]>,
 ) -> Result<String, LlvmError> {
-    emit_ir_proved(mir, opt, entries, elide_body::ProvedNodes::new(), None)
+    emit_ir_proved(mir, opt, entries, elide::ProofLink::default(), None)
 }
 
 // @sace-calls ll_declare_extern
@@ -368,16 +370,19 @@ pub fn emit_mir_llvm_ir_for_entries(
 // @sace-calls ll_force_inline
 // @sace-calls ll_call_graph
 // @sace-calls module_slices_lists
-// @sace-calls push_trap_stub
+// @sace-calls ll_trailer
+// @sace-calls ll_keep_total
+// @sace-calls all_total
 // @sace-calls ll_finish_module
 // @sace-calls ll_reject_reserved_exports
 // @sace-calls reaches_itself
-/// [`emit_mir_llvm_ir_for_entries`] without the runtime checks of the `proved` nodes of `mir`.
-pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proved: elide_body::ProvedNodes, dbg: Option<debug::LlDebug>) -> Result<String, LlvmError> {
+/// [`emit_mir_llvm_ir_for_entries`] without the checks `proof` certifies, marking its total functions.
+pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option<&[&str]>, proof: elide::ProofLink, dbg: Option<debug::LlDebug>) -> Result<String, LlvmError> {
+    let all_total = proof.all_total(mir);
     let exported = entries.map(|roots| EntryExports::from_entries(roots, mir.functions.iter().map(|f| f.name.as_str())));
     let fn_ranges = range::module_fn_ranges(mir);
     let list_slices = sal_mir::mir::module_slices_lists(mir);
-    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, proved, dbg, ..ModState::default() };
+    let mut st = ModState { unroll_fast_loops: opt == LlvmOptLevel::O3, list_slices, proved: proof.nodes, total: proof.total, dbg, ..ModState::default() };
     for ext in &mir.externs {
         ffi_call::ll_declare_extern(mir, &mut st, ext);
     }
@@ -403,7 +408,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     let inline_once = inline::ll_force_inline(&graph, mir, opt, &|name| {
         is_internal(name) || (opt == LlvmOptLevel::O3 && st.slice_bodies.contains_key(name))
     });
-    let mut bodies = String::new();
+    let mut fns = Vec::with_capacity(mir.functions.len());
     for f in &mir.functions {
         let attrs = func::LlFnAttrs {
             internal: is_internal(&f.name),
@@ -411,10 +416,11 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
                 && (is_internal(&f.name) || st.slice_bodies.contains_key(&f.name)) { "inlinehint " } else { "" },
             checked: checked.contains(&f.name),
             recursive: graph.reaches_itself(&f.name),
+            total: st.total.contains(&f.name),
         };
-        bodies.push_str(&func::emit_function(mir, &mut st, f, attrs, &fn_ranges)?);
-        bodies.push('\n');
+        fns.push((f.name.as_str(), func::emit_function(mir, &mut st, f, attrs, &fn_ranges)?, attrs.total));
     }
+    let (bodies, kept_all) = proof_seam::ll_keep_total(fns, &graph);
     let mut out = String::from("; SAL-MIR -> LLVM IR (sal-codegen)\nsource_filename = \"sal\"\n\n");
     for (bytes, idx) in &st.strings {
         let _ = writeln!(out, "@.sal.str.{idx} = private unnamed_addr constant [{} x i8] c\"{}\", align 1", bytes.len(), escape_bytes(bytes));
@@ -428,9 +434,7 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
         out.push('\n');
     }
     out.push('\n');
-    push_trap_stub(&mut out, &st);
-    let size_attrs = if opt == LlvmOptLevel::Oz { " optsize minsize" } else { "" };
-    let _ = writeln!(out, "\nattributes #0 = {{ nounwind{size_attrs} }}");
+    proof_seam::ll_trailer(&mut out, &st, &bodies, opt, all_total && kept_all);
     // trap_if always puts the failing edge first. Loop IDs start at one.
     out.push_str("!0 = !{!\"branch_weights\", i32 1, i32 2000}\n");
     // Every fast loop gets its own `distinct` loop ID: LLVM treats a shared ID as one loop.

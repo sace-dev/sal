@@ -2,48 +2,34 @@
 //! `sal` CLI — check, run (Cranelift JIT), build (native `.o` via Cranelift or LLVM release / `.wasm`),
 //! benchmark, emit targets (including LLVM IR), and run `test` items and `law` property tests natively.
 
-use sal_codegen::emit::{CAbi, CEmitOptions, emit_c_with_abi};
-use sal_codegen::jit::compile_module_native_for_entry;
+use sal_codegen::emit::{CAbi, CEmitOptions};
 use flags::{ArgCursor, require_inputs, shake_entries};
-use sal_codegen::{EmitTarget, emit_module};
+use sal_codegen::EmitTarget;
 use std::env;
 use std::process::ExitCode;
 use std::time::Instant;
 
 mod build;
+mod emit_proofs;
 mod fmt_cmd;
 mod gpu_emit;
+mod itf_replay;
 mod lean_check;
 mod lean_cmd;
 mod prop_exec;
 mod prove_cmd;
 mod prove_lean;
+mod quint_cmd;
+mod run;
 mod source;
 mod stdlib_resolve;
 mod test_cmd;
 mod test_guided;
 mod web_build;
 
+// @sace-calls USAGE
 fn usage() {
-    eprintln!(
-        "SAL (Symbol-Addressed Language) Stage 0 CLI\n\n\
-         USAGE:\n\
-           sal check <path>...\n\
-           sal fmt   [--check] [--stdout] <path>...\n\
-           sal run   <path> <functionName> [intArgs...]\n\
-           sal bench <path> <functionName> [intArgs...]\n\
-           sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...\n\
-           sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
-           sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
-           sal emit  <wgsl|glsl> [--stage=library|fragment|points] [--entry <fn>]... <path>...\n\
-           sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
-           sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
-           sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...\n\n\
-         `sal build` also takes `--link <lib_or_path>` (repeatable). Every command but `fmt` takes:\n\
-           --manifest <path>          load a workspace sal.manifest.json and its dependencies (also auto-discovered in input dirs)\n\
-           --diag-format=text|json    format diagnostics as human text (default) or structured JSON\n\
-           --stdlib[=<dir>]           add every .sal file under the stdlib (default: $SAL_STDLIB_DIR, ./stdlib, <exe_dir>/stdlib, <exe_dir>/../share/sal/stdlib)."
-    );
+    eprintln!("{}", flags::USAGE);
 }
 
 // @sace-calls load_projection
@@ -118,7 +104,11 @@ fn run_args_text(args: &[i64], widths: &[Option<sal_core::numeric::IntWidth>]) -
 // @sace-calls parse_i64_args
 // @sace-calls run_value_text
 // @sace-calls run_args_text
+// @sace-calls take_run_flags
+// @sace-calls compile_for_run
 pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
+    let Ok(run_args) = run::take_run_flags(args) else { return ExitCode::FAILURE };
+    let args = run_args.rest.as_slice();
     let (inputs, fn_name, raw_args): (&[String], &str, &[String]) = if manifest::manifest_active() {
         if args.is_empty() {
             usage();
@@ -140,13 +130,7 @@ pub fn run_native_cmd(args: &[String], bench: bool) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let shown_args = run_args_text(&call_args, &param_widths);
-    let compiled = match compile_module_native_for_entry(&module, fn_name) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("native codegen error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let Ok(compiled) = run::compile_for_run(&module, fn_name, &run_args) else { return ExitCode::FAILURE };
     if !bench {
         let t_run = Instant::now();
         return match compiled.call_i64(fn_name, &call_args) {
@@ -277,10 +261,14 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, 
 
 // @sace-calls cmd_emit_llvm
 // @sace-calls cmd_emit_lean
+// @sace-calls cmd_emit_quint
 // @sace-calls parse_emit_flags
 // @sace-calls shake_entries
 // @sace-calls verify_dependency_targets
 // @sace-calls route
+// @sace-calls take_run_flags
+// @sace-calls emit_target_source
+// @sace-calls core_target
 fn cmd_emit(args: &[String]) -> ExitCode {
     if args.is_empty() || (args.len() < 2 && !stdlib_resolve::active() && !manifest::manifest_active()) {
         usage();
@@ -295,12 +283,19 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     if let Some(code) = gpu_emit::route(args) { return code; }
     let Some(target) = EmitTarget::parse(&args[0]) else {
         eprintln!(
-            "unknown target `{}` (expected: c, rust, swift, kotlin, js, st, wgsl, glsl, llvm, lean)",
+            "unknown target `{}` (expected: c, rust, swift, kotlin, js, st, wgsl, glsl, llvm, lean, quint)",
             args[0]
         );
         return ExitCode::FAILURE;
     };
-    let Ok(mut req) = parse_emit_flags(target, &args[1..]) else {
+    if target == EmitTarget::Quint {
+        // Like `lean`: a model of `FIR`, with its own flags (`--module`, `--int-domain`, `-o`).
+        return quint_cmd::cmd_emit_quint(&args[1..]);
+    }
+    let Ok(proofs) = run::take_run_flags(&args[1..]) else {
+        return ExitCode::FAILURE;
+    };
+    let Ok(mut req) = parse_emit_flags(target, &proofs.rest) else {
         return ExitCode::FAILURE;
     };
     let Ok(loaded) = load_and_check(&req.input) else {
@@ -311,15 +306,7 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     {
         req.entries.clone_from(&rm.manifest.entries);
     }
-    let target_id = match target {
-        EmitTarget::C => sal_core::TargetId::C11,
-        EmitTarget::Rust => sal_core::TargetId::Rust,
-        EmitTarget::Swift => sal_core::TargetId::Swift,
-        EmitTarget::Kotlin => sal_core::TargetId::Kotlin,
-        EmitTarget::Js => sal_core::TargetId::Js,
-        EmitTarget::St => sal_core::TargetId::St,
-        EmitTarget::Wgsl => sal_core::TargetId::Wgsl,
-    };
+    let target_id = sal_codegen::emit::core_target(target);
     if source::verify_dependency_targets(&loaded, &[target_id], &req.entries).is_err() {
         return ExitCode::FAILURE;
     }
@@ -329,20 +316,13 @@ fn cmd_emit(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let module = shaken.as_ref().unwrap_or(resolved.as_ref());
-    let emitted = if target == EmitTarget::C && req.used_c_flag {
-        emit_c_with_abi(module, req.c_opts, req.abi)
-    } else {
-        emit_module(module, target)
-    };
-    match emitted {
+    let c = (target == EmitTarget::C && req.used_c_flag).then_some((req.c_opts, req.abi));
+    match emit_proofs::emit_target_source(module, target, c, &proofs) {
         Ok(code) => {
             crate::output::write(format_args!("{code}"));
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("emit error: {e}");
-            ExitCode::FAILURE
-        }
+        Err(code) => code,
     }
 }
 

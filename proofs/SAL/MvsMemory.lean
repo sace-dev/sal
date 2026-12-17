@@ -1,5 +1,6 @@
 import SAL.Mvs.Ownership
 import SAL.Mvs.Examples
+import SAL.Mvs.CowOwn
 
 namespace SAL.Mvs
 

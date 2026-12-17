@@ -74,12 +74,18 @@ the host (syscalls, entropy, time), an audited primitive (ML-KEM, AES-GCM), or a
 
 ## 2. Module inventory
 
-Final inventory: 15 namespaces, 78 `.sal` files (13.2k lines), 398 public functions, 179 `test`s
-and 70 `law`s (`sal test --stdlib`), over 165 `sal_std_*` externs. As of SAL 1.1.6, every public
-non-`extern` stdlib function takes at most 3 parameters by grouping multi-argument inputs into typed
-records (`AeadSealInput`, `AeadOpenInput`, `SignRequest`, `VerifyEnvelopeRequest`, `SealInput`,
-`VerifyInput`, `HttpRequestSpec`, `PostRequest`, `TlsServerConfig`, `HttpReply`, `ObjectEntry`,
-`LogEntry`, `ProcessRunSpec`).
+**SAL 1.1.5 baseline:** 15 namespaces, 78 `.sal` files (13.2k lines), 398 public functions, 179
+`test`s and 70 `law`s (`sal test --stdlib`), 165 `sal_std_*` externs (166 `stdlib_jit_symbols()`
+including `sal_std_version`). As of SAL 1.1.6, every public non-`extern` stdlib function takes at
+most 3 parameters by grouping multi-argument inputs into typed records (`AeadSealInput`,
+`AeadOpenInput`, `SignRequest`, `VerifyEnvelopeRequest`, `SealInput`, `VerifyInput`,
+`HttpRequestSpec`, `PostRequest`, `TlsServerConfig`, `HttpReply`, `ObjectEntry`, `LogEntry`,
+`ProcessRunSpec`).
+
+> **Post-1.1.5 delta:** The stdlib has since grown to **18 namespaces** and **95 `.sal` files**,
+> adding pure `stdlib::audio`, `stdlib::gfx`, and `stdlib::math`, plus Wave 2A durable
+> `stdlib::fs` (expanding `stdlib::fs` from 20 to **44 `sal_std_fs_*` externs** and bringing
+> `stdlib_jit_symbols()` to **190 total symbols**).
 
 | Wave | Module | Kind | Public fns | `sal_std_*` | Tests + laws | Highlights |
 | :--- | :--- | :--- | ---: | ---: | ---: | :--- |
@@ -92,7 +98,7 @@ records (`AeadSealInput`, `AeadOpenInput`, `SignRequest`, `VerifyEnvelopeRequest
 | 2 | `stdlib::time` | hosted | 18 | 3 | 11 + 4 | `Instant` / `Duration`, wall clock, RFC 3339 UTC |
 | 2 | `stdlib::log` | hosted | 18 | 5 | 4 + 0 | text / JSON lines, level filter, test capture; refuses `Secret<T>` |
 | 2 | `stdlib::os` | hosted | 12 | 12 | 6 + 0 | args, env, cwd, exit, stdio, pollable shutdown flag |
-| 2 | `stdlib::fs` | hosted | 17 | 20 | 6 + 0 | atomic write-then-rename, `walkDir`, linear `FileLock` |
+| 2 | `stdlib::fs` | hosted | 17 | 20 | 6 + 0 | atomic write-then-rename, `walkDir`, linear `FileLock` *(Wave 2A: 44 `sal_std_fs_*`)* |
 | 2 | `stdlib::ipc` | hosted | 11 | 10 | 3 + 0 | Unix sockets: linear `UnixListener` / `UnixStream`, timeouts |
 | 2 | `stdlib::proc` | hosted | 10 | 14 | 5 + 0 | deadlock-free `spawn` / `wait` / `runCapture`, linear `ChildProcess` |
 | 3 | `stdlib::crypto` | hosted | 43 | 35 | 9 + 0 | ML-KEM-768/1024, X25519MLKEM768, ML-DSA-65/87, SLH-DSA-128s, SHA-3, SHAKE256, BLAKE3, ChaCha20-Poly1305 / AES-256-GCM, linear `EphemeralNonce` / `KeyRing`, sealed and signed envelopes |
@@ -100,14 +106,13 @@ records (`AeadSealInput`, `AeadOpenInput`, `SignRequest`, `VerifyEnvelopeRequest
 | 3 | `stdlib::http` | hosted | 17 | 26 | 5 + 0 | HTTP/1.1 client / server, PQ-first TLS 1.3 (`X25519MLKEM768`), `TlsInfo` |
 | 3 | `stdlib::sqlite` | hosted | 28 | 29 | 9 + 0 | bundled `SQLite`, linear `Connection` / `Transaction`, typed `SqlValue` |
 
-`stdlib_jit_symbols()` exports 166 unique names: the 165 externs above plus `sal_std_version`
-(`time` 3, `log` 5, `os` 12, `fs` 20, `ipc` 10, `proc` 14, `crypto` 35 + `crypto_compat` 11,
-`http` 26, `sqlite` 29); the flagship gate asserts uniqueness and coverage.
+At the 1.1.5 baseline, `stdlib_jit_symbols()` exported 166 unique names (the 165 externs above
+plus `sal_std_version`); after Wave 2A durable `stdlib::fs`, it exports **190** unique names, and
+the flagship gate asserts uniqueness and coverage.
 
 Each hosted subsystem lives in its own module of `sal-stdlib-ffi` and appends its exports to
 `stdlib_jit_symbols()` (one `("sal_std_…", f as *const u8)` line per symbol), so Waves 2 and 3
 never edit each other's files.
-
 ## 3. Dependency policy
 
 - Zero AWS-LC, zero OpenSSL, no C crypto: `cargo tree -p sal-stdlib-ffi` must stay free of
@@ -127,7 +132,7 @@ Pinned direct dependencies (`crates/sal-stdlib-ffi/Cargo.toml`):
 | Area | Crates |
 | :--- | :--- |
 | OS / POSIX | `libc 0.2.191` |
-| Post-quantum + symmetric | `libcrux-ml-kem 0.0.13`, `libcrux-ml-dsa 0.0.13`, `libcrux-ecdh 0.0.11`, `libcrux-sha3 0.0.13`, `libcrux-chacha20poly1305 0.0.12`, `slh-dsa 0.2.0`, `blake3 1.8.9`, `aes-gcm 0.11.1`, `sha2 0.11.3`, `hmac 0.13.0`, `hkdf 0.13.0`, `getrandom 0.4.3`, `zeroize 1.9.2` |
+| Post-quantum + symmetric | `libcrux-ml-kem 0.0.13`, `libcrux-ml-dsa 0.0.13`, `libcrux-ecdh 0.0.11`, `libcrux-sha3 0.0.13`, `libcrux-chacha20poly1305 0.0.12`, `slh-dsa 0.2.0`, `blake3 1.8.9`, `aes-gcm 0.11.1`, `sha2 0.11.3`, `hkdf 0.13.0`, `getrandom 0.4.3`, `zeroize 1.9.2` |
 | Classical compat + certificates | `ed25519-dalek 3.0.0`, `p256 0.14.0`, `rsa 0.10.0` |
 | HTTP + TLS 1.3 | `rustls 0.23.48` (`default-features = false`: no `aws-lc-rs`), `rustls-pki-types 1.16.0`, `rustls-webpki 0.103.17`, `rustls-native-certs 0.8.5`, `rustls-pemfile 2.2.0`, `httparse 1.10.1` |
 | Storage | `rusqlite 0.43.0` (`bundled`) |
@@ -136,7 +141,6 @@ TLS 1.3 offers `TLS13_AES_256_GCM_SHA384`, `TLS13_CHACHA20_POLY1305_SHA256` and
 `TLS13_AES_128_GCM_SHA256`; key exchange is `X25519MLKEM768` (required by `PostQuantumStrict`)
 or `X25519` (`HybridPreferred` fallback). Certificate chains are still classical (Ed25519,
 P-256, RSA): `TlsInfo.isPostQuantum` covers key establishment only.
-
 ## 4. Building and linking
 
 - `sal-stdlib-ffi` builds as `rlib` + `staticlib`. The `sal` binary links the `rlib`; the JIT

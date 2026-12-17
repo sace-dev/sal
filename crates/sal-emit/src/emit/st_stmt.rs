@@ -9,7 +9,8 @@ use super::st_expr::StFn;
 use super::super::mir_common::{MirNode, walk_expr};
 use super::st_frame::st_field;
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirPattern, MirStmt, MirType};
+use sal_mir::fir::SiteKind;
+use sal_mir::mir::{MirArg, MirArm, MirExpr, MirExprKind, MirPattern, MirStmt, MirType, TRAP_CONTRACT};
 use std::fmt::Write as _;
 
 /// `true` if `e` mentions local `name` (used to avoid aliasing in `edit` calls / assigns).
@@ -197,6 +198,7 @@ impl StFn<'_> {
     // @sace-calls local
     // @sace-calls place
     // @sace-calls block
+    // @sace-calls elide_stmt
     pub fn stmt(&mut self, out: &mut String, ind: usize, s: &MirStmt) -> Result<(), EmitError> {
         let pad = " ".repeat(ind);
         match s {
@@ -239,8 +241,13 @@ impl StFn<'_> {
             MirStmt::Continue => {
                 let _ = writeln!(out, "{pad}CONTINUE;");
             }
-            MirStmt::ArraySet { place, index, value } => self.array_set(out, ind, place, index, value)?,
+            MirStmt::ArraySet { place, index, value } => {
+                let proved = self.elide_stmt(s, SiteKind::ArrayBounds);
+                self.array_set(out, ind, proved, place, index, value)?;
+            }
             MirStmt::Match { scrutinee, arms } => self.case(out, ind, scrutinee, arms)?,
+            // A certified contract check (its clause and well-definedness proved) is dropped.
+            MirStmt::TrapIf { code: TRAP_CONTRACT, .. } if self.elide_stmt(s, SiteKind::Contract) => {}
             MirStmt::TrapIf { cond, code } => {
                 let c = self.expr(out, ind, cond)?;
                 let _ = writeln!(out, "{pad}IF {c} THEN\n{pad}    SAL_FAULT := TRUE;\n{pad}    SAL_FAULT_CODE := {code};\n{pad}    RETURN;\n{pad}END_IF;");

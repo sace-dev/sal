@@ -1,17 +1,15 @@
-//! `sal build` subcommand — standalone native `.o` (Cranelift AOT dev builds, or LLVM `--release`
+//! `sal build` subcommand — standalone native `.o` (Cranelift AOT dev builds, `--proofs` too, or LLVM `--release`
 //! `-O3` / `--size` `-Oz` builds via `SAL-MIR`) and WebAssembly 1.0 `.wasm` + `.mjs` builds, plus
 //! `sal emit llvm` textual LLVM IR (with `--proofs`, exactly the IR `sal build --release
 //! --proofs` compiles).
 
 use crate::load_and_check;
 use sal_codegen::aot::{RuntimeLinkInfo, ensure_runtime_staticlib_for_object};
-use crate::flags::{ArgCursor, require_inputs, shake_entries};
+use crate::flags::{ArgCursor, read_verified_facts, require_inputs, shake_entries};
 use sal_codegen::{LlvmBuildOptions, LlvmOptLevel, MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES, WasmBuildOptions, compile_module_llvm_object, compile_module_wasm_with_options};
-use sal_codegen::llvm::elide::elide_proved_contracts;
+use sal_mir::elide::elide_proved_contracts;
 use sal_mir::debug_map::DebugSources;
 use sal_mir::facts::ProvedFacts;
-use sal_prove::cache::hmac::hmac_load_key;
-use sal_prove::facts_sig::verify_signed_facts;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -146,12 +144,7 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         eprintln!("error: `--wasm-memory-pages` is only supported for `--target wasm`");
         return Err(ExitCode::FAILURE);
     }
-    if (cfg.proofs.is_some() || cfg.elide_set)
-        && !(cfg.target == BuildTarget::Wasm || (cfg.release && cfg.target == BuildTarget::Native))
-    {
-        eprintln!("error: `--proofs` and `--elide` need an LLVM `--release` / `--size` native build or `--target wasm`");
-        return Err(ExitCode::FAILURE);
-    }
+    if cfg.elide_set && cfg.proofs.is_none() { eprintln!("note: `--elide` has no effect without `--proofs <facts>`"); }
     if cfg.debug.is_some() && !(cfg.release && cfg.target == BuildTarget::Native) {
         eprintln!("note: `-g` (DWARF and located traps) applies to LLVM `--release` / `--size` native builds; ignored here");
     }
@@ -198,19 +191,20 @@ fn print_runtime_info(rt_info: Option<RuntimeLinkInfo>) {
     }
 }
 
-// @sace-calls compile_module_object_for_entries
-fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, out: &str, check_us: u128) -> ExitCode {
-    let artifact = match sal_codegen::aot::compile_module_object_for_entries(module, entries) {
-        Ok(a) => a,
+// @sace-calls compile_module_object_with_proofs
+// @sace-calls load_proved_facts
+/// Cranelift AOT object (with `--proofs`, without the checks the verified facts certify).
+fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, cfg: &BuildRequest, check_us: u128) -> ExitCode {
+    let Ok(facts) = load_proved_facts(cfg, module, false) else { return ExitCode::FAILURE };
+    let (out, proofs) = (cfg.out.as_str(), facts.as_ref().map(|facts| sal_codegen::jit::ClifProofs { facts, allow_smt: cfg.elide_smt }));
+    let artifact = match sal_codegen::aot::compile_module_object_with_proofs(module, entries, proofs) {
+        Ok((a, _)) => a,
         Err(e) => {
             eprintln!("native AOT codegen error: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let rt_info = match write_object_with_runtime(out, &artifact.object_bytes) {
-        Ok(info) => info,
-        Err(code) => return code,
-    };
+    let Ok(rt_info) = write_object_with_runtime(out, &artifact.object_bytes) else { return ExitCode::FAILURE };
     let exports = artifact.exports.join(", ");
     crate::output::line!(
         "Built `{out}` ({} bytes)\n  [target: {} | check: {check_us} µs | AOT compile: {} µs]\n  exports (C-ABI): {exports}",
@@ -222,10 +216,10 @@ fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, out: 
     ExitCode::SUCCESS
 }
 
-// @sace-calls hmac_load_key
-// @sace-calls verify_signed_facts
+// @sace-calls read_verified_facts
 // @sace-calls proved_body_report
 // @sace-calls proved_report
+// @sace-calls proved_report_native
 /// The proved facts of `--proofs`, after printing what they elide (to stderr when `quiet`, so
 /// stdout keeps only IR). An unreadable file is an error; a file whose HMAC does not verify
 /// under the per-user key (unsigned, tampered, forged, foreign, or from another prover build)
@@ -233,42 +227,30 @@ fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, out: 
 fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module, quiet: bool) -> Result<Option<ProvedFacts>, ExitCode> {
     let say = |s: String| if quiet { eprintln!("{s}") } else { println!("{s}") };
     let Some(path) = &cfg.proofs else { return Ok(None) };
-    let text = fs::read_to_string(path).map_err(|e| {
-        eprintln!("error reading proofs `{path}`: {e}");
-        ExitCode::FAILURE
-    })?;
-    let verified = hmac_load_key().map_err(|e| format!("no key to verify it: {e}")).and_then(|key| verify_signed_facts(&text, &key));
-    let facts = match verified {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("warning: proofs `{path}` failed facts signature verification ({e}): no contract check elided");
-            say("  proved contract checks elided: none (facts signature verification failed)".to_string());
-            say("  proved body checks elided: none (facts signature verification failed)".to_string());
-            return Ok(None);
-        }
+    let Some(facts) = read_verified_facts(path)? else {
+        say("  proved contract checks elided: none (facts signature verification failed)".to_string());
+        say("  proved body checks elided: none (facts signature verification failed)".to_string());
+        return Ok(None);
     };
     let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
     let entries = (!roots.is_empty()).then_some(roots.as_slice());
-    if cfg.target == BuildTarget::Wasm {
-        let (report, body) = sal_codegen::wasm::proofs::proved_report(module, &facts, entries, cfg.elide_smt).unwrap_or_default();
-        for n in &report.notes {
-            eprintln!("note: {n}");
-        }
-        say(format!("  proved contract checks elided: {}", if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") }));
-        say(format!("  proved body checks elided: {}", if body.is_empty() { "none".to_string() } else { body.join(", ") }));
-        return Ok(Some(facts));
-    }
-    let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
-    let module = resolved.as_ref();
-    let (_, report) = elide_proved_contracts(module, &facts, entries, cfg.elide_smt);
+    let (report, body) = if cfg.target == BuildTarget::Wasm {
+        sal_codegen::wasm::proofs::proved_report(module, &facts, entries, cfg.elide_smt).unwrap_or_default()
+    } else if !cfg.release {
+        let proofs = sal_codegen::jit::ClifProofs { facts: &facts, allow_smt: cfg.elide_smt };
+        sal_codegen::jit::proved_report_native(module, entries, proofs).map(|r| (r.contracts, r.body)).unwrap_or_default()
+    } else {
+        let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
+        let (_, report) = elide_proved_contracts(resolved.as_ref(), &facts, entries, cfg.elide_smt);
+        let options = LlvmBuildOptions { entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts: Some(facts.clone()), elide_smt: cfg.elide_smt, ..LlvmBuildOptions::default() };
+        (report, sal_codegen::llvm::proved_body_report(resolved.as_ref(), &options).unwrap_or_default())
+    };
     for n in &report.notes {
         eprintln!("note: {n}");
     }
     say(format!("  proved contract checks elided: {}", if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") }));
-    let options = LlvmBuildOptions { entries: (!cfg.entries.is_empty()).then(|| cfg.entries.clone()), proved_facts: Some(facts), elide_smt: cfg.elide_smt, ..LlvmBuildOptions::default() };
-    let body = sal_codegen::llvm::proved_body_report(module, &options).unwrap_or_default();
     say(format!("  proved body checks elided: {}", if body.is_empty() { "none".to_string() } else { body.join(", ") }));
-    Ok(options.proved_facts)
+    Ok(Some(facts))
 }
 
 // @sace-calls load_proved_facts
@@ -394,7 +376,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
             let Ok(shaken) = shake_entries(resolved.as_ref(), &cfg.entries, "error") else { return ExitCode::FAILURE };
             let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
             let entry_slice = (!roots.is_empty()).then_some(roots.as_slice());
-            emit_native_object(shaken.as_ref().unwrap_or(resolved.as_ref()), entry_slice, &cfg.out, check_us)
+            emit_native_object(shaken.as_ref().unwrap_or(resolved.as_ref()), entry_slice, &cfg, check_us)
         }
         BuildTarget::Wasm => emit_wasm_bundle(&module, &cfg, check_us),
     };

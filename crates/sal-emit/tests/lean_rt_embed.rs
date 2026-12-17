@@ -23,7 +23,7 @@ fn rt_parts() -> Vec<(String, String)> {
     let root = repo_root().join("proofs/SAL/Extract");
     let index = std::fs::read_to_string(root.join("Rt.lean")).expect("read Rt.lean");
     let parts: Vec<String> = index.lines().filter_map(|l| l.strip_prefix("import SAL.Extract.Rt.")).map(str::to_owned).collect();
-    assert_eq!(parts.len(), 11, "Rt.lean must import every prelude part: {parts:?}");
+    assert_eq!(parts.len(), 13, "Rt.lean must import every prelude part: {parts:?}");
     parts
         .into_iter()
         .map(|p| {

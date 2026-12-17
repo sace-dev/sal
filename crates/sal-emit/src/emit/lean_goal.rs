@@ -193,6 +193,7 @@ fn lean_requires_wf(fir: &LeanFir<'_>, f: &FirFn) -> Result<Vec<(LeanObligation,
             quantified,
             partial_loop: false,
             opaque_override,
+            induct: None,
             target: None,
             unfold,
         };

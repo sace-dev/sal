@@ -13,10 +13,10 @@ use crate::report::ProveReport;
 use crate::smt::encode_bv::BvDialect;
 use crate::smt::encode_lia::LiaDialect;
 use crate::smt::model::{decode_params, model_text, parse_model};
-use crate::smt::pool::{SolverKind, run_pool};
+use crate::smt::pool::{QueryRow, SolverKind, run_pool};
 use crate::smt::vc::{SmtQuery, encode_owner};
 use crate::smt::worker::{SolverAnswer, Spawner};
-use crate::smt::{Dialect, EncoderBugs};
+use crate::smt::{DEC_NEEDS_LIA, Dialect, EncoderBugs, SEQ_NEEDS_LIA};
 use sal_mir::fir::{FirModule, SiteId};
 use sal_prop::CaseExecutor;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,36 +76,51 @@ fn smt_model_verdict(fir: &FirModule, o: &Obligation, q: &SmtQuery, model: &str,
     }
 }
 
-/// Encodes every owner of `open` obligations: one row of queries (one per engine) per
-/// obligation, or the reason it cannot be encoded.
-fn smt_rows(fir: &FirModule, open: &[&Obligation], cfg: &SmtConfig) -> (Vec<(usize, Vec<SmtQuery>)>, Verdicts) {
-    let lia_ok = cfg.engines.len() == 1 && cfg.engines[0].kind == SolverKind::Z3;
+/// Encodes every owner of `open` obligations: one row per obligation (a query for each engine
+/// that can answer it), or the reason it cannot be encoded. An owner the bit-vector dialect
+/// cannot encode (exact `Decimal` arithmetic, `FIR` 3.2 sequences) goes to the Z3 engines alone,
+/// in `LIA`; when `LIA` fails too, the `LIA` reason is the one reported for those owners.
+fn smt_rows(fir: &FirModule, open: &[&Obligation], cfg: &SmtConfig) -> (Vec<(usize, QueryRow)>, Verdicts) {
+    let has_z3 = cfg.engines.iter().any(|e| e.kind == SolverKind::Z3);
+    let lia_ok = cfg.engines.len() == 1 && has_z3;
     let owners: BTreeSet<&str> = open.iter().map(|o| o.owner.as_str()).collect();
     let mut bv = BTreeMap::new();
-    let mut lia = BTreeMap::new();
+    let mut lia: BTreeMap<&str, Result<BTreeMap<SiteId, SmtQuery>, String>> = BTreeMap::new();
     for owner in owners {
-        bv.insert(owner, smt_owner_queries(fir, owner, &BvDialect, cfg.bugs));
-        if lia_ok {
-            lia.insert(owner, smt_owner_queries(fir, owner, &LiaDialect, cfg.bugs).ok());
+        let b = smt_owner_queries(fir, owner, &BvDialect, cfg.bugs);
+        if lia_ok || (has_z3 && b.is_err()) {
+            lia.insert(owner, smt_owner_queries(fir, owner, &LiaDialect, cfg.bugs));
         }
+        bv.insert(owner, b);
     }
     let mut rows = Vec::new();
     let mut verdicts = Verdicts::new();
     for (i, o) in open.iter().enumerate() {
-        let q = match bv.get(o.owner.as_str()) {
-            Some(Ok(m)) => m.get(&o.site.id).cloned(),
-            Some(Err(e)) => {
-                verdicts.insert(o.id(), ObligationVerdict::Unknown(format!("not SMT-encodable: {e}")));
+        let lia_r = lia.get(o.owner.as_str());
+        let lia_q = lia_r.and_then(|r| r.as_ref().ok()).and_then(|m| m.get(&o.site.id)).cloned();
+        let row: Vec<Option<SmtQuery>> = match (bv.get(o.owner.as_str()), lia_q) {
+            (Some(Ok(m)), lia_q) => match m.get(&o.site.id) {
+                Some(q) => cfg.engines.iter().map(|_| Some(lia_q.clone().unwrap_or_else(|| q.clone()))).collect(),
+                None => {
+                    verdicts.insert(o.id(), ObligationVerdict::Unknown("no SMT goal for this site".into()));
+                    continue;
+                }
+            },
+            (Some(Err(_)), Some(q)) => cfg.engines.iter().map(|e| (e.kind == SolverKind::Z3).then(|| q.clone())).collect(),
+            (Some(Err(e)), None) => {
+                let why = match lia_r {
+                    Some(Err(le)) if e.contains(DEC_NEEDS_LIA) || e.contains(SEQ_NEEDS_LIA) => format!("not SMT-encodable in LIA: {le}"),
+                    _ => format!("not SMT-encodable: {e}"),
+                };
+                verdicts.insert(o.id(), ObligationVerdict::Unknown(why));
                 continue;
             }
-            None => None,
+            (None, _) => {
+                verdicts.insert(o.id(), ObligationVerdict::Unknown("no SMT goal for this site".into()));
+                continue;
+            }
         };
-        let Some(q) = q else {
-            verdicts.insert(o.id(), ObligationVerdict::Unknown("no SMT goal for this site".into()));
-            continue;
-        };
-        let lia_q = lia.get(o.owner.as_str()).and_then(|m| m.as_ref()).and_then(|m| m.get(&o.site.id)).cloned();
-        rows.push((i, cfg.engines.iter().map(|_| lia_q.clone().unwrap_or_else(|| q.clone())).collect()));
+        rows.push((i, row));
     }
     (rows, verdicts)
 }
@@ -118,14 +133,15 @@ fn smt_rows(fir: &FirModule, open: &[&Obligation], cfg: &SmtConfig) -> (Vec<(usi
 pub(crate) fn smt_stage(fir: &FirModule, open: &[&Obligation], cfg: &SmtConfig, laws: &[PrefilterLaw], mut exec: Option<&mut dyn CaseExecutor>, report: &mut ProveReport) -> Verdicts {
     let (rows, mut verdicts) = smt_rows(fir, open, cfg);
     let spawners: Vec<(Spawner, String)> = cfg.engines.iter().map(|e| (std::sync::Arc::clone(&e.spawner), e.preamble.clone())).collect();
-    let queries: Vec<Vec<SmtQuery>> = rows.iter().map(|(_, qs)| qs.clone()).collect();
+    let queries: Vec<Vec<Option<SmtQuery>>> = rows.iter().map(|(_, qs)| qs.clone()).collect();
     let answers = run_pool(&spawners, &queries, cfg.jobs, cfg.timeout);
-    let trust = if cfg.engines.len() >= 2 { TrustLevel::Smt2 } else { TrustLevel::Smt1 };
     for ((i, qs), ans) in rows.iter().zip(answers) {
         let o = open[*i];
-        let unsat = ans.iter().filter(|a| **a == SolverAnswer::Unsat).count();
-        let model = ans.iter().zip(qs).find_map(|(a, q)| if let SolverAnswer::Sat(Some(m)) = a { Some((q, m.clone())) } else { None });
-        let v = if !ans.is_empty() && unsat == ans.len() {
+        let answered: Vec<(&SolverAnswer, &SmtQuery)> = ans.iter().zip(qs).filter_map(|(a, q)| Some((a.as_ref()?, q.as_ref()?))).collect();
+        let trust = if answered.len() >= 2 { TrustLevel::Smt2 } else { TrustLevel::Smt1 };
+        let unsat = answered.iter().filter(|(a, _)| **a == SolverAnswer::Unsat).count();
+        let model = answered.iter().find_map(|(a, q)| if let SolverAnswer::Sat(Some(m)) = a { Some((*q, m.clone())) } else { None });
+        let v = if !answered.is_empty() && unsat == answered.len() {
             ObligationVerdict::Proved(trust)
         } else if let Some((q, m)) = model {
             let v = smt_model_verdict(fir, o, q, &m, laws, exec.as_mut().map(|e| &mut **e as &mut dyn CaseExecutor));
@@ -134,7 +150,7 @@ pub(crate) fn smt_stage(fir: &FirModule, open: &[&Obligation], cfg: &SmtConfig, 
             }
             v
         } else {
-            let why: Vec<String> = ans.iter().filter_map(|a| if let SolverAnswer::Unknown(w) = a { Some(w.clone()) } else { None }).collect();
+            let why: Vec<String> = answered.iter().filter_map(|(a, _)| if let SolverAnswer::Unknown(w) = a { Some(w.clone()) } else { None }).collect();
             ObligationVerdict::Unknown(if why.is_empty() { "solvers disagree".into() } else { why.join("; ") })
         };
         verdicts.insert(o.id(), v);

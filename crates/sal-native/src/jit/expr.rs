@@ -5,6 +5,7 @@
 use super::JitError;
 use super::driver::{ClifTargetMode, scalar_type};
 use super::lower::{Addr, FnLowerer, Local, PlaceRef};
+use sal_mir::fir::SiteKind;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirType, ScalarRepr, ViewOp};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, types};
 use cranelift_frontend::Variable;
@@ -40,8 +41,10 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls runtime_call
     // @sace-calls wide_const
     // @sace-calls clif_words_runtime
-    /// Lower a scalar expression to one SSA value of its exact Cranelift type.
+    /// Lower a scalar expression to one SSA value of its exact Cranelift type (a check of `e`
+    /// certified by `--proofs` is not emitted, see `super::proofs`).
     // @sace-calls jit_wrapping
+    // @sace-calls clif_proved
     pub fn scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let ty = scalar_type(&e.ty);
         match &e.kind {
@@ -67,18 +70,18 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 let addr = self.field_addr(base, field)?;
                 Ok(self.load(&e.ty, addr))
             }
-            MirExprKind::Unary { op, operand } => self.unary(*op, operand),
-            MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
-            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count),
+            MirExprKind::Unary { op, operand } => self.unary(*op, operand, self.clif_proved(e, SiteKind::NegOverflow)),
+            MirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e),
+            MirExprKind::Rotate { left, value, count } => self.rotate(*left, value, count, self.clif_proved(e, SiteKind::RotateCount)),
             MirExprKind::BitCount(kind, value) => self.jit_pop_count(*kind, value),
             MirExprKind::Wrapping { op, lhs, rhs } => super::bits::jit_wrapping(self, *op, lhs, rhs),
             MirExprKind::ArrayGet { array, index } => {
-                let addr = self.array_elem_ptr(array, index)?;
+                let addr = self.array_elem_ptr(array, index, self.clif_proved(e, SiteKind::ArrayBounds))?;
                 Ok(self.load(&e.ty, addr))
             }
             MirExprKind::Cast(inner) => {
                 let v = self.scalar(inner)?;
-                self.cast(v, &inner.ty, &e.ty)
+                self.cast(v, &inner.ty, &e.ty, self.clif_proved(e, SiteKind::CastOverflow))
             }
             MirExprKind::Call { callee, args } => self.call(callee, args, None),
             MirExprKind::Runtime { symbol, args, check_error } => match self.clif_words_runtime(e, None)? {
@@ -150,6 +153,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls field_addr
     // @sace-calls array_elem_ptr
     // @sace-calls slice_elem_ptr
+    // @sace-calls clif_proved
     /// Address of an aggregate value (an existing place when possible, else a fresh temporary).
     pub fn agg_ptr(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         match &e.kind {
@@ -159,7 +163,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
                 None => self.err(format!("unknown local `{name}`")),
             },
             MirExprKind::Field { base, field } => self.field_addr(base, field),
-            MirExprKind::ArrayGet { array, index } => self.array_elem_ptr(array, index),
+            MirExprKind::ArrayGet { array, index } => self.array_elem_ptr(array, index, self.clif_proved(e, SiteKind::ArrayBounds)),
             MirExprKind::View { op: ViewOp::SliceGet, .. } => self.slice_elem_ptr(e),
             _ => {
                 let tmp = self.temp(&e.ty);

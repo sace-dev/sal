@@ -25,7 +25,7 @@
 //!   64-bit word (multi-word aggregates fail closed in `verify_mir` rather than auto-boxing);
 //! * `Slice<T>` / `StrSlice` are three-word borrowed views ([`ViewOp`]) with no heap allocation.
 
-pub use layout::checked_type_size;
+pub use layout::{checked_type_size, relayout};
 use thiserror::Error;
 
 mod array_get;
@@ -37,7 +37,7 @@ mod expr;
 mod float_math;
 pub mod ffi_abi;
 mod intrinsics;
-mod layout;
+pub(crate) mod layout;
 mod lower;
 mod opt;
 pub mod origin;
@@ -356,7 +356,7 @@ impl MirChoice {
     }
 }
 
-/// A whole lowered SAL module.
+/// A whole lowered SAL module (`excl_cow`: certified `Exclusive` boxes, see [`crate::excl_cow`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MirModule {
     pub units: BTreeMap<String, MirType>,
@@ -364,9 +364,9 @@ pub struct MirModule {
     pub choices: BTreeMap<String, MirChoice>,
     pub externs: Vec<MirExtern>,
     pub functions: Vec<MirFunction>,
-    /// `Secret<T>` qualifiers recorded by lowering (`Secret<T>` is represented as `T`; empty
-    /// without secrets): what each scrub `Drop` zeroes, see [`secret_scrub::drop_scrub`].
+    /// `Secret<T>` qualifiers recorded by lowering (empty without secrets), see [`secret_scrub::drop_scrub`].
     pub scrubs: secret_scrub::ScrubTable,
+    pub excl_cow: crate::excl_cow::ExclCow,
 }
 
 // @sace-calls lower_module_to_mir_spanned

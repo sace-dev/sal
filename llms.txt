@@ -1,18 +1,18 @@
 # SAL (Symbol-Addressed Language)
 
-> SAL (v1.1.7) is a statically typed, symbol-addressed systems language with Mutable Value Semantics (zero GC, zero `'a` lifetime annotations), nominal units, per-function effect budgets, linear `must` handles, `Secret<T>` confidentiality with volatile scrub-on-drop, built-in `requires`/`ensures`/`law` contracts proved by SMT + Lean 4.36, a 15-module Stdlib v1 (native post-quantum crypto, PQ-first TLS 1.3, bundled SQLite, deterministic JSON, OS/FS/IPC/Proc), and 10 compilation targets.
+> SAL (v1.1.7) is a statically typed, symbol-addressed systems language with Mutable Value Semantics (zero GC, zero `'a` lifetime annotations), nominal units, per-function effect budgets, linear `must` handles, `Secret<T>` confidentiality with volatile scrub-on-drop, built-in `requires`/`ensures`/`law` contracts proved by SMT + Lean 4.36, an 18-module Stdlib v1 (95 `.sal` files, 19 namespaces counting `crypto::compat`; native post-quantum crypto, PQ-first TLS 1.3, bundled SQLite, deterministic JSON, math/gfx/audio, OS/FS/IPC/Proc), and 10 compilation targets.
 
 ## Core SAL v1.1.7 Rules (Read Before Writing Any `.sal`)
 
 - **Bindings:** Use `let x = ...` (immutable) and `var x = ...` (mutable). NEVER write `let mut`.
 - **Defaults:** Omit `effects none` on pure functions and omit `returns Unit` on void functions.
-- **Imports:** Import stdlib namespaces with `use stdlib::json` (unqualified) or `use stdlib::text as text` (aliased). SAL has no file-path imports (`--stdlib=stdlib` loads the stdlib; pass multiple `.sal` paths directly to the CLI).
+- **Imports & FFI:** Import stdlib namespaces with `use stdlib::json` (unqualified) or `use stdlib::text as text` (aliased). SAL has no file-path imports (`--stdlib=stdlib` loads the stdlib; pass multiple `.sal` paths directly to the CLI). Declare C-ABI imports with `extern function` or namespace-local `private extern function` (`effects [ffi]`).
 - **Methods (UFCS):** Prefer built-in full-word methods (`length`, `toBytes`, `toString`, `push`, `pop`, `get`, `set`, `slice`, `subSlice`, `contains`, `remove`, `equals`, `isSome`, `unwrapOr`) and type-namespace or same-file UFCS (`document.addObject()`, `ring.keyringSeal(...)`). `edit` methods require a mutable place; `take` is never implicit (`docDrop(take doc)`, `keyringClose(take ring)`).
 - **Loops:** Use `for i in lo..hi` (half-open integer range) and `for item in collection` over `Array<T, N>` (including array literals `["a", "b"]`), `List<T>`, or `Slice<T>`.
 - **Strings:** `String + String` and `$"..."` interpolation require `effects [alloc]` and `String` operands (format numbers explicitly via `stdlib::text::formatInt64`, etc.).
-- **Ownership & Modes:** Default parameter mode is `read`. Use `edit place` for exclusive mutation (disjoint sibling fields may be edited concurrently) and `take varName` to move ownership. Linear `must record` values (`KeyRing`, `EphemeralNonce`, `FileLock`, `Connection`, `Transaction`, `HttpServer`, `HttpExchange`, `PendingRequest`, `UnixListener`, `UnixStream`, `ChildProcess`) MUST be consumed once on every control-flow path.
+- **Ownership & Modes:** Default parameter mode is `read`. Use `edit place` for exclusive mutation (disjoint sibling fields may be edited concurrently) and `take varName` to move ownership. Linear `must record` values (`KeyRing`, `EphemeralNonce`, `File`, `Dir`, `StagedWrite`, `SyncedWrite`, `FileLock`, `Connection`, `Transaction`, `HttpServer`, `HttpExchange`, `PendingRequest`, `UnixListener`, `UnixStream`, `ChildProcess`) MUST be consumed once on every control-flow path.
 - **Confidentiality:** `Secret<T>` values are volatile-zeroized on drop and rejected at `io`/`log`/`net`/`hw`/`ffi` sinks and `==`/`<`/`hash`. Compare secrets exclusively with `stdlib::crypto::secretEq`.
-- **Heap Boxing & WASM Parity:** Use `Own<T>` via `own(v)` (`effects [alloc]`) and `unbox(b)` for recursive records and choices. Native heap handles are thread-affine (`thread_local!`, lock-free). `--target wasm` ships full lazy linear-memory heap parity (all 8 containers, `SAL-7` multi-word, generational ABA-safe handles, `Secret<T>` zero-scrub, and pure `stdlib::*` including `json`/`text`/`bytes`) with `0` heap bytes emitted for zero-alloc modules.
+- **Heap Boxing, Recursive ADTs & WASM Parity:** Recursive `record` and `choice` types must break cycles via `Own<T>` (`own(v)` with `effects [alloc]`, `unbox(b)`) or heap containers (`List<T>`, `Map<K, V>`, `Pool<T>`, etc.). Native heap handles are thread-affine (`thread_local!`, lock-free). `--target wasm` ships full lazy linear-memory heap parity (all 8 containers, `SAL-7` multi-word, generational ABA-safe handles, `Secret<T>` zero-scrub, and pure `stdlib::*` including `json`/`text`/`bytes`/`math`/`gfx`/`audio`) with `0` heap bytes emitted for zero-alloc modules.
 - **Refined Bounded Ints & Target Overrides:** Declare bounded aliases with `type Port = UInt16 where self >= 1 and self <= 65535` and zero-`#ifdef` target specialization with `default` / `target(native|wasm|c|...)` bodies under one checked contract.
 - **API Shape & Naming:** Use full English words without cryptic abbreviations (`PascalCase` types/units/variants, `camelCase` functions/locals/fields). Group >3 parameters into a typed `record`. Keep `.sal` files `<= 450` lines and functions `<= 120` lines.
 
@@ -36,28 +36,33 @@ do
 end
 ```
 
-## Stdlib Namespaces (`--stdlib=stdlib`)
+## Stdlib Namespaces (`--stdlib=stdlib`, 18 Modules / 95 `.sal` Files / 19 Namespaces)
 
-- **Data & text (Native + WASM):** `stdlib::bytes` (incl. `bounded` `UInt24`/`Int24`/`UInt48`/`Port`), `stdlib::utf8`, `stdlib::text`, `stdlib::encoding`, `stdlib::hash`, `stdlib::json`
+- **Data & text (Native + WASM):** `stdlib::bytes` (incl. `bounded` helpers `Octets3`/`Octets6`, `packU24Be`/`readU24Be`, `packI24Be`/`readI24Be`, `packU48Be`/`readU48Be`, `packPort`/`readPort`, etc., rather than refined type aliases), `stdlib::utf8`, `stdlib::text`, `stdlib::encoding`, `stdlib::hash`, `stdlib::json`
 - **Math, graphics & audio (pure, Native + WASM):** `stdlib::math`, `stdlib::gfx`, `stdlib::audio`
 - **Runtime & OS (Native):** `stdlib::time`, `stdlib::log`, `stdlib::os`, `stdlib::fs`, `stdlib::ipc`, `stdlib::proc`
 - **Crypto, net & storage (Native):** `stdlib::crypto` (+ quarantined `stdlib::crypto::compat`), `stdlib::http` (PQ-first TLS 1.3), `stdlib::sqlite`
 
 ## CLI Commands
 
-Every command except `fmt` also accepts `--manifest <path>` (auto-discovers `sal.manifest.json`) and `--diag-format=text|json`.
+Every command except `fmt` also accepts `--manifest <path>` (auto-discovers `sal.manifest.json`), `--diag-format=text|json`, and `--stdlib[=<dir>]`. `--proofs <facts>` (with optional `--elide=certified|smt`) is supported across `run`, `bench`, `build`, and `emit` (all 10 targets).
 
 - `sal check [--stdlib[=<dir>]] <path>...` — Verify types, units, MVS aliasing, effects, linearity, and secrets.
 - `sal fmt [--check] [--stdout] <path>...` — Canonical, byte-deterministic formatter (always verify `--check`).
-- `sal run [--stdlib[=<dir>]] <path> <functionName> [intArgs...]` — Execute an entry point in Cranelift JIT.
-- `sal test [--stdlib[=<dir>]] [--filter <substr>] <path>...` — Run `test` blocks and `law` property tests natively.
-- `sal prove [--lean] [--emit-facts <path>] [--entry <fn>]... <path>...` — Discharge contracts via Tier 0 + SMT + Lean 4.36.
-- `sal build [--target native|wasm] [--release|--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts>] [--entry <fn>]... [--stdlib[=<dir>]] <path>... -o <out>` — Compile `.o` or `.wasm` (with lazy linear-memory heap).
-- `sal emit <c|rust|swift|kotlin|js|st|wgsl|llvm|lean> [--prove] <path>...` — Emit target source, LLVM IR, or kernel-checked Lean 4.36.
+- `sal run [--proofs <facts> [--elide=certified|smt]] <path> <functionName> [intArgs...]` — Execute an entry point in Cranelift JIT.
+- `sal bench [--proofs <facts> [--elide=certified|smt]] <path> <functionName> [intArgs...]` — Benchmark an entry point in Cranelift JIT.
+- `sal test [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] [--replay <trace.itf.json>] <path>...` — Run `test` blocks, `law` property tests, and Quint ITF trace replays.
+- `sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...` — Discharge contracts via Tier 0 + SMT + Lean 4.36.
+- `sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [-g] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... [--link <lib_or_path>]... <path>... -o <out_path>` — Compile native `.o`, `.wasm`, or web bundle (with `-g` debug info).
+- `sal emit <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... <path>...` — Emit target source (`--header`, `--abi`, `--fault=abort|flag` are C-only).
+- `sal emit <wgsl|glsl> [--stage=library|compute|fragment|points] [--entry <fn>]... <path>...` — Emit staged GPU shaders (`compute` aliases `library`).
+- `sal emit llvm [--size] [-g] [--proofs <facts> [--elide=certified|smt]] [--entry <fn>]... <path>...` — Emit LLVM IR.
+- `sal emit lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...` — Emit kernel-checked Lean 4.36.
+- `sal emit quint [--module <name>] [--int-domain=<lo>..=<hi>] [--entry <fn>]... [-o out.qnt] <path>...` — Emit Quint model-checking specification.
 
 ## Docs
 
-- [Complete Agent Guide (v1.1.7 Syntax, CLI & 15-Module Stdlib v1)](docs/reference/AGENT_GUIDE.md): Self-contained single-file reference with exact v1.1.7 stdlib signatures, built-in methods, runnable patterns, and pitfalls — drop directly into LLM context.
+- [Complete Agent Guide (v1.1.7 Syntax, CLI & 18-Module Stdlib v1)](docs/reference/AGENT_GUIDE.md): Self-contained single-file reference with exact v1.1.7 stdlib signatures, built-in methods, runnable patterns, and pitfalls — drop directly into LLM context.
 - [Language Specification](docs/reference/SPEC.md): Normative semantics for types, MVS aliasing, slices, effects, linearity, secrets, contracts, and formal proof scope.
 - [Syntax Cheat Sheet](docs/reference/CHEATSHEET.md): Compact tables of operators, intrinsics, contracts, and CLI options.
 - [Roadmap](docs/ROADMAP.md): Completed Phase 1.1 (v1.1.7) scope and planned Phases 2–4+.
@@ -70,6 +75,7 @@ Every command except `fmt` also accepts `--manifest <path>` (auto-discovers `sal
 - [Post-Quantum Vault (`examples/pqc_vault.sal`)](examples/pqc_vault.sal): Idiomatic v1.1.7 showcase using `stdlib::crypto` (ML-KEM-768, `KeyRing`, `EphemeralNonce`, `Secret<Bytes>`) and canonical `stdlib::json`.
 - [Verified Pure Ledger (`examples/bank.sal`)](examples/bank.sal): Zero-alloc nominal `unit Cents`, exclusive `edit` mutation, and `requires`/`ensures` with `old(...)`.
 - [Industrial Safety Interlock (`examples/plc_interlock.sal`)](examples/plc_interlock.sal): Deterministic zero-alloc PLC/embedded scan step targeting native, C11, and Structured Text.
+- [Industrial HMI Gauge (`examples/hmi_demo.sal`)](examples/hmi_demo.sal): Nominal `unit Psi: Float` gauge state with threshold alarm update.
 - [SAL TextMate Grammar Generator (`editors/sal_grammar.sal`)](editors/sal_grammar.sal): Real-world v1.1.7 program generating the VS Code / Cursor grammar via `stdlib::json`, `stdlib::text`, `stdlib::fs`, and `stdlib::os`.
 
 ## Editor

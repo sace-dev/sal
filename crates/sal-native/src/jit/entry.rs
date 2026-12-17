@@ -66,7 +66,7 @@ mod tests {
         let env = LowerEnv {
             mir: &state.mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty: state.ptr_ty,
             frontend_config: state.frontend_config, mode: ClifTargetMode::Jit,
-            recursive: &std::collections::BTreeSet::new(),
+            recursive: &std::collections::BTreeSet::new(), proved: &sal_mir::elide::ProvedNodes::new(),
         };
         let mut cache = BuiltinCache::new(ClifTargetMode::Jit.data_linkage());
         let mut ctx = state.jit_module.make_context();

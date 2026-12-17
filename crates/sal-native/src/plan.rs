@@ -4,6 +4,7 @@
 
 pub(crate) mod entry;
 pub(crate) mod linkage;
+pub(crate) mod own_eq;
 
 use sal_core::ast::BinOp;
 use sal_mir::mir::{MirError, MirExpr, MirExprKind, MirModule, MirType};

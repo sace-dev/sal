@@ -159,14 +159,16 @@ pub fn process_spawner(info: &SolverInfo) -> Spawner {
     std::sync::Arc::new(move || ProcessTransport::spawn(&path, &args).map(|t| Box::new(t) as Box<dyn Transport>))
 }
 
-/// One query for each engine: `queries[i][e]` goes to engine `e`.
-pub type QueryRow = Vec<SmtQuery>;
+/// One query for each engine: `queries[i][e]` goes to engine `e` (`None`: the engine cannot
+/// answer it, e.g. Bitwuzla on an exact-integer `Decimal` query).
+pub type QueryRow = Vec<Option<SmtQuery>>;
 
-/// Answers `rows` with `jobs` threads, each owning one worker per engine (`spawners[e]`).
+/// Answers `rows` with `jobs` threads, each owning one worker per engine (`spawners[e]`);
+/// an engine without a query in a row answers `None`.
 #[must_use]
-pub fn run_pool(spawners: &[(Spawner, String)], rows: &[QueryRow], jobs: usize, timeout: Duration) -> Vec<Vec<SolverAnswer>> {
+pub fn run_pool(spawners: &[(Spawner, String)], rows: &[QueryRow], jobs: usize, timeout: Duration) -> Vec<Vec<Option<SolverAnswer>>> {
     let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Vec<SolverAnswer>>>> = Mutex::new(vec![None; rows.len()]);
+    let results: Mutex<Vec<Option<Vec<Option<SolverAnswer>>>>> = Mutex::new(vec![None; rows.len()]);
     let jobs = jobs.clamp(1, rows.len().max(1));
     std::thread::scope(|s| {
         for _ in 0..jobs {
@@ -178,7 +180,7 @@ pub fn run_pool(spawners: &[(Spawner, String)], rows: &[QueryRow], jobs: usize, 
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(row) = rows.get(i) else { break };
-                    let answers: Vec<SolverAnswer> = workers.iter_mut().zip(row).map(|(w, q)| w.check(q)).collect();
+                    let answers: Vec<Option<SolverAnswer>> = workers.iter_mut().zip(row).map(|(w, q)| q.as_ref().map(|q| w.check(q))).collect();
                     if let Ok(mut r) = results.lock() {
                         r[i] = Some(answers);
                     }

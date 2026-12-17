@@ -35,6 +35,9 @@ fn allocates_fresh_handle(value: &Expr) -> bool {
 
 /// Local roots whose handles `value` may hand on without a runtime alias: every root it
 /// mentions, except through a container builtin, whose result is fresh or re-aliased (`R5`).
+/// A borrowed handle element of a `read` container (`listGet(xs, 0)` of a `List<List<Int>>`)
+/// is such an alias: `SAL-MIR` retains it, so a mutation copies on write and never reaches the
+/// caller's storage (`sal7_wellformed::borrowed_reads_alias_child_handles_only_when_present`).
 // @sace-calls is_container_builtin
 // @sace-calls allocates_fresh_handle
 // @sace-calls collect_expr_root_vars

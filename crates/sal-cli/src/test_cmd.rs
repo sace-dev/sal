@@ -8,6 +8,8 @@
 //!
 //! Flags: `--filter <substr>` (tests and laws), `--prop-cases <n>` (default 1000),
 //! `--prop-seed <0xhex|u64>`, `--exhaustive-limit <n>` (default 4096), `--no-prop-cache`.
+//! `--replay <trace.itf.json>` instead replays a Quint / Apalache ITF trace through the module's
+//! state machine (see [`crate::itf_replay`]).
 
 use super::{load_and_check, usage};
 use crate::flags::{ArgCursor, require_inputs};
@@ -21,6 +23,7 @@ use std::process::ExitCode;
 /// Parsed `sal test` arguments.
 struct TestRequest<'a> {
     filter: Option<&'a str>,
+    replay: Option<&'a str>,
     input: Vec<String>,
     prop: PropOptions,
 }
@@ -58,10 +61,12 @@ fn apply_prop_flag(prop: &mut PropOptions, flag: &str, value: &str) -> Result<()
 // @sace-calls require_inputs
 // @sace-calls format_flag
 /// Parses `[--filter <s>] [--prop-cases <n>] [--prop-seed <s>] [--exhaustive-limit <n>]
-/// [--no-prop-cache] <path>...` (every valued flag also accepts `--flag=value`).
+/// [--no-prop-cache] [--replay <trace.itf.json>] <path>...` (every valued flag also accepts
+/// `--flag=value`).
 fn parse_test_args(args: &[String]) -> Result<TestRequest<'_>, ExitCode> {
-    const VALUED: [&str; 4] = ["--filter", "--prop-cases", "--prop-seed", "--exhaustive-limit"];
+    const VALUED: [&str; 5] = ["--filter", "--prop-cases", "--prop-seed", "--exhaustive-limit", "--replay"];
     let (mut filter, mut input, mut prop) = (None, Vec::new(), PropOptions::default());
+    let mut replay = None;
     let mut cur = ArgCursor::new(args);
     while let Some((flag, inline)) = cur.next_arg() {
         if VALUED.contains(&flag) {
@@ -71,6 +76,8 @@ fn parse_test_args(args: &[String]) -> Result<TestRequest<'_>, ExitCode> {
             })?;
             if flag == "--filter" {
                 filter = Some(value);
+            } else if flag == "--replay" {
+                replay = Some(value);
             } else {
                 apply_prop_flag(&mut prop, flag, value)?;
             }
@@ -86,7 +93,7 @@ fn parse_test_args(args: &[String]) -> Result<TestRequest<'_>, ExitCode> {
         }
     }
     require_inputs(&input, None)?;
-    Ok(TestRequest { filter, input, prop })
+    Ok(TestRequest { filter, replay, input, prop })
 }
 
 /// Test / law counts before and after filtering.
@@ -145,11 +152,15 @@ fn run_tests(module: &Module) -> Result<(usize, usize), ExitCode> {
 // @sace-calls select_items
 // @sace-calls run_tests
 // @sace-calls run_module_laws
+// @sace-calls cmd_replay
 /// Entry point for `sal test`.
 pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let Ok(req) = parse_test_args(args) else {
         return ExitCode::FAILURE;
     };
+    if let Some(trace) = req.replay {
+        return crate::itf_replay::cmd_replay(trace, &req.input);
+    }
     let Ok(crate::source::Loaded { mut module, anchor, .. }) = load_and_check(&req.input) else {
         return ExitCode::FAILURE;
     };

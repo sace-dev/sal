@@ -7,7 +7,7 @@ use super::{MirArg, MirExpr, MirExprKind, MirExtern, MirFunction, MirModule, Mir
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Mutable [`stmt_parts`].
-fn stmt_parts_mut(stmt: &mut MirStmt) -> (Vec<&mut MirExpr>, Vec<&mut Vec<MirStmt>>) {
+pub(crate) fn stmt_parts_mut(stmt: &mut MirStmt) -> (Vec<&mut MirExpr>, Vec<&mut Vec<MirStmt>>) {
     match stmt {
         MirStmt::Let { value: e, .. } | MirStmt::Assign { value: e, .. } | MirStmt::TrapIf { cond: e, .. } | MirStmt::Expr(e) | MirStmt::Return(Some(e)) => (vec![e], Vec::new()),
         MirStmt::If { cond, then_body, else_body } => (vec![cond], vec![then_body, else_body]),

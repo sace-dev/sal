@@ -5,7 +5,9 @@
 
 use sal_core::ast::Module;
 use sal_core::{check_module, parse_module};
-use sal_emit::{LeanEmitOptions, LeanEmitted, emit_lean_from_module};
+use sal_core::numeric::IntWidth;
+use sal_emit::{LeanEmitOptions, LeanEmitted, emit_lean, emit_lean_from_module};
+use sal_mir::fir::{FirExpr, FirPrim};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -196,6 +198,32 @@ fn lean_emit_prefix_ops_and_narrow_indices_type_check() {
         assert!(g.contains(needle), "missing `{needle}` in:\n{g}");
     }
     if lean_check("prefix_ops", &out).is_none() {
+        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
+    }
+}
+
+/// Track 3 P2: `as Decimal` of compound integer operands. Source `if` / `match` / call operands
+/// reach `DecFromInt` let-bound, but a raw `FIR` `if` operand (whose width `lean_type_of` cannot
+/// see) must still take its width from `DecFromInt(w)` itself.
+const DEC_CASTS: &str = "function pickDec(c: Bool, a: Int32, b: Int32) returns Decimal\n  return (if c\n    a\n  else\n    b\n  end) as Decimal\nend\n\
+function halfDec(x: UInt16) returns Decimal\n  return half(x) as Decimal\nend\n\
+function half(x: UInt16) returns UInt16\n  return x / 2\nend\n\
+function toDec(c: Bool, a: Int32, b: Int32) returns Decimal\n  return a as Decimal\nend\n";
+
+#[test]
+fn lean_emit_decimal_casts_of_compound_operands_type_check() {
+    let mut fir = sal_mir::fir::lower_module_to_fir(&checked(DEC_CASTS), None).expect("fir");
+    let f = fir.functions.iter_mut().find(|f| f.name == "toDec").expect("toDec");
+    let [c, a, b] = [0, 1, 2].map(|i| FirExpr::Var(f.params[i].bind.var));
+    let ite = FirExpr::Ite { cond: Box::new(c), then_e: Box::new(a), else_e: Box::new(b) };
+    f.body = FirExpr::Prim { op: FirPrim::DecFromInt(IntWidth::Int32), args: vec![ite] };
+    let opts = LeanEmitOptions { namespace: "T".into(), source: "test.sal".into(), allow_unproved: true, ..LeanEmitOptions::default() };
+    let out = emit_lean(&fir, &opts).unwrap_or_else(|e| panic!("emit lean failed: {e}"));
+    let g = generated(&out);
+    for needle in ["SalRt.decOfInt (SalRt.valI32 «$v", "SalRt.decOfInt (SalRt.valU16 «$v", "SalRt.decOfInt (SalRt.valI32 (if "] {
+        assert!(g.contains(needle), "missing `{needle}` in:\n{g}");
+    }
+    if lean_check("dec_casts", &out).is_none() {
         eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
     }
 }

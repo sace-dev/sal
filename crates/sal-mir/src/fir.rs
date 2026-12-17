@@ -20,23 +20,29 @@
 //! Every `law` lowers to a [`FirLaw`]: its `requires` clauses (assumptions) and `ensures`
 //! clauses (obligations, one site each) as closed predicates over the law's parameters.
 //!
-//! Anything v2 cannot represent exactly (unspecified `while`, `break`, `Own`, floats, `Decimal`, strings,
-//! runtime containers, effectful or `extern` calls) fails with [`FirError::Unsupported`]
+//! `FIR` 3.2 adds pure `List<T>`, `Bytes` and `String` values (see `seq.rs`); `FIR` 3.3 erases
+//! copy-on-write `Own<T>` boxes, so recursive `choice` / `record` types lower (see `adt.rs`).
+//! Anything `FIR` cannot represent exactly (unspecified `while`, `break`, floats, string views,
+//! other runtime containers, effects but `alloc`, `extern` calls) fails with [`FirError::Unsupported`]
 //! instead of being approximated. [`print_fir_fn`] is the canonical, alpha-normalized printer
 //! whose output is the input of proof-cache hashes.
 
+mod adt;
 mod control;
+mod decimal;
 mod expr;
 mod lower;
 mod print;
+mod seq;
+mod seq_alias;
 
 pub use crate::mir::sites::{ObligationSite, SiteId, SiteKind, SitePart};
+pub use adt::{fir_owner_recursion, fir_recursive_types};
+pub use decimal::{DEC_FIXED_SCALE, dec_fixed_text, dec_from_fixed_text};
 pub use print::{print_fir_fn, print_fir_module};
 
-use crate::{mir::MirError, trap::TrapCode};
-use crate::spec::{MirLaw, SpecModule, is_spec_predicate, lower_module_to_spec_mir};
-use sal_core::ast::{LawProof, Module};
-use sal_core::numeric::IntWidth;
+use crate::{mir::MirError, spec::{MirLaw, SpecModule, is_spec_predicate, lower_module_to_spec_mir}, trap::TrapCode};
+use sal_core::{ast::{LawProof, Module}, numeric::IntWidth};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -62,10 +68,14 @@ pub enum FirType {
     Unit,
     Bool,
     Int(IntWidth),
+    /// SAL's exact `Decimal128`, as the fixed-point integer `value * 10^28` (see `decimal.rs`).
+    Decimal,
     Record(String),
     Choice(String),
     Array(Box<FirType>, usize),
     Slice(Box<FirType>),
+    /// `FIR` 3.2 pure sequences (`seq.rs`): `List<T>`, and `Bytes` / `String` (UTF-8) of `UInt8`.
+    List(Box<FirType>), Bytes, String,
     /// Multi-value join / loop state / `edit` return (`Tuple([])` is never built; see `Unit`).
     Tuple(Vec<FirType>),
 }
@@ -94,18 +104,13 @@ pub enum FirLit {
     Unit,
     Bool(bool),
     Int(i128, IntWidth),
+    /// A `Decimal` in normal form: `mantissa * 10^-scale` (`scale <= 28`).
+    Dec(i128, u8),
 }
 
 /// Comparison operators (operands of one integer width, or `Bool` when the width is `None`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FirCmp {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
+pub enum FirCmp { Eq, Ne, Lt, Le, Gt, Ge }
 
 /// Total primitive operations. Integer arithmetic wraps (two's complement) and division
 /// truncates toward zero, but every partial use sits under the [`FirExpr::Check`] of its
@@ -114,9 +119,7 @@ pub enum FirCmp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirPrim {
     Add(IntWidth), Sub(IntWidth), Mul(IntWidth), Wrap(crate::mir::WrapOp, IntWidth),
-    Div(IntWidth),
-    Rem(IntWidth),
-    Neg(IntWidth),
+    Div(IntWidth), Rem(IntWidth), Neg(IntWidth),
     BitAnd(IntWidth), BitOr(IntWidth), BitXor(IntWidth), BitNot(IntWidth),
     Shl(IntWidth), Shr(IntWidth), RotL(IntWidth), RotR(IntWidth),
     /// Count over the width-bit two's-complement pattern, as an `Int64` in `0..=bits`.
@@ -125,10 +128,7 @@ pub enum FirPrim {
     Cmp(FirCmp, Option<IntWidth>),
     Not,
     /// `a op b` is in range of the width.
-    AddOk(IntWidth),
-    SubOk(IntWidth),
-    MulOk(IntWidth),
-    NegOk(IntWidth),
+    AddOk(IntWidth), SubOk(IntWidth), MulOk(IntWidth), NegOk(IntWidth),
     /// `b != 0`.
     NonZero(IntWidth),
     /// `not (a == MIN and b == -1)`.
@@ -139,23 +139,24 @@ pub enum FirPrim {
     CastOk { from: IntWidth, to: IntWidth },
     /// `0 <= index < len` for a fixed array of `len` elements.
     IndexOk(usize),
-    ArrayGet,
-    ArraySet,
-    AsSlice,
-    SliceLen,
+    ArrayGet, ArraySet, AsSlice, SliceLen,
     /// `0 <= index < sliceLength(s)`.
     SliceIndexOk,
-    SliceGet,
-    SliceSet,
+    SliceGet, SliceSet,
     /// `0 <= start <= stop <= sliceLength(s)`.
     SubSliceOk,
     SubSlice,
-    /// Unary loop-step constructors, only at tails of exiting loop bodies.
-    /// Next and Break carry the packed current state; Return carries the
-    /// function result (including any edit outputs) and bypasses the loop's Let.
-    LoopNext,
-    LoopBreak,
-    LoopReturn,
+    /// Exact `Decimal` arithmetic on fixed-point values (`DecMul` divides `a * b` by `10^28`), the exact
+    /// integer-to-`Decimal` widening, and `Dec*Ok`: the exact result is a `Decimal128` (`decimal.rs`).
+    DecAdd, DecSub, DecMul, DecNeg, DecFromInt(IntWidth), DecCmp(FirCmp), DecAddOk, DecSubOk, DecMulOk,
+    /// `FIR` 3.2 sequences (`seq.rs`): length, `0 <= index < length`, total read, a write that leaves
+    /// an out-of-range index unchanged, append, `0 <= start <= stop <= length`, total
+    /// sub-sequence, and element-wise equality.
+    SeqLen, SeqIndexOk, SeqGet, SeqSet, SeqPush, SeqSliceOk, SeqSlice, SeqEq,
+    /// Unary loop-step constructors, only at tails of exiting loop bodies. Next and Break carry
+    /// the packed current state; Return carries the function result (with any edit outputs),
+    /// bypassing the loop's Let.
+    LoopNext, LoopBreak, LoopReturn,
 }
 
 /// A `FIR` expression.
@@ -280,16 +281,9 @@ impl FirLaw {
     /// the canonical printer).
     #[must_use]
     pub fn as_fn_shell(&self) -> FirFn {
-        FirFn {
-            name: self.name.clone(),
-            params: self.params.iter().map(|b| FirParam { bind: b.clone(), edit: false }).collect(),
-            ret: FirType::Bool,
-            requires: self.requires.clone(),
-            ensures: self.ensures.clone(),
-            body: FirExpr::Lit(FirLit::Bool(true)),
-            sites: self.sites.clone(),
-            has_target_overrides: false,
-        }
+        let params = self.params.iter().map(|b| FirParam { bind: b.clone(), edit: false }).collect();
+        FirFn { name: self.name.clone(), params, ret: FirType::Bool, requires: self.requires.clone(), ensures: self.ensures.clone(),
+            body: FirExpr::Lit(FirLit::Bool(true)), sites: self.sites.clone(), has_target_overrides: false }
     }
 }
 

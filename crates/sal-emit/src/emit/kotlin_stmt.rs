@@ -10,11 +10,13 @@ use super::kotlin_agg::kt_copy_value;
 use super::kotlin_expr::{cond, expr, int_lit, kt_to_method, owned, place};
 use super::kotlin_names::Names;
 use super::kotlin_p111::array_parts;
+use super::kotlin_proved::{direct_index_stmt, trap_elided};
 use super::{TARGET, kt_ident, kt_name, kt_type};
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{
     MirArm, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirPlace, MirStmt, MirType,
 };
+use sal_mir::elide::ProvedNodes;
 use sal_mir::trap::TrapCode;
 use sal_core::ast::ParamMode;
 use sal_core::numeric::IntWidth;
@@ -30,6 +32,8 @@ pub struct FnCx<'m> {
     ret: &'m MirType,
     /// Enclosing loops; loop `d` is labelled `salLoop{d}@`.
     loops: usize,
+    /// Certified checks of this `SAL-MIR` (`--proofs`; empty without proofs).
+    pub proved_nodes: &'m ProvedNodes,
 }
 
 // @sace-calls from_u8
@@ -48,7 +52,8 @@ fn trap_exception(code: u8) -> Result<String, EmitError> {
 
 // @sace-calls for_fn
 // @sace-calls emit_block
-pub fn emit_kt_fn(out: &mut String, f: &MirFunction, mir: &MirModule) -> Result<(), EmitError> {
+/// Prints `f` (a function of `mir`), dropping the checks of `proved_nodes`.
+pub fn emit_kt_fn(out: &mut String, f: &MirFunction, mir: &MirModule, proved_nodes: &ProvedNodes) -> Result<(), EmitError> {
     let names = Names::for_fn(f);
     let mut params = Vec::with_capacity(f.params.len());
     let mut rebind = Vec::new();
@@ -60,11 +65,12 @@ pub fn emit_kt_fn(out: &mut String, f: &MirFunction, mir: &MirModule) -> Result<
         }
     }
     let edit = f.params.iter().filter(|p| p.mode == ParamMode::Edit).map(|p| p.name.clone()).collect();
-    let _ = writeln!(out, "fun {}({}): {} {{", kt_name(&f.name), params.join(", "), kt_type(&f.ret)?);
+    let vis = if f.linkage == sal_mir::mir::MirLinkage::Internal { "private " } else { "" };
+    let _ = writeln!(out, "{vis}fun {}({}): {} {{", kt_name(&f.name), params.join(", "), kt_type(&f.ret)?);
     for n in rebind {
         let _ = writeln!(out, "    var {n} = {n}");
     }
-    let mut cx = FnCx { mir, names, edit, ret: &f.ret, loops: 0 };
+    let mut cx = FnCx { mir, names, edit, ret: &f.ret, loops: 0, proved_nodes };
     emit_block(out, &f.body, 4, &mut cx)?;
     if f.ret != MirType::Unit && !matches!(f.body.last(), Some(MirStmt::Return(_))) {
         out.push_str("    throw IllegalStateException(\"SAL: missing return\")\n");
@@ -108,6 +114,8 @@ fn emit_block(out: &mut String, stmts: &[MirStmt], indent: usize, cx: &mut FnCx<
 // @sace-calls emit_match
 // @sace-calls emit_return
 // @sace-calls trap_exception
+// @sace-calls direct_index_stmt
+// @sace-calls trap_elided
 fn emit_stmt(out: &mut String, stmt: &MirStmt, indent: usize, cx: &mut FnCx<'_>) -> Result<(), EmitError> {
     let pad = " ".repeat(indent);
     match stmt {
@@ -125,9 +133,12 @@ fn emit_stmt(out: &mut String, stmt: &MirStmt, indent: usize, cx: &mut FnCx<'_>)
         }
         MirStmt::ArraySet { place: p, index, value } => {
             let (_, len) = array_parts(&p.ty)?;
-            let _ = writeln!(out, "{pad}{}[salIdx(({}).toLong(), {len})] = {}", place(p, cx), expr(index, cx)?, owned(value, cx)?);
+            let idx = expr(index, cx)?;
+            let slot = direct_index_stmt(stmt, &idx, cx).unwrap_or_else(|| format!("salIdx(({idx}).toLong(), {len})"));
+            let _ = writeln!(out, "{pad}{}[{slot}] = {}", place(p, cx), owned(value, cx)?);
         }
         MirStmt::Match { scrutinee, arms } => emit_match(out, scrutinee, arms, indent, cx)?,
+        MirStmt::TrapIf { code, .. } if trap_elided(stmt, *code, cx) => {}
         MirStmt::TrapIf { cond: c, code } => {
             let _ = writeln!(out, "{pad}if ({}) throw {}", cond(c, cx)?, trap_exception(*code)?);
         }

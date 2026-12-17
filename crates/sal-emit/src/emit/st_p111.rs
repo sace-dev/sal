@@ -7,6 +7,8 @@
 
 use super::st_checked::{ST_FAULT_ARGS, ST_FAULT_GUARD, TARGET, st_int_width};
 use super::st_expr::StFn;
+use super::st_proofs::st_pure_function;
+use sal_mir::fir::SiteKind;
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirExpr, MirExprKind, MirPlace, MirType, WrapOp};
 use sal_core::ast::BinOp;
@@ -89,16 +91,18 @@ pub fn st_wrapping(op: WrapOp, w: IntWidth, l: &str, r: &str) -> Result<String, 
 }
 
 /// Source of the checked `op` (`SHL` / `SHR` / `ROL` / `ROR`) helper for a `w` value shifted
-/// by a `cw` count: the count must satisfy `0 <= n < bits`; signed `SHR` is arithmetic.
+/// by a `cw` count: the count must satisfy `0 <= n < bits`; signed `SHR` is arithmetic. With
+/// `checked` unset (a certified count), the fault-free `_NC` twin without the range test.
 // @sace-calls st_p111_function
 // @sace-calls st_p111_fail
 // @sace-calls st_to_bits
 // @sace-calls st_from_bits
-fn st_shift_helper(op: &str, w: IntWidth, cw: IntWidth) -> (String, String) {
+// @sace-calls st_pure_function
+fn st_shift_helper(op: &str, w: IntWidth, cw: IntWidth, checked: bool) -> (String, String) {
     let (ty, cty, bits) = (st_int_width(w), st_int_width(cw), w.bit_width());
-    let name = format!("SAL_{op}_{ty}_{cty}");
+    let name = format!("SAL_{op}_{ty}_{cty}{}", if checked { "" } else { "_NC" });
     let range = if cw.is_signed() { format!("n < 0 OR n >= {bits}") } else { format!("n >= {bits}") };
-    let mut body = st_p111_fail(&name, &range, 1, "0");
+    let mut body = if checked { st_p111_fail(&name, &range, 1, "0") } else { String::new() };
     let shifted = |v: &str| st_from_bits(w, &format!("{op}({}, n)", st_to_bits(w, v)));
     match op {
         "SHR" if w.is_signed() => {
@@ -112,7 +116,8 @@ fn st_shift_helper(op: &str, w: IntWidth, cw: IntWidth) -> (String, String) {
             let _ = writeln!(body, "    {name} := {};", shifted("a"));
         }
     }
-    let text = st_p111_function(&name, ty, &[("a", ty), ("n", cty)], &body);
+    let inputs = [("a", ty), ("n", cty)];
+    let text = if checked { st_p111_function(&name, ty, &inputs, &body) } else { st_pure_function(&name, ty, &inputs, &body) };
     (name, text)
 }
 
@@ -176,14 +181,17 @@ impl StFn<'_> {
         self.call(out, ind, &name, &format!("{args}, {ST_FAULT_ARGS}"), ret)
     }
 
-    /// `& | ^` through the ANY_BIT twin; `<< >>` through the checked shift helpers.
+    /// `& | ^` through the ANY_BIT twin; `<< >>` (node `e`) through the checked shift helpers,
+    /// or, with a certified count, a plain `SHL` / unsigned `SHR` (signed `SHR`: the `_NC` twin).
     // @sace-calls st_require_int
     // @sace-calls st_shift_helper
     // @sace-calls st_p111_call
     // @sace-calls st_to_bits
     // @sace-calls st_from_bits
     // @sace-calls operands
-    pub fn bitwise(&mut self, out: &mut String, ind: usize, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls elide
+    // @sace-calls st_pure_call
+    pub fn bitwise(&mut self, out: &mut String, ind: usize, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
         let w = st_require_int(&lhs.ty, "bitwise operator")?;
         let cw = st_require_int(&rhs.ty, "shift count")?;
         let values = self.operands(out, ind, &[lhs, rhs])?;
@@ -193,8 +201,15 @@ impl StFn<'_> {
             BinOp::BitOr => "OR",
             BinOp::BitXor => "XOR",
             BinOp::Shl | BinOp::Shr => {
-                let helper = st_shift_helper(if op == BinOp::Shl { "SHL" } else { "SHR" }, w, cw);
-                return Ok(self.st_p111_call(out, ind, helper, &format!("{l}, {r}"), st_int_width(w)));
+                let stem = if op == BinOp::Shl { "SHL" } else { "SHR" };
+                let args = format!("{l}, {r}");
+                if !self.elide(e, &[SiteKind::ShiftCount]) {
+                    return Ok(self.st_p111_call(out, ind, st_shift_helper(stem, w, cw, true), &args, st_int_width(w)));
+                }
+                if op == BinOp::Shr && w.is_signed() {
+                    return Ok(self.st_pure_call(st_shift_helper(stem, w, cw, false), &args));
+                }
+                return Ok(st_from_bits(w, &format!("{stem}({}, {r})", st_to_bits(w, &l))));
             }
             _ => return Err(unsupported(TARGET, format!("operator `{op}`"))),
         };
@@ -212,17 +227,23 @@ impl StFn<'_> {
         Ok(st_from_bits(w, &format!("NOT {}", st_to_bits(w, &value))))
     }
 
-    /// `rotateLeft` / `rotateRight` through the checked `ROL` / `ROR` helpers.
+    /// `rotateLeft` / `rotateRight` (node `e`) through the checked `ROL` / `ROR` helpers, or
+    /// their fault-free `_NC` twins for a certified count.
     // @sace-calls st_require_int
     // @sace-calls st_shift_helper
     // @sace-calls st_p111_call
     // @sace-calls operands
-    pub fn rotate(&mut self, out: &mut String, ind: usize, left: bool, value: &MirExpr, count: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls elide
+    // @sace-calls st_pure_call
+    pub fn rotate(&mut self, out: &mut String, ind: usize, e: &MirExpr, left: bool, value: &MirExpr, count: &MirExpr) -> Result<String, EmitError> {
         let w = st_require_int(&value.ty, if left { "rotateLeft" } else { "rotateRight" })?;
         let cw = st_require_int(&count.ty, "rotate count")?;
         let values = self.operands(out, ind, &[value, count])?;
-        let helper = st_shift_helper(if left { "ROL" } else { "ROR" }, w, cw);
-        Ok(self.st_p111_call(out, ind, helper, &values.join(", "), st_int_width(w)))
+        let stem = if left { "ROL" } else { "ROR" };
+        if self.elide(e, &[SiteKind::RotateCount]) {
+            return Ok(self.st_pure_call(st_shift_helper(stem, w, cw, false), &values.join(", ")));
+        }
+        Ok(self.st_p111_call(out, ind, st_shift_helper(stem, w, cw, true), &values.join(", "), st_int_width(w)))
     }
 
     /// Use a width-specific bit-count helper.
@@ -237,39 +258,49 @@ impl StFn<'_> {
     }
 
     /// The `DINT` slot for `index` into an array of `size`: a constant in-range literal stays
-    /// as is, anything else goes through `SAL_IDX_<T>` (fault code 5).
+    /// as is, a certified (`proved`) index converts directly, anything else goes through
+    /// `SAL_IDX_<T>` (fault code 5).
     // @sace-calls st_require_int
     // @sace-calls st_index_helper
     // @sace-calls st_p111_call
-    fn slot(&mut self, out: &mut String, ind: usize, raw: String, index: &MirExpr, size: usize) -> Result<String, EmitError> {
+    fn slot(&mut self, out: &mut String, ind: usize, raw: String, index: &MirExpr, size: usize, proved: bool) -> Result<String, EmitError> {
         let w = st_require_int(&index.ty, "array index")?;
         match index.kind {
             MirExprKind::Int(i) if usize::try_from(i).is_ok_and(|i| i < size) => Ok(raw),
+            _ if proved && w == IntWidth::Int32 => Ok(raw),
+            _ if proved => Ok(format!("{}_TO_DINT({raw})", st_int_width(w))),
             _ => Ok(self.st_p111_call(out, ind, st_index_helper(w), &format!("{raw}, {size}"), "DINT")),
         }
     }
 
-    /// `array[index]` (an array the index's setup could change is captured first).
+    /// `array[index]` (node `e`; an array the index's setup could change is captured first).
     // @sace-calls slot
     // @sace-calls operands
-    pub fn array_get(&mut self, out: &mut String, ind: usize, array: &MirExpr, index: &MirExpr) -> Result<String, EmitError> {
+    // @sace-calls elide
+    pub fn array_get(&mut self, out: &mut String, ind: usize, e: &MirExpr, array: &MirExpr, index: &MirExpr) -> Result<String, EmitError> {
         let MirType::Array(_, size) = array.ty else { return Err(unsupported(TARGET, "array access on non-Array")) };
         let values = self.operands(out, ind, &[array, index])?;
         let [base, raw] = <[String; 2]>::try_from(values).map_err(|_| unsupported(TARGET, "array operands"))?;
-        let slot = self.slot(out, ind, raw, index, size)?;
+        let proved = self.elide(e, &[SiteKind::ArrayBounds]);
+        let slot = self.slot(out, ind, raw, index, size, proved)?;
         Ok(format!("{base}[{slot}]"))
     }
 
-    /// `arraySet(edit place, index, value)`: index, bounds check, then value, then the store.
-    // @sace-calls slot
+        // @sace-calls slot
     // @sace-calls place
     // @sace-calls expr
+    // @sace-calls temp
     // @sace-calls init_into
-    pub fn array_set(&mut self, out: &mut String, ind: usize, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), EmitError> {
+    pub fn array_set(&mut self, out: &mut String, ind: usize, proved: bool, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), EmitError> {
         let MirType::Array(_, size) = place.ty else { return Err(unsupported(TARGET, "arraySet on non-Array")) };
         let base = self.place(place)?;
         let raw = self.expr(out, ind, index)?;
-        let slot = self.slot(out, ind, raw, index, size)?;
+        let mut slot = self.slot(out, ind, raw, index, size, proved)?;
+        if proved && !matches!(index.kind, MirExprKind::Int(_)) {
+            let temp = self.temp("DINT");
+            let _ = writeln!(out, "{}{temp} := {slot};", " ".repeat(ind));
+            slot = temp;
+        }
         let dst = format!("{base}[{slot}]");
         self.init_into(out, ind, &dst, value)
     }

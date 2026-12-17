@@ -177,7 +177,8 @@ fn collect_sal_std_externs(dir: &std::path::Path, out: &mut BTreeSet<String>) {
         } else if path.extension().is_some_and(|e| e == "sal") {
             let src = std::fs::read_to_string(&path).expect("read stdlib .sal");
             for line in src.lines() {
-                if let Some(rest) = line.trim_start().strip_prefix("extern function ")
+                let decl = line.trim_start();
+                if let Some(rest) = decl.strip_prefix("private ").unwrap_or(decl).strip_prefix("extern function ")
                     && let Some(name) = rest.split('(').next()
                     && name.starts_with("sal_std_")
                 {

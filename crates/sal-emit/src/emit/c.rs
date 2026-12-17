@@ -28,6 +28,9 @@ mod c_fn;
 #[path = "c_ops.rs"]
 mod c_ops;
 
+#[path = "c_proved.rs"]
+mod c_proved;
+
 #[path = "c_runtime.rs"]
 mod c_runtime;
 
@@ -46,6 +49,8 @@ use c_fn::{emit_fn, param_list};
 use c_secret::c_secret_gate;
 use c_ops::{TARGET, c_decl, c_ident, c_name, c_type};
 use c_runtime::{CUses, emit_c_preamble};
+use sal_mir::elide::ProvedNodes;
+pub use c_proved::emit_c_with_proofs;
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -191,12 +196,12 @@ fn header(body: &str, types_end: usize, uses: &CUses, opts: CEmitOptions) -> Str
 // @sace-calls emit_wrapper
 // @sace-calls fn_storage
 // @sace-calls fn_symbol
-fn emit_mir(mir: &MirModule, opts: CEmitOptions, abi: CAbi) -> Result<String, EmitError> {
+fn emit_mir(mir: &MirModule, opts: CEmitOptions, abi: CAbi, proved: ProvedNodes) -> Result<String, EmitError> {
     // One ABI for the header and the body it describes, never chosen differently per output.
     let native = abi == CAbi::Native || c_ffi::needs_native_header(mir);
     let native_header = opts.emit_header && native;
     let native_tags = native || mir.externs.iter().any(|e| c_ffi::is_shimmed(&e.name));
-    let mut uses = CUses { native_header, native_tags, fault_flag: opts.fault_flag, ..CUses::default() };
+    let mut uses = CUses { native_header, native_tags, fault_flag: opts.fault_flag, proved, ..CUses::default() };
     let mut body = String::new();
     emit_types(mir, &mut uses, &mut body)?;
     let types_end = body.len();
@@ -247,32 +252,44 @@ pub fn emit_c_from_module(module: &Module, opts: CEmitOptions) -> Result<String,
 ///
 /// # Errors
 /// [`EmitError::Unsupported`] when the module uses a construct C11 cannot soundly lower.
-// @sace-calls check_module_view_places
-// @sace-calls lower_for_emit
-// @sace-calls from_target
-// @sace-calls gate_mir
-// @sace-calls emit_mir
-// @sace-calls mir_hash_use
-// @sace-calls attach_hash_helpers
+// @sace-calls lower_c
+// @sace-calls finish_c
 pub fn emit_c_with_abi(module: &Module, opts: CEmitOptions, abi: CAbi) -> Result<String, EmitError> {
     let module = sal_core::resolve_module_for_target_cow(module, TargetId::C11);
-    check_module_view_places(&module, TARGET)?;
-    let mir = lower_for_emit(&module, TARGET).map_err(|e| {
+    let mir = lower_c(&module)?;
+    finish_c(&mir, opts, abi, ProvedNodes::new())
+}
+
+/// The executable `SAL-MIR` of a C11-resolved `module` (views checked first).
+// @sace-calls check_module_view_places
+// @sace-calls lower_for_emit
+fn lower_c(module: &Module) -> Result<MirModule, EmitError> {
+    check_module_view_places(module, TARGET)?;
+    lower_for_emit(module, TARGET).map_err(|e| {
         let EmitError::Unsupported { ref construct, .. } = e;
         if construct.contains("cyclic value aggregate layout") {
             unsupported(TARGET, "cyclic type")
         } else {
             e
         }
-    })?;
+    })
+}
+
+/// Gates `mir` and prints it, dropping the runtime checks of the certified `proved` nodes.
+// @sace-calls from_target
+// @sace-calls gate_mir
+// @sace-calls emit_mir
+// @sace-calls mir_hash_use
+// @sace-calls attach_hash_helpers
+fn finish_c(mir: &MirModule, opts: CEmitOptions, abi: CAbi, proved: ProvedNodes) -> Result<String, EmitError> {
     let features = MirTargetFeatures {
         allow_slice_agg: opts.emit_header,
         allow_str_slice: opts.emit_header,
         ..MirTargetFeatures::from_target(TargetId::C11)
     };
-    gate_mir(&mir, TARGET, &features)?;
-    let code = emit_mir(&mir, opts, abi)?;
-    let hash = mir_hash_use(&mir);
+    gate_mir(mir, TARGET, &features)?;
+    let code = emit_mir(mir, opts, abi, proved)?;
+    let hash = mir_hash_use(mir);
     Ok(attach_hash_helpers(TARGET, code, HashUse { mix: hash.mix && !opts.emit_header, ..hash }))
 }
 

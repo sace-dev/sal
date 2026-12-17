@@ -179,6 +179,48 @@ pub fn cow_drop_direct<T>(table: &mut CowTable<T>, handle: i64) -> bool {
         .is_some_and(|slot| slab_free(table, slot))
 }
 
+// @sace-calls buf_of
+/// The slab slot live `handle` is bound to. Slots are internal: two handles sharing one are
+/// aliases of one buffer, which equality may short-circuit without exposing an address.
+pub fn cow_slot<T>(table: &CowTable<T>, handle: i64) -> Option<usize> {
+    buf_of(table, handle)?;
+    table.handles.get(&handle).copied()
+}
+
+/// `rc` of the buffer in slab slot `slot` (`0` for a free or unknown slot).
+pub fn cow_slot_rc<T>(table: &CowTable<T>, slot: usize) -> usize {
+    table.bufs.get(slot).and_then(Option::as_ref).map_or(0, |buf| buf.rc)
+}
+
+// @sace-calls slab_get_mut
+/// Mutable access to the possibly shared buffer behind `handle`, with its `rc`. Only for
+/// metadata outside the observable value (a `Secret` mark); value writes use the isolating
+/// or unique accessors.
+pub fn cow_get_mut_shared<T>(table: &mut CowTable<T>, handle: i64) -> Option<(&mut T, usize)> {
+    let &slot = table.handles.get(&handle)?;
+    slab_get_mut(table, slot).map(|buf| (&mut buf.data, buf.rc))
+}
+
+// @sace-calls slab_get_mut
+/// Release one alias: remove `handle` and decrement `rc`, handing the data back (its slot
+/// recycled) once `rc` reaches `0`. `None`: `handle` was not live; `Some(None)`: still shared.
+pub fn cow_release<T>(table: &mut CowTable<T>, handle: i64) -> Option<Option<T>> {
+    let slot = table.handles.remove(&handle)?;
+    let buf = slab_get_mut(table, slot)?;
+    buf.rc = buf.rc.saturating_sub(1);
+    if buf.rc > 0 {
+        return Some(None);
+    }
+    let data = table.bufs.get_mut(slot).and_then(Option::take).map(|buf| buf.data);
+    table.free.push(slot);
+    Some(data)
+}
+
+/// Every live buffer, mutably (reclamation zeroes secret ones before the table is cleared).
+pub fn cow_buffers_mut<T>(table: &mut CowTable<T>) -> impl Iterator<Item = &mut T> {
+    table.bufs.iter_mut().flatten().map(|buf| &mut buf.data)
+}
+
 // @sace-calls cow_clone_handle
 // @sace-calls stale_handle
 /// [`cow_clone_handle`] for a C-ABI op: a non-null handle that is not live traps (fail closed).
@@ -253,5 +295,29 @@ mod tests {
         assert!(cow_drop_direct(&mut table, h) && cow_drop_direct(&mut table, alias));
         assert!(!cow_drop_direct(&mut table, h) && !cow_drop_direct(&mut table, 0));
         assert_eq!(cow_live_buffers(&table), 0);
+    }
+
+    /// Aliases share one slot; releasing hands the data back only with the last alias, and
+    /// shared mutable access never isolates (or copies) the buffer.
+    #[test]
+    fn release_returns_data_only_at_rc_zero_and_slots_identify_aliases() {
+        let mut table = cow_new::<Vec<i64>>();
+        let mut next = 1;
+        let h = cow_alloc(&mut table, &mut next, vec![5]);
+        let alias = cow_clone_handle(&mut table, h, &mut next);
+        let other = cow_alloc(&mut table, &mut next, vec![5]);
+        assert_eq!((cow_slot(&table, h), cow_slot(&table, alias)), (Some(0), Some(0)));
+        assert_ne!(cow_slot(&table, other), cow_slot(&table, h), "equal data, distinct buffers");
+        assert_eq!((cow_slot_rc(&table, 0), cow_slot_rc(&table, 9), cow_slot(&table, 0)), (2, 0, None));
+        if let Some((data, rc)) = cow_get_mut_shared(&mut table, alias) {
+            data.push(6);
+            assert_eq!(rc, 2);
+        }
+        assert_eq!((cow_get(&table, h), cow_live_buffers(&table)), (Some(&vec![5, 6]), 2));
+        assert_eq!(cow_release(&mut table, h), Some(None), "still shared");
+        assert_eq!(cow_release(&mut table, h), None, "a released alias is no longer live");
+        assert_eq!(cow_release(&mut table, alias), Some(Some(vec![5, 6])));
+        assert_eq!((cow_live_buffers(&table), table.free.clone()), (1, vec![0]));
+        assert_eq!(cow_buffers_mut(&mut table).map(|d| d.len()).collect::<Vec<_>>(), [1]);
     }
 }

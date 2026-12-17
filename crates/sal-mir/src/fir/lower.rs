@@ -23,6 +23,10 @@ pub(super) struct FnCx<'s> {
     edits: Vec<String>,
     /// Whole-array mutable view temporaries and their backing local.
     views: BTreeMap<String, String>,
+    /// The MIR function whose body is being lowered (the owner, or one clause predicate), and
+    /// per such function the locals that may share a sequence handle (`seq.rs`), once computed.
+    pub seq_scope: String,
+    pub seq_shared: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// What a statement sequence yields when it falls off its end.
@@ -78,25 +82,27 @@ pub(super) fn fir_u32(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-// @sace-calls fir_type
+// @sace-calls ty
 // @sace-calls lookup
 // @sace-calls site_addr
 // @sace-calls fir_number_sites
 // @sace-calls fir_clause
 // @sace-calls fir_bind_params
 // @sace-calls fir_seq
+// @sace-calls fir_pure
+// @sace-calls fir_old_snapshots
 /// Lower function `name` with its contract clauses.
 pub(super) fn fir_lower_fn(spec: &SpecModule, name: &str) -> Result<FirFn, FirError> {
     let f = spec.mir.function(name).ok_or_else(|| FirError::UnknownFunction(name.to_string()))?;
-    if !f.pure {
-        return Err(unsupported(name, "an effectful function (FIR v1 is pure)"));
+    if !spec.fir_pure(f) {
+        return Err(unsupported(name, "an effectful function (FIR allows only `alloc`)"));
     }
+    super::seq::fir_old_snapshots(spec, f)?;
     let sites = fir_number_sites(spec, name)?;
-    let mut cx = FnCx { spec, fn_name: name.to_string(), sites, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new() };
+    let mut cx = FnCx { spec, fn_name: name.to_string(), sites, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new(), seq_scope: name.to_string(), seq_shared: BTreeMap::new() };
     let (params, env) = cx.fir_bind_params(f)?;
-    let ret = fir_type(&f.ret).map_err(|feature| unsupported(name, feature))?;
-    let mut requires = Vec::new();
-    let mut ensures = Vec::new();
+    let ret = cx.ty(&f.ret)?;
+    let (mut requires, mut ensures) = (Vec::new(), Vec::new());
     if let Some(c) = spec.contract(name) {
         for (i, pred) in c.requires.iter().enumerate() {
             requires.push(cx.fir_clause(pred, fir_u32(i), None)?);
@@ -116,6 +122,7 @@ pub(super) fn fir_lower_fn(spec: &SpecModule, name: &str) -> Result<FirFn, FirEr
 // @sace-calls lookup
 // @sace-calls fir_clause
 // @sace-calls fir_bind_params
+// @sace-calls fir_pure
 /// Lower `law`: its clause predicates (sites: `requires` clauses, then `ensures` clauses).
 pub(super) fn fir_lower_law(spec: &SpecModule, law: &MirLaw) -> Result<FirLaw, FirError> {
     let pred = |p: &String| spec.mir.function(p).ok_or_else(|| FirError::UnknownFunction(p.clone()));
@@ -130,10 +137,10 @@ pub(super) fn fir_lower_law(spec: &SpecModule, law: &MirLaw) -> Result<FirLaw, F
         n.ensures_site(site_addr(f), fir_u32(i));
     }
     let first = law.requires.first().or(law.ensures.first()).ok_or_else(|| internal(&law.name, "a law without clauses"))?;
-    if law.requires.iter().chain(&law.ensures).any(|p| spec.mir.function(p).is_some_and(|f| !f.pure)) {
+    if law.requires.iter().chain(&law.ensures).any(|p| spec.mir.function(p).is_some_and(|f| !spec.fir_pure(f))) {
         return Err(unsupported(&law.name, "an effectful law clause"));
     }
-    let mut cx = FnCx { spec, fn_name: law.name.clone(), sites: n, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new() };
+    let mut cx = FnCx { spec, fn_name: law.name.clone(), sites: n, next_var: 0, cond_depth: 0, edits: Vec::new(), views: BTreeMap::new(), seq_scope: law.name.clone(), seq_shared: BTreeMap::new() };
     let (params, _) = cx.fir_bind_params(pred(first)?)?;
     let mut requires = Vec::new();
     for (i, p) in law.requires.iter().enumerate() {
@@ -157,16 +164,23 @@ impl FnCx<'_> {
     }
 
     // @sace-calls fir_type
+    // @sace-calls fir_own_type_gap
+    /// The `FIR` type of `ty`; an `Own` box in it whose payload has no exact value fails closed.
     pub(super) fn ty(&self, ty: &MirType) -> Result<FirType, FirError> {
+        if let Some(gap) = super::adt::fir_own_type_gap(self.spec, ty, false) { return Err(unsupported(&self.fn_name, gap)); }
         fir_type(ty).map_err(|feature| unsupported(&self.fn_name, feature))
     }
 
     // @sace-calls ty
     // @sace-calls fresh
+    // @sace-calls fir_own_type_gap
+    /// Binds `f`'s parameters; a secret-qualified one holding an `Own` box (`Own<Secret<Int>>`) fails closed.
     fn fir_bind_params(&mut self, f: &MirFunction) -> Result<(Vec<FirParam>, Env), FirError> {
         let mut env = Env::new();
         let mut params = Vec::new();
         for p in &f.params {
+            let secret = self.spec.mir.scrubs.place_qual(&f.name, &p.name, &[]).has_secret();
+            if let Some(gap) = super::adt::fir_own_type_gap(self.spec, &p.ty, secret) { return Err(unsupported(&self.fn_name, gap)); }
             let bind = self.fresh(self.ty(&p.ty)?, &p.name);
             env.insert(p.name.clone(), (bind.var, bind.ty.clone()));
             params.push(FirParam { bind, edit: p.mode == ParamMode::Edit });
@@ -180,8 +194,10 @@ impl FnCx<'_> {
     fn fir_clause(&mut self, pred: &str, index: u32, site: Option<super::SiteId>) -> Result<FirClause, FirError> {
         let f = self.spec.mir.function(pred).ok_or_else(|| FirError::UnknownFunction(pred.to_string()))?;
         let (params, env) = self.fir_bind_params(f)?;
-        let body = self.fir_seq(&[&f.body], env, &Tail::Ret)?;
-        Ok(FirClause { index, site, params: params.into_iter().map(|p| p.bind).collect(), body })
+        let owner = std::mem::replace(&mut self.seq_scope, pred.to_string());
+        let body = self.fir_seq(&[&f.body], env, &Tail::Ret);
+        self.seq_scope = owner;
+        Ok(FirClause { index, site, params: params.into_iter().map(|p| p.bind).collect(), body: body? })
     }
 
     /// `Ret` of `value`, with the current `edit` parameter values appended.
@@ -251,8 +267,7 @@ impl FnCx<'_> {
     // @sace-calls fresh
     // @sace-calls fir_check
     // @sace-calls fir_read_place
-    // @sace-calls place_qual
-    // @sace-calls has_secret
+    // @sace-calls fir_drop
     // @sace-calls from_u8
     // @sace-calls site_kind
     /// One statement: its bindings and checks go to `b` and `env`; `None` continues with `rest`
@@ -333,11 +348,8 @@ impl FnCx<'_> {
                 let op = if matches!(stmt, MirStmt::Break) { FirPrim::LoopBreak } else { FirPrim::LoopNext };
                 return Ok(Some(FirExpr::Prim { op, args: vec![self.fir_join_value(names, env)?] }));
             }
-            // A scrub `Drop` releases `Secret<T>` storage, not an `Own` box: name what FIR lacks.
-            MirStmt::Drop(place) => {
-                let secret = self.spec.mir.scrubs.place_qual(&self.fn_name, &place.local, &place.fields).has_secret();
-                return Err(unsupported(&self.fn_name, if secret { "`Secret<T>` values" } else { "`Own` boxes" }));
-            }
+            // Releasing `Own` boxes is a no-op on erased values; a scrub of `Secret<T>` storage is not.
+            MirStmt::Drop(place) => self.fir_drop(place)?,
         }
         Ok(None)
     }
@@ -363,8 +375,9 @@ impl FnCx<'_> {
 }
 
 // @sace-calls fir_collect_types
-// @sace-calls fir_type
-/// Every record / choice reachable from the types used by `fns`, converted to `FIR`.
+// @sace-calls fir_fields_of
+// @sace-calls fir_check_inductive
+/// Every record / choice reachable from the types used by `fns`, converted to `FIR` (cycle-safe).
 #[allow(clippy::type_complexity)]
 pub(super) fn fir_reachable_types<'f>(
     spec: &SpecModule,
@@ -382,25 +395,26 @@ pub(super) fn fir_reachable_types<'f>(
         match t {
             FirType::Record(n) if !records.contains_key(&n) => {
                 let r = spec.mir.records.get(&n).ok_or_else(|| internal("<types>", format!("unknown record `{n}`")))?;
-                let fields = r.fields.iter().map(|f| Ok((f.name.clone(), fir_type(&f.ty).map_err(|e| unsupported(&n, e))?))).collect::<Result<Vec<_>, FirError>>()?;
+                let fields = super::adt::fir_fields_of(spec, &n, 0, &r.fields)?;
                 work.extend(fields.iter().map(|(_, t)| t.clone()));
                 records.insert(n.clone(), FirRecord { name: n, fields });
             }
             FirType::Choice(n) if !choices.contains_key(&n) => {
                 let c = spec.mir.choices.get(&n).ok_or_else(|| internal("<types>", format!("unknown choice `{n}`")))?;
                 let mut variants = Vec::new();
-                for v in &c.variants {
-                    let fields = v.fields.iter().map(|f| Ok((f.name.clone(), fir_type(&f.ty).map_err(|e| unsupported(&n, e))?))).collect::<Result<Vec<_>, FirError>>()?;
+                for (row, v) in c.variants.iter().enumerate() {
+                    let fields = super::adt::fir_fields_of(spec, &n, row, &v.fields)?;
                     work.extend(fields.iter().map(|(_, t)| t.clone()));
                     variants.push(FirVariant { name: v.name.clone(), tag: v.tag, fields });
                 }
                 choices.insert(n.clone(), FirChoice { name: n, variants });
             }
-            FirType::Array(e, _) | FirType::Slice(e) => work.push(*e),
+            FirType::Array(e, _) | FirType::Slice(e) | FirType::List(e) => work.push(*e),
             FirType::Tuple(ts) => work.extend(ts),
             _ => {}
         }
     }
+    super::adt::fir_check_inductive(&records, &choices)?;
     Ok((records, choices))
 }
 

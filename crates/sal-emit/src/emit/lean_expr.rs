@@ -5,9 +5,9 @@
 
 #![forbid(unsafe_code)]
 
-use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_ident, lean_ref, lean_temp, lean_var_name};
+use super::lean_names::{LeanFir, LeanVars, lean_bind_local, lean_callee_ref, lean_ident, lean_ref, lean_temp, lean_var_name};
 use super::lean_ops::{lean_literal_match, lean_prim, lean_type_of};
-use super::lean_types::{int_lean, int_tag, lean_ctor, lean_default, lean_pattern, lean_type};
+use super::lean_types::{int_lean, int_tag, lean_ctor, lean_pattern, lean_type};
 use super::{EmitError, lean_unsupported};
 use sal_mir::fir::{FaultKind, FirArm, FirBind, FirExpr, FirLit, FirModule, FirPattern, FirType};
 use std::collections::BTreeSet;
@@ -23,7 +23,9 @@ pub(super) struct LeanExprCx<'a> {
 
 /// `true` for the structural-equality helpers mono synthesizes (`__sal_eq_<T>`): Lean's derived
 /// `DecidableEq` is exactly structural equality, so they are emitted as `decide (a = b)` (always
-/// `_root_.Decidable.decide`: a user function `decide` must not capture it).
+/// `_root_.Decidable.decide`: a user function `decide` must not capture it). Trusting the name
+/// is sound only because the spec view rejects a user `__sal_eq_*` declaration outright
+/// (`sal_mir::mir::origin::user_eq_helper`).
 pub(super) fn lean_is_eq_helper(callee: &str) -> bool {
     callee.starts_with("__sal_eq_")
 }
@@ -168,6 +170,7 @@ fn lean_array_lit(xs: &[String]) -> String {
     }
 }
 
+// @sace-calls dec_fixed_text
 /// `e` as a pure Lean term.
 // @sace-calls int_lean
 // @sace-calls lean_args
@@ -176,7 +179,7 @@ fn lean_array_lit(xs: &[String]) -> String {
 // @sace-calls lean_binds_type
 // @sace-calls lean_const_call
 // @sace-calls lean_ctor
-// @sace-calls lean_default
+// @sace-calls lean_zero
 // @sace-calls lean_expr_arg
 // @sace-calls lean_ident
 // @sace-calls lean_is_eq_helper
@@ -189,8 +192,9 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
         FirExpr::Lit(FirLit::Unit) => Ok("()".to_string()),
         FirExpr::Lit(FirLit::Bool(b)) => Ok(b.to_string()),
         FirExpr::Lit(FirLit::Int(v, w)) => Ok(format!("({v} : {})", int_lean(*w))),
+        FirExpr::Lit(FirLit::Dec(m, s)) => sal_mir::fir::dec_fixed_text(*m, *s).map(|v| format!("({v} : Int)")).ok_or_else(|| lean_unsupported("a `Decimal` scale above 28")),
         FirExpr::Var(v) => Ok(lean_var_name(&cx.vars, *v)),
-        FirExpr::Default(t) => lean_default(cx.fir, t),
+        FirExpr::Default(t) => super::lean_adt::lean_zero(cx.fir, t),
         FirExpr::Ret(x) => lean_pure(cx, x),
         FirExpr::Let { binds, value, body } => {
             if binds.is_empty() {
@@ -245,6 +249,7 @@ pub(super) fn lean_pure(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<String, 
 // @sace-calls lean_args
 // @sace-calls lean_condition
 // @sace-calls lean_ref
+// @sace-calls lean_callee_ref
 // @sace-calls lean_fault
 // @sace-calls lean_for_range
 // @sace-calls lean_indent
@@ -272,7 +277,7 @@ pub(super) fn lean_monadic(cx: &mut LeanExprCx<'_>, e: &FirExpr) -> Result<Strin
             Ok(format!("{pre}if {c} then\n  {}\nelse\n  {}", lean_indent(&lean_wrap(&t), 2), lean_indent(&lean_wrap(&f), 2)))
         }
         FirExpr::Match { scrutinee, arms } => lean_match(cx, scrutinee, arms, true),
-        FirExpr::Call { callee, args } => Ok([lean_ref(cx.fir, callee)].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" ")),
+        FirExpr::Call { callee, args } => Ok([lean_callee_ref(cx.fir, &cx.vars, callee)].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" ")),
         FirExpr::Requires { callee, clause, args } => {
             let head = format!("{}.requires_{clause}", lean_ref(cx.fir, callee));
             Ok([head].into_iter().chain(lean_args(cx, args)?).collect::<Vec<_>>().join(" "))

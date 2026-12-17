@@ -115,4 +115,17 @@ quint run sal_direct_own.qnt --invariant=InvAll --max-samples=2000 --max-steps=4
 run_bug sal_direct_own_bug.qnt 0x22 InvExclusiveUnique
 run_bug sal_direct_own_noop_bug.qnt 0x22 InvExclusiveUnique
 
-printf '\nAll 12 Quint models and 29 nondeterministic planted negative bugs verified.\n'
+printf '\n=== 13. Copy-on-Write Own<T> Model ===\n'
+quint test sal_cow_own.qnt --seed=0x5a1
+quint run sal_cow_own.qnt --invariant=InvAll --max-samples=2000 --max-steps=40 \
+  --seed=0x5a1 --n-threads=1 --verbosity=1
+run_bug sal_cow_own_inplace_bug.qnt 0x22 InvInPlaceUnique
+run_bug sal_cow_own_kidrc_bug.qnt 0x22 InvExactRefcounts
+run_bug sal_cow_own_secret_bug.qnt 0x22 InvSecretKept
+
+printf '\n=== 14. ITF Trace Replay Vault Model (Wave 5B, `sal test --replay`) ===\n'
+quint run sal_itf_vault.qnt --invariant=InvAll --max-samples=2000 --max-steps=40 \
+  --seed=0x5a1 --n-threads=1 --verbosity=1
+run_bug sal_itf_vault_overdraft_bug.qnt 0x22 InvNoOverdraft
+
+printf '\nAll 14 Quint models and 33 nondeterministic planted negative bugs verified.\n'

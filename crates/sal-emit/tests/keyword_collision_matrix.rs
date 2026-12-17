@@ -84,7 +84,7 @@ fn compile_target(tools: &common::HostToolchains, target: EmitTarget, src: &str,
             Command::new(bin).arg(&wgsl_path).output().expect("spawn naga")
         }),
         EmitTarget::St => locate_matiec().map(|m| m.run_iec2c(src, &format!("kw_{label}"))),
-        EmitTarget::Kotlin => None,
+        EmitTarget::Kotlin | EmitTarget::Quint => None,
     }
 }
 
@@ -95,7 +95,7 @@ fn is_pending_escape(target: EmitTarget, kw: &str) -> bool {
         EmitTarget::Js => PENDING_JS_ESCAPES,
         EmitTarget::Swift => PENDING_SWIFT_ESCAPES,
         EmitTarget::Wgsl => PENDING_WGSL_ESCAPES,
-        EmitTarget::Kotlin | EmitTarget::St => &[],
+        EmitTarget::Kotlin | EmitTarget::St | EmitTarget::Quint => &[],
     };
     list.contains(&kw)
 }
