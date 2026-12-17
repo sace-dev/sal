@@ -6,7 +6,7 @@ import { mount, tags } from "./dom_shim.mjs";
 export const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 
-test("initial render of all 17 UiNode kinds", () => {
+test("initial render of the 17 original UiNode kinds (+5 form kinds in dom_cases_forms)", () => {
   const { root } = mount();
   const mounted = [];
   const tree = { k: "col", s: { gap: "md", pad: 4 }, c: [
@@ -23,7 +23,7 @@ test("initial render of all 17 UiNode kinds", () => {
     { k: "island", id: "isl", island: "chart", chunk: "/c/chart.js" },
     { k: "spacer" },
   ] };
-  assert.equal(UI_KINDS.length, 17);
+  assert.equal(UI_KINDS.length, 22);
   const el = patchTree(root, null, tree, { onIslandMount: (e, n) => mounted.push([e, n.island]) });
   assert.equal(el.className, "sal-col sal-pad-4 sal-gap-3");
   assert.deepEqual(tags(el), ["div", "div", "div", "div", "div", "p", "h4", "h1", "h2", "button", "input",

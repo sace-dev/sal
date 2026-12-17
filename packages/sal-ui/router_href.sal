@@ -1,0 +1,216 @@
+use sal::ui as ui
+use sal::ui::route as rt
+
+namespace sal.ui.router
+  private function isUnreserved(c: Int) returns Bool
+  do
+    return c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 45 or c == 46 or c == 95 or c == 126
+  end
+
+  private function appendEncoded(edit out: Bytes, s: String, keepSlash: Bool) effects [alloc]
+  do
+    for i in 0..stringLength(s)
+      let c = stringByteAt(s, i)
+      if isUnreserved(c) or c == 47 and keepSlash
+        bytesPush(out, c as UInt8)
+      else
+        bytesPush(out, 37)
+        bytesPush(out, stringByteAt("0123456789ABCDEF", c / 16) as UInt8)
+        bytesPush(out, stringByteAt("0123456789ABCDEF", c % 16) as UInt8)
+      end
+    end
+  end
+
+  function encodeComponent(s: String) returns String effects [alloc]
+  do
+    var out = bytesNew()
+    appendEncoded(edit out, s, false)
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  function encodeQuery(query: List<rt::QueryParam>) returns String effects [alloc]
+  do
+    var out = bytesNew()
+    for i in 0..listLength(query)
+      let p = listGet(query, i)
+      if stringLength(p.key) > 0
+        if bytesLength(out) == 0
+          bytesPush(out, 63)
+        else
+          bytesPush(out, 38)
+        end
+        appendEncoded(edit out, p.key, false)
+        bytesPush(out, 61)
+        appendEncoded(edit out, p.value, false)
+      end
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  private function isSafeRest(v: String) returns Bool effects [alloc]
+  do
+    let n = stringLength(v)
+    var start = 0
+    for i in 0..n + 1
+      if i == n or stringByteAt(v, i) == 47
+        if i == start or not rt::isSafeParam(stringSlice(v, start, i))
+          return false
+        end
+        start = i + 1
+      end
+    end
+    return true
+  end
+
+  private function paramOr(params: List<rt::QueryParam>, key: String) returns String
+  do
+    return match rt::queryGet(params, key)
+      case Some(x)
+        x
+      case None
+        ""
+    end
+  end
+
+  private function segmentError(seg: String, params: List<rt::QueryParam>) returns String
+    effects [alloc]
+  do
+    let c = stringByteAt(seg, 0)
+    if c != 58 and c != 42
+      return ""
+    end
+    let key = stringSlice(seg, 1, stringLength(seg))
+    let found = rt::queryGet(params, key)
+    if found == None
+      return stringConcat("missing route param: ", key)
+    end
+    let v = paramOr(params, key)
+    if stringLength(v) == 0
+      return stringConcat("empty route param: ", key)
+    end
+    if c == 58 and not rt::isSafeParam(v) or c == 42 and not isSafeRest(v)
+      return stringConcat("unsafe route param: ", key)
+    end
+    return ""
+  end
+
+  private function hrefPath(segs: List<String>, params: List<rt::QueryParam>) returns String
+    effects [alloc]
+  do
+    var out = bytesNew()
+    if listLength(segs) == 0
+      bytesPush(out, 47)
+    end
+    for i in 0..listLength(segs)
+      let s = listGet(segs, i)
+      let c = stringByteAt(s, 0)
+      bytesPush(out, 47)
+      if c == 58 or c == 42
+        appendEncoded(edit out, paramOr(params, stringSlice(s, 1, stringLength(s))), c == 42)
+      else
+        bytesAppend(out, bytesFromString(s))
+      end
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  function buildHref(
+    pattern: String,
+    params: List<rt::QueryParam>,
+    query: List<rt::QueryParam>,
+    hash: String
+  ) returns Result<String, String>
+    effects [alloc]
+  do
+    if not isValidPattern(pattern)
+      return Err("invalid route pattern")
+    end
+    let segs = rt::splitSegments(pattern)
+    for i in 0..listLength(segs)
+      let e = segmentError(listGet(segs, i), params)
+      if stringLength(e) > 0
+        return Err(e)
+      end
+    end
+    if hasBadByte(hash, false)
+      return Err("unsafe route hash")
+    end
+    var url = stringConcat(hrefPath(segs, params), encodeQuery(query))
+    if stringLength(hash) > 0
+      url = stringConcat(stringConcat(url, "#"), encodeComponent(hash))
+    end
+    if not rt::isSafeHref(url)
+      return Err("unsafe href")
+    end
+    return Ok(url)
+  end
+
+  private function routePattern(table: RouteTable, name: String) returns Option<String>
+  do
+    for i in 0..listLength(table.routes)
+      if listGet(table.routes, i).name == name
+        return Some(listGet(table.routes, i).pattern)
+      end
+    end
+    return None
+  end
+
+  function hrefFor(
+    table: RouteTable,
+    name: String,
+    params: List<rt::QueryParam>,
+    query: List<rt::QueryParam>,
+    hash: String
+  ) returns Result<String, String>
+    effects [alloc]
+  do
+    return match routePattern(table, name)
+      case Some(p)
+        buildHref(p, params, query, hash)
+      case None
+        Err(stringConcat("unknown route: ", name))
+    end
+  end
+
+  function withQueryParam(rawUrl: String, key: String, value: String) returns String
+    effects [alloc]
+  do
+    let prior = rt::parseQuery(rt::queryPart(rawUrl))
+    let keep = stringLength(key) > 0 and stringLength(value) > 0
+    var kept: List<rt::QueryParam> = listNew()
+    var placed = false
+    for i in 0..listLength(prior)
+      let p = listGet(prior, i)
+      if p.key != key
+        listPush(kept, p)
+      end
+      if p.key == key and keep and not placed
+        listPush(kept, rt::QueryParam(key: key, value: value))
+        placed = true
+      end
+    end
+    if keep and not placed
+      listPush(kept, rt::QueryParam(key: key, value: value))
+    end
+    let n = stringLength(rawUrl)
+    let tail = stringSlice(rawUrl, byteIndex(rawUrl, 35), n)
+    return stringConcat(stringConcat(rt::pathPart(rawUrl), encodeQuery(kept)), tail)
+  end
+
+  function withoutQueryParam(rawUrl: String, key: String) returns String effects [alloc]
+  do
+    return withQueryParam(rawUrl, key, "")
+  end
+
+  function syncQueryCmd(rawUrl: String, key: String, value: String) returns ui::AppCmd
+    effects [alloc]
+  do
+    return ui::cmdNavigate(withQueryParam(rawUrl, key, value), true)
+  end
+end

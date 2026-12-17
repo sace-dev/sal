@@ -26,6 +26,8 @@ namespace sal.ui
       level: 0,
       island: "",
       chunk: "",
+      ariaLabel: "",
+      open: false,
       style: style,
       parent: -1,
       firstChild: -1,
@@ -63,7 +65,7 @@ namespace sal.ui
     end
     var p = listGet(tree.nodes, parent)
     var c = listGet(tree.nodes, child)
-    if not acceptsChildren(p.kind) or c.parent >= 0 or isAncestorOrSelf(tree, child, parent)
+    if not acceptsChild(p.kind, c.kind) or c.parent >= 0 or isAncestorOrSelf(tree, child, parent)
       return false
     end
     if p.childCount == 0
@@ -100,6 +102,18 @@ namespace sal.ui
     end
     var n = listGet(tree.nodes, node)
     n.id = id
+    listSet(tree.nodes, node, n)
+    return true
+  end
+
+  function setAriaLabel(edit tree: UiTree, node: Int, label: String) returns Bool
+    effects [alloc]
+  do
+    if not isNodeId(tree, node)
+      return false
+    end
+    var n = listGet(tree.nodes, node)
+    n.ariaLabel = label
     listSet(tree.nodes, node, n)
     return true
   end
@@ -264,7 +278,20 @@ namespace sal.ui
 
   function frameNew(title: String, tree: UiTree, root: Int) returns SalFrame effects [alloc]
   do
-    return SalFrame(title: title, tree: tree, root: root, cmds: listNew())
+    return SalFrame(
+      title: title,
+      state: "",
+      hasState: false,
+      tree: tree,
+      root: root,
+      cmds: listNew(),
+    )
+  end
+
+  function setFrameState(edit frame: SalFrame, state: String)
+  do
+    frame.state = state
+    frame.hasState = true
   end
 
   function pushCmd(edit frame: SalFrame, cmd: AppCmd) effects [alloc]

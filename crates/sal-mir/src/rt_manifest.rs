@@ -87,7 +87,7 @@ const CORE: &[RtSymbolSpec] = &[
     rt("sal_rt_io_print_str", &[I]), rt("sal_rt_has_arith_error", &[]),
     rt("sal_rt_set_arith_error", &[]), rt("sal_rt_set_trap", &[I]),
     rt("sal_rt_take_arith_error", &[]), rt("sal_rt_handle_release", &[I, I]),
-    rt("sal_rt_live_strings", &[]),
+    rt("sal_rt_live_strings", &[]), rt("sal_rt_str_clone", &[I]),
 ];
 
 const COLLECTIONS: &[RtSymbolSpec] = &[

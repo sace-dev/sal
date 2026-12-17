@@ -103,4 +103,4 @@ Effectful `io`/`net`/`ffi` boundaries stay outside FIR by design and are verifie
 2. **Phase 2.5 (runtime upgrade):** CoW `Own<T>` on `CowTable` + `own_pass` direct-ownership fast path + `MvsMemory.lean` / Quint proofs (Pillar 1.1), plus FIR 3.2 (`Bytes`/`List` sequences).
 3. **Phase 3 (concurrency & proofs):** 2-state signed RC (`mark_shared`, Pillar 1.2), structured fibers + `EpochWake` + DST host (Pillar 2), `parMapOrdered`/`parFold` (Pillar 3), DST storage crash simulator (Pillar 4), and FIR 3.3 CoW `Own<T>` inductive proofs (Pillar 5).
 
-[Roadmap](../ROADMAP.md) · [Concurrency](../explanation/CONCURRENCY.md) · [Philosophy](../explanation/PHILOSOPHY.md)
+[Pre-bootstrap execution plan](PRE_BOOTSTRAP_EXECUTION_PLAN.md) · [Roadmap](../ROADMAP.md) · [Concurrency](../explanation/CONCURRENCY.md) · [Philosophy](../explanation/PHILOSOPHY.md)

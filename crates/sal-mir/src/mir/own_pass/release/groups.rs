@@ -9,7 +9,7 @@
 //! released) when one member is a parameter, an `Own` holder or the `Drop` target of an `Own`
 //! value (a `Secret` scrub `Drop` only marks or zeroes, so a scrubbed `Secret<String>` is still
 //! released after it, which zeroes its bytes); when a value of the group is returned, stored as
-//! an un-retained `String` / `Bytes` word in a container, boxed, or read from a container or a
+//! an un-retained handle word (not a child container or `String`) in a container, boxed, or read from a container or a
 //! slice (a borrowed `R5` read, unless it is the fresh `$al` alias `poly.rs` builds over a value
 //! with no un-retained word); or when no declaring block of the group encloses all the others. Else
 //! the members declared in that outermost block are released when it ends (members declared
@@ -27,8 +27,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::mir::own_pass) struct Plan {
     /// Declared locals released at their scope's exits.
     pub(in crate::mir::own_pass) releasable: BTreeSet<String>,
-    /// Released single-handle locals alone in their group: an overwrite releases the old handle.
-    pub(in crate::mir::own_pass) reassign: BTreeSet<String>,
+    /// Released single-handle locals alone in their group (but for read-once temporaries): an
+    /// overwrite releases the old handle, then every single-handle read-once temporary of the
+    /// group (name, type) the overwriting statement reads (e.g. the `R5` `$al` copy handed to a
+    /// user call in `out = keepFirst(out, listGet(xs, 1))`, dead once the statement ends).
+    pub(in crate::mir::own_pass) reassign: BTreeMap<String, Vec<(String, MirType)>>,
     /// Released locals that alone hold every value they ever hold: the rest of their group is
     /// single-use staging moves (`$new` / `$rel`) of fresh values, and nothing flowing into the
     /// group carries another local. A scrub `Drop` of one ends its value, so the value is
@@ -57,6 +60,16 @@ struct Facts<'m> {
     inflow: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// A read-once temporary: an operand spill (`$t`, `branch.rs` / `array_get.rs`), an earlier
+/// operand copied ahead of a later one's preamble (e.g. the `R5` read of `out = stringConcat(out,
+/// listGet(xs, i))`), or the fresh `R5` alias of a read (`$al`, `poly.rs`), which stands in for
+/// the read expression itself. Each is read only by the statement it was made for, and an
+/// overwrite of a local in its group releases the old handle only after that statement, so the
+/// temporary never sees a released value (its own later release of the handle is a no-op).
+fn read_once(name: &str) -> bool {
+    ["$t", "$al"].iter().any(|base| name.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+}
+
 /// A compiler staging move (`$new` overwrite value, hoisted `$rel` fresh value): read once,
 /// right where it is declared, then dead.
 fn staging(name: &str) -> bool {
@@ -64,6 +77,7 @@ fn staging(name: &str) -> bool {
 }
 
 // @sace-calls groups
+// @sace-calls read_once
 /// Analyse `body` (the hoisted body of `f`).
 pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Plan {
     let mut facts = Facts {
@@ -78,7 +92,7 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
     facts.pinned.extend(f.params.iter().map(|p| p.name.clone()));
     facts.rel_block(body, None);
     let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned));
-    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeSet::new(), lone: BTreeSet::new() };
+    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeMap::new(), lone: BTreeSet::new() };
     for members in groups.values() {
         let fed_fresh = |m: &String| facts.inflow.get(m).is_none_or(|from| from.iter().all(|n| staging(n)));
         let lone = members.iter().filter(|m| !staging(m)).count() == 1 && members.iter().all(fed_fresh);
@@ -94,8 +108,9 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
                 continue;
             }
             out.releasable.insert(m.clone());
-            if members.len() == 1 && handle_leaf(ty) && !m.starts_with('$') {
-                out.reassign.insert(m.clone());
+            if members.iter().all(|o| o == m || read_once(o)) && handle_leaf(ty) && !m.starts_with('$') {
+                let temps = members.iter().filter(|o| *o != m).filter_map(|o| facts.types.get(o).filter(|t| handle_leaf(t)).map(|t| (o.clone(), t.clone())));
+                out.reassign.insert(m.clone(), temps.collect());
             }
             if owner == Some(m) {
                 out.lone.insert(m.clone());
@@ -115,11 +130,13 @@ fn holds_any(module: &MirModule, ty: &MirType) -> bool {
 }
 
 /// `true` if a container slot of `ty` stores a handle the runtime does not retain (anything but
-/// a child `List` / `Map` / `Set` / `Queue`, e.g. a `String` word).
+/// a child `List` / `Map` / `Set` / `Queue` or a `String`, which the runtime stores as its own
+/// copy, e.g. a function handle word).
 pub(super) fn holds_unretained(module: &MirModule, ty: &MirType) -> bool {
     module.type_any(ty, 32, true, &|t| match t {
         MirType::Container(family, _) => Some(!matches!(types::slot_leaf(family), Some(SlotLeaf::CowChild | SlotLeaf::PoolId))),
-        MirType::String | MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => Some(true),
+        MirType::String => Some(false),
+        MirType::Bytes | MirType::Handle | MirType::Own(_) | MirType::Slice(_) | MirType::StrSlice => Some(true),
         _ => None,
     })
 }
@@ -132,7 +149,7 @@ fn container_op(symbol: &str) -> bool {
 /// `$al` is the fresh `R5` alias `poly.rs` builds from a borrowed `$rd` read: copying the read
 /// in first (then replacing each live child by its own alias) does not share a handle. Only a
 /// copy straight from `$rd` seeds (never `$al = $al.N`, which shares the alias), and only for a
-/// value with no un-retained word: a `String` copied out of the container stays borrowed, so
+/// value with no un-retained word: an un-retained handle copied out of the container stays borrowed, so
 /// the alias is pinned with the read (Neon B P0-1).
 fn alias_seed(module: &MirModule, target: &str, value: &MirExpr) -> bool {
     target.starts_with("$al") && matches!(&value.kind, MirExprKind::Local(src) if src.starts_with("$rd")) && !holds_unretained(module, &value.ty)

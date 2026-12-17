@@ -99,6 +99,10 @@ namespace sal.ui
     end
     putOptStr(edit doc, o, "island", n.island)
     putOptStr(edit doc, o, "chunk", n.chunk)
+    putOptStr(edit doc, o, "aria", n.ariaLabel)
+    if n.open
+      putBool(edit doc, o, "open", true)
+    end
     putStyle(edit doc, o, n.style)
     return o
   end
@@ -221,6 +225,8 @@ namespace sal.ui
         putStr(edit doc, o, "k", "clipboard_copy")
         putStr(edit doc, o, "id", id)
         putStr(edit doc, o, "text", text)
+      else
+        encodeCmdExt(edit doc, o, cmd)
     end
     return o
   end
@@ -231,6 +237,9 @@ namespace sal.ui
     let top = json::addObject(edit doc)
     putInt(edit doc, top, "v", wireVersion())
     putStr(edit doc, top, "title", frame.title)
+    if frame.hasState
+      putStr(edit doc, top, "state", frame.state)
+    end
     let treeObj = encodeTree(edit doc, frame.tree, frame.root)
     let _ = json::objectSet(edit doc, top, json::ObjectEntry(key: "tree", valueId: treeObj))
     let arr = json::addArray(edit doc)

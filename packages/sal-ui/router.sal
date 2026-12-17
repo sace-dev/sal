@@ -1,0 +1,299 @@
+use sal::ui::route as rt
+
+namespace sal.ui.router
+  record RouteEntry
+    name: String
+    pattern: String
+    layout: String
+    chunk: String
+  end
+
+  record RedirectRule
+    fromPattern: String
+    toPath: String
+    replace: Bool
+  end
+
+  record RouteTable
+    routes: List<RouteEntry>
+    redirects: List<RedirectRule>
+    notFoundLayout: String
+  end
+
+  choice RouteOutcome
+    Matched(name: String, layout: String, chunk: String)
+    Redirect(toPath: String, replace: Bool)
+    NotFound(layout: String)
+  end
+
+  record ResolvedRoute
+    outcome: RouteOutcome
+    path: String
+    params: List<rt::QueryParam>
+    query: List<rt::QueryParam>
+    hash: String
+  end
+
+  function routeTableNew(notFoundLayout: String) returns RouteTable effects [alloc]
+  do
+    return RouteTable(routes: listNew(), redirects: listNew(), notFoundLayout: notFoundLayout)
+  end
+
+  private function byteIndex(s: String, b: Int) returns Int
+  do
+    let n = stringLength(s)
+    for i in 0..n
+      if stringByteAt(s, i) == b
+        return i
+      end
+    end
+    return n
+  end
+
+  private function hasBadByte(p: String, strict: Bool) returns Bool
+  do
+    for i in 0..stringLength(p)
+      let c = stringByteAt(p, i)
+      if c < 32 or c == 127 or strict and (c == 32 or c == 92 or c == 63 or c == 35 or c == 37)
+        return true
+      end
+    end
+    return false
+  end
+
+  private function markerFree(s: String, from: Int) returns Bool
+    requires from >= 0
+  do
+    for i in from..stringLength(s)
+      let c = stringByteAt(s, i)
+      if c == 58 or c == 42
+        return false
+      end
+    end
+    return true
+  end
+
+  function isValidPattern(pattern: String) returns Bool effects [alloc]
+  do
+    if stringLength(pattern) == 0 or stringByteAt(pattern, 0) != 47
+      return false
+    end
+    if hasBadByte(pattern, true) or rt::hasTraversal(pattern)
+      return false
+    end
+    let segs = rt::splitSegments(pattern)
+    var names: List<rt::QueryParam> = listNew()
+    for i in 0..listLength(segs)
+      let s = listGet(segs, i)
+      let c = stringByteAt(s, 0)
+      let dynamic = c == 58 or c == 42
+      if c == 42 and i + 1 != listLength(segs)
+        return false
+      end
+      if not dynamic and not markerFree(s, 0)
+        return false
+      end
+      if dynamic
+        let name = stringSlice(s, 1, stringLength(s))
+        if stringLength(name) == 0 or not markerFree(name, 0) or rt::queryGet(names, name) != None
+          return false
+        end
+        listPush(names, rt::QueryParam(key: name, value: ""))
+      end
+    end
+    return true
+  end
+
+  function addRoute(
+    edit table: RouteTable,
+    name: String,
+    pattern: String,
+    layout: String,
+    chunk: String
+  ) returns Bool
+    effects [alloc]
+  do
+    if stringLength(name) == 0 or not isValidPattern(pattern) or routePattern(table, name) != None
+      return false
+    end
+    listPush(table.routes, RouteEntry(name: name, pattern: pattern, layout: layout, chunk: chunk))
+    return true
+  end
+
+  function addRedirect(
+    edit table: RouteTable,
+    fromPattern: String,
+    toPath: String,
+    replace: Bool
+  ) returns Bool
+    effects [alloc]
+  do
+    if not isValidPattern(fromPattern) or stringLength(toPath) == 0
+      return false
+    end
+    if stringByteAt(toPath, 0) != 47 or not rt::isSafeHref(toPath)
+      return false
+    end
+    if redirectLoops(table, fromPattern, toPath)
+      return false
+    end
+    listPush(table.redirects, RedirectRule(fromPattern: fromPattern, toPath: toPath, replace: replace))
+    return true
+  end
+
+  private function redirectTargets(pattern: String, toPath: String) returns Bool effects [alloc]
+  do
+    return matchSegments(pattern, rt::normalizePath(toPath)).matched
+  end
+
+  private function redirectLoops(table: RouteTable, fromPattern: String, toPath: String) returns Bool
+    effects [alloc]
+  do
+    if redirectTargets(fromPattern, toPath)
+      return true
+    end
+    for i in 0..listLength(table.redirects)
+      let r = listGet(table.redirects, i)
+      if redirectTargets(r.fromPattern, toPath) or redirectTargets(fromPattern, r.toPath)
+        return true
+      end
+    end
+    return false
+  end
+
+  private function captureRest(have: List<String>, from: Int) returns String
+    effects [alloc]
+    requires from >= 0
+  do
+    var out = bytesNew()
+    for i in from..listLength(have)
+      let v = rt::percentDecodePath(listGet(have, i))
+      if not rt::isSafeParam(v)
+        let freed = bytesDrop(out)
+        return ""
+      end
+      if i > from
+        bytesPush(out, 47)
+      end
+      bytesAppend(out, bytesFromString(v))
+    end
+    let text = bytesToString(out)
+    let freed = bytesDrop(out)
+    return text
+  end
+
+  private function matchSegments(pattern: String, path: String) returns rt::RouteMatch
+    effects [alloc]
+  do
+    let want = rt::splitSegments(pattern)
+    let have = rt::splitSegments(path)
+    var params: List<rt::QueryParam> = listNew()
+    for i in 0..listLength(want)
+      let w = listGet(want, i)
+      let c = stringByteAt(w, 0)
+      if i >= listLength(have)
+        return rt::noMatch()
+      end
+      let h = listGet(have, i)
+      let key = stringSlice(w, 1, stringLength(w))
+      if c == 42
+        let rest = captureRest(have, i)
+        if stringLength(rest) == 0
+          return rt::noMatch()
+        end
+        listPush(params, rt::QueryParam(key: key, value: rest))
+        return rt::RouteMatch(matched: true, params: params)
+      end
+      if c != 58 and w != h and w != rt::percentDecodePath(h)
+        return rt::noMatch()
+      end
+      if c == 58
+        let v = rt::percentDecodePath(h)
+        if not rt::isSafeParam(v)
+          return rt::noMatch()
+        end
+        listPush(params, rt::QueryParam(key: key, value: v))
+      end
+    end
+    if listLength(want) != listLength(have)
+      return rt::noMatch()
+    end
+    return rt::RouteMatch(matched: true, params: params)
+  end
+
+  function hashPart(rawUrl: String) returns String effects [alloc]
+  do
+    let n = stringLength(rawUrl)
+    let at = byteIndex(rawUrl, 35)
+    if at >= n
+      return ""
+    end
+    let h = rt::percentDecodePath(stringSlice(rawUrl, at + 1, n))
+    if hasBadByte(h, false)
+      return ""
+    end
+    return h
+  end
+
+  private function resolved(
+    outcome: RouteOutcome,
+    path: String,
+    m: rt::RouteMatch,
+    rawUrl: String
+  ) returns ResolvedRoute
+    effects [alloc]
+  do
+    return ResolvedRoute(
+      outcome: outcome,
+      path: path,
+      params: m.params,
+      query: rt::parseQuery(rt::queryPart(rawUrl)),
+      hash: hashPart(rawUrl),
+    )
+  end
+
+  function resolveRoute(table: RouteTable, rawUrl: String) returns ResolvedRoute
+    effects [alloc]
+  do
+    let missing = RouteOutcome::NotFound(layout: table.notFoundLayout)
+    if rt::hasTraversal(rawUrl)
+      return resolved(missing, "/", rt::noMatch(), rawUrl)
+    end
+    let path = rt::normalizePath(rawUrl)
+    for i in 0..listLength(table.redirects)
+      let r = listGet(table.redirects, i)
+      let m = matchSegments(r.fromPattern, path)
+      if m.matched
+        return resolved(RouteOutcome::Redirect(toPath: r.toPath, replace: r.replace), path, m, rawUrl)
+      end
+    end
+    for i in 0..listLength(table.routes)
+      let e = listGet(table.routes, i)
+      let m = matchSegments(e.pattern, path)
+      if m.matched
+        return resolved(RouteOutcome::Matched(name: e.name, layout: e.layout, chunk: e.chunk), path, m, rawUrl)
+      end
+    end
+    return resolved(missing, path, rt::noMatch(), rawUrl)
+  end
+
+  function routeParam(res: ResolvedRoute, name: String) returns Option<String>
+  do
+    return rt::queryGet(res.params, name)
+  end
+
+  function routeQuery(res: ResolvedRoute, name: String) returns Option<String>
+  do
+    return rt::queryGet(res.query, name)
+  end
+
+  function chunkForPath(table: RouteTable, rawUrl: String) returns String effects [alloc]
+  do
+    return match resolveRoute(table, rawUrl).outcome
+      case RouteOutcome::Matched(_, _, chunk)
+        chunk
+      else
+        ""
+    end
+  end
+end

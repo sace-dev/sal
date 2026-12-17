@@ -1,5 +1,8 @@
 // SPA router for sal-web: intercepts same-origin `<a href>` clicks and drives
-// the History API. Zero dependencies, strict ES2022.
+// the History API, with per-entry scroll restoration (`router_scroll.mjs`). Zero deps, ES2022.
+import { createScrollMemory } from "./router_scroll.mjs";
+
+export { scrollToHash } from "./router_scroll.mjs";
 
 function findAnchor(target) {
   for (let n = target; n != null; n = n.parentNode) {
@@ -23,7 +26,9 @@ function opensElsewhere(a) {
 
 /**
  * createSpaRouter({ win, doc, onRoute, onPrefetch, scrollToTop })
- * - `onRoute(pathWithQuery)` runs after every navigation and `popstate`.
+ * - `onRoute(pathWithQuery)` runs after every navigation and `popstate`; then (unless
+ *   `scrollToTop: false`) a push/replace scrolls to the `#hash` element or the top, and
+ *   Back/Forward restores that entry's saved scroll position (up to 64 entries).
  * - `onPrefetch(pathWithQuery)` runs once per internal link on hover/focus.
  * - Modified clicks, `target` != `_self`, `download`, `rel="external"`, `data-sal-reload`,
  *   other origins and same-page `#hash` links are left to the browser.
@@ -49,19 +54,7 @@ export function createSpaRouter({ win = globalThis.window, doc = win?.document, 
   const notify = () => {
     if (typeof onRoute === "function") onRoute(currentPath());
   };
-  const scrollAfter = (u) => {
-    if (!scrollToTop) return;
-    if (u.hash.length > 1) {
-      let id = u.hash.slice(1);
-      try { id = decodeURIComponent(id); } catch { /* keep raw */ }
-      const target = typeof doc.getElementById === "function" ? doc.getElementById(id) : null;
-      if (target !== null && typeof target.scrollIntoView === "function") {
-        target.scrollIntoView();
-        return;
-      }
-    }
-    if (typeof win.scrollTo === "function") win.scrollTo(0, 0);
-  };
+  const scroll = createScrollMemory(win, doc, scrollToTop !== false);
 
   function navigate(path, { replace = false } = {}) {
     if (destroyed) return false;
@@ -69,9 +62,10 @@ export function createSpaRouter({ win = globalThis.window, doc = win?.document, 
     if (u === null) return false;
     const next = u.pathname + u.search + u.hash;
     if (next === currentPath() + loc().hash) return false; // already there: no history entry, no onRoute
-    win.history[replace ? "replaceState" : "pushState"]({ sal: 1 }, "", next);
-    scrollAfter(u);
+    if (replace) scroll.replaceState(next);
+    else scroll.pushState(next);
     notify();
+    scroll.afterNavigate(u.hash);
     return true;
   }
 
@@ -85,7 +79,11 @@ export function createSpaRouter({ win = globalThis.window, doc = win?.document, 
     e.preventDefault();
     navigate(u.href);
   };
-  const onPop = () => notify();
+  const onPop = (e) => {
+    scroll.onPop(e?.state ?? win.history.state);
+    notify();
+    scroll.restore();
+  };
   const seen = new Set();
   const onHover = (e) => {
     if (typeof onPrefetch !== "function") return;
@@ -105,6 +103,7 @@ export function createSpaRouter({ win = globalThis.window, doc = win?.document, 
     if (destroyed) return;
     destroyed = true;
     for (const [t, type, fn, cap] of wire) t.removeEventListener(type, fn, cap);
+    scroll.destroy();
   }
 
   return { navigate, currentPath, destroy };

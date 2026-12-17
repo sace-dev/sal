@@ -1,0 +1,181 @@
+use stdlib::json as json
+
+namespace sal.ui
+  private function extParsedOk(wire: String) returns Bool effects [alloc]
+  do
+    return match json::parse(wire)
+      case Ok(d)
+        json::docDrop(take d)
+        true
+      case Err(_)
+        false
+    end
+  end
+
+  private function extFrame(title: String, inner: String, cmds: String) returns String
+    effects [alloc]
+  do
+    let head = stringConcat(stringConcat("{\"v\":1,\"title\":\"", title), "\"")
+    return stringConcat(stringConcat(stringConcat(head, inner), stringConcat(",\"cmds\":[", cmds)), "]}")
+  end
+
+  test "semantic controls encode textarea select option dialog divider aria and open" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let s = stack(edit t, defaultStyle())
+    let ta = textarea(edit t, "bio", "hi", "About you", defaultStyle())
+    assertEq(setAriaLabel(edit t, ta, "Biography"), true)
+    let sel = select(edit t, "size", "m", defaultStyle())
+    let small = selectOption(edit t, "s", "Small")
+    let medium = selectOption(edit t, "m", "Medium")
+    assertEq(setDisabled(edit t, small, true), true)
+    assertEq(addChild(edit t, sel, small), true)
+    assertEq(addChild(edit t, sel, medium), true)
+    let dlg = dialog(edit t, "confirm", "Delete?", true, cardStyle())
+    let body = text(edit t, "Sure?", defaultStyle())
+    assertEq(addChild(edit t, dlg, body), true)
+    let shut = dialog(edit t, "d2", "Closed", false, defaultStyle())
+    let div = divider(edit t, defaultStyle())
+    let all = [ta, sel, dlg, shut, div]
+    for i in 0..5
+      assertEq(addChild(edit t, s, arrayGet(all, i)), true)
+    end
+    let a = "{\"k\":\"stack\",\"c\":[{\"k\":\"textarea\",\"id\":\"bio\",\"placeholder\":\"About you\",\"value\":\"hi\",\"aria\":\"Biography\"},"
+    let b = "{\"k\":\"select\",\"id\":\"size\",\"value\":\"m\",\"c\":[{\"k\":\"option\",\"text\":\"Small\",\"value\":\"s\",\"disabled\":true},{\"k\":\"option\",\"text\":\"Medium\",\"value\":\"m\"}]},"
+    let c = "{\"k\":\"dialog\",\"id\":\"confirm\",\"text\":\"Delete?\",\"open\":true,\"s\":{\"surface\":\"card\",\"pad\":\"lg\",\"gap\":\"md\",\"radius\":\"lg\"},\"c\":[{\"k\":\"text\",\"text\":\"Sure?\"}]},"
+    let d = "{\"k\":\"dialog\",\"id\":\"d2\",\"text\":\"Closed\"},{\"k\":\"divider\"}]}"
+    let wire = encodeFrame(frameNew("ctl", t, s))
+    assert(extParsedOk(wire))
+    let inner = stringConcat(",\"tree\":", stringConcat(stringConcat(a, b), stringConcat(c, d)))
+    assertEq(wire, extFrame("ctl", inner, ""))
+  end
+
+  test "select holds only options and options live only in a select" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let s = stack(edit t, defaultStyle())
+    let sel = select(edit t, "pick", "", defaultStyle())
+    let opt = selectOption(edit t, "a", "A")
+    let stray = selectOption(edit t, "b", "B")
+    let label = text(edit t, "x", defaultStyle())
+    let dlg = dialog(edit t, "dlg", "T", false, defaultStyle())
+    assertEq(addChild(edit t, sel, label), false)
+    assertEq(addChild(edit t, sel, dlg), false)
+    assertEq(addChild(edit t, s, stray), false)
+    assertEq(addChild(edit t, dlg, stray), false)
+    assertEq(addChild(edit t, opt, label), false)
+    let rule = divider(edit t, defaultStyle())
+    let note = textarea(edit t, "n", "", "", defaultStyle())
+    assertEq(addChild(edit t, rule, label), false)
+    assertEq(addChild(edit t, note, label), false)
+    assertEq(addChild(edit t, sel, opt), true)
+    assertEq(addChild(edit t, dlg, label), true)
+    assertEq(addChild(edit t, dlg, sel), true)
+    assertEq(addChild(edit t, s, dlg), true)
+    assertEq(setAriaLabel(edit t, 99, "x"), false)
+    assertEq(setAriaLabel(edit t, -1, "x"), false)
+    assertEq(setAriaLabel(edit t, sel, ""), true)
+    assert(extParsedOk(encodeFrame(frameNew("t", t, s))))
+  end
+
+  test "every extended AppCmd encodes the sal-ui/v1 command shape" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let root = spacer(edit t)
+    var f = frameNew("x", t, root)
+    pushCmd(edit f, cmdSetTheme("dark"))
+    pushCmd(edit f, cmdSetTimeout("tick", 250))
+    pushCmd(edit f, cmdCancelTimer("tick"))
+    pushCmd(edit f, cmdFocus("q"))
+    pushCmd(edit f, cmdScrollTo("top", "smooth"))
+    pushCmd(edit f, cmdSetMeta("description", "Docs"))
+    pushCmd(edit f, cmdShortcutAdd("save", "Mod+S"))
+    pushCmd(edit f, cmdShortcutDel("save"))
+    pushCmd(edit f, cmdWsConnect("chat", "wss://x.test/ws"))
+    pushCmd(edit f, cmdWsSend("chat", "{\"m\":1}"))
+    pushCmd(edit f, cmdWsClose("chat"))
+    pushCmd(edit f, cmdSseConnect("feed", "/events"))
+    pushCmd(edit f, cmdSseClose("feed"))
+    let wire = encodeFrame(f)
+    assert(extParsedOk(wire))
+    let a = "{\"k\":\"set_theme\",\"value\":\"dark\"},{\"k\":\"set_timeout\",\"id\":\"tick\",\"ms\":250},{\"k\":\"cancel_timer\",\"id\":\"tick\"},{\"k\":\"focus\",\"id\":\"q\"},"
+    let b = "{\"k\":\"scroll_to\",\"target\":\"top\",\"value\":\"smooth\"},{\"k\":\"set_meta\",\"key\":\"description\",\"value\":\"Docs\"},"
+    let c = "{\"k\":\"shortcut_add\",\"id\":\"save\",\"value\":\"Mod+S\"},{\"k\":\"shortcut_del\",\"id\":\"save\"},"
+    let d = "{\"k\":\"ws_connect\",\"id\":\"chat\",\"url\":\"wss://x.test/ws\"},{\"k\":\"ws_send\",\"id\":\"chat\",\"value\":\"{\\\"m\\\":1}\"},{\"k\":\"ws_close\",\"id\":\"chat\"},"
+    let e = "{\"k\":\"sse_connect\",\"id\":\"feed\",\"url\":\"/events\"},{\"k\":\"sse_close\",\"id\":\"feed\"}"
+    let tree = ",\"tree\":{\"k\":\"spacer\",\"s\":{\"grow\":true}}"
+    let cmds = stringConcat(stringConcat(stringConcat(a, b), stringConcat(c, d)), e)
+    assertEq(wire, extFrame("x", tree, cmds))
+  end
+
+  test "extended AppCmds keep empty strings and zero ms on the wire" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let root = spacer(edit t)
+    var f = frameNew("e", t, root)
+    pushCmd(edit f, cmdWsSend("chat", ""))
+    pushCmd(edit f, cmdSetTimeout("now", 0))
+    let tree = ",\"tree\":{\"k\":\"spacer\",\"s\":{\"grow\":true}}"
+    let cmds = "{\"k\":\"ws_send\",\"id\":\"chat\",\"value\":\"\"},{\"k\":\"set_timeout\",\"id\":\"now\",\"ms\":0}"
+    assertEq(encodeFrame(f), extFrame("e", tree, cmds))
+  end
+
+  test "decodeEvent accepts key close ws and sse events" effects [alloc]
+  do
+    match decodeEvent("{\"kind\":\"key\",\"id\":\"save\",\"value\":\"Mod+S\"}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Key)
+        assertEq(ev.id, "save")
+        assertEq(ev.value, "Mod+S")
+      case Err(_)
+        assert(false)
+    end
+    match decodeEvent("{\"kind\":\"close\",\"id\":\"confirm\"}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Close)
+        assertEq(ev.id, "confirm")
+      case Err(_)
+        assert(false)
+    end
+    match decodeEvent("{\"kind\":\"ws\",\"id\":\"chat\",\"value\":\"hi\",\"ok\":true,\"status\":2}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Ws)
+        assertEq(ev.id, "chat")
+        assertEq(ev.value, "hi")
+        assertEq(ev.ok, true)
+        assertEq(ev.status, 2)
+      case Err(_)
+        assert(false)
+    end
+    match decodeEvent("{\"kind\":\"sse\",\"id\":\"feed\",\"ok\":false,\"status\":0}")
+      case Ok(ev)
+        assert(ev.kind == SalEventKind::Sse)
+        assertEq(ev.id, "feed")
+        assertEq(ev.ok, false)
+        assertEq(ev.status, 0)
+      case Err(_)
+        assert(false)
+    end
+    assert(isErr(decodeEvent("{\"kind\":\"KEY\"}")))
+    assert(isErr(decodeEvent("{\"kind\":\"websocket\"}")))
+    assert(isErr(decodeEvent("{\"kind\":\"ws\",\"status\":\"open\"}")))
+  end
+
+  test "setFrameState emits state after title and resets it to empty" effects [alloc]
+  do
+    var t = uiTreeNew()
+    let root = spacer(edit t)
+    var f = frameNew("s", t, root)
+    let tree = ",\"tree\":{\"k\":\"spacer\",\"s\":{\"grow\":true}}"
+    assertEq(encodeFrame(f), extFrame("s", tree, ""))
+    setFrameState(edit f, "{\"n\":1,\"q\":\"a b\"}")
+    assertEq(f.state, "{\"n\":1,\"q\":\"a b\"}")
+    let wire = encodeFrame(f)
+    assert(extParsedOk(wire))
+    assertEq(wire, extFrame("s", stringConcat(",\"state\":\"{\\\"n\\\":1,\\\"q\\\":\\\"a b\\\"}\"", tree), ""))
+    setFrameState(edit f, "S1")
+    assertEq(encodeFrame(f), extFrame("s", stringConcat(",\"state\":\"S1\"", tree), ""))
+    setFrameState(edit f, "")
+    assertEq(encodeFrame(f), extFrame("s", stringConcat(",\"state\":\"\"", tree), ""))
+  end
+end

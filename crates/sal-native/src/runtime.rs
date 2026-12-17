@@ -32,7 +32,7 @@ pub use collections::{
     sal_rt_list_push, sal_rt_list_rc, sal_rt_list_set, sal_rt_live_allocations, sal_rt_map_clone,
     sal_rt_map_drop, sal_rt_map_get, sal_rt_map_has, sal_rt_map_key_at, sal_rt_map_len,
     sal_rt_map_new, sal_rt_map_rc, sal_rt_map_remove, sal_rt_map_set, sal_rt_map_val_at,
-    sal_rt_handle_release, sal_rt_live_strings,
+    sal_rt_handle_release, sal_rt_live_strings, sal_rt_str_clone,
 };
 pub use decimal::{
     live_decimal_bytes_allocations, sal_rt_dec_add, sal_rt_dec_cmp,
@@ -408,7 +408,7 @@ pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
         sal_rt_str_from_utf8, sal_rt_str_len, sal_rt_str_byte_at, sal_rt_str_slice, sal_rt_str_concat,
         sal_rt_str_eq, sal_rt_hash_init, sal_rt_hash_mix, sal_rt_live_allocations, sal_rt_io_print_i64,
         sal_rt_io_print_str, sal_rt_has_arith_error, sal_rt_set_arith_error, sal_rt_set_trap,
-        sal_rt_take_arith_error, sal_rt_handle_release, sal_rt_live_strings, sal_rt_list_new, sal_rt_list_clone, sal_rt_list_drop, sal_rt_list_rc,
+        sal_rt_take_arith_error, sal_rt_handle_release, sal_rt_live_strings, sal_rt_str_clone, sal_rt_list_new, sal_rt_list_clone, sal_rt_list_drop, sal_rt_list_rc,
         sal_rt_list_push, sal_rt_list_len, sal_rt_list_get, sal_rt_list_set, sal_rt_map_new, sal_rt_map_clone,
         sal_rt_map_drop, sal_rt_map_rc, sal_rt_map_set, sal_rt_map_get, sal_rt_map_has, sal_rt_map_len,
         sal_rt_map_remove, sal_rt_map_key_at, sal_rt_map_val_at, sal_rt_set_new, sal_rt_set_clone,

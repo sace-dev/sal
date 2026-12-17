@@ -10,10 +10,12 @@ All files share `namespace sal.ui`. Builders need `effects [alloc]`; style prese
 | File | Contents |
 | --- | --- |
 | [`style.sal`](./style.sal) | Token choices (`Tone`, `Surface`, `Space`, `Radius`, `Align`, `Justify`, `TextSize`, `FontWeight`, `MaxWidth`), the `UiStyle` record, `defaultStyle()`, presets (`cardStyle`, `glassCardStyle`, `pillStyle`, `buttonPrimaryStyle`, `buttonGhostStyle`, `codeBlockStyle`, `pageContainerStyle`) and wire token names |
-| [`types.sal`](./types.sal) | `NodeKind` (17 primitives), the flat `UiNodeRec` / `UiTree` arena, `AppCmd`, `SalEventKind`, `SalEvent`, `SalFrame` |
-| [`builders.sal`](./builders.sal) | `uiTreeNew`, `addChild`, one builder per primitive, `frameNew` / `pushCmd`, one `cmd*` constructor per `AppCmd` |
+| [`types.sal`](./types.sal) | `NodeKind` (22 primitives), the flat `UiNodeRec` / `UiTree` arena, `AppCmd`, `SalEventKind`, `SalEvent`, `SalFrame` |
+| [`builders.sal`](./builders.sal) | `uiTreeNew`, `addChild`, `setAriaLabel`, one builder per core primitive, `frameNew` / `setFrameState` / `pushCmd`, the core `cmd*` constructors |
+| [`builders_ext.sal`](./builders_ext.sal) | Builders for the semantic controls (`textarea`, `select`, `selectOption`, `dialog`, `divider`), plus `cmd*` constructors and encoding for the UX and realtime commands (theme, timers, focus, scroll, meta, shortcuts, WebSocket, SSE) |
 | [`codec.sal`](./codec.sal) | `encodeFrame(SalFrame) -> String` and `decodeEvent(String) -> Result<SalEvent, String>` over `stdlib::json` |
 | [`tests_ui.sal`](./tests_ui.sal) | Golden wire tests for every primitive and command, fail-closed event decoding, 3000-deep trees, and a mini counter/todo app (`sal.ui.demo`) |
+| [`tests_ui_ext.sal`](./tests_ui_ext.sal) | Golden wire tests for frame `state`, semantic controls, `aria` / `open`, the extended commands and the `key` / `close` / `ws` / `sse` events |
 
 ## Flat arena tree
 
@@ -42,12 +44,13 @@ end
 
 `addChild` fails closed (returns `false`) for unknown ids, self-links, cycles, a child that already
 has a parent, and parents whose kind cannot hold children. Only `row`, `col`, `stack`, `scroll`,
-`grid`, `box`, `button` and `link` accept children.
+`grid`, `box`, `button`, `link`, `select` and `dialog` accept children. A `select` holds only
+`option` nodes, and an `option` can only go inside a `select`.
 
 Bind each node to a local before you call `addChild`: SAL's aliasing rules reject
 `ui::addChild(edit t, page, ui::text(edit t, ...))`.
 
-`setKey`, `setId` and `setDisabled` patch one field of an existing node and return `false` for an
+`setKey`, `setId`, `setDisabled` and `setAriaLabel` patch one field of an existing node and return `false` for an
 unknown id. Use `setId` to give a `link`, `island`, `box` or any other node an event `id`.
 
 ## Routing and links
@@ -69,11 +72,17 @@ params from `matchPattern` keep it: `/tags/a+b` gives `a+b`. `matchPattern` miss
  "cmds":[{"k":"kv_set","id":"save","key":"count","value":"1"}]}
 ```
 
+- **`SalFrame`**: `state` (set with `setFrameState`, an opaque app snapshot string) follows
+  `title` and is omitted when empty, so frames without state are unchanged.
 - **`UiNode`**: `k` is always present. The fields `key`, `id`, `text`, `href`, `src`, `alt`,
-  `placeholder`, `value`, `island` and `chunk` are omitted when empty. `checked` and `disabled`
-  are omitted when false, and `level` (headings, clamped to `1..4`) is omitted when 0. `c` is
+  `placeholder`, `value`, `island`, `chunk` and `aria` (`setAriaLabel`) are omitted when empty.
+  `checked`, `disabled` and `open` are omitted when false, and `level` (headings, clamped to `1..4`) is omitted when 0. `c` is
   omitted for nodes without children. Only nodes reachable from `SalFrame.root` are encoded, in
   breadth-first order with no recursion. An invalid root encodes as `{"k":"box"}`.
+- **Semantic controls**: `textarea` (`id`, `value`, `placeholder`), `select` (`id`, `value` = the
+  selected option) holding `option` children (`value`, `text` = visible label, `disabled`),
+  `dialog` (`id`, `text` = accessible title, `open`, any children) and `divider`. The host maps
+  each one to its native control.
 - **`s`** (style): omitted entirely when every field is unset. Each token is written only when set:
   `tone` (`Default` is omitted), `surface`, `pad`, `gap`, `radius`, `align`, `justify`, `size`,
   `weight` and `maxW` (each `Unset` is omitted), `cols` (clamped to `0..12`, omitted when 0), and
@@ -87,9 +96,15 @@ params from `matchPattern` keep it: `/tags/a+b` gives `a+b`. `matchPattern` miss
   `cookie_set.maxAge`: a negative `maxAge` (use `-1`) omits the key and sets a session cookie
   that the browser drops on close, `0` writes `"maxAge":0` and deletes the cookie, and `N > 0`
   writes `"maxAge":N` for a cookie that persists `N` seconds.
+- **Extended `AppCmd`** (always write every field): `set_theme` (`value`), `set_timeout` (`id`,
+  `ms`), `cancel_timer` (`id`), `focus` (`id`), `scroll_to` (`target`, `value` = behavior),
+  `set_meta` (`key`, `value`), `shortcut_add` (`id`, `value` = key combo), `shortcut_del` (`id`),
+  `ws_connect` / `sse_connect` (`id`, `url`), `ws_send` (`id`, `value`), `ws_close` / `sse_close`
+  (`id`).
 - **`SalEvent`** (host to SAL): `decodeEvent` requires a JSON object with a string `kind` from
-  `click`, `input`, `toggle`, `submit`, `route`, `kv`, `db`, `http`, `cookie`, `clipboard` or
-  `timer`. Optional fields default as follows: `id` and `value` to `""`, `checked` and `ok` to
+  `click`, `input`, `toggle`, `submit`, `route`, `kv`, `db`, `http`, `cookie`, `clipboard`,
+  `timer`, `key` (`id` = shortcut id, `value` = combo), `close` (`id` = dialog id), `ws` or `sse`
+  (`id`, `value`, `ok`, `status`: `1` open, `2` message, `3` close (`ws` only), `0` error). Optional fields default as follows: `id` and `value` to `""`, `checked` and `ok` to
   `false`, and `status` to `0`. A wrong field type, a `status` outside `0..999`, more than 16
   keys, malformed JSON, or an unknown or wrongly cased kind returns `Err`. Unknown extra keys are
   ignored. If a key appears twice, the last value wins: `stdlib::json` dedups keys the way
@@ -109,14 +124,10 @@ The demo app builds to a WASM module of about 29 KB. `counterFrameLen(3)` return
 
 ## Known limits
 
-- **WASM `List` / `UiTree` churn is flat:** As of the power-of-two size-class allocator (`10587216`),
-  5,000 `List<Int>` push/drop cycles and 2,000 50-node `UiTree` build/encode/drop cycles stay flat at
-  2 WASM pages (`131,072` bytes) with `sal_rt_live_allocations() == 0` (including namespaced externs).
-- **Dynamic `String`s stored inside container/record fields:** `sal-mir` currently treats a `String`
-  inside a `List` or record field as plain data (`ChildKind::Plain`), so dynamically constructed
-  per-node strings (as opposed to interned string literals) are not reclaimed on either Native or
-  WASM yet. Long-running hosts should build each frame from a fresh tree, call `uiTreeDrop` after
-  encoding, and prefer static literals for repeated labels until `sal-mir` adds `String` child
-  ownership.
+- **WASM & Native `List` / `UiTree` memory is flat:** With the power-of-two size-class WASM
+  allocator (`10587216`) and `ChildKind::Str` container string ownership (`a1998ee4`), 5,000
+  `List<Int>` push/drop cycles and 2,000 50-node `UiTree` build/encode/drop cycles (including
+  dynamically constructed `String` fields) stay flat at 2 WASM pages (`131,072` bytes) with
+  `sal_rt_live_allocations() == 0` and 0 leaked strings on both Native JIT and WASM.
 - `stdlib::json::parse` caps nesting at 128 levels. `encodeFrame` has no depth limit, but a host
   that parses deeper frames needs its own parser.

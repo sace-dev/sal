@@ -4,7 +4,8 @@
 // URL through `isSafeUrl`.
 import { CONTAINERS, normalizeKind } from "./dom_style.mjs";
 import { META, isNode, keyOf, kids, strOrNull, tagFor } from "./dom_util.mjs";
-import { createEl, updateEl } from "./dom_build.mjs";
+import { createEl, textOnly, updateEl } from "./dom_build.mjs";
+import { afterChildren, syncDialog } from "./dom_forms.mjs";
 
 export { UI_KINDS, computeClassName, headingLevel, isSafeUrl, normalizeKind } from "./dom_style.mjs";
 export { attachDelegatedEvents } from "./dom_events.mjs";
@@ -37,9 +38,11 @@ function patchNode(el, next, st, parentK) {
     el.parentNode.replaceChild(fresh, el);
     return fresh;
   }
+  if (textOnly(k, next)) for (const c of Array.from(el.childNodes)) if (META.has(c)) removeEl(el, c, st); // back to text
   updateEl(el, next, k, tag);
   if (k === "island") st.updates.push([el, next]);
-  if (CONTAINERS.has(k)) patchChildren(el, kids(next), st, k);
+  if (CONTAINERS.has(k) && !textOnly(k, next)) patchChildren(el, kids(next), st, k); // keep the label text
+  afterChildren(el, next, k, st);
   return el;
 }
 
@@ -79,7 +82,7 @@ function patchChildren(parentEl, nextC, st, parentK) {
  * `ctx.onIslandUnmount(el, prevNode)` before removal. Returns the root element (or null).
  */
 export function patchTree(container, prevNode, nextNode, ctx = {}) {
-  const st = { doc: container.ownerDocument ?? ctx.doc ?? globalThis.document, ctx, mounts: [], updates: [] };
+  const st = { doc: container.ownerDocument ?? ctx.doc ?? globalThis.document, ctx, mounts: [], updates: [], dialogs: [] };
   let cur = null;
   for (const child of Array.from(container.childNodes)) {
     if (cur === null && META.has(child)) cur = child;
@@ -93,6 +96,7 @@ export function patchTree(container, prevNode, nextNode, ctx = {}) {
   } else {
     root = container.appendChild(createEl(nextNode, st, null));
   }
+  for (const [el, node] of st.dialogs) if (el.parentNode != null) syncDialog(el, node); // connected now
   if (typeof ctx.onIslandUpdate === "function") for (const [el, node] of st.updates) ctx.onIslandUpdate(el, node);
   if (typeof ctx.onIslandMount === "function") for (const [el, node] of st.mounts) ctx.onIslandMount(el, node);
   return root;

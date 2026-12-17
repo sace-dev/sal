@@ -1,4 +1,4 @@
-// Self-contained Node tests for packages/sal-web/{cmds,islands,app}.mjs (zero npm deps).
+// Self-contained Node tests for packages/sal-web/{cmds,cmds_ux,cmds_shortcuts,cmds_realtime,islands,app}.mjs (zero npm deps).
 // Run: node packages/sal-web/tests/cmds_test.mjs
 import { cases as appCases } from "./app_cases.mjs";
 import { cases as appDomCases } from "./app_dom_cases.mjs";
@@ -8,8 +8,14 @@ import { cases as islandCases } from "./islands_cases.mjs";
 import { cases as cmdAudit } from "./cmds_cases_audit.mjs";
 import { cases as chunkAudit } from "./chunks_cases_audit.mjs";
 import { cases as appAudit } from "./app_cases_audit.mjs";
+import { cases as appState } from "./app_cases_state.mjs";
+import { cases as uxCases } from "./cmds_cases_ux.mjs";
+import { cases as keyCases } from "./cmds_cases_keys.mjs";
+import { cases as rtCases } from "./cmds_cases_rt.mjs";
+import { cases as lowCases } from "./cmds_cases_low.mjs";
 
-const all = [...cmdCases, ...cmdCases2, ...islandCases, ...appCases, ...appDomCases, ...cmdAudit, ...chunkAudit, ...appAudit];
+const all = [...cmdCases, ...cmdCases2, ...islandCases, ...appCases, ...appDomCases, ...cmdAudit, ...chunkAudit, ...appAudit,
+  ...appState, ...uxCases, ...keyCases, ...rtCases, ...lowCases];
 let failed = 0;
 for (const { name, fn } of all) {
   try {

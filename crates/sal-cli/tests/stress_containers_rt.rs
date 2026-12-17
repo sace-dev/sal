@@ -65,9 +65,8 @@ const CASES: &[Case] = &[
     ("crossPoolWide", 0, None, 0),
     ("crossPoolFree", 0, Some(22_122), 0),
     ("packetMsg", 0, Some(555), 0),
-    // The aliased `xs` child stays pinned with the borrowed `String` it sits next to (a safe
-    // leak, as for a record mixing both): one buffer outlives the call.
-    ("tagOnly", 3, Some(41_414), 1),
+    // With ChildKind::Str owning String children, `xs` is no longer pinned: zero leaks.
+    ("tagOnly", 3, Some(41_414), 0),
     ("scrutRet", 7, Some(17), 0),
     ("scrutMut", 5, Some(1), 0),
     ("hoistRead", 10, Some(11), 0),

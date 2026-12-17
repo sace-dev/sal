@@ -146,6 +146,28 @@ mod tests {
         reset_runtime_state();
     }
 
+    // @sace-calls scrub_str
+    // @sace-calls clone_str
+    // @sace-calls sal_rt_str_clone
+    /// Audit 2/2 L1: a secret-marked `String` never clones into a plain copy that would outlive
+    /// its scrub unzeroed (`clone_str` is `None`, the export traps); a plain one still copies.
+    #[test]
+    fn str_clone_rejects_a_secret_marked_string() {
+        use crate::runtime::collections::sal_rt_str_clone;
+        use crate::runtime::words::clone_str;
+        use crate::runtime::{insert_string, reset_runtime_state, with_state};
+        reset_runtime_state();
+        let h = with_state(|st| insert_string(st, b"hunter2-key".to_vec()));
+        let plain = with_state(|st| clone_str(st, h));
+        assert!(plain.is_some_and(|c| c != h), "a plain string clones to a fresh copy: {plain:?}");
+        super::scrub_str(h);
+        let live = with_state(|st| st.strings.len());
+        assert_eq!(with_state(|st| clone_str(st, h)), None, "a secret string never clones");
+        assert_eq!(sal_rt_str_clone(h), 0, "the export fails closed (sticky trap, null handle)");
+        assert_eq!(with_state(|st| st.strings.len()), live, "no plain copy was allocated");
+        reset_runtime_state();
+    }
+
     // @sace-calls mark
     // @sace-calls zero_marked
     #[test]

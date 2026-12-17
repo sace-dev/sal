@@ -1,0 +1,325 @@
+use sal::ui as ui
+use sal::ui::route as rt
+
+namespace sal.ui.router
+  function sampleTable() returns RouteTable effects [alloc]
+  do
+    var t = routeTableNew("layout/404")
+    let a = addRedirect(edit t, "/old-docs/:slug", "/docs/moved", true)
+    let b = addRedirect(edit t, "/legacy", "/benchmarks", false)
+    let c = addRoute(edit t, "home", "/", "layout/root", "chunk/home")
+    let d = addRoute(edit t, "benchmarks", "/benchmarks", "layout/root", "chunk/bench")
+    let e = addRoute(edit t, "doc", "/docs/:slug", "layout/docs", "chunk/doc")
+    let f = addRoute(edit t, "pkg", "/pkg/:name/:ver", "layout/pkg", "chunk/pkg")
+    let g = addRoute(edit t, "docTree", "/tree/*rest", "layout/docs", "chunk/tree")
+    let h = addRoute(edit t, "files", "/docs/*rest", "layout/docs", "chunk/files")
+    return t
+  end
+
+  function routeNameOf(table: RouteTable, rawUrl: String) returns String effects [alloc]
+  do
+    return match resolveRoute(table, rawUrl).outcome
+      case RouteOutcome::Matched(name, _, _)
+        name
+      case RouteOutcome::Redirect(toPath, _)
+        stringConcat("->", toPath)
+      case RouteOutcome::NotFound(layout)
+        stringConcat("404:", layout)
+    end
+  end
+
+  function qp(key: String, value: String) returns rt::QueryParam
+  do
+    return rt::QueryParam(key: key, value: value)
+  end
+
+  function two(a: rt::QueryParam, b: rt::QueryParam) returns List<rt::QueryParam>
+    effects [alloc]
+  do
+    var xs: List<rt::QueryParam> = listNew()
+    listPush(xs, a)
+    listPush(xs, b)
+    return xs
+  end
+
+  function one(a: rt::QueryParam) returns List<rt::QueryParam> effects [alloc]
+  do
+    var xs: List<rt::QueryParam> = listNew()
+    listPush(xs, a)
+    return xs
+  end
+
+  function hrefOr(r: Result<String, String>) returns String effects [alloc]
+  do
+    return match r
+      case Ok(u)
+        u
+      case Err(e)
+        stringConcat("ERR:", e)
+    end
+  end
+
+  test "router: pattern validation on registration" effects [alloc]
+  do
+    var t = routeTableNew("nf")
+    assert(addRoute(edit t, "a", "/a/:id/*rest", "l", "c"))
+    assert(not addRoute(edit t, "a", "/other", "l", "c"))
+    assert(not addRoute(edit t, "", "/x", "l", "c"))
+    assert(not addRoute(edit t, "b", "x", "l", "c"))
+    assert(not addRoute(edit t, "b", "", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a/../b", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a/%2e%2e/b", "l", "c"))
+    assert(not addRoute(edit t, "b", "/*rest/x", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a/*", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a/:", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a/:id/:id", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a?x=1", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a#x", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a\\b", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a b", "l", "c"))
+    assert(not addRoute(edit t, "b", "/a:b", "l", "c"))
+    assert(isValidPattern("/"))
+    assert(isValidPattern("/docs/:slug"))
+    assert(not addRedirect(edit t, "/r", "javascript:alert(1)", true))
+    assert(not addRedirect(edit t, "/r", "//evil.example", true))
+    assert(not addRedirect(edit t, "/r", "https://evil.example", true))
+    assert(not addRedirect(edit t, "r", "/ok", true))
+    assert(addRedirect(edit t, "/r", "/ok", true))
+    assertEq(listLength(t.routes), 1)
+    assertEq(listLength(t.redirects), 1)
+  end
+
+  function sampleValue(i: UInt8) returns String
+  do
+    return match i % 8
+      case 0
+        "hash map"
+      case 1
+        "1.0+b"
+      case 2
+        "a&b=c;d"
+      case 3
+        "✓ ok"
+      case 4
+        "50%"
+      case 5
+        "x?y#z"
+      case 6
+        "a.b-c_d~e"
+      else
+        "..."
+    end
+  end
+
+  test "router: buildHref -> resolveRoute round-trip law over samples" effects [alloc]
+  do
+    let t = sampleTable()
+    for k in 0..8
+      let v = sampleValue(k as UInt8)
+      let ps = two(qp("name", v), qp("ver", "1"))
+      let url = hrefOr(buildHref("/pkg/:name/:ver", ps, one(qp("q", v)), v))
+      let r = resolveRoute(t, url)
+      assert(rt::isSafeHref(url))
+      assertEq(routeParam(r, "name"), Some(v))
+      assertEq(routeQuery(r, "q"), Some(v))
+      assertEq(r.hash, v)
+    end
+  end
+
+  test "router: static, param and multi-param routes" effects [alloc]
+  do
+    let t = sampleTable()
+    assertEq(routeNameOf(t, "/"), "home")
+    assertEq(routeNameOf(t, ""), "home")
+    assertEq(routeNameOf(t, "/benchmarks/?sort=fast"), "benchmarks")
+    assertEq(routeNameOf(t, "/benchmark"), "404:layout/404")
+    let d = resolveRoute(t, "/docs/hash%20map")
+    assertEq(routeNameOf(t, "/docs/hash%20map"), "doc")
+    assertEq(routeParam(d, "slug"), Some("hash map"))
+    assertEq(routeParam(d, "nope"), None)
+    let p = resolveRoute(t, "/pkg/json/1.2.3")
+    assertEq(routeParam(p, "name"), Some("json"))
+    assertEq(routeParam(p, "ver"), Some("1.2.3"))
+    assertEq(p.path, "/pkg/json/1.2.3")
+    assertEq(routeNameOf(t, "/pkg/json"), "404:layout/404")
+    assertEq(routeNameOf(t, "/pkg/json/1/x"), "404:layout/404")
+    assertEq(routeNameOf(t, "/docs/%2e%2e"), "404:layout/404")
+  end
+
+  test "router: wildcard captures decoded rest and blocks traversal" effects [alloc]
+  do
+    let t = sampleTable()
+    let w = resolveRoute(t, "/tree/guide//intro%20to/sal")
+    assertEq(routeNameOf(t, "/tree/guide//intro%20to/sal"), "docTree")
+    assertEq(routeParam(w, "rest"), Some("guide/intro to/sal"))
+    assertEq(routeNameOf(t, "/tree"), "404:layout/404")
+    assertEq(routeNameOf(t, "/docs/a/b"), "files")
+    assertEq(routeNameOf(t, "/docs/..%2Fsecret"), "404:layout/404")
+    assertEq(routeNameOf(t, "/docs/a/%2e%2e/b"), "404:layout/404")
+    assertEq(routeNameOf(t, "/docs/a/../b"), "404:layout/404")
+    assertEq(routeNameOf(t, "/tree/a/%2E/b"), "404:layout/404")
+    assertEq(routeNameOf(t, "/tree/a%5Cb"), "404:layout/404")
+    assertEq(routeNameOf(t, "/tree/a\tb"), "404:layout/404")
+    assertEq(resolveRoute(t, "/docs/a/%2e%2e/b").path, "/")
+    assertEq(listLength(resolveRoute(t, "/docs/..%2Fsecret").params), 0)
+  end
+
+  test "router: redirects win in registration order" effects [alloc]
+  do
+    let t = sampleTable()
+    assertEq(routeNameOf(t, "/old-docs/intro"), "->/docs/moved")
+    assertEq(routeNameOf(t, "/legacy?x=1"), "->/benchmarks")
+    match resolveRoute(t, "/old-docs/intro").outcome
+      case RouteOutcome::Redirect(toPath, replace)
+        assert(replace)
+      else
+        assert(false)
+    end
+    match resolveRoute(t, "/legacy").outcome
+      case RouteOutcome::Redirect(toPath, replace)
+        assert(not replace)
+      else
+        assert(false)
+    end
+    var u = routeTableNew("nf")
+    assert(addRoute(edit u, "first", "/a/:x", "l1", "c1"))
+    assert(addRoute(edit u, "second", "/a/b", "l2", "c2"))
+    assertEq(routeNameOf(u, "/a/b"), "first")
+    assertEq(routeNameOf(u, "/nope"), "404:nf")
+  end
+
+  test "router: query and hash are preserved" effects [alloc]
+  do
+    let t = sampleTable()
+    let r = resolveRoute(t, "/docs/intro?tab=api&q=a+b#sec%202")
+    assertEq(routeQuery(r, "tab"), Some("api"))
+    assertEq(routeQuery(r, "q"), Some("a b"))
+    assertEq(routeQuery(r, "zz"), None)
+    assertEq(r.hash, "sec 2")
+    assertEq(resolveRoute(t, "/#top").hash, "top")
+    assertEq(resolveRoute(t, "/").hash, "")
+    assertEq(resolveRoute(t, "/#a\tb").hash, "")
+    assertEq(resolveRoute(t, "/x#a").hash, "a")
+    assertEq(hashPart("/a?b#c#d"), "c#d")
+  end
+
+  test "router: chunkForPath" effects [alloc]
+  do
+    let t = sampleTable()
+    assertEq(chunkForPath(t, "/pkg/a/1"), "chunk/pkg")
+    assertEq(chunkForPath(t, "/benchmarks#x"), "chunk/bench")
+    assertEq(chunkForPath(t, "/legacy"), "")
+    assertEq(chunkForPath(t, "/missing"), "")
+  end
+
+  test "router: encodeComponent escapes reserved bytes" effects [alloc]
+  do
+    assertEq(encodeComponent("a/b?c#d%e f+g&h=i"), "a%2Fb%3Fc%23d%25e%20f%2Bg%26h%3Di")
+    assertEq(encodeComponent("Az09-._~"), "Az09-._~")
+    assertEq(encodeComponent("✓"), "%E2%9C%93")
+    assertEq(encodeQuery(two(qp("q", "a b"), qp("", "skip"))), "?q=a%20b")
+  end
+
+  test "router: buildHref round-trips through resolveRoute" effects [alloc]
+  do
+    let t = sampleTable()
+    let params = two(qp("name", "hash map"), qp("ver", "1.0+b?#%"))
+    let query = two(qp("q", "a&b=c d"), qp("tag", "✓"))
+    let url = hrefOr(buildHref("/pkg/:name/:ver", params, query, "sec 2"))
+    assertEq(url, "/pkg/hash%20map/1.0%2Bb%3F%23%25?q=a%26b%3Dc%20d&tag=%E2%9C%93#sec%202")
+    let r = resolveRoute(t, url)
+    assertEq(routeNameOf(t, url), "pkg")
+    assertEq(routeParam(r, "name"), Some("hash map"))
+    assertEq(routeParam(r, "ver"), Some("1.0+b?#%"))
+    assertEq(routeQuery(r, "q"), Some("a&b=c d"))
+    assertEq(routeQuery(r, "tag"), Some("✓"))
+    assertEq(r.hash, "sec 2")
+    let rest = hrefOr(buildHref("/tree/*rest", one(qp("rest", "guide/intro to")), listNew(), ""))
+    assertEq(rest, "/tree/guide/intro%20to")
+    assertEq(routeParam(resolveRoute(t, rest), "rest"), Some("guide/intro to"))
+    assertEq(hrefOr(buildHref("/", listNew(), listNew(), "")), "/")
+    assertEq(hrefOr(hrefFor(t, "doc", one(qp("slug", "x")), listNew(), "")), "/docs/x")
+    assertEq(hrefOr(hrefFor(t, "nope", listNew(), listNew(), "")), "ERR:unknown route: nope")
+  end
+
+  test "router: buildHref fails closed" effects [alloc]
+  do
+    let empty: List<rt::QueryParam> = listNew()
+    assertEq(hrefOr(buildHref("/pkg/:name/:ver", one(qp("name", "a")), empty, "")), "ERR:missing route param: ver")
+    assertEq(hrefOr(buildHref("/docs/:slug", one(qp("slug", "")), empty, "")), "ERR:empty route param: slug")
+    assertEq(hrefOr(buildHref("/docs/:slug", one(qp("slug", "..")), empty, "")), "ERR:unsafe route param: slug")
+    assertEq(hrefOr(buildHref("/docs/:slug", one(qp("slug", "a/b")), empty, "")), "ERR:unsafe route param: slug")
+    assertEq(hrefOr(buildHref("/docs/:slug", one(qp("slug", "a\nb")), empty, "")), "ERR:unsafe route param: slug")
+    assertEq(hrefOr(buildHref("/t/*rest", one(qp("rest", "a/../b")), empty, "")), "ERR:unsafe route param: rest")
+    assertEq(hrefOr(buildHref("/t/*rest", one(qp("rest", "a/./b")), empty, "")), "ERR:unsafe route param: rest")
+    assertEq(hrefOr(buildHref("/t/*rest", one(qp("rest", "a//b")), empty, "")), "ERR:unsafe route param: rest")
+    assertEq(hrefOr(buildHref("/t/*rest", one(qp("rest", "a\\b")), empty, "")), "ERR:unsafe route param: rest")
+    assertEq(hrefOr(buildHref("/x/../y", empty, empty, "")), "ERR:invalid route pattern")
+    assertEq(hrefOr(buildHref("javascript:x", empty, empty, "")), "ERR:invalid route pattern")
+    assertEq(hrefOr(buildHref("/x", empty, empty, "a\rb")), "ERR:unsafe route hash")
+  end
+
+  test "router: query sync helpers" effects [alloc]
+  do
+    assertEq(withQueryParam("/search", "q", "hash map"), "/search?q=hash%20map")
+    assertEq(withQueryParam("/search?q=old&cat=std#res", "q", "new"), "/search?q=new&cat=std#res")
+    assertEq(withQueryParam("/search?cat=std#res", "q", "x"), "/search?cat=std&q=x#res")
+    assertEq(withQueryParam("/s?q=1&q=2&a=b", "q", "3"), "/s?q=3&a=b")
+    assertEq(withQueryParam("/search?q=old&cat=std", "q", ""), "/search?cat=std")
+    assertEq(withoutQueryParam("/search?q=old#top", "q"), "/search#top")
+    assertEq(withoutQueryParam("/search", "q"), "/search")
+    assertEq(withQueryParam("/s", "", "v"), "/s")
+    match syncQueryCmd("/search?cat=std", "q", "json")
+      case ui::AppCmd::Navigate(path, replace)
+        assertEq(path, "/search?cat=std&q=json")
+        assert(replace)
+      else
+        assert(false)
+    end
+  end
+
+  test "router: non-ASCII literal segments match their percent-encoded form" effects [alloc]
+  do
+    var t = routeTableNew("nf")
+    assert(addRoute(edit t, "cafe", "/café", "l", "c"))
+    assertEq(routeNameOf(t, "/caf%C3%A9"), "cafe")
+    assertEq(routeNameOf(t, "/café"), "cafe")
+  end
+
+  test "router: double-encoded traversal params are rejected" effects [alloc]
+  do
+    var t = routeTableNew("nf")
+    assert(addRoute(edit t, "doc", "/docs/:slug", "l", "c"))
+    assertEq(routeNameOf(t, "/docs/%252e%252e"), "404:nf")
+    assertEq(routeNameOf(t, "/docs/%252f"), "404:nf")
+    assertEq(routeNameOf(t, "/docs/%255C"), "404:nf")
+    assertEq(routeParam(resolveRoute(t, "/docs/100%25"), "slug"), Some("100%"))
+    assert(not rt::isSafeParam("%2e%2e"))
+    assert(rt::isSafeParam("100%"))
+  end
+
+  test "router: addRedirect rejects self-redirects, cycles and chains" effects [alloc]
+  do
+    var r = routeTableNew("nf")
+    assert(not addRedirect(edit r, "/a", "/a", true))
+    assert(not addRedirect(edit r, "/u/:id", "/u/x?y=1", true))
+    assert(addRedirect(edit r, "/a", "/b", true))
+    assert(not addRedirect(edit r, "/b", "/a", true))
+    assert(not addRedirect(edit r, "/c", "/a", true))
+    assert(not addRedirect(edit r, "/b", "/d", true))
+    assert(addRedirect(edit r, "/x", "/y", false))
+    assertEq(listLength(r.redirects), 2)
+  end
+
+  function wasmRouterProbe(k: Int) returns Int effects [alloc]
+  do
+    let t = sampleTable()
+    let url = hrefOr(buildHref("/pkg/:name/:ver", two(qp("name", "a b"), qp("ver", "1")), listNew(), "h"))
+    let r = resolveRoute(t, url)
+    var score = stringLength(url) * 100 + stringLength(chunkForPath(t, "/docs/x/y"))
+    if routeParam(r, "name") == Some("a b") and r.hash == "h"
+      score = score + k
+    end
+    return score
+  end
+end

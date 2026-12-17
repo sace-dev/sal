@@ -2,7 +2,8 @@
 //! keyed-engine buffers (`Map` / `Set` values and the multi-word sequences of
 //! `heap_words_seq.rs`) and multi-word pool boxes: a value word whose kind byte is non-zero holds
 //! an owned alias of a child container of that `ChildKind` (`List` = 1, `Map` = 2, `Set` = 3,
-//! `Queue` = 4, single- or multi-word), retained and released through the tag dispatch of
+//! `Queue` = 4, single- or multi-word) or its own `String` (`Str` = 5), retained and released
+//! through the tag dispatch of
 //! `heap_words_common.rs`. A child that is not live, or not of its kind, fails the whole value
 //! with the sticky `Overflow` trap.
 
@@ -27,8 +28,8 @@ pub(crate) const KC_RETAIN_ALL: &str = "__sal_kc_retain_all";
 /// `(buf: i32)`: [`KC_RELEASE_VAL`] over every entry value (R8 last alias dropped).
 pub(crate) const KC_RELEASE_ALL: &str = "__sal_kc_release_all";
 
-/// Largest `ChildKind` byte (`Queue`).
-const MAX_KIND: i32 = 4;
+/// Largest `ChildKind` byte (`Str`).
+const MAX_KIND: i32 = 5;
 
 // @sace-calls check_val_body
 // @sace-calls retain_val_body
@@ -43,12 +44,12 @@ pub(crate) const KEYED_CHILD_HELPERS: &[HeapHelperSpec] = &[
     HeapHelperSpec { name: KC_RELEASE_ALL, params: &[I32], results: &[], locals: &[(6, I32)], build: all_body::<false> },
 ];
 
-/// Pushes the tag mask a child of the (non-plain, at most `Queue`) kind in local `k` may have.
+/// Pushes the tag mask a child of the (non-plain, at most `Str`) kind in local `k` may have.
 fn kind_mask(c: &mut CodeBuf, k: u32) {
     for mask in &KIND_MASKS[1..] {
         c.i32_const(*mask);
     }
-    for kind in [3, 2, 1] {
+    for kind in [4, 3, 2, 1] {
         c.local_get(k);
         c.i32_const(kind);
         c.op(0x46);
@@ -58,7 +59,7 @@ fn kind_mask(c: &mut CodeBuf, k: u32) {
 
 /// Loops over value words (params 0 `words`, 1 `kinds`, 2 `vw`; locals 3 `i`, 4 `k`, 5 `addr`)
 /// running `body` for each child (non-zero kind and word). `check` returns `i32 0` on a kind
-/// byte above `Queue` and `i32 1` when `kinds` is null; otherwise a null `kinds` returns.
+/// byte above `Str` and `i32 1` when `kinds` is null; otherwise a null `kinds` returns.
 fn for_children(c: &mut CodeBuf, check: bool, body: fn(&mut CodeBuf)) {
     c.local_get(1);
     c.op(0x45);

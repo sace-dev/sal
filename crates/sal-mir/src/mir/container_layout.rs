@@ -4,8 +4,9 @@
 //! values take `ceil(size_of(T) / 8)` little-endian words of their `layout.rs` bytes, packed
 //! canonically (zeroed buffer; a choice writes only its tag and active variant); with `has_handles`
 //! the runtime owns one reference per stored [`ChildKind`] child. A bare child `List` / `Map` /
-//! `Set` / `Queue` element is a one-word `InlineWords` slot with a handle, so `List<List<T>>`
-//! retains and releases its children exactly like `List<Row>`. Keys compare canonical words:
+//! `Set` / `Queue` / `String` element is a one-word `InlineWords` slot with a handle, so
+//! `List<List<T>>` and `List<String>` retain and release their children exactly like `List<Row>`
+//! (a `String` field of a record element is a [`ChildKind::Str`] word too). Keys compare canonical words:
 //! `Int8`..`UInt64` / `Bool`, and multi-word values whose every leaf is an integer or `Bool`.
 
 use super::{MirModule, MirType, checked_type_size};
@@ -43,15 +44,26 @@ impl ContainerElemLayout {
 }
 
 /// Per-word child-handle kind (`as u8` is the ABI byte) in the `kinds` array of the `*_words`
-/// write entrypoints (`Plain` also marks words of an inactive choice variant).
+/// write entrypoints (`Plain` also marks words of an inactive choice variant). A `Str` word owns
+/// its own `String` handle: a write stores a [`STR_CLONE_SYMBOL`] copy (an interned literal is
+/// shared, it is immortal) and an overwrite, removal or final drop releases it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum ChildKind { Plain = 0, List = 1, Map = 2, Set = 3, Queue = 4 }
+pub enum ChildKind { Plain = 0, List = 1, Map = 2, Set = 3, Queue = 4, Str = 5 }
+
+/// `(h) -> h'`: an independently owned `String` handle equal to `h` (a fresh copy; an interned
+/// literal or null `h` is returned as is). Like a `CoW` clone it never shares a releasable handle,
+/// so the scope-exit release of one owner can never free another owner's string.
+pub const STR_CLONE_SYMBOL: &str = "sal_rt_str_clone";
 
 impl ChildKind {
-    /// Kind of a word holding a value of `ty`: an owned `CoW` container handle, else `Plain`.
+    /// Kind of a word holding a value of `ty`: an owned `CoW` container or `String` handle, else
+    /// `Plain`.
     #[must_use]
     pub fn of(ty: &MirType) -> Self {
+        if *ty == MirType::String {
+            return Self::Str;
+        }
         let MirType::Container(family, _) = ty else { return Self::Plain };
         match ContainerFamily::from_name(family) {
             Some(ContainerFamily::List) => Self::List,
@@ -114,7 +126,8 @@ fn leaves(mir: &MirModule, ty: &MirType, depth: usize) -> Result<(bool, bool), S
     }
     let leaf = mir_leaf(ty);
     if let Some(verdict) = leaf.verdict(&leaf_name(ty)) {
-        return verdict.map(|key| (leaf == SlotLeaf::CowChild, key && leaf != SlotLeaf::CowChild));
+        let owned = leaf == SlotLeaf::CowChild || *ty == MirType::String;
+        return verdict.map(|key| (owned, key && !owned));
     }
     match ty {
         MirType::Array(elem, _) => leaves(mir, elem, depth + 1),
@@ -147,7 +160,8 @@ pub fn elem_slot_layout(mir: &MirModule, ty: &MirType) -> Result<ContainerElemLa
     match (ty, mir_leaf(ty)) {
         (MirType::Int(w), _) if !matches!(w, IntWidth::Int128 | IntWidth::UInt128) => word(true),
         (MirType::Bool, _) => word(true),
-        (_, SlotLeaf::CowChild) => {
+        // A `String` word owns its handle ([`ChildKind::Str`]), like a bare child container.
+        (MirType::String, _) | (_, SlotLeaf::CowChild) => {
             let storage = SlotStorage::InlineWords { words: 1, has_handles: true };
             Ok(ContainerElemLayout { storage, byte_size: 8, byte_align: 8, can_be_map_key: false })
         }
@@ -210,16 +224,16 @@ mod tests {
         }
         assert_eq!((elem_slot_layout(&mir, &MirType::Bool)?, elem_slot_layout(&mir, &MirType::Float32)?), (word(1, true), word(4, false)));
         let list = ty("List", vec![MirType::Int(Int64)]);
-        for t in [MirType::Float64, MirType::String, MirType::Handle, MirType::Unit, ty("Id", vec![])] {
+        for t in [MirType::Float64, MirType::Handle, MirType::Unit, ty("Id", vec![])] {
             let layout = elem_slot_layout(&mir, &t)?;
             assert_eq!((layout, layout.slot_words()), (word(8, false), 1), "{t:?}");
         }
         let child = ContainerElemLayout { storage: SlotStorage::InlineWords { words: 1, has_handles: true }, byte_size: 8, byte_align: 8, can_be_map_key: false };
-        for t in [list.clone(), ty("Map", vec![]), ty("Set", vec![]), ty("Queue", vec![])] {
-            assert_eq!(elem_slot_layout(&mir, &t)?, child, "a bare child container owns its handle: {t:?}");
+        for t in [list.clone(), ty("Map", vec![]), ty("Set", vec![]), ty("Queue", vec![]), MirType::String] {
+            assert_eq!(elem_slot_layout(&mir, &t)?, child, "a bare child container or `String` owns its handle: {t:?}");
         }
-        let kinds = [list, ty("Map", vec![]), ty("Set", vec![]), ty("Queue", vec![]), ty("Pool", vec![]), MirType::Bytes];
-        assert_eq!(kinds.iter().map(|t| ChildKind::of(t) as u8).collect::<Vec<_>>(), [1, 2, 3, 4, 0, 0]);
+        let kinds = [list, ty("Map", vec![]), ty("Set", vec![]), ty("Queue", vec![]), MirType::String, ty("Pool", vec![]), MirType::Bytes];
+        assert_eq!(kinds.iter().map(|t| ChildKind::of(t) as u8).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 0, 0]);
         let syms = ["sal_rt_list_push", "sal_rt_map_val_at", "sal_rt_queue_len", "sal_rt_pool_new_bounded", "sal_rt_pool_new", "sal_rt_set_drop", "sal_rt_str_eq"];
         let want = [Some("sal_rt_list_push_words"), Some("sal_rt_map_val_at_words"), Some("sal_rt_words_len"), Some("sal_rt_pool_new_bounded_words"), Some("sal_rt_pool_new_words"), Some("sal_rt_words_drop"), None];
         assert_eq!(syms.map(words_symbol), want.map(|w| w.map(str::to_string)));
@@ -238,7 +252,7 @@ mod tests {
         let cases = [
             (MirType::Int(Int128), 2, false, 16, 16, true), (MirType::Int(UInt128), 2, false, 16, 16, true),
             (ty("Pt", vec![]), 2, false, 16, 8, true), (ty("Flags", vec![]), 1, false, 2, 1, true),
-            (ty("Named", vec![]), 2, false, 16, 8, false), (ty("Holder", vec![]), 2, true, 16, 8, false),
+            (ty("Named", vec![]), 2, true, 16, 8, false), (ty("Holder", vec![]), 2, true, 16, 8, false),
             (ty("Fl", vec![]), 2, false, 16, 8, false), (ty("Shape", vec![]), 6, false, 48, 16, true),
             (ty("Bag", vec![]), 2, true, 16, 8, false), (arr(MirType::Int(Int64), 4), 4, false, 32, 8, true),
             (arr(MirType::Float64, 3), 3, false, 24, 8, false), (arr(ty("Holder", vec![]), 2), 4, true, 32, 8, false),

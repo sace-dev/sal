@@ -6,7 +6,7 @@ export const META = new WeakMap();
 
 export function tagFor(node, parentK) {
   switch (normalizeKind(node.k)) {
-    case "text": return parentK === "row" ? "span" : "p";
+    case "text": return parentK === "row" || parentK === "button" || parentK === "link" ? "span" : "p";
     case "heading": return `h${headingLevel(node)}`;
     case "button": return "button";
     case "input": return "input";
@@ -15,6 +15,8 @@ export function tagFor(node, parentK) {
     case "code": return "pre";
     case "badge": return "span";
     case "image": return "img";
+    case "textarea": case "select": case "option": case "dialog": return normalizeKind(node.k);
+    case "divider": return "hr";
     default: return "div";
   }
 }
@@ -23,6 +25,7 @@ export const isNode = (n) => n !== null && typeof n === "object";
 export const kids = (node) => (Array.isArray(node?.c) ? node.c.filter(isNode) : []);
 export const strOrNull = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : null);
 export const textOf = (node) => strOrNull(node.text) ?? "";
+export const nonEmpty = (v) => (typeof v === "string" && v !== "" ? v : null);
 export const safeOrNull = (v) => (isSafeUrl(v) ? v : null);
 
 export function keyOf(node) {

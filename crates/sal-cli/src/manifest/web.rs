@@ -1,17 +1,20 @@
 //! Optional `web` section of `sal.manifest.json` for `sal build --target web`: the page title,
 //! the `<base href>` the bundle is served under, lazily loaded WebAssembly chunks (islands), static
-//! assets, and a `packages/sal-web` runtime override. Every chunk / asset path is checked lexically here (relative, no `..`, no `\`, no
+//! assets, page stylesheets / favicon / description, and a `packages/sal-web` runtime override. Every chunk / asset path is checked lexically here (relative, no `..`, no `\`, no
 //! control characters); `sal build --target web` resolves it again against the canonical
 //! workspace root, rejecting symbolic links.
 
 use sal_codegen::{MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_CHUNK_NAME_BYTES: usize = 64;
 const MAX_BASE_CHARS: usize = 256;
+const MAX_DESCRIPTION_CHARS: usize = 320;
+const STYLESHEET_EXTENSIONS: [&str; 1] = ["css"];
+const FAVICON_EXTENSIONS: [&str; 4] = ["svg", "png", "ico", "webp"];
 
 /// The `web` manifest object (every field optional).
 #[derive(Debug, Clone, Default)]
@@ -26,6 +29,12 @@ pub(crate) struct WebConfig {
     pub assets: Vec<String>,
     /// Override for the `packages/sal-web` runtime directory (relative to the manifest).
     pub runtime_dir: Option<String>,
+    /// Workspace-relative `.css` files linked from `index.html` after the runtime stylesheet.
+    pub stylesheets: Vec<String>,
+    /// Workspace-relative `.svg` / `.png` / `.ico` / `.webp` page icon.
+    pub favicon: Option<String>,
+    /// `<meta name="description">` text.
+    pub description: Option<String>,
 }
 
 /// One lazily loaded WebAssembly chunk.
@@ -59,6 +68,57 @@ pub(crate) fn validate_relative_path(raw: &str, context: &str) -> Result<(), Str
         }
     }
     if named { Ok(()) } else { Err(format!("{context}: path `{raw}` must name a file or directory inside the workspace root")) }
+}
+
+// @sace-calls validate_relative_path
+/// A relative path that is also emitted as a `<link href>`: [`validate_relative_path`], no
+/// whitespace, quotes, `<`, `>`, `#`, `?` or `%`, and one of the `allowed` extensions (any case).
+fn validate_link_path(raw: &str, context: &str, allowed: &[&str]) -> Result<(), String> {
+    validate_relative_path(raw, context)?;
+    if raw.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '#' | '?' | '%')) {
+        return Err(format!("{context}: path `{raw}` may not contain whitespace, quotes, `<`, `>`, `#`, `?` or `%`"));
+    }
+    let ext = Path::new(raw).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if ext.as_deref().is_none_or(|e| !allowed.contains(&e)) {
+        return Err(format!("{context}: `{raw}` must have one of the extensions .{}", allowed.join(", .")));
+    }
+    Ok(())
+}
+
+// @sace-calls parse_string_list
+// @sace-calls validate_link_path
+/// `web.stylesheets`: distinct (case-insensitively, after dropping `.` components) `.css` paths.
+fn parse_stylesheets(obj: &Map<String, Value>, origin: &str) -> Result<Vec<String>, String> {
+    let list = super::parse::parse_string_list(obj, "stylesheets", false, &format!("{origin}: web"))?;
+    let ctx = format!("{origin}: web.stylesheets");
+    let mut seen = BTreeSet::new();
+    for raw in &list {
+        validate_link_path(raw, &ctx, &STYLESHEET_EXTENSIONS)?;
+        let key: Vec<String> = Path::new(raw).components().filter_map(|c| c.as_os_str().to_str()).filter(|s| *s != ".").map(str::to_ascii_lowercase).collect();
+        if !seen.insert(key) {
+            return Err(format!("{ctx}: duplicate stylesheet `{raw}`"));
+        }
+    }
+    Ok(list)
+}
+
+// @sace-calls validate_link_path
+/// `web.favicon`: one `.svg` / `.png` / `.ico` / `.webp` path.
+fn parse_favicon(val: Option<&Value>, origin: &str) -> Result<Option<String>, String> {
+    let Some(v) = val else { return Ok(None) };
+    let ctx = format!("{origin}: web.favicon");
+    let raw = v.as_str().ok_or_else(|| format!("{ctx} must be a path string"))?;
+    validate_link_path(raw, &ctx, &FAVICON_EXTENSIONS)?;
+    Ok(Some(raw.to_owned()))
+}
+
+/// `web.description`: a non-empty string of at most [`MAX_DESCRIPTION_CHARS`] characters.
+fn parse_description(val: Option<&Value>, origin: &str) -> Result<Option<String>, String> {
+    let Some(v) = val else { return Ok(None) };
+    v.as_str()
+        .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_DESCRIPTION_CHARS && !s.chars().any(char::is_control))
+        .map(|s| Some(s.to_owned()))
+        .ok_or_else(|| format!("{origin}: `web.description` must be a non-empty string of at most {MAX_DESCRIPTION_CHARS} characters without control characters"))
 }
 
 /// A same-origin absolute path prefix: starts and ends with `/`, no `//` prefix (another origin),
@@ -119,11 +179,14 @@ fn parse_chunk(name: &str, val: &Value, origin: &str) -> Result<WebChunk, String
 // @sace-calls parse_base
 // @sace-calls validate_relative_path
 // @sace-calls parse_string_list
+// @sace-calls parse_stylesheets
+// @sace-calls parse_favicon
+// @sace-calls parse_description
 /// Parses the optional `web` manifest object.
 pub(super) fn parse_web(val: &Value, origin: &str) -> Result<WebConfig, String> {
     let obj = val.as_object().ok_or_else(|| format!("{origin}: field `web` must be a JSON object"))?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "title" | "base" | "chunks" | "assets" | "runtime_dir") {
+        if !matches!(key.as_str(), "title" | "base" | "chunks" | "assets" | "runtime_dir" | "stylesheets" | "favicon" | "description") {
             return Err(format!("{origin}: unknown `web` field `{key}`"));
         }
     }
@@ -164,5 +227,8 @@ pub(super) fn parse_web(val: &Value, origin: &str) -> Result<WebConfig, String> 
     if let Some(raw) = &runtime_dir {
         validate_relative_path(raw, &format!("{origin}: web.runtime_dir"))?;
     }
-    Ok(WebConfig { title, base, chunks, assets, runtime_dir })
+    let stylesheets = parse_stylesheets(obj, origin)?;
+    let favicon = parse_favicon(obj.get("favicon"), origin)?;
+    let description = parse_description(obj.get("description"), origin)?;
+    Ok(WebConfig { title, base, chunks, assets, runtime_dir, stylesheets, favicon, description })
 }

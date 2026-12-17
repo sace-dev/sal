@@ -17,6 +17,11 @@ namespace sal.ui
     Image
     Island
     Spacer
+    Textarea
+    Select
+    SelectOption
+    Dialog
+    Divider
   end
 
   record UiNodeRec
@@ -34,6 +39,8 @@ namespace sal.ui
     level: Int
     island: String
     chunk: String
+    ariaLabel: String
+    open: Bool
     style: UiStyle
     parent: Int
     firstChild: Int
@@ -61,6 +68,19 @@ namespace sal.ui
     CookieSet(id: String, name: String, value: String, maxAge: Int)
     PrefetchChunk(chunk: String)
     ClipboardCopy(id: String, text: String)
+    SetTheme(theme: String)
+    SetTimeout(id: String, ms: Int)
+    CancelTimer(id: String)
+    Focus(id: String)
+    ScrollTo(target: String, behavior: String)
+    SetMeta(key: String, value: String)
+    ShortcutAdd(id: String, combo: String)
+    ShortcutDel(id: String)
+    WsConnect(id: String, url: String)
+    WsSend(id: String, value: String)
+    WsClose(id: String)
+    SseConnect(id: String, url: String)
+    SseClose(id: String)
   end
 
   choice SalEventKind
@@ -75,6 +95,10 @@ namespace sal.ui
     Cookie
     Clipboard
     Timer
+    Key
+    Close
+    Ws
+    Sse
   end
 
   record SalEvent
@@ -88,6 +112,8 @@ namespace sal.ui
 
   record SalFrame
     title: String
+    state: String
+    hasState: Bool
     tree: UiTree
     root: Int
     cmds: List<AppCmd>
@@ -130,6 +156,16 @@ namespace sal.ui
         "island"
       case NodeKind::Spacer
         "spacer"
+      case NodeKind::Textarea
+        "textarea"
+      case NodeKind::Select
+        "select"
+      case NodeKind::SelectOption
+        "option"
+      case NodeKind::Dialog
+        "dialog"
+      case NodeKind::Divider
+        "divider"
     end
   end
 
@@ -152,9 +188,21 @@ namespace sal.ui
         true
       case NodeKind::Link
         true
+      case NodeKind::Select
+        true
+      case NodeKind::Dialog
+        true
       else
         false
     end
+  end
+
+  function acceptsChild(parent: NodeKind, child: NodeKind) returns Bool
+  do
+    if parent == NodeKind::Select or child == NodeKind::SelectOption
+      return parent == NodeKind::Select and child == NodeKind::SelectOption
+    end
+    return acceptsChildren(parent)
   end
 
   function eventKindFromName(name: String) returns Option<SalEventKind>
@@ -191,6 +239,18 @@ namespace sal.ui
     end
     if name == "timer"
       return Some(SalEventKind::Timer)
+    end
+    if name == "key"
+      return Some(SalEventKind::Key)
+    end
+    if name == "close"
+      return Some(SalEventKind::Close)
+    end
+    if name == "ws"
+      return Some(SalEventKind::Ws)
+    end
+    if name == "sse"
+      return Some(SalEventKind::Sse)
     end
     return None
   end

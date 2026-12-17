@@ -95,11 +95,11 @@ Returns `{ stop, sal, statePtr, canvas, ctx, getInput, triggerAction }`. Global 
 
 ## SPA runtime (`sal-ui/v1`): commands, lazy chunks & `mountSalApp`
 
-- [`app.mjs`](./app.mjs): `mountSalApp({ root, sal | wasmUrl, bridgeUrl, initialPath, islands, router, chunks, manifestUrl, cmdOptions, win, doc })` adds `sal-root` to `root`, instantiates the generated `<app>.wasm.mjs` bridge (`instantiateSal`; relative `wasmUrl` / `bridgeUrl` resolve against `document.baseURI`) unless `sal` is passed, calls `sal.salAppInit(path)`, patches the DOM with `patchTree` (`./dom.mjs`), binds delegated events + the SPA router (`./router.mjs`), runs each frame's `AppCmd`s, and feeds replies back through `sal.salAppEvent(JSON.stringify(ev))`. Returns `{ dispatch, navigate, destroy, islands, chunks, sal, tree, trapped }`; a `WebAssembly.RuntimeError` trap stops the app (`trapped === true`).
-- [`cmds.mjs`](./cmds.mjs): `createCommandRunner({ win, doc, storage, idb, fetchImpl, router, chunkLoader, allowExternalFetch = false, allowedOrigins = [], kvPrefix = "sal:", dbName = "sal_app_db", maxResponseBytes, timeoutMs })` returns `{ run(cmd) -> Promise<SalEvent | null>, dispose() }`.
+- [`app.mjs`](./app.mjs): `mountSalApp({ root, sal | wasmUrl, bridgeUrl, initialPath, islands, router, chunks, manifestUrl, cmdOptions, win, doc })` adds `sal-root` to `root`, instantiates the generated `<app>.wasm.mjs` bridge (`instantiateSal`; relative `wasmUrl` / `bridgeUrl` resolve against `document.baseURI`) unless `sal` is passed, calls `sal.salAppInit(path)`, patches the DOM with `patchTree` (`./dom.mjs`), binds delegated events + the SPA router (`./router.mjs`), runs each frame's `AppCmd`s, and feeds replies back through `sal.salAppEvent(JSON.stringify(ev))`. Pure-functional apps export a 2-arg `salAppEvent(state, eventJson)` instead: the runtime keeps the last string `frame.state` (initially `""`) and passes it back with every event (1-arg apps are detected via `salAppEvent.length` and keep working). Returns `{ dispatch, navigate, destroy, islands, chunks, sal, tree, trapped, appState }`; a `WebAssembly.RuntimeError` trap stops the app (`trapped === true`).
+- [`cmds.mjs`](./cmds.mjs): `createCommandRunner({ win, doc, storage, idb, fetchImpl, router, chunkLoader, allowExternalFetch = false, allowedOrigins = [], kvPrefix = "sal:", dbName = "sal_app_db", maxResponseBytes, timeoutMs, dispatch, isLive, WebSocketImpl, EventSourceImpl, setTimeoutImpl, clearTimeoutImpl })` returns `{ run(cmd) -> Promise<SalEvent | null>, dispose() }`; timers, shortcuts and sockets push later events through `dispatch` while `isLive()`.
 - [`islands.mjs`](./islands.mjs) (loader in [`chunks.mjs`](./chunks.mjs), re-exported): `createChunkLoader({ fetchImpl, instantiateImpl, importImpl, chunks, manifestUrl })` (`loadWasmChunk`, `loadModuleChunk`, `loadChunk`, `prefetchChunk`, `evictChunk`) and `createIslandRegistry(handlers, { chunkLoader })` (`register`, `mount`, `update`, `unmount`, `unmountAll`).
 
-- Internals stay in small focused modules: [`app_loop.mjs`](./app_loop.mjs) (event queue, `parseFrame`, `normalizeEvent`), [`cmds_util.mjs`](./cmds_util.mjs), [`cmds_store.mjs`](./cmds_store.mjs) (kv + cookies), [`cmds_idb.mjs`](./cmds_idb.mjs), [`cmds_http.mjs`](./cmds_http.mjs).
+- Internals stay in small focused modules: [`app_loop.mjs`](./app_loop.mjs) (event queue, `parseFrame`, `normalizeEvent`), [`cmds_util.mjs`](./cmds_util.mjs), [`cmds_store.mjs`](./cmds_store.mjs) (kv + cookies), [`cmds_idb.mjs`](./cmds_idb.mjs), [`cmds_http.mjs`](./cmds_http.mjs), [`cmds_ux.mjs`](./cmds_ux.mjs), [`cmds_shortcuts.mjs`](./cmds_shortcuts.mjs), [`cmds_realtime.mjs`](./cmds_realtime.mjs).
 
 ```js
 import { mountSalApp } from "./packages/sal-web/app.mjs";
@@ -108,7 +108,7 @@ const app = await mountSalApp({ root: "#app", wasmUrl: "./app.wasm", islands: { 
 
 ### Event loop guarantees
 
-All host events (delegated DOM events, `route`, async command replies) go through one FIFO queue drained by a single pump, so WASM is never re-entered while `salAppInit` / `salAppEvent` is on the stack; storms beyond 256 events per pump yield to the browser. Unknown event kinds are dropped (the SAL decoder fails closed on them), frames must be `v === 1`, an empty-string frame means "no change", and at most 64 commands run per frame (overflow commands that expect a reply get `ok: false, status: 429`). Nothing runs after `destroy()`.
+All host events (delegated DOM events, `route`, async command replies) go through one FIFO queue drained by a single pump, so WASM is never re-entered while `salAppInit` / `salAppEvent` is on the stack; storms beyond 256 events per pump yield to the browser, and while 512 events are queued new ones are dropped (`dispatch` returns `false`, `onError` fires once per burst) so a runaway socket cannot exhaust memory. Unknown event kinds are dropped (the SAL decoder fails closed on them), frames must be `v === 1`, an empty-string frame means "no change", and at most 64 commands run per frame (overflow commands that expect a reply get `ok: false, status: 429`). Nothing runs after `destroy()`.
 
 ### `AppCmd` -> `SalEvent` replies
 
@@ -120,8 +120,19 @@ All host events (delegated DOM events, `route`, async command replies) go throug
 | `cookie_get` / `cookie_set` | `cookie` | RFC 6265 token names only, URL-encoded values, always `Path=/; SameSite=Lax` (+ `Secure` on `https:`), `maxAge`: omitted or negative = session cookie, `0` deletes, `N > 0` capped at 400 days; a write the browser silently drops replies `ok: false` |
 | `clipboard_copy` | `clipboard` | `navigator.clipboard.writeText` |
 | `navigate`, `title`, `prefetch_chunk` | none | Router `navigate` (internal `/` paths only), `document.title`, `chunkLoader.prefetchChunk` |
+| `set_theme` | none | `value` `dark` / `light` / `system` (`prefers-color-scheme`) -> `data-sal-theme` on `<html>` and `root` |
+| `set_timeout` / `cancel_timer` | `timer` | `ms` clamped to `0..=3600000`, same `id` replaces, max 64 pending (`ok: false, status: 429`); cleared by `destroy()` |
+| `focus` / `scroll_to` | none | Exact `data-sal-id` (or `id` for `#x`) attribute compare, never a CSS selector; `scroll_to` `target` is `top`, `#id` or `id:<data-sal-id>`, `value` `auto` / `smooth` |
+| `set_meta` | none | `key` in `description`, `theme-color`, `robots`, `og:title`, `og:description`, `og:image`; content control chars stripped, capped at 512 |
+| `shortcut_add` / `shortcut_del` | `key` | `value` combo such as `escape`, `mod+k`, `mod+/`, `shift+?` (normalized: lowercase, sorted `alt`/`ctrl`/`meta`/`mod`/`shift`; `mod` = Cmd or Ctrl), max 64; one lazy `keydown` listener; plain keys are ignored while typing in inputs / `contentEditable` (`escape` and chords still fire); reply `value` is the combo |
+| `ws_connect` / `ws_send` / `ws_close` | `ws` | See realtime below |
+| `sse_connect` / `sse_close` | `sse` | See realtime below |
 
-Every reply has the exact shape `{ kind, id, value, checked: false, ok, status }` (`status` is `0` except for `http`).
+Every reply has the exact shape `{ kind, id, value, checked: false, ok, status }` (`status` is `0` except for `http`, `ws`, `sse` and overflow `429`s).
+
+### Realtime: WebSocket + SSE
+
+`ws_connect` / `sse_connect` (`id`, `url`) resolve `url` against the page: relative paths like `/ws/live` become `wss:` on `https:` pages (`ws:` on `http:`); insecure `ws:` / `http:` from `https:` pages, credentials in the URL, control characters and other schemes are rejected, and connections are same-origin unless `allowExternalFetch` / `allowedOrigins` widen it (as for `http_fetch`). At most 8 sockets + event sources are open; reconnecting an `id` replaces (and silences) the old one. Events: `open` -> `status: 1`, text `message` -> `value: data, status: 2` (over 1 MiB UTF-8 closes it with `ok: false, status: 413`), WebSocket `close` -> `value: reason, ok: wasClean, status: 3`, errors / blocked URL / cap -> `ok: false, status: 0`. `ws_send` (`id`, `value`) needs an open socket and a <= 1 MiB payload; `ws_close` / `sse_close` close without further events, and `destroy()` closes everything and ignores late callbacks. Tests inject `WebSocketImpl` / `EventSourceImpl` through `cmdOptions`.
 
 ### Lazy chunks & islands
 

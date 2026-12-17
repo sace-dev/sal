@@ -298,7 +298,8 @@ namespace sal.ui.route
     end
     for i in 0..stringLength(v)
       let c = stringByteAt(v, i)
-      if c < 32 or c == 127 or isSeparator(c)
+      let d = decodedByteAt(v, i)
+      if c < 32 or c == 127 or isSeparator(c) or d == 46 or isSeparator(d)
         return false
       end
     end

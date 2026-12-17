@@ -1,5 +1,6 @@
 // `mountSalApp`: drives a SAL WASM app over the sal-ui/v1 wire contract. SAL exports
-// `salAppInit(path)` and `salAppEvent(eventJson)` (bare or `<ns>::salApp*`), returning `SalFrame` JSON.
+// `salAppInit(path)` and `salAppEvent(eventJson)` or pure-functional `salAppEvent(state, eventJson)`
+// (bare or `<ns>::salApp*`), returning `SalFrame` JSON whose optional `state` is threaded back in.
 
 import { asRegistry, baseHref, chunkLoaderFor, loadSal, locationPath, resolveSalApp } from "./app_boot.mjs";
 import { createEventLoop, parseFrame } from "./app_loop.mjs";
@@ -13,7 +14,7 @@ export { normalizeEvent, parseFrame } from "./app_loop.mjs";
  * `{ navigate, currentPath?, destroy? }`, else `createSpaRouter`), `chunks` (loader or
  * `{ name: { wasm, bridge } }` map), `manifestUrl`, `cmdOptions`, `win`, `doc`, plus seams `dom`,
  * `createRouter`, `fetchImpl`, `importImpl`, `onPrefetch`, `onError`. A WASM trap stops the app.
- * Returns `{ dispatch, navigate, destroy, islands, chunks, sal, tree, trapped }`.
+ * Returns `{ dispatch, navigate, destroy, islands, chunks, sal, tree, trapped, appState }`.
  */
 export async function mountSalApp(options = {}) {
   const win = options.win ?? globalThis.window;
@@ -39,8 +40,9 @@ export async function mountSalApp(options = {}) {
     onIslandUnmount: (el) => { islands.unmount(el); },
   };
   const runner = createCommandRunner({
-    win, doc, fetchImpl, chunkLoader: chunks,
+    win, doc, root, fetchImpl, chunkLoader: chunks,
     router: { navigate: (path, opts) => navigate(path, opts) },
+    dispatch: (ev) => loop.dispatch(ev), isLive: () => !destroyed,
     ...options.cmdOptions,
   });
 
@@ -48,6 +50,7 @@ export async function mountSalApp(options = {}) {
     if (destroyed) return;
     const frame = parseFrame(raw);
     if (!frame) return;
+    if (typeof frame.state === "string") loop.setState(frame.state);
     if (typeof frame.title === "string" && frame.title !== "" && doc) doc.title = frame.title.slice(0, 512);
     dom.patchTree(root, prevTree, frame.tree, ctx);
     prevTree = frame.tree;
@@ -81,6 +84,6 @@ export async function mountSalApp(options = {}) {
 
   return {
     dispatch: loop.dispatch, navigate, destroy, islands, chunks, sal,
-    get tree() { return prevTree; }, get trapped() { return loop.trapped; },
+    get tree() { return prevTree; }, get trapped() { return loop.trapped; }, get appState() { return loop.appState; },
   };
 }

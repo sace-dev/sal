@@ -20,6 +20,7 @@ const LIST: u8 = ChildKind::List as u8;
 const MAP: u8 = ChildKind::Map as u8;
 const SET: u8 = ChildKind::Set as u8;
 const QUEUE: u8 = ChildKind::Queue as u8;
+const STR: u8 = ChildKind::Str as u8;
 
 /// One stored slot: exactly `width` canonical words plus one `ChildKind` byte per word (an empty
 /// `kinds` means all plain). Child words hold the runtime's own alias of the child.
@@ -152,9 +153,14 @@ pub(crate) fn slot_count(word_count: i64) -> Option<usize> {
 }
 
 // @sace-calls kind
+// @sace-calls clone_str
 /// R1 / R7 retain: a fresh O(1) `CoW` alias of live child `handle`, taken in its single-word
-/// family table or in a words buffer of the same family (`None` if it is not live there).
+/// family table or in a words buffer of the same family, or the slot's own copy of a `String`
+/// (`None` if it is not live there).
 fn retain_child(st: &mut RuntimeState, kind: u8, handle: i64) -> Option<i64> {
+    if kind == STR {
+        return clone_str(st, handle);
+    }
     let next = &mut st.next_handle;
     let alias = match kind {
         LIST if cow_ref_count(&st.lists, handle) > 0 => cow_clone_handle(&mut st.lists, handle, next),
@@ -187,7 +193,35 @@ fn retain_children(st: &mut RuntimeState, links: &[(u8, i64)]) -> Option<Vec<i64
     Some(aliases)
 }
 
+// @sace-calls insert_string
+/// An independently owned `String` equal to live `handle`: a fresh copy, or `handle` itself
+/// when it is an interned literal (immortal, never released). `None` (a trap) if it is not live
+/// or is marked secret: a plain copy would outlive the scrub unzeroed (Audit 2/2 L1).
+pub(crate) fn clone_str(st: &mut RuntimeState, handle: i64) -> Option<i64> {
+    let bytes = st.strings.get(&handle)?;
+    if st.literals.get(bytes) == Some(&handle) {
+        return Some(handle);
+    }
+    if st.secret.contains(&handle) {
+        return None;
+    }
+    let copy = bytes.clone();
+    let id = super::insert_string(st, copy);
+    (id != 0).then_some(id)
+}
+
+// @sace-calls release_bytes
+/// Release one owned `String` child: free it unless it is an interned literal (a dead handle is
+/// a no-op; a marked secret is zeroed as it is freed).
+fn release_str(st: &mut RuntimeState, handle: i64) {
+    let interned = st.strings.get(&handle).is_some_and(|b| st.literals.get(b) == Some(&handle));
+    if !interned {
+        super::secret::release_bytes(&mut st.strings, &mut st.secret, handle);
+    }
+}
+
 // @sace-calls children
+// @sace-calls release_str
 /// R3 / R8 release with an explicit worklist (O(1) call stack): drop each stored alias; a words
 /// child whose last alias goes releases its own children exactly once.
 pub(crate) fn release_children(st: &mut RuntimeState, mut work: Vec<(u8, i64)>) {
@@ -197,6 +231,10 @@ pub(crate) fn release_children(st: &mut RuntimeState, mut work: Vec<(u8, i64)>) 
             MAP => cow_drop_handle(&mut st.maps, handle),
             SET => cow_drop_handle(&mut st.sets, handle),
             QUEUE => cow_drop_handle(&mut st.queues, handle),
+            STR => {
+                release_str(st, handle);
+                true
+            }
             _ => false,
         };
         if dropped {
@@ -221,7 +259,7 @@ pub(crate) fn make_elem(st: &mut RuntimeState, width: usize, src: &[i64], kinds:
     }
     let kinds: Box<[u8]> = match kinds {
         None => Box::default(),
-        Some(k) if k.len() == width && k.iter().all(|&b| b <= QUEUE) => k.into(),
+        Some(k) if k.len() == width && k.iter().all(|&b| b <= STR) => k.into(),
         Some(_) => return None,
     };
     let mut elem = Elem { words: src.into(), kinds };

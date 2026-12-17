@@ -4,6 +4,9 @@
 #[path = "p2_web_build/audit2.rs"]
 mod audit2;
 
+#[path = "p2_web_build/polish.rs"]
+mod polish;
+
 mod common;
 
 use common::{TempDir, node_available, output_text, sal};

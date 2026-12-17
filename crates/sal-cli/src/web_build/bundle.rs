@@ -1,6 +1,8 @@
 //! Writes a `sal build --target web` bundle: `app.wasm(.mjs)`, `chunks/<name>.wasm(.mjs)`, the
-//! `sal-web/` runtime ([`super::runtime`]), `web.assets`, `index.html` (HTML-escaped title and
-//! `<base href>`), `_redirects` and `web-manifest.json`.
+//! `sal-web/` runtime ([`super::runtime`]), `web.assets` (plus `web.stylesheets` / `web.favicon`,
+//! deduplicated against them), `index.html` (HTML-escaped title, description, links and
+//! `<base href>`), the SPA fallbacks `_redirects` + `404.html` (a copy of `index.html`) and
+//! `web-manifest.json`.
 //!
 //! Every input path is validated and the output directory is checked against every protected
 //! input first; the bundle is then written into a staging directory and swapped into place only
@@ -16,10 +18,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const RESERVED_OUTPUTS: [&str; 7] = ["index.html", "_redirects", "web-manifest.json", "app.wasm", "app.wasm.mjs", "sal-web", "chunks"];
+const RESERVED_OUTPUTS: [&str; 8] = ["index.html", "404.html", "_redirects", "web-manifest.json", "app.wasm", "app.wasm.mjs", "sal-web", "chunks"];
 const MAX_ASSET_FILES: usize = 4096;
 const MAX_ASSET_DEPTH: usize = 16;
 const DEFAULT_BASE: &str = "/";
+const FALLBACKS: [&str; 2] = ["_redirects", "404.html"];
 
 /// Everything one bundle needs; `root` is the manifest directory, if any, and `protected` every
 /// canonical input path the output directory may not be or contain.
@@ -31,6 +34,13 @@ pub(super) struct Bundle<'a> {
     pub(super) title: &'a str,
     pub(super) app: &'a WasmUnit,
     pub(super) chunks: &'a BTreeMap<String, WasmUnit>,
+}
+
+/// Bundle-relative (`/`-separated) `web.stylesheets` and `web.favicon` destinations.
+#[derive(Default)]
+struct PageLinks {
+    stylesheets: Vec<String>,
+    favicon: Option<String>,
 }
 
 /// What [`write_bundle`] used: the runtime label and the number of copied asset files.
@@ -54,20 +64,39 @@ fn html_escape(raw: &str) -> String {
     out
 }
 
+/// The `<link rel="icon">` MIME type for a favicon path (extension checked by the manifest parser).
+fn favicon_mime(rel: &str) -> &'static str {
+    match Path::new(rel).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "image/x-icon",
+    }
+}
+
 // @sace-calls html_escape
+// @sace-calls favicon_mime
 /// The page shell: `<base href>` makes every relative URL (and deep links such as `/users/42`)
 /// resolve against the bundle root; the app receives absolute URLs built from `document.baseURI`.
-fn index_html(title: &str, base: &str) -> String {
+fn index_html(title: &str, base: &str, description: Option<&str>, links: &PageLinks) -> String {
+    let desc = description.map(|d| format!("<meta name=\"description\" content=\"{}\">\n", html_escape(d))).unwrap_or_default();
+    let icon = links.favicon.as_deref().map(|f| format!("<link rel=\"icon\" type=\"{}\" href=\"./{}\">\n", favicon_mime(f), html_escape(f))).unwrap_or_default();
+    let mut sheets = String::new();
+    for s in &links.stylesheets {
+        sheets.push_str("<link rel=\"stylesheet\" href=\"./");
+        sheets.push_str(&html_escape(s));
+        sheets.push_str("\">\n");
+    }
     format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<base href="{}">
+<base href="{base}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{}</title>
-<link rel="stylesheet" href="./sal-web/apollo.css">
-<link rel="modulepreload" href="./sal-web/app.mjs">
+{desc}<title>{title}</title>
+{icon}<link rel="stylesheet" href="./sal-web/apollo.css">
+{sheets}<link rel="modulepreload" href="./sal-web/app.mjs">
 <link rel="modulepreload" href="./app.wasm.mjs">
 </head>
 <body>
@@ -84,17 +113,18 @@ mountSalApp({{
 </body>
 </html>
 "##,
-        html_escape(base),
-        html_escape(title)
+        base = html_escape(base),
+        title = html_escape(title),
     )
 }
 
-/// The bundle-relative destination of asset `raw` (only normal components; never a reserved output).
-fn asset_dest(raw: &str) -> Result<PathBuf, String> {
+/// The bundle-relative destination of asset `raw` (only normal components; never a reserved
+/// output, compared case-insensitively).
+fn asset_dest(raw: &str, context: &str) -> Result<PathBuf, String> {
     let rel: PathBuf = Path::new(raw).components().filter(|c| matches!(c, Component::Normal(_))).collect();
     let first = rel.components().next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default().to_ascii_lowercase();
     if RESERVED_OUTPUTS.contains(&first.as_str()) {
-        return Err(format!("web.assets: `{raw}` would overwrite the generated `{first}`"));
+        return Err(format!("{context}: `{raw}` would overwrite the generated `{first}`"));
     }
     Ok(rel)
 }
@@ -131,7 +161,7 @@ fn plan_assets(b: &Bundle<'_>, out_canon: &Path) -> Result<BTreeMap<PathBuf, Pat
     let mut files = BTreeMap::new();
     let Some(root) = b.root else { return Ok(files) };
     for raw in &b.web.assets {
-        let rel = asset_dest(raw)?;
+        let rel = asset_dest(raw, "web.assets")?;
         let src = crate::manifest::resolve_contained_path(root, raw, "web.assets")?;
         let meta = fs::symlink_metadata(&src).map_err(|e| format!("web.assets `{raw}`: {e}"))?;
         if meta.is_dir() {
@@ -150,6 +180,41 @@ fn plan_assets(b: &Bundle<'_>, out_canon: &Path) -> Result<BTreeMap<PathBuf, Pat
     Ok(files)
 }
 
+// @sace-calls asset_dest
+// @sace-calls resolve_contained_path
+/// Adds the regular file `raw` to `files` unless `web.assets` already copies it there; returns
+/// its bundle-relative destination.
+fn plan_link(root: &Path, raw: &str, context: &str, files: &mut BTreeMap<PathBuf, PathBuf>) -> Result<String, String> {
+    let rel = asset_dest(raw, context)?;
+    let src = crate::manifest::resolve_contained_path(root, raw, context)?;
+    let meta = fs::symlink_metadata(&src).map_err(|e| format!("{context} `{raw}`: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{context}: `{raw}` must be a regular file"));
+    }
+    match files.get(&rel) {
+        Some(existing) if *existing != src => return Err(format!("{context}: `{raw}` collides with another asset at the same bundle path")),
+        Some(_) => {}
+        None => {
+            files.insert(rel.clone(), src);
+        }
+    }
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
+// @sace-calls plan_link
+/// Resolves `web.stylesheets` / `web.favicon` into `files` (deduplicated against `web.assets`).
+fn plan_page_links(b: &Bundle<'_>, files: &mut BTreeMap<PathBuf, PathBuf>) -> Result<PageLinks, String> {
+    let mut links = PageLinks::default();
+    let Some(root) = b.root else { return Ok(links) };
+    for raw in &b.web.stylesheets {
+        links.stylesheets.push(plan_link(root, raw, "web.stylesheets", files)?);
+    }
+    if let Some(raw) = &b.web.favicon {
+        links.favicon = Some(plan_link(root, raw, "web.favicon", files)?);
+    }
+    Ok(links)
+}
+
 fn unit_json(prefix: &str, name: &str, unit: &WasmUnit) -> Value {
     json!({
         "wasm": format!("{prefix}{name}.wasm"),
@@ -161,7 +226,7 @@ fn unit_json(prefix: &str, name: &str, unit: &WasmUnit) -> Value {
 }
 
 // @sace-calls unit_json
-fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &[String], assets: &BTreeMap<PathBuf, PathBuf>) -> Result<String, String> {
+fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &[String], assets: &BTreeMap<PathBuf, PathBuf>, links: &PageLinks) -> Result<String, String> {
     let chunks: serde_json::Map<String, Value> = b.chunks.iter().map(|(name, unit)| (name.clone(), unit_json("chunks/", name, unit))).collect();
     let asset_list: Vec<String> = assets.keys().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
     let doc = json!({
@@ -172,6 +237,9 @@ fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &
         "chunks": chunks,
         "assets": asset_list,
         "runtime": { "source": runtime, "files": runtime_files },
+        "stylesheets": links.stylesheets,
+        "favicon": links.favicon,
+        "fallback": FALLBACKS,
     });
     serde_json::to_string_pretty(&doc).map(|s| s + "\n").map_err(|e| format!("cannot encode web-manifest.json: {e}"))
 }
@@ -179,6 +247,7 @@ fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &
 // @sace-calls resolve_out
 // @sace-calls find_runtime
 // @sace-calls plan_assets
+// @sace-calls plan_page_links
 // @sace-calls guard_out
 // @sace-calls write_staged
 // @sace-calls create
@@ -189,14 +258,15 @@ fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &
 pub(super) fn write_bundle(b: &Bundle<'_>) -> Result<Summary, String> {
     let out = resolve_out(b.out)?;
     let runtime = find_runtime(b.root, b.web.runtime_dir.as_deref())?;
-    let assets = plan_assets(b, &out.path)?;
+    let mut assets = plan_assets(b, &out.path)?;
+    let links = plan_page_links(b, &mut assets)?;
     let mut protected = b.protected.to_vec();
     protected.extend(runtime.iter().map(|r| r.dir.clone()));
     protected.extend(assets.values().cloned());
     guard_out(&out, &protected)?;
     let label = runtime.as_ref().map_or_else(|| "embedded".to_string(), |r| r.label.clone());
     let staging = Staging::create(&out)?;
-    write_staged(b, staging.path(), runtime.as_ref(), &label, &assets)?;
+    write_staged(b, staging.path(), runtime.as_ref(), &label, &assets, &links)?;
     staging.commit(&out)?;
     Ok(Summary { runtime: label, assets: assets.len() })
 }
@@ -208,7 +278,7 @@ pub(super) fn write_bundle(b: &Bundle<'_>) -> Result<Summary, String> {
 // @sace-calls index_html
 // @sace-calls web_manifest_json
 /// Writes every bundle file into the (fresh) staging directory `dir`.
-fn write_staged(b: &Bundle<'_>, dir: &Path, runtime: Option<&super::runtime::Runtime>, label: &str, assets: &BTreeMap<PathBuf, PathBuf>) -> Result<(), String> {
+fn write_staged(b: &Bundle<'_>, dir: &Path, runtime: Option<&super::runtime::Runtime>, label: &str, assets: &BTreeMap<PathBuf, PathBuf>, links: &PageLinks) -> Result<(), String> {
     write_file(&dir.join("app.wasm"), &b.app.wasm)?;
     write_file(&dir.join("app.wasm.mjs"), b.app.loader.as_bytes())?;
     if !b.chunks.is_empty() {
@@ -224,7 +294,9 @@ fn write_staged(b: &Bundle<'_>, dir: &Path, runtime: Option<&super::runtime::Run
         copy_file(src, &parent.join(rel.file_name().unwrap_or_default()))?;
     }
     let base = b.web.base.as_deref().unwrap_or(DEFAULT_BASE);
-    write_file(&dir.join("index.html"), index_html(b.title, base).as_bytes())?;
+    let index = index_html(b.title, base, b.web.description.as_deref(), links);
+    write_file(&dir.join("index.html"), index.as_bytes())?;
+    write_file(&dir.join("404.html"), index.as_bytes())?;
     write_file(&dir.join("_redirects"), format!("{base}* {base}index.html 200\n").as_bytes())?;
-    write_file(&dir.join("web-manifest.json"), web_manifest_json(b, base, label, &runtime_files, assets)?.as_bytes())
+    write_file(&dir.join("web-manifest.json"), web_manifest_json(b, base, label, &runtime_files, assets, links)?.as_bytes())
 }

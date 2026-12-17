@@ -1,22 +1,29 @@
 //! Shared `SAL-7` multi-word plumbing of the WebAssembly heap: child-handle retention / release
 //! for every container family a slot word may own (`ChildKind` `List` / `Map` / `Set` /
-//! `Queue`, single- or multi-word), and the lowering-facing `sal_rt_{map,set,list,queue}_*_words`
-//! entrypoints of `RT_MANIFEST` (`runtime/words_ffi.rs`).
+//! `Queue`, single- or multi-word) and for owned `String` words (`ChildKind::Str`), and the
+//! lowering-facing `sal_rt_{map,set,list,queue}_*_words` entrypoints of `RT_MANIFEST`
+//! (`runtime/words_ffi.rs`).
 //!
-//! A child handle is dispatched on its slot tag: `tag::LIST` (`heap_list.rs`) and `tag::QUEUE`
-//! (`heap_queue.rs`) use their family's clone / drop, every keyed-engine buffer (`Map` / `Set`
-//! and the `WORDS_*` buffers of `heap_map_core.rs`) uses `KcClone` / `KcDrop`, whose final drop
-//! releases its own children (R8). The entrypoints forward to the sticky-ABI engine helpers and
+//! A child handle is dispatched on its slot tag: `tag::STR` is retained as the slot's own copy
+//! ([`STR_CLONE`]; an interned literal is shared) and released through `HandleRelease` (a pinned
+//! literal is a no-op), `tag::LIST` (`heap_list.rs`) and `tag::QUEUE` (`heap_queue.rs`) use
+//! their family's clone / drop, every keyed-engine buffer (`Map` / `Set` and the `WORDS_*`
+//! buffers of `heap_map_core.rs`) uses `KcClone` / `KcDrop`, whose final drop releases its own
+//! children (R8). The entrypoints forward to the sticky-ABI engine helpers and
 //! then trap in place on a recorded runtime error, where the JIT sets the sticky flag and traps
 //! on return. Pointer arguments are linear-memory addresses (`i32`); a null `kinds` means every
 //! word is plain.
 
+use super::heap_alloc::HEAP_ALLOC;
+use super::heap_bytes::SECRET_AUX;
+use super::heap_handles::{HANDLE_NEW, HANDLE_RELEASE, HANDLE_SLOT};
 use super::heap_list::{LIST_CLONE, LIST_DROP};
 use super::heap_map_core::{BOUNDS, I32, I64, KC_LOOKUP, M_KEYED, M_MAP, M_SET, M_WMAP, M_WSET, OVERFLOW};
 use super::heap_map_life::{KC_CLONE, KC_DROP};
 use super::heap_map_ops::{KC_AT, KC_GET, KC_HAS, KC_INSERT, KC_REMOVE, KC_SET};
 use super::heap_map_rt::trap_on_sticky;
 use super::heap_mem::{HEAP_MEMCOPY, HEAP_ZERO};
+use super::heap_str::{IMMORTAL_RC, trap};
 use super::heap_words_keyed::{RT_MAP_NEW_WORDS, RT_SET_NEW_WORDS};
 use super::heap_words_seq::{SEQ_LIST_NEW, SEQ_POP, SEQ_PUSH, SEQ_QUEUE_NEW, SEQ_SET};
 use super::{HeapEnv, HeapHelperSpec, slot, tag};
@@ -28,6 +35,7 @@ pub(crate) const M_LIST: i32 = 1 << tag::LIST;
 pub(crate) const M_QUEUE: i32 = 1 << tag::QUEUE;
 pub(crate) const M_WLIST: i32 = 1 << tag::WORDS_LIST;
 pub(crate) const M_WQUEUE: i32 = 1 << tag::WORDS_QUEUE;
+pub(crate) const M_STR: i32 = 1 << tag::STR;
 
 /// Multi-word buffers of the keyed engine (`sal_rt_words_*` handles other than pools).
 pub(crate) const M_KC_WORDS: i32 = M_WMAP | M_WSET | M_WLIST | M_WQUEUE;
@@ -36,10 +44,10 @@ pub(crate) const M_KC_WORDS: i32 = M_WMAP | M_WSET | M_WLIST | M_WQUEUE;
 pub(crate) const M_KC_ALL: i32 = M_KEYED | M_WLIST | M_WQUEUE;
 
 /// Every tag a child word may name.
-const M_CHILD: i32 = M_KC_ALL | M_LIST | M_QUEUE;
+const M_CHILD: i32 = M_KC_ALL | M_LIST | M_QUEUE | M_STR;
 
 /// Child tag masks indexed by `ChildKind` byte (`Plain` = 0 has none).
-pub(crate) const KIND_MASKS: [i32; 5] = [0, M_LIST | M_WLIST, M_MAP | M_WMAP, M_SET | M_WSET, M_QUEUE | M_WQUEUE];
+pub(crate) const KIND_MASKS: [i32; 6] = [0, M_LIST | M_WLIST, M_MAP | M_WMAP, M_SET | M_WSET, M_QUEUE | M_WQUEUE, M_STR];
 
 /// `(h: i64, mask: i32) -> i64`: a fresh alias of live child `h` (tag in `mask`), else `0`.
 pub(crate) const CHILD_CLONE: &str = "__sal_child_clone";
@@ -47,12 +55,19 @@ pub(crate) const CHILD_CLONE: &str = "__sal_child_clone";
 /// `(h: i64)`: drops one alias of child `h` (a dead handle is a silent no-op).
 pub(crate) const CHILD_DROP: &str = "__sal_child_drop";
 
+/// `sal_rt_str_clone` (`(h: i64) -> i64`, `RT_MANIFEST`): an independently owned `String` equal
+/// to `h`, a fresh copy unless `h` is null or an interned literal (returned as is); traps on a
+/// dead or non-`String` handle. The `ChildKind::Str` retain and the `R5` copy of a read.
+pub(crate) const STR_CLONE: &str = "sal_rt_str_clone";
+
 // @sace-calls child_clone_body
 // @sace-calls child_drop_body
+// @sace-calls str_clone_body
 /// The child-dispatch family.
 pub(crate) const CHILD_HELPERS: &[HeapHelperSpec] = &[
     HeapHelperSpec { name: CHILD_CLONE, params: &[I64, I32], results: &[I64], locals: &[(1, I32)], build: child_clone_body },
     HeapHelperSpec { name: CHILD_DROP, params: &[I64], results: &[], locals: &[(1, I32)], build: child_drop_body },
+    HeapHelperSpec { name: STR_CLONE, params: &[I64], results: &[I64], locals: &[(3, I32), (1, I64)], build: str_clone_body },
 ];
 
 /// Sets local `s` to the slot of the live handle in param 0 whose tag is in `mask` (`0` if dead,
@@ -97,6 +112,7 @@ fn dispatch_tag(c: &mut CodeBuf, s: u32, t: i32, family: &'static str, keep: boo
 /// `ChildClone` (params 0 `h`, 1 `mask`; local 2 `slot`).
 fn child_clone_body(c: &mut CodeBuf, _env: &HeapEnv) {
     live_slot_or_ret(c, Some(1), 2, Some(0));
+    dispatch_tag(c, 2, tag::STR, STR_CLONE, true);
     dispatch_tag(c, 2, tag::LIST, LIST_CLONE, true);
     dispatch_tag(c, 2, tag::QUEUE, "sal_rt_queue_clone", true);
     c.local_get(0);
@@ -106,9 +122,20 @@ fn child_clone_body(c: &mut CodeBuf, _env: &HeapEnv) {
 
 // @sace-calls live_slot_or_ret
 // @sace-calls dispatch_tag
-/// `ChildDrop` (param 0 `h`; local 1 `slot`).
+/// `ChildDrop` (param 0 `h`; local 1 `slot`): a `String` goes through `HandleRelease`.
 fn child_drop_body(c: &mut CodeBuf, _env: &HeapEnv) {
     live_slot_or_ret(c, None, 1, None);
+    c.local_get(1);
+    c.load_val(I32, slot::TAG);
+    c.i32_const(tag::STR);
+    c.op(0x46);
+    c.if_void();
+    c.local_get(0);
+    c.i64_const(0);
+    c.call_internal(HANDLE_RELEASE);
+    c.drop_();
+    c.ret();
+    c.end();
     dispatch_tag(c, 1, tag::LIST, LIST_DROP, false);
     dispatch_tag(c, 1, tag::QUEUE, "sal_rt_queue_drop", false);
     c.local_get(0);
@@ -116,6 +143,56 @@ fn child_drop_body(c: &mut CodeBuf, _env: &HeapEnv) {
     c.i64_const(0);
     c.call_internal(KC_DROP);
     c.drop_();
+}
+
+// @sace-calls trap
+/// `sal_rt_str_clone` (param 0 `h`; locals 1 `slot` then `dst`, 2 `len`, 3 `src`, 4 `copy`):
+/// block addresses stay valid across the allocation (only slot addresses may move). Traps on a
+/// [`SECRET_AUX`]-marked source like the native runtime: a plain copy would escape the scrub.
+fn str_clone_body(c: &mut CodeBuf, env: &HeapEnv) {
+    c.local_get(0);
+    c.op(0x50); // i64.eqz
+    c.if_void();
+    c.i64_const(0);
+    c.ret();
+    c.end();
+    c.local_get(0);
+    c.i32_const(tag::STR);
+    c.call_internal(HANDLE_SLOT);
+    c.local_set(1);
+    c.local_get(1);
+    c.load_val(I32, slot::RC);
+    c.i32_const(IMMORTAL_RC);
+    c.op(0x4F); // i32.ge_u
+    c.if_void();
+    c.local_get(0);
+    c.ret();
+    c.end();
+    c.local_get(1);
+    c.load_val(I32, slot::AUX);
+    c.i32_const(SECRET_AUX);
+    c.op(0x71); // i32.and
+    trap(c, env);
+    for (local, field) in [(3, slot::PTR), (2, slot::LEN)] {
+        c.local_get(1);
+        c.load_val(I32, field);
+        c.local_set(local);
+    }
+    c.local_get(2);
+    c.call_internal(HEAP_ALLOC);
+    c.local_set(1);
+    c.i32_const(tag::STR);
+    c.local_get(1);
+    c.local_get(2);
+    c.local_get(2);
+    c.i32_const(0);
+    c.call_internal(HANDLE_NEW);
+    c.local_set(4);
+    c.local_get(1);
+    c.local_get(3);
+    c.local_get(2);
+    c.call_internal(HEAP_MEMCOPY);
+    c.local_get(4);
 }
 
 /// Pushes `vw * 8 + align8(vw)`: one slot's value words plus its padded kind bytes.

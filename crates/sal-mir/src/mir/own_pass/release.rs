@@ -13,14 +13,16 @@
 //! Which locals are released is decided per function by [`groups`]: locals that may share a
 //! handle without a runtime `rc` bump form one alias group, and a group is released only when
 //! nothing outlives it (no parameter, returned value, borrowed container read, `Own` box,
-//! `Drop` target of an `Own` value or un-retained `String` stored in a container), and all its
+//! `Drop` target of an `Own` value or un-retained handle stored in a container), and all its
 //! declared members live in the same block. Values the runtime retains on a container write
-//! (child containers, R1) are safe to release after the write. A released `Secret<String>` was
+//! (child containers and `String`s, which it stores as its own copy, R1) are safe to release
+//! after the write. A released `Secret<String>` was
 //! marked by its scrub `Drop`, so the runtime zeroes its bytes as it frees them (V2 App 3 P1-B6).
 //! [`hoist`] first names unbound fresh values (an unnamed `listNew()` inside a constructor
 //! written to a container, P1-11; a nested `stringConcat`) so they are released like locals. A
 //! whole-local overwrite of a lone single-handle local releases the old handle right after the
-//! new value is stored (unless they are the same). A call of a trusted `stdlib.*`
+//! new value is stored (unless they are the same), then every read-once temporary of its group
+//! the statement read (e.g. an `R5` copy passed to a user call). A call of a trusted `stdlib.*`
 //! `extern function sal_std_*` ([`std_extern_call`]) is treated like an allocating builtin: its
 //! handle result (also inside an `Option` / `Result`) is fresh and caller-owned.
 //!
@@ -35,9 +37,10 @@ mod exits;
 mod groups;
 mod hoist;
 
-use crate::mir::refs::{LocalNames as Names, MatchEnds, block_terminates, park_return_local};
+use crate::mir::container_layout::STR_CLONE_SYMBOL;
+use crate::mir::refs::{LocalNames as Names, MatchEnds, block_terminates, expr_children, park_return_local};
 use crate::mir::secret_scrub::SecretQual;
-use crate::mir::{MirExpr, MirExprKind, MirFunction, MirModule, MirStmt, MirType, extern_symbol};
+use crate::mir::{MirExpr, MirExprKind, MirFunction, MirModule, MirPlace, MirStmt, MirType, extern_symbol};
 use sal_core::builtins::slot_rules::MAX_ALIAS_ELEMS;
 use sal_core::builtins::{BuiltinSpec, lookup_builtin_by_rt, types};
 use sal_core::numeric::IntWidth;
@@ -62,14 +65,16 @@ const MAX_DEPTH: usize = 16;
 const INT64: MirType = MirType::Int(IntWidth::Int64);
 
 /// `true` if runtime `symbol` (or its direct twin) returns a fresh, caller-owned handle: `R1`,
-/// clones (`R6`), and `queuePop`, which moves a popped element's child handles out (`R4`).
+/// clones (`R6`, also the `sal_rt_str_clone` copy of a `String` child read), and `queuePop`,
+/// which moves a popped element's child handles out (`R4`).
 fn allocating(symbol: &str) -> bool {
-    lookup_builtin_by_rt(symbol).is_some_and(BuiltinSpec::result_owned)
+    symbol == STR_CLONE_SYMBOL || lookup_builtin_by_rt(symbol).is_some_and(BuiltinSpec::result_owned)
 }
 
 /// `true` if runtime `symbol`'s result of type `ty` is caller-owned: an allocation, or a popped
-/// queue element holding only retained child containers (an un-retained `String` / `Bytes` word
-/// stays owned by whoever stored it, so releasing the popped copy could free a live alias).
+/// queue element holding only retained children (child containers and `String` words; an
+/// un-retained handle word stays owned by whoever stored it, so releasing the popped copy could
+/// free a live alias).
 fn fresh_result(module: &MirModule, symbol: &str, ty: &MirType) -> bool {
     allocating(symbol) && !(symbol.starts_with("sal_rt_queue_pop") && groups::holds_unretained(module, ty))
 }
@@ -185,7 +190,7 @@ impl Inserter<'_> {
         *stmts = out;
     }
 
-    // @sace-calls fresh
+    // @sace-calls overwrite
     fn stmt(&mut self, stmt: MirStmt, out: &mut Vec<MirStmt>) {
         if let MirStmt::Assign { place, .. } = &stmt
             && place.fields.is_empty()
@@ -202,13 +207,8 @@ impl Inserter<'_> {
                 }
                 out.push(MirStmt::Let { name, ty, value });
             }
-            MirStmt::Assign { place, value } if place.fields.is_empty() && self.plan.reassign.contains(&place.local) => {
-                let old = self.names.fresh("$old");
-                let read = MirExpr::new(place.ty.clone(), MirExprKind::Local(place.local.clone()));
-                out.push(MirStmt::Let { name: old.clone(), ty: place.ty.clone(), value: read.clone() });
-                out.push(MirStmt::Assign { place: place.clone(), value });
-                out.push(release_call(MirExpr::new(place.ty, MirExprKind::Local(old)), read));
-                self.count += 1;
+            MirStmt::Assign { place, value } if place.fields.is_empty() && self.plan.reassign.contains_key(&place.local) => {
+                self.overwrite(place, value, out);
             }
             MirStmt::If { cond, mut then_body, mut else_body } => {
                 self.block(&mut then_body, false);
@@ -252,6 +252,29 @@ impl Inserter<'_> {
         }
     }
 
+    // @sace-calls fresh
+    // @sace-calls reads_local
+    // @sace-calls release_call
+    /// Whole-local overwrite of a `reassign` local: release the old handle once the new value is
+    /// stored, then each read-once temporary of its group that `value` reads (read only here, so
+    /// dead now; Audit 2/2 M1: an `R5` copy handed to a user call in a loop leaked per iteration).
+    /// `keep` is the new value, so a temporary the call handed back (`longer(b, $al)`) survives,
+    /// and a temporary holding the old handle (a `$t` spill of it) is a no-op second release.
+    fn overwrite(&mut self, place: MirPlace, value: MirExpr, out: &mut Vec<MirStmt>) {
+        let temps: Vec<(String, MirType)> =
+            self.plan.reassign.get(&place.local).into_iter().flatten().filter(|(t, _)| reads_local(&value, t)).cloned().collect();
+        let old = self.names.fresh("$old");
+        let read = MirExpr::new(place.ty.clone(), MirExprKind::Local(place.local.clone()));
+        out.push(MirStmt::Let { name: old.clone(), ty: place.ty.clone(), value: read.clone() });
+        out.push(MirStmt::Assign { place: place.clone(), value });
+        out.push(release_call(MirExpr::new(place.ty, MirExprKind::Local(old)), read.clone()));
+        for (name, ty) in temps {
+            out.push(release_call(MirExpr::new(ty, MirExprKind::Local(name)), read.clone()));
+            self.count += 1;
+        }
+        self.count += 1;
+    }
+
     /// Bind a returned value to a fresh local so it is computed before the releases.
     // @sace-calls park_return_local
     fn park(&mut self, value: Option<MirExpr>, out: &mut Vec<MirStmt>) -> Option<MirExpr> {
@@ -263,6 +286,12 @@ impl Inserter<'_> {
         self.parked.push(name);
         Some(expr)
     }
+}
+
+/// `true` if `e` reads local `name` as a value (anywhere inside it).
+// @sace-calls expr_children
+fn reads_local(e: &MirExpr, name: &str) -> bool {
+    matches!(&e.kind, MirExprKind::Local(n) if n == name) || expr_children(e).into_iter().any(|c| reads_local(c, name))
 }
 
 /// `sal_rt_handle_release(handle, keep)` as a statement.

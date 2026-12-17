@@ -230,6 +230,18 @@ pub extern "C" fn sal_rt_handle_release(handle: i64, keep: i64) -> i64 {
     with_state(|st| super::words_pool::release_any(st, handle))
 }
 
+// @sace-calls clone_str
+/// `ChildKind::Str` retain of `String` `handle` (also the `R5` copy of a `String` read from a
+/// container): an independently owned equal `String` (a fresh copy, released on its own), the
+/// handle itself if it is null or an interned literal (immortal), or `0` (and a trap) if stale.
+#[unsafe(no_mangle)]
+pub extern "C" fn sal_rt_str_clone(handle: i64) -> i64 {
+    if handle == 0 {
+        return 0;
+    }
+    with_state(|st| super::words::clone_str(st, handle).unwrap_or_else(|| stale_handle(handle, 0)))
+}
+
 /// Live `String` buffers, interned literals included (`sal_rt_live_allocations` excludes them).
 #[unsafe(no_mangle)]
 pub extern "C" fn sal_rt_live_strings() -> i64 {

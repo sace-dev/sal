@@ -94,6 +94,10 @@ fn runtime_arity(stage: MirVerifyStage, symbol: &str) -> Option<usize> {
     if let Some(spec) = BUILTIN_SPECS.iter().find(|s| s.rt_symbol == symbol) {
         return Some(spec.arity());
     }
+    // The `R5` copy of a `String` read from a container (`poly.rs`), on every stage.
+    if symbol == super::container_layout::STR_CLONE_SYMBOL {
+        return Some(1);
+    }
     let native = crate::rt_manifest::rt_symbol(symbol)
         .filter(|s| s.group == crate::rt_manifest::RtGroup::DirectOwn || s.name == super::own_pass::RELEASE_SYMBOL);
     native.filter(|_| stage == MirVerifyStage::NativeOwned).map(|s| s.params.len())

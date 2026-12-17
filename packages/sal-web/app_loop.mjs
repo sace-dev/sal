@@ -4,8 +4,11 @@
 
 const EVENT_KINDS = new Set([
   "click", "input", "toggle", "submit", "route", "kv", "db", "http", "cookie", "clipboard", "timer",
+  "key", "close", "ws", "sse",
 ]);
 const MAX_EVENTS_PER_PUMP = 256;
+/** Backpressure: events arriving while this many are queued are dropped (a runaway socket cannot OOM the tab). */
+export const MAX_QUEUE_LEN = 512;
 
 /** Normalize to an exact `SalEvent`; `null` for unknown kinds (the SAL decoder fails closed on them). */
 export function normalizeEvent(ev) {
@@ -32,20 +35,22 @@ export function parseFrame(raw) {
 
 /**
  * `createEventLoop({ sal, applyFrame, onError, setTimeoutImpl })` returns `{ init(path), dispatch(ev),
- * stop(), trapped }`. `applyFrame(raw)` runs while the pump flag is held, so any `dispatch` it triggers
- * (sync DOM events, router callbacks) is queued instead of re-entering SAL. A `WebAssembly.RuntimeError`
- * (trap) leaves the WASM heap in an unknown state, so it stops the loop for good (`trapped === true`).
+ * setState(s), stop(), trapped, appState }`. `applyFrame(raw)` runs while the pump flag is held, so any
+ * `dispatch` it triggers is queued instead of re-entering SAL. A 2-arg `salAppEvent(state, eventJson)`
+ * gets the last `frame.state` (pure-functional threading); 1-arg apps get `salAppEvent(eventJson)`.
+ * Past `MAX_QUEUE_LEN` queued events `dispatch` returns `false` (and reports once per burst).
+ * A `WebAssembly.RuntimeError` (trap) stops the loop for good (`trapped === true`).
  */
 export function createEventLoop({ sal, applyFrame, onError, setTimeoutImpl = globalThis.setTimeout }) {
   const queue = [];
-  const state = { pumping: false, scheduled: false, stopped: false, trapped: false };
+  const state = { pumping: false, scheduled: false, stopped: false, trapped: false, dropping: false, appState: "" };
   const Trap = globalThis.WebAssembly?.RuntimeError;
 
-  function call(fn, arg) {
+  function call(fn, ...args) {
     if (state.stopped) return;
     state.pumping = true;
     try {
-      applyFrame(fn.call(sal, arg));
+      applyFrame(fn.apply(sal, args));
     } catch (err) {
       if (typeof Trap === "function" && err instanceof Trap) {
         state.trapped = true;
@@ -69,13 +74,23 @@ export function createEventLoop({ sal, applyFrame, onError, setTimeoutImpl = glo
     let budget = MAX_EVENTS_PER_PUMP;
     while (queue.length > 0 && !state.stopped && !state.pumping) {
       if (budget-- <= 0) { schedule(); return; } // yield to the browser on event storms
-      call(sal.salAppEvent, JSON.stringify(queue.shift()));
+      const payload = JSON.stringify(queue.shift());
+      if (sal.salAppEvent.length >= 2) call(sal.salAppEvent, state.appState, payload);
+      else call(sal.salAppEvent, payload);
     }
+    if (queue.length === 0) state.dropping = false;
   }
 
   function dispatch(ev) {
     const norm = normalizeEvent(ev);
     if (!norm || state.stopped) return false;
+    if (queue.length >= MAX_QUEUE_LEN) {
+      if (!state.dropping) {
+        state.dropping = true; // report once per burst
+        onError(new Error(`sal-web: event queue full (${MAX_QUEUE_LEN}); dropping events`));
+      }
+      return false;
+    }
     queue.push(norm);
     if (!state.pumping && !state.scheduled) pump();
     return true;
@@ -84,7 +99,9 @@ export function createEventLoop({ sal, applyFrame, onError, setTimeoutImpl = glo
   return {
     dispatch,
     init(path) { call(sal.salAppInit, path); pump(); },
+    setState(s) { if (typeof s === "string") state.appState = s; },
     stop() { state.stopped = true; queue.length = 0; },
     get trapped() { return state.trapped; },
+    get appState() { return state.appState; },
   };
 }

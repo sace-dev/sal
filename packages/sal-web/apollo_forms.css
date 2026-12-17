@@ -1,0 +1,81 @@
+/* Apollo design system: textarea, select, dialog and divider (sal-ui/v1 form kinds). */
+
+/* ---------- textarea + select share the .sal-input field look ---------- */
+.sal-textarea,
+.sal-select {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--sal-border-strong);
+  border-radius: var(--sal-radius-md);
+  background-color: var(--sal-surface-sunken);
+  color: var(--sal-fg);
+  font: 400 1rem/1.45 var(--sal-font);
+  transition: border-color 140ms var(--sal-ease), box-shadow 140ms var(--sal-ease);
+}
+.sal-textarea { min-height: 6rem; resize: vertical; field-sizing: content; max-height: 24rem; }
+.sal-textarea::placeholder { color: var(--sal-fg-muted); }
+.sal-select {
+  appearance: none;
+  padding-right: 2.25rem;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--sal-fg-muted) 50%),
+    linear-gradient(135deg, var(--sal-fg-muted) 50%, transparent 50%);
+  background-position: right 1.05rem center, right 0.75rem center;
+  background-size: 0.32rem 0.32rem;
+  background-repeat: no-repeat;
+}
+.sal-select option { background: var(--sal-surface-raised); color: var(--sal-fg); }
+.sal-textarea:hover:not(:disabled),
+.sal-select:hover:not(:disabled) { border-color: var(--sal-fg-muted); }
+.sal-textarea:disabled,
+.sal-select:disabled { opacity: 0.5; cursor: not-allowed; }
+.sal-textarea:focus-visible,
+.sal-select:focus-visible {
+  outline: 2px solid var(--sal-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- dialog: centered card on a dimmed, blurred backdrop ---------- */
+.sal-dialog {
+  flex-direction: column;
+  gap: var(--sal-space-3);
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: var(--sal-space-5);
+  overflow: auto;
+  border: 1px solid var(--sal-border);
+  border-radius: var(--sal-radius-lg);
+  background: var(--sal-surface-raised);
+  color: var(--sal-fg);
+  box-shadow: var(--sal-shadow), 0 24px 64px rgb(0 0 0 / 0.35);
+}
+.sal-dialog[open] { display: flex; animation: sal-dialog-in 180ms var(--sal-ease); }
+.sal-dialog:not([open]) { display: none; } /* surface utilities never reveal a closed dialog */
+.sal-dialog::backdrop {
+  background: rgb(10 12 15 / 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.sal-dialog:focus-visible { outline: 2px solid var(--sal-focus); outline-offset: 2px; }
+@keyframes sal-dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sal-dialog[open] { animation: none; }
+}
+
+/* ---------- divider ---------- */
+.sal-divider {
+  flex: none;
+  align-self: stretch;
+  width: 100%;
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--sal-border);
+}
+.sal-row > .sal-divider { width: auto; height: auto; border-top: 0; border-left: 1px solid var(--sal-border); }

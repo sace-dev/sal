@@ -12,7 +12,7 @@ mod read_ctx;
 
 use super::lower::FnLower;
 use super::scope::is_borrowed;
-use super::container_layout::{ChildKind, SlotStorage, elem_slot_layout};
+use super::container_layout::{ChildKind, STR_CLONE_SYMBOL, SlotStorage, elem_slot_layout};
 use super::{MirArm, MirBinding, MirError, MirExpr, MirExprKind, MirModule, MirPattern, MirPlace, MirStmt, MirType, ScalarRepr, ViewOp};
 use read_ctx::{ReadSite, Root, any_in_expr, any_in_stmts, arms_only_read, find_read, mutating_op, releasing_op};
 use sal_core::ast::{CallArg, Expr, ParamMode, TypeExpr};
@@ -272,6 +272,7 @@ impl FnLower<'_, '_> {
 
     /// How `callee` consumes a borrowed read passed as argument `idx`.
     // @sace-calls mutating_op
+    // @sace-calls str_query
     fn call_use(&self, callee: &str, idx: usize) -> ReadUse {
         if callee == "own" || self.m.tys.records.contains_key(callee) || self.m.variants.contains_key(callee) {
             return ReadUse::Escape;
@@ -285,7 +286,7 @@ impl FnLower<'_, '_> {
         match lookup_builtin(callee).filter(|spec| spec.container.is_some()) {
             Some(spec) if spec.container_role(idx) == Some(ContainerRole::C) && mutating_op(callee) => ReadUse::Escape,
             Some(_) => ReadUse::Read,
-            None if matches!(callee, "arrayGet" | "arrayLength") => ReadUse::Read,
+            None if matches!(callee, "arrayGet" | "arrayLength") || str_query(callee) => ReadUse::Read,
             None => ReadUse::Escape,
         }
     }
@@ -321,7 +322,8 @@ impl FnLower<'_, '_> {
     // @sace-calls alias_value
     // @sace-calls err
     /// Side-effect-free place `e` rebuilt with every live child handle (`ChildKind` other than
-    /// `Plain`) replaced by `sal_rt_<kind>_clone` of it, recursively.
+    /// `Plain`) replaced by `sal_rt_<kind>_clone` of it (`sal_rt_str_clone` for a `String`),
+    /// recursively.
     fn alias_value(&mut self, e: MirExpr, depth: usize) -> Result<MirExpr, MirError> {
         if depth > MAX_SLOT_DEPTH {
             return self.err("container element nests too deeply to alias its child handles");
@@ -335,6 +337,8 @@ impl FnLower<'_, '_> {
                 };
                 Ok(MirExpr::new(ty.clone(), MirExprKind::Runtime { symbol: spec.rt_symbol.to_string(), args: vec![e], check_error: false }))
             }
+            // A `String` child word: the read gets its own copy (shared only if interned).
+            MirType::String => Ok(MirExpr::new(ty.clone(), MirExprKind::Runtime { symbol: STR_CLONE_SYMBOL.to_string(), args: vec![e], check_error: false })),
             _ if !holds_children(&self.m.tys, &ty) => Ok(e),
             MirType::Record(name) => {
                 let fields = self.m.tys.records.get(name).map(|r| r.fields.clone()).unwrap_or_default();
@@ -411,6 +415,14 @@ enum ReadUse {
     Escape,
     /// Read by a user function returning a value of this type (which may hand the read back).
     Value(MirType),
+}
+
+/// A `String` builtin that only reads its argument during the call (Audit 2/2 M2): a scalar
+/// query (`stringLength` / `stringByteAt` / `stringEquals`) or a fresh copy (`stringSlice` /
+/// `stringConcat` always allocate on every backend). None stores or returns the argument's
+/// handle, so a borrowed read passed to one needs no O(len) `sal_rt_str_clone` copy.
+fn str_query(callee: &str) -> bool {
+    matches!(callee, "stringLength" | "stringByteAt" | "stringEquals" | "stringSlice" | "stringConcat")
 }
 
 // @sace-calls elem_slot_layout

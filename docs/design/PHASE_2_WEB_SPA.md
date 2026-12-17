@@ -5,7 +5,7 @@
 
 # Phase 2 · SAL Web & SPA Stack Plan
 
-> **Status: Stages 1–3 Complete & Blind-Audited · Ready for Stage 4 (`sal-demos/sal-site`).** **Stage 1** (lazy WASM heap, `e317202`), **Stage 2A** (platform-neutral `packages/sal-ui/`), **Stage 2B** (generic browser host `packages/sal-web/`), and **Stage 3** (`sal build --target web` multi-chunk bundler) have all shipped on `main`, passed 4 independent blind adversarial audits (2 for Stage 1 + 2 for Stages 2–3), and passed live end-to-end SPA + lazy chunk verification in Node. This plan runs **after** the integrated CLI/manifest, refined integers, `target(...)` overrides, and symbol-addressed packages, and **in front of** the SAL LSP, SACE Core flagship dogfood, and self-hosted compiler bootstrap. See the [Roadmap](../ROADMAP.md) and [Future architecture](FUTURE_ARCHITECTURE.md).
+> **Status: Stages 1–3 + App-State / Router / Realtime Polish Complete & Blind-Audited · Ready for Stage 4 (`sal-demos/site`).** **Stage 1** (lazy WASM heap, `e317202`), **Stage 2A** (`packages/sal-ui/` + typed `router.sal`), **Stage 2B** (`packages/sal-web/` DOM host, scroll restoration, UX/shortcuts, WS/SSE realtime), **Stage 3** (`sal build --target web` with `stylesheets`/`favicon`/`description`/`404.html`), and **`ChildKind::Str`** container string ownership have all shipped on `main`, passed 6 independent blind adversarial audits, and passed live end-to-end SPA verification in Node. See [Planned web platform extensions](#planned-web-platform-extensions-post-opening-page) for the next tooling wave, plus the [Roadmap](../ROADMAP.md) and [Future architecture](FUTURE_ARCHITECTURE.md).
 ## Execution order inside Phase 2
 
 1. Integrated CLI & workspace manifest.
@@ -128,6 +128,54 @@ Extends the existing opt-in [packages/sal-web](../../packages/sal-web/README.md)
 - `_redirects`: deep-link fallback to `index.html` for Cloudflare Pages / Netlify (plus `404.html` for GitHub Pages).
 - Preserve SAL's sub-second incremental build loop and reject native-only `effects` (`io`, `net`, `hw`) at compile time with clear diagnostics.
 
+## Stage 2/3 polish · App-state ergonomics & platform reach — ✅ Complete
+
+All six high-leverage app-state, routing, control, realtime, bundler, and memory-hygiene extensions have shipped and passed independent blind audits:
+
+- **Pure-functional `SalFrame.state` & 2-arg `salAppEvent(state, eventJson)`:** `SalFrame` carries `state` + `hasState` (allowing explicit reset to `""`), threaded synchronously by `packages/sal-web/app_loop.mjs` with full 1-arg backwards compatibility.
+- **Typed router (`packages/sal-ui/router.sal` + `router_href.sal` + `sal-web/router_scroll.mjs`):** Declarative `RouteTable`, static/non-ASCII literals, `:param`, trailing `*rest` wildcards, internal-only cycle-free redirects, reverse `buildHref`/`hrefFor`, query sync (`withQueryParam`/`syncQueryCmd`), route-linked lazy chunk lookup, plus browser scroll-to-top, Back/Forward scroll restoration, and `#hash` anchor scrolling.
+- **Native semantic controls:** `textarea`, `select`/`option` (strictly paired in `addChild`), `dialog` (`showModal`/`close`/`cancel` → `"close"` event), `divider`, `ariaLabel`, and `button`/`link` children with matching Apollo CSS (`apollo_forms.css`).
+- **Browser UX, shortcuts & realtime `AppCmd`s:** `SetTheme`, `SetTimeout`/`CancelTimer`, `Focus`, `ScrollTo`, `SetMeta` (allowlisted), `ShortcutAdd`/`ShortcutDel` (`mod+k`, `escape`, `?`, `isComposing`-safe), and same-origin/allowlisted `WsConnect`/`WsSend`/`WsClose` + `SseConnect`/`SseClose` (1 MiB cap, max-8 cap, 512 queue backpressure cap, full cleanup on `destroy()`).
+- **`sal.manifest.json` `web` polish:** Optional `stylesheets`, `favicon`, `description`, and byte-identical `404.html` SPA fallback alongside `_redirects`.
+- **`ChildKind::Str` container string ownership:** `String` elements and record fields inside `List`, `Map`, `Set`, `Queue`, and `Pool` are owned and reclaimed on both Native and WASM (2,000 × 50-node dynamic-string record lists stay flat at `131,072 B` / 2 pages with 0 leaked strings).
+### Pure-functional app state
+
+- **`SalFrame.state`:** The app's state travels inside the returned frame instead of mutable module globals. The host stores the opaque state and passes it back on the next event.
+- **2-arg `salAppEvent(state, eventJson)`:** Each event is a pure `(state, event) -> SalFrame` step. There are zero mutable globals, replay is deterministic, and state updates stay synchronous within one 60 fps frame (no async round-trip before the next render).
+
+### Declarative typed router
+
+| Piece | Responsibility |
+| --- | --- |
+| `packages/sal-ui/router.sal` | `RouteTable` of typed patterns with `:param` captures and `*rest` wildcards, reverse `buildHref` (route → canonical URL), declarative redirects, query-string sync, and route-linked chunk prefetch (a route can name the `ChunkId`s it needs). |
+| `packages/sal-web/router.mjs` | Scroll-to-top on push navigation, Back/Forward scroll restoration, and `#hash` anchor scrolling. |
+
+### Native semantic controls
+
+- New `UiNode` primitives: `textarea`, `select` / `option`, `dialog`, and `divider`, plus an `ariaLabel` attribute on interactive nodes. The Web host maps each to the matching semantic element. Phase 3 hosts map them to native pickers, sheets, and separators.
+
+### Browser UX & realtime `AppCmd`s
+
+| Command | Meaning |
+| --- | --- |
+| `SetTheme` | Switch light / dark / system Apollo tokens. |
+| `SetTimeout` / `CancelTimer` | One-shot timers that reply as typed events; cancel by id. |
+| `Focus` / `ScrollTo` | Move focus or scroll to a keyed node. |
+| `SetMeta` | Update `<title>` and allowlisted `<meta>` tags per route. |
+| `RegisterShortcut` / `UnregisterShortcut` | Global keyboard shortcuts delivered as typed events. |
+| `WsConnect` / `WsSend` / `WsClose` | Browser WebSocket client; frames return as typed events. |
+| `SseConnect` / `SseClose` | Browser `EventSource` client for server-sent events. |
+
+### `sal.manifest.json` `web` polish
+
+- New `web` keys: `stylesheets` (extra CSS after `apollo.css`), `favicon`, and `description` (emitted as `<meta name="description">`).
+- `dist/` always ships `404.html` and `_redirects` for deep-link fallback.
+
+### `ChildKind::Str` container string ownership
+
+- `sal-mir`, the native runtime, and the WASM heap model `String` elements inside `List` / `Map` / `Set` / `Queue` / `Pool` / `Own` as owned children (`ChildKind::Str`), so container release frees nested strings too.
+- Result: **zero dynamic-string leaks** in long-running SPAs and native services, pinned by native ↔ WASM churn tests.
+
 ## Stage 4 · Flagship SAL Website SPA (`sal-demos/sal-site`)
 
 Keep the demo website in the standalone `sal-demos` SACE repository (not inside the `sal` compiler repo) and deploy it to `https://sal-lang.pages.dev/` as a live, zero-server proof of the Phase 2 web and package stack:
@@ -139,6 +187,44 @@ Keep the demo website in the standalone `sal-demos` SACE repository (not inside 
 | `/stdlib` | Instant client-side searchable browser across all `stdlib::*` modules, signatures, effects, and laws. |
 | `/docs` | Zero-reload interactive guide and cheat-sheet viewer. |
 | `/play` | Live interactive WASM demos and inspectable SAL source cards. |
+
+## Planned web platform extensions (post-opening-page)
+
+These four features follow the Stage 4 launch of `sal-lang.pages.dev`. Each one keeps the same invariants: pure-SAL apps, typed `AppCmd` / event boundaries, zero `innerHTML`, and fail-closed hosts.
+
+### 1 · File picker & blob download
+
+- **Architecture:** `AppCmd::PickFile(PickSpec)` opens the platform picker and replies with a typed event that carries `Bytes` (or UTF-8 `String`) plus a sanitized name and MIME type. `AppCmd::DownloadBlob(BlobSpec)` saves app-produced `Bytes` / `String` as a file. Phase 3 maps both to native file sheets on macOS, iOS, and Android.
+- **Security invariants:** MIME and extension allowlists are required. Each pick has an explicit byte-size cap, and oversized files are rejected before they reach WASM. Filenames are sanitized (no path separators, control characters, or reserved names), and the host writes a safe `Content-Disposition`. Apps get zero ambient filesystem access: they only see bytes the user picked.
+- **API sketch:**
+
+  ```sal
+  PickFile(PickSpec { accept: ["text/csv", ".csv"], maxBytes: 1_048_576, asText: true })
+  DownloadBlob(BlobSpec { name: "report.csv", mime: "text/csv", data: csvBytes })
+  ```
+
+- **Verification gates:** Host tests reject disallowed MIME types and extensions, oversize files, and hostile filenames (`../`, NUL, `CON`). Binary and UTF-8 payloads round-trip byte-exactly in both directions. Invalid UTF-8 fails closed when `asText` is set.
+
+### 2 · Build-time static pre-rendering (`sal build --target web --prerender`)
+
+- **Architecture:** `sal-cli` runs the pure-SAL `salAppInit(route)` natively at build time for every route listed in `web.prerender`. It projects the resulting `sal-ui/v1` `UiTree` to sanitized static HTML with `<title>` / `<meta>` snapshots, writes one HTML file per route into `dist/`, and lets the WASM app take over on load. The result is instant First Contentful Paint and fully crawlable SEO.
+- **Security invariants:** HTML is generated from the same attribute allowlist and text escaping as `dom.mjs`, with zero `innerHTML` and zero raw-HTML nodes. Pre-rendering requires `effects none` (no I/O at build time), and identical inputs produce byte-identical output.
+- **API sketch:** `"web": { "prerender": ["/", "/benchmarks", "/stdlib"] }` plus `sal build --target web --prerender`.
+- **Verification gates:** Pre-rendered DOM matches the first client render node-for-node, so take-over causes no flash and no re-mount. Escaping fuzz tests cover hostile strings. Rebuilds are byte-for-byte deterministic.
+
+### 3 · Live-reload dev server (`sal dev`)
+
+- **Architecture:** A zero-Node, pure-Rust localhost server inside `sal-cli`. It watches manifest sources and assets, re-runs incremental `--target web` builds on save (sub-100 ms target), serves `dist/` with SPA fallback, and pushes reload notifications over a tiny localhost SSE endpoint.
+- **Security invariants:** The server binds to `127.0.0.1` only. It serves files only from `dist/` (no path traversal), and the reload script is injected in dev builds only, never into `sal build` output.
+- **API sketch:** `sal dev [--manifest sal.manifest.json] [--port 8080] [--open]`.
+- **Verification gates:** An edit-to-reload loop test, traversal and non-loopback rejection tests, a check that build errors show up in the browser and the terminal without killing the server, and a check that `sal build` output has zero dev-reload bytes.
+
+### 4 · Native server-side WebSockets & SSE (`stdlib::http`, Phase 3)
+
+- **Architecture:** RFC 6455 handshake, framing, and client-mask validation, plus streaming SSE responses in `stdlib::http`. Both run on Phase 3 structured fibers, so one server handles thousands of concurrent streams without blocking OS threads. They complement Phase 2's browser-side `Ws*` / `Sse*` commands, so a full-stack SAL app speaks one typed protocol at both ends.
+- **Security invariants:** Strict handshake validation (`Sec-WebSocket-Key` / `Accept`, `Origin` allowlist), mandatory client masking, explicit frame-size and message-size caps, ping/pong timeouts, and bounded per-connection `Channel<T>` backpressure. Connections run over PQ-first TLS 1.3, and each stream is a linear handle that is closed exactly once.
+- **API sketch:** `wsAccept(request) -> Result<WsConn, HttpError>`, `wsRecv(edit conn)`, `wsSend(edit conn, msg)`, and `sseStream(response) -> SseWriter` with `sseEvent(edit w, name, data)`, all under `effects [io, net]`.
+- **Verification gates:** RFC 6455 conformance (Autobahn-style) and fuzzed frame parsing, a concurrent-stream soak at ≥ 10k connections with flat memory, and DST replay of fiber interleavings.
 
 ## Verification gates before moving to SACE Core
 

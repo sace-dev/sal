@@ -85,6 +85,8 @@ test("router navigate to the current URL is a no-op (no pushState, no onRoute)",
   };
   const routes = [];
   const router = createSpaRouter({ win, doc, onRoute: (p) => routes.push(p) });
+  assert.deepEqual(calls, [["replace", "/docs?x=1#top"]], "only the initial entry is tagged");
+  calls.length = 0;
   assert.equal(router.navigate("/docs?x=1#top"), false);
   assert.equal(router.navigate("https://app.test/docs?x=1#top", { replace: true }), false);
   assert.deepEqual(calls, []);

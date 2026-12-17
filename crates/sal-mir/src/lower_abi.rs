@@ -26,13 +26,13 @@ pub use words::{ChildKindPlan, KindStep, KindWalk, PackPlan, PackStep, ReadPlan,
 use crate::mir::container_layout::ChildKind;
 use crate::mir::{MirModule, MirType};
 
-/// `true` if a value of `ty` holds an owned `List` / `Map` / `Set` / `Queue` child handle in
-/// some word of some variant.
+/// `true` if a value of `ty` holds an owned `List` / `Map` / `Set` / `Queue` / `String` child
+/// handle in some word of some variant.
 // @sace-calls type_any
 #[must_use]
 pub fn abi_holds_child(mir: &MirModule, ty: &MirType) -> bool {
     mir.type_any(ty, 32, false, &|t| match t {
-        MirType::Container(..) => Some(ChildKind::of(t) != ChildKind::Plain),
+        MirType::Container(..) | MirType::String => Some(ChildKind::of(t) != ChildKind::Plain),
         _ => None,
     })
 }
@@ -43,7 +43,7 @@ pub fn abi_holds_child(mir: &MirModule, ty: &MirType) -> bool {
 #[must_use]
 pub fn abi_static_kinds(mir: &MirModule, ty: &MirType, offset: u32, kinds: &mut [u8]) -> bool {
     match ty {
-        MirType::Container(..) => {
+        MirType::Container(..) | MirType::String => {
             if let Some(k) = usize::try_from(offset / 8).ok().and_then(|w| kinds.get_mut(w)) {
                 *k = ChildKind::of(ty) as u8;
             }

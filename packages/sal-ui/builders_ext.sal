@@ -1,0 +1,177 @@
+use stdlib::json as json
+
+namespace sal.ui
+  function textarea(
+    edit tree: UiTree,
+    id: String,
+    value: String,
+    placeholder: String,
+    style: UiStyle
+  ) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Textarea, style)
+    n.id = id
+    n.value = value
+    n.placeholder = placeholder
+    return pushNode(edit tree, n)
+  end
+
+  function select(edit tree: UiTree, id: String, value: String, style: UiStyle) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Select, style)
+    n.id = id
+    n.value = value
+    return pushNode(edit tree, n)
+  end
+
+  function selectOption(edit tree: UiTree, value: String, label: String) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::SelectOption, defaultStyle())
+    n.value = value
+    n.text = label
+    return pushNode(edit tree, n)
+  end
+
+  function dialog(
+    edit tree: UiTree,
+    id: String,
+    title: String,
+    open: Bool,
+    style: UiStyle
+  ) returns Int
+    effects [alloc]
+  do
+    var n = blankNode(NodeKind::Dialog, style)
+    n.id = id
+    n.text = title
+    n.open = open
+    return pushNode(edit tree, n)
+  end
+
+  function divider(edit tree: UiTree, style: UiStyle) returns Int effects [alloc]
+  do
+    return pushNode(edit tree, blankNode(NodeKind::Divider, style))
+  end
+
+  function cmdSetTheme(theme: String) returns AppCmd
+  do
+    return AppCmd::SetTheme(theme: theme)
+  end
+
+  function cmdSetTimeout(id: String, ms: Int) returns AppCmd
+  do
+    return AppCmd::SetTimeout(id: id, ms: ms)
+  end
+
+  function cmdCancelTimer(id: String) returns AppCmd
+  do
+    return AppCmd::CancelTimer(id: id)
+  end
+
+  function cmdFocus(id: String) returns AppCmd
+  do
+    return AppCmd::Focus(id: id)
+  end
+
+  function cmdScrollTo(target: String, behavior: String) returns AppCmd
+  do
+    return AppCmd::ScrollTo(target: target, behavior: behavior)
+  end
+
+  function cmdSetMeta(key: String, value: String) returns AppCmd
+  do
+    return AppCmd::SetMeta(key: key, value: value)
+  end
+
+  function cmdShortcutAdd(id: String, combo: String) returns AppCmd
+  do
+    return AppCmd::ShortcutAdd(id: id, combo: combo)
+  end
+
+  function cmdShortcutDel(id: String) returns AppCmd
+  do
+    return AppCmd::ShortcutDel(id: id)
+  end
+
+  function cmdWsConnect(id: String, url: String) returns AppCmd
+  do
+    return AppCmd::WsConnect(id: id, url: url)
+  end
+
+  function cmdWsSend(id: String, value: String) returns AppCmd
+  do
+    return AppCmd::WsSend(id: id, value: value)
+  end
+
+  function cmdWsClose(id: String) returns AppCmd
+  do
+    return AppCmd::WsClose(id: id)
+  end
+
+  function cmdSseConnect(id: String, url: String) returns AppCmd
+  do
+    return AppCmd::SseConnect(id: id, url: url)
+  end
+
+  function cmdSseClose(id: String) returns AppCmd
+  do
+    return AppCmd::SseClose(id: id)
+  end
+
+  private function encodeCmdExt(edit doc: json::JsonDoc, o: Int, cmd: AppCmd) effects [alloc]
+  do
+    match cmd
+      case AppCmd::SetTheme(theme)
+        putStr(edit doc, o, "k", "set_theme")
+        putStr(edit doc, o, "value", theme)
+      case AppCmd::SetTimeout(id, ms)
+        putStr(edit doc, o, "k", "set_timeout")
+        putStr(edit doc, o, "id", id)
+        putInt(edit doc, o, "ms", ms)
+      case AppCmd::CancelTimer(id)
+        putStr(edit doc, o, "k", "cancel_timer")
+        putStr(edit doc, o, "id", id)
+      case AppCmd::Focus(id)
+        putStr(edit doc, o, "k", "focus")
+        putStr(edit doc, o, "id", id)
+      case AppCmd::ScrollTo(target, behavior)
+        putStr(edit doc, o, "k", "scroll_to")
+        putStr(edit doc, o, "target", target)
+        putStr(edit doc, o, "value", behavior)
+      case AppCmd::SetMeta(key, value)
+        putStr(edit doc, o, "k", "set_meta")
+        putStr(edit doc, o, "key", key)
+        putStr(edit doc, o, "value", value)
+      case AppCmd::ShortcutAdd(id, combo)
+        putStr(edit doc, o, "k", "shortcut_add")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "value", combo)
+      case AppCmd::ShortcutDel(id)
+        putStr(edit doc, o, "k", "shortcut_del")
+        putStr(edit doc, o, "id", id)
+      case AppCmd::WsConnect(id, url)
+        putStr(edit doc, o, "k", "ws_connect")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "url", url)
+      case AppCmd::WsSend(id, value)
+        putStr(edit doc, o, "k", "ws_send")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "value", value)
+      case AppCmd::WsClose(id)
+        putStr(edit doc, o, "k", "ws_close")
+        putStr(edit doc, o, "id", id)
+      case AppCmd::SseConnect(id, url)
+        putStr(edit doc, o, "k", "sse_connect")
+        putStr(edit doc, o, "id", id)
+        putStr(edit doc, o, "url", url)
+      case AppCmd::SseClose(id)
+        putStr(edit doc, o, "k", "sse_close")
+        putStr(edit doc, o, "id", id)
+      else
+        let _ = 0
+    end
+  end
+end

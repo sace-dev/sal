@@ -1,14 +1,16 @@
 // sal-ui/v1 style tokens, kinds and URL safety for the sal-web DOM patcher.
 // Every class comes from an allowlist; every URL passes `isSafeUrl`.
 
-export const CONTAINERS = new Set(["row", "col", "stack", "scroll", "grid", "box"]);
+// Mirrors `sal-ui/types.sal::acceptsChildren` (button / link hold children, e.g. icon + label).
+export const CONTAINERS = new Set(["row", "col", "stack", "scroll", "grid", "box", "button", "link", "select", "dialog"]);
 
 const BASE_CLASS = Object.freeze({
   row: "sal-row", col: "sal-col", stack: "sal-stack", scroll: "sal-scroll",
   grid: "sal-grid", box: "sal-box", text: "sal-text", heading: "sal-heading",
   button: "sal-btn", input: "sal-input", toggle: "sal-toggle", link: "sal-link",
   code: "sal-code", badge: "sal-badge", image: "sal-img", island: "sal-island",
-  spacer: "sal-spacer",
+  spacer: "sal-spacer", textarea: "sal-textarea", select: "sal-select", option: "sal-option",
+  dialog: "sal-dialog", divider: "sal-divider",
 });
 
 /** Every `UiNode.k` value understood by the patcher. */

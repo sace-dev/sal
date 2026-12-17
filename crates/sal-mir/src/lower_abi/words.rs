@@ -289,7 +289,7 @@ pub fn words_kind_plan(mir: &MirModule, ty: &MirType, words: u32) -> ChildKindPl
 /// The runtime `ChildKind` walk of a `ty` value: records, arrays, and only a choice's active variant.
 fn words_kind_walk(mir: &MirModule, ty: &MirType) -> KindWalk {
     match ty {
-        MirType::Container(..) if ChildKind::of(ty) != ChildKind::Plain => KindWalk::Leaf(ChildKind::of(ty) as u8),
+        MirType::Container(..) | MirType::String if ChildKind::of(ty) != ChildKind::Plain => KindWalk::Leaf(ChildKind::of(ty) as u8),
         MirType::Record(n) => KindWalk::Fields(words_kind_fields(mir, mir.records.get(n).map_or(&[][..], |r| &r.fields))),
         MirType::Array(elem, len) if abi_holds_child(mir, elem) => {
             KindWalk::Array { len: *len, stride: mir.size_of(elem), elem: Box::new(words_kind_walk(mir, elem)) }
