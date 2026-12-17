@@ -29,6 +29,7 @@ pub use manifest::{
     render_manifest_symbol, resolve_manifest_deps,
 };
 pub use refs::symbol_refs;
+pub use validate::check_scoped_snapshot_with_lib_dirs;
 pub use store::{
     ARCHIVE_FORMAT, ArtifactKind, CompiledBlob, EditBatch, PROTOCOL_VERSION, PackageCertificate,
     SalStore, StoreError, SymbolEdit, SymbolRecord,

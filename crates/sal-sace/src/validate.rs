@@ -1,5 +1,6 @@
 //! Scoped O(|to_check| + deg) semantic validation, symbol analysis, and parsing for SAL.
 
+mod ext_libs;
 mod uses;
 
 use crate::LANGUAGE;
@@ -14,6 +15,7 @@ use sal_core::{
     extract_contract, parse_item, qualify,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// One item discovered while expanding a symbol dependency closure in [`expand_symbol_closure`].
 pub(crate) enum ClosureEvent<'a> {
@@ -189,37 +191,80 @@ pub(crate) fn expand_symbol_closure(
 
 // @sace-calls expand_symbol_closure
 // @sace-calls collect_symbol_deps
+// @sace-calls fill_unresolved_from_pool
 fn expand_context_items(
     overlay_snapshot: &Snapshot,
     target_items: &BTreeMap<SymbolId, Item>,
     frontier_ids: BTreeSet<SymbolId>,
     frontier_names: BTreeSet<String>,
+    ext_pool: &ext_libs::ExternalLibPool,
 ) -> BTreeMap<SymbolId, Item> {
     let mut context_items = target_items.clone();
     let mut visited_ids: BTreeSet<SymbolId> = context_items.keys().cloned().collect();
+    let mut unresolved_names: BTreeSet<String> = BTreeSet::new();
     expand_symbol_closure(
         overlay_snapshot,
         &mut visited_ids,
         (frontier_ids, frontier_names),
-        |event| {
-            if let ClosureEvent::Live(dep_id, sv, next_ids, next_names) = event
-                && sv.kind != "use"
-                && let Ok(item) = parse_item(&sv.body)
+        |event| match event {
+            ClosureEvent::Live(dep_id, sv, next_ids, next_names)
+                if sv.kind != "use" =>
             {
-                collect_symbol_deps(overlay_snapshot, sv, &item, next_ids, next_names);
-                context_items.insert(dep_id.clone(), item);
+                if let Ok(item) = parse_item(&sv.body) {
+                    collect_symbol_deps(overlay_snapshot, sv, &item, next_ids, next_names);
+                    context_items.insert(dep_id.clone(), item);
+                }
             }
+            ClosureEvent::UnresolvedName(name) => {
+                unresolved_names.insert(name);
+            }
+            ClosureEvent::Live(..) | ClosureEvent::MissingId(_) => {}
         },
     );
+    if !unresolved_names.is_empty() {
+        let existing_names: BTreeSet<String> = context_items
+            .values()
+            .filter(|i| !matches!(i, Item::Use(_)))
+            .map(Item::qualified_name)
+            .collect();
+        ext_libs::fill_unresolved_from_pool(
+            ext_pool,
+            unresolved_names,
+            &existing_names,
+            &mut context_items,
+        );
+    }
     context_items
 }
 
 // @sace-calls collect_symbol_deps
 // @sace-calls expand_context_items
 // @sace-calls expand_context_uses
+// @sace-calls env_pool
+// @sace-calls check_scoped_snapshot_with_pool
 pub fn check_scoped_snapshot(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
+) -> Result<(), Vec<Diagnostic>> {
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, ext_libs::env_pool())
+}
+
+/// Validates `to_check` using an explicit list of external `.sal` library directories.
+// @sace-calls load_external_pool
+// @sace-calls check_scoped_snapshot_with_pool
+pub fn check_scoped_snapshot_with_lib_dirs(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+    lib_dirs: &[PathBuf],
+) -> Result<(), Vec<Diagnostic>> {
+    let pool = ext_libs::load_external_pool(lib_dirs);
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, &pool)
+}
+
+fn check_scoped_snapshot_with_pool(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+    ext_pool: &ext_libs::ExternalLibPool,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut target_items: BTreeMap<SymbolId, Item> = BTreeMap::new();
     let mut needed_ids: BTreeSet<SymbolId> = BTreeSet::new();
@@ -255,7 +300,7 @@ pub fn check_scoped_snapshot(
     }
 
     let context_items =
-        expand_context_items(overlay_snapshot, &target_items, needed_ids, needed_names);
+        expand_context_items(overlay_snapshot, &target_items, needed_ids, needed_names, ext_pool);
     let target_ids: BTreeSet<SymbolId> = target_items.keys().cloned().collect();
     let expanded_context = uses::expand_context_uses(overlay_snapshot, &context_items, &target_ids, &mut diags);
     if !diags.is_empty() {
