@@ -23,7 +23,9 @@
 //! written to a container, P1-11; a nested `stringConcat`) so they are released like locals. A
 //! whole-local overwrite of a lone single-handle local releases the old handle right after the
 //! new value is stored (unless they are the same), then every read-once temporary of its group
-//! the statement read (e.g. an `R5` copy passed to a user call). A call of a trusted `stdlib.*`
+//! the statement read (e.g. an `R5` copy passed to a user call). A call of a user function that
+//! returns only fresh handles, or a local or parameter-seeded accumulator pinned by one longer-lived
+//! plain handle, is released with that handle as `keep` ([`groups`]). A call of a trusted `stdlib.*`
 //! `extern function sal_std_*` ([`std_extern_call`]) is treated like an allocating builtin: its
 //! handle result (also inside an `Option` / `Result`) is fresh and caller-owned.
 //!
@@ -45,7 +47,7 @@ use crate::mir::{MirExpr, MirExprKind, MirFunction, MirModule, MirPlace, MirStmt
 use sal_core::builtins::slot_rules::MAX_ALIAS_ELEMS;
 use sal_core::builtins::{BuiltinSpec, lookup_builtin_by_rt, types};
 use sal_core::numeric::IntWidth;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The lenient compiler release entry point (`RT_MANIFEST` `Core`): `(handle, keep)`.
 pub const RELEASE_SYMBOL: &str = "sal_rt_handle_release";
@@ -120,9 +122,11 @@ fn releasable_type(module: &MirModule, ty: &MirType) -> bool {
 /// so do a `$sec` copy of a scrubbed aggregate and a secret `$rb.N` payload binding (each is
 /// scrubbed itself after its release).
 // @sace-calls register_ret_temps
+// @sace-calls fresh_returning
 pub fn insert_scope_releases(module: &mut MirModule) -> usize {
+    let fresh = groups::fresh_returning(module);
     let mut functions = std::mem::take(&mut module.functions);
-    let outputs = sal_core::parallel::par_map_mut(&mut functions, 32, |f| release_function(module, f));
+    let outputs = sal_core::parallel::par_map_mut(&mut functions, 32, |f| release_function(module, &fresh, f));
     let mut total = 0;
     for (f, (count, parked, quals)) in functions.iter().zip(outputs) {
         total += count;
@@ -136,16 +140,16 @@ pub fn insert_scope_releases(module: &mut MirModule) -> usize {
 }
 
 // @sace-calls from_fn
-fn release_function(module: &MirModule, f: &mut MirFunction) -> (usize, Vec<String>, Vec<(String, PlaceQuals)>) {
+fn release_function(module: &MirModule, fresh: &BTreeSet<String>, f: &mut MirFunction) -> (usize, Vec<String>, Vec<(String, PlaceQuals)>) {
     let mut names = Names::from_fn(f);
     let mut body = std::mem::take(&mut f.body);
     hoist::hoist_block(module, &mut names, module.scrubs.fns.contains_key(&f.name), &mut body);
-    let plan = groups::plan(module, f, &body);
-    if plan.releasable.is_empty() && plan.reassign.is_empty() {
+    let plan = groups::plan(module, fresh, f, &body);
+    if plan.releasable.is_empty() && plan.reassign.is_empty() && plan.guarded.is_empty() {
         f.body = body;
         return (0, Vec::new(), Vec::new());
     }
-    let mut ins = Inserter { module, func: f.name.clone(), plan, names, scopes: Vec::new(), count: 0, parked: Vec::new(), quals: Vec::new() };
+    let mut ins = Inserter { module, fresh, func: f.name.clone(), plan, names, scopes: Vec::new(), count: 0, parked: Vec::new(), quals: Vec::new() };
     ins.block(&mut body, false);
     f.body = body;
     (ins.count, ins.parked, ins.quals)
@@ -153,7 +157,8 @@ fn release_function(module: &MirModule, f: &mut MirFunction) -> (usize, Vec<Stri
 
 struct Scope {
     loop_body: bool,
-    locals: Vec<(String, MirType)>,
+    /// Released locals of the block and the `keep` of their releases.
+    locals: Vec<(String, MirType, MirExpr)>,
     /// `(original, copy, type)` of every dead value saved before a scrub `Drop` in this block.
     stash: Vec<(String, String, MirType)>,
     /// Locals whose current value was ended by a `Drop` in this block (cleared on reassignment).
@@ -162,6 +167,8 @@ struct Scope {
 
 struct Inserter<'m> {
     module: &'m MirModule,
+    /// User functions returning only fresh handles.
+    fresh: &'m BTreeSet<String>,
     /// Name of the function being rewritten (its `module.scrubs` entry).
     func: String,
     plan: groups::Plan,
@@ -201,10 +208,15 @@ impl Inserter<'_> {
         }
         match stmt {
             MirStmt::Let { name, ty, value } => {
-                if self.plan.releasable.contains(&name)
+                let keep = if self.plan.releasable.contains(&name) {
+                    Some(MirExpr::new(INT64, MirExprKind::Int(0)))
+                } else {
+                    self.plan.guarded.get(&name).map(|(g, gty)| MirExpr::new(gty.clone(), MirExprKind::Local(g.clone())))
+                };
+                if let Some(keep) = keep
                     && let Some(scope) = self.scopes.last_mut()
                 {
-                    scope.locals.push((name.clone(), ty.clone()));
+                    scope.locals.push((name.clone(), ty.clone(), keep));
                 }
                 out.push(MirStmt::Let { name, ty, value });
             }
@@ -256,21 +268,29 @@ impl Inserter<'_> {
     // @sace-calls fresh
     // @sace-calls reads_local
     // @sace-calls release_call
+    // @sace-calls fresh_value
     /// Whole-local overwrite of a `reassign` local: release the old handle once the new value is
     /// stored, then each read-once temporary of its group that `value` reads (read only here, so
     /// dead now; Audit 2/2 M1: an `R5` copy handed to a user call in a loop leaked per iteration).
     /// `keep` is the new value, so a temporary the call handed back (`longer(b, $al)`) survives,
     /// and a temporary holding the old handle (a `$t` spill of it) is a no-op second release.
+    /// With a parameter guard, only a fresh `value` releases, with `keep` = the parameter: the
+    /// old value may be the caller's handle, but no handle equals the fresh one.
     fn overwrite(&mut self, place: MirPlace, value: MirExpr, out: &mut Vec<MirStmt>) {
-        let temps: Vec<(String, MirType)> =
-            self.plan.reassign.get(&place.local).into_iter().flatten().filter(|(t, _)| reads_local(&value, t)).cloned().collect();
-        let old = self.names.fresh("$old");
+        let Some(entry) = self.plan.reassign.get(&place.local) else { return out.push(MirStmt::Assign { place, value }) };
         let read = MirExpr::new(place.ty.clone(), MirExprKind::Local(place.local.clone()));
-        out.push(MirStmt::Let { name: old.clone(), ty: place.ty.clone(), value: read.clone() });
+        let keep = match &entry.guard {
+            None => read.clone(),
+            Some((g, gty)) if groups::fresh_value(self.module, self.fresh, &value) => MirExpr::new(gty.clone(), MirExprKind::Local(g.clone())),
+            Some(_) => return out.push(MirStmt::Assign { place, value }),
+        };
+        let temps: Vec<(String, MirType)> = entry.temps.iter().filter(|(t, _)| reads_local(&value, t)).cloned().collect();
+        let old = self.names.fresh("$old");
+        out.push(MirStmt::Let { name: old.clone(), ty: place.ty.clone(), value: read });
         out.push(MirStmt::Assign { place: place.clone(), value });
-        out.push(release_call(MirExpr::new(place.ty, MirExprKind::Local(old)), read.clone()));
+        out.push(release_call(MirExpr::new(place.ty, MirExprKind::Local(old)), keep.clone()));
         for (name, ty) in temps {
-            out.push(release_call(MirExpr::new(ty, MirExprKind::Local(name)), read.clone()));
+            out.push(release_call(MirExpr::new(ty, MirExprKind::Local(name)), keep.clone()));
             self.count += 1;
         }
         self.count += 1;

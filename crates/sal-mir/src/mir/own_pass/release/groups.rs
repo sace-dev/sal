@@ -17,14 +17,23 @@
 //! whose value is returned (and is otherwise unpinned) has no scope-exit release, but a lone
 //! single-handle local of it still releases each value an overwrite replaced (`var out = ""; ..
 //! out = stringConcat(out, ..); return out` leaked every intermediate `String` before).
+//! A call of a user function whose returned value never carries a handle of its arguments
+//! ([`guards::fresh_returning`]) joins no group with its result, like a `sal_std_*` extern;
+//! [`guards`] also releases members a parameter or a longer-lived local pins, with that handle
+//! as the release `keep`.
+
+mod guards;
 
 use super::super::links::AliasGroups;
 use super::{fresh_result, handle_leaf, releasable_type, std_extern_call};
 use crate::mir::refs::expr_children;
 use crate::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirPattern, MirStmt, MirType, ViewOp};
+use sal_core::ast::ParamMode;
 use sal_core::builtins::slot_rules::SlotLeaf;
 use sal_core::builtins::{lookup_builtin_by_rt, types};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) use guards::{fresh_returning, fresh_value};
 
 /// The release decisions of one function.
 pub(in crate::mir::own_pass) struct Plan {
@@ -34,12 +43,24 @@ pub(in crate::mir::own_pass) struct Plan {
     /// overwrite releases the old handle, then every single-handle read-once temporary of the
     /// group (name, type) the overwriting statement reads (e.g. the `R5` `$al` copy handed to a
     /// user call in `out = keepFirst(out, listGet(xs, 1))`, dead once the statement ends).
-    pub(in crate::mir::own_pass) reassign: BTreeMap<String, Vec<(String, MirType)>>,
+    pub(in crate::mir::own_pass) reassign: BTreeMap<String, Reassign>,
     /// Released locals that alone hold every value they ever hold: the rest of their group is
     /// single-use staging moves (`$new` / `$rel`) of fresh values, and nothing flowing into the
     /// group carries another local. A scrub `Drop` of one ends its value, so the value is
     /// released right there (an overwrite in a loop frees the old value each iteration).
     pub(in crate::mir::own_pass) lone: BTreeSet<String>,
+    /// Declared locals released at their scope's exits with `keep` = the one plain handle of
+    /// their group that may outlive them (a parameter or a local of an enclosing block).
+    pub(in crate::mir::own_pass) guarded: BTreeMap<String, (String, MirType)>,
+}
+
+/// The overwrite releases of a `reassign` local.
+pub(in crate::mir::own_pass) struct Reassign {
+    /// Single-handle read-once temporaries of its group (name, type).
+    pub(in crate::mir::own_pass) temps: Vec<(String, MirType)>,
+    /// The one parameter of its group: only an overwrite by a fresh value releases, with `keep`
+    /// = the parameter (the old value may be the caller's).
+    pub(in crate::mir::own_pass) guard: Option<(String, MirType)>,
 }
 
 /// What a value expression may carry: the locals whose handles it may hold, and whether it
@@ -52,8 +73,18 @@ struct Carried {
 
 struct Facts<'m> {
     module: &'m MirModule,
+    /// User functions whose returned value never carries a handle of their arguments.
+    fresh: &'m BTreeSet<String>,
     groups: AliasGroups,
     pinned: BTreeSet<String>,
+    /// `read` parameters (never reassigned) and their types: the caller owns their handles.
+    params: BTreeMap<String, MirType>,
+    /// Declaration order of each `Let` local.
+    seq: BTreeMap<String, usize>,
+    /// Locals some `Drop` targets (scrubbed or dropped values release only the classic way).
+    scrubbed: BTreeSet<String>,
+    /// A `return` may hand out a handle borrowed from a container, slice or box.
+    ret_borrowed: bool,
     /// Locals whose current value a `return` hands out: their group keeps its last value (no
     /// scope-exit release), but each value an overwrite replaced is dead and still released.
     returned: BTreeSet<String>,
@@ -84,30 +115,22 @@ fn staging(name: &str) -> bool {
 
 // @sace-calls groups
 // @sace-calls read_once
-/// Analyse `body` (the hoisted body of `f`).
-pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Plan {
-    let mut facts = Facts {
-        module,
-        groups: AliasGroups::default(),
-        pinned: BTreeSet::new(),
-        returned: BTreeSet::new(),
-        decl: BTreeMap::new(),
-        types: BTreeMap::new(),
-        parents: Vec::new(),
-        inflow: BTreeMap::new(),
-    };
-    facts.pinned.extend(f.params.iter().map(|p| p.name.clone()));
-    facts.rel_block(body, None);
-    let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned).chain(&facts.returned));
-    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeMap::new(), lone: BTreeSet::new() };
+// @sace-calls scan
+// @sace-calls guard_group
+/// Analyse `body` (the hoisted body of `f`); `fresh` are the fresh-returning user functions.
+pub(super) fn plan(module: &MirModule, fresh: &BTreeSet<String>, f: &MirFunction, body: &[MirStmt]) -> Plan {
+    let facts = Facts::scan(module, fresh, f, body);
+    let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned).chain(&facts.returned).chain(facts.params.keys()));
+    let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeMap::new(), lone: BTreeSet::new(), guarded: BTreeMap::new() };
     for members in groups.values() {
         // A returned group keeps its final value, so only its overwrites release (`keep` = new).
         let returned = members.iter().any(|m| facts.returned.contains(m));
+        facts.guard_group(members, returned, &mut out);
         let fed_fresh = |m: &String| facts.inflow.get(m).is_none_or(|from| from.iter().all(|n| staging(n)));
         let lone = members.iter().filter(|m| !staging(m)).count() == 1 && members.iter().all(fed_fresh);
         let blocks: Option<BTreeSet<usize>> = members.iter().filter_map(|m| facts.decl.get(m).copied()).collect();
         let outer = blocks.and_then(|b| facts.rel_outermost(&b));
-        let Some(outer) = outer.filter(|_| !members.iter().any(|m| facts.pinned.contains(m))) else { continue };
+        let Some(outer) = outer.filter(|_| !members.iter().any(|m| facts.pinned.contains(m) || facts.params.contains_key(m))) else { continue };
         let released = |m: &String| facts.types.get(m).filter(|ty| facts.decl.get(m) == Some(&Some(outer)) && releasable_type(module, ty));
         // A released `lone` local releases every value its staging moves hand it.
         let owner = members.iter().find(|m| !staging(m)).filter(|m| lone && released(m).is_some());
@@ -121,7 +144,7 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
             }
             if members.iter().all(|o| o == m || read_once(o)) && handle_leaf(ty) && !m.starts_with('$') {
                 let temps = members.iter().filter(|o| *o != m).filter_map(|o| facts.types.get(o).filter(|t| handle_leaf(t)).map(|t| (o.clone(), t.clone())));
-                out.reassign.insert(m.clone(), temps.collect());
+                out.reassign.insert(m.clone(), Reassign { temps: temps.collect(), guard: None });
             }
             if owner == Some(m) && !returned {
                 out.lone.insert(m.clone());
@@ -166,7 +189,35 @@ fn alias_seed(module: &MirModule, target: &str, value: &MirExpr) -> bool {
     target.starts_with("$al") && matches!(&value.kind, MirExprKind::Local(src) if src.starts_with("$rd")) && !holds_unretained(module, &value.ty)
 }
 
-impl Facts<'_> {
+impl<'m> Facts<'m> {
+    /// Every fact of `body` (of `f`): `read` parameters are tracked apart, any other is pinned.
+    fn scan(module: &'m MirModule, fresh: &'m BTreeSet<String>, f: &MirFunction, body: &[MirStmt]) -> Self {
+        let mut facts = Facts {
+            module,
+            fresh,
+            groups: AliasGroups::default(),
+            pinned: BTreeSet::new(),
+            params: BTreeMap::new(),
+            seq: BTreeMap::new(),
+            scrubbed: BTreeSet::new(),
+            ret_borrowed: false,
+            returned: BTreeSet::new(),
+            decl: BTreeMap::new(),
+            types: BTreeMap::new(),
+            parents: Vec::new(),
+            inflow: BTreeMap::new(),
+        };
+        for p in &f.params {
+            if p.mode == ParamMode::Read {
+                facts.params.insert(p.name.clone(), p.ty.clone());
+            } else {
+                facts.pinned.insert(p.name.clone());
+            }
+        }
+        facts.rel_block(body, None);
+        facts
+    }
+
     fn rel_block(&mut self, stmts: &[MirStmt], parent: Option<usize>) {
         let id = self.parents.len();
         self.parents.push(parent);
@@ -177,8 +228,14 @@ impl Facts<'_> {
 
     /// The block of `blocks` enclosing all the others, if any: a group dies with it, since
     /// members declared in nested blocks are dead by then (only that block's members release).
+    // @sace-calls rel_encloses
     fn rel_outermost(&self, blocks: &BTreeSet<usize>) -> Option<usize> {
-        let encloses = |outer: usize, mut b: usize| loop {
+        blocks.iter().copied().find(|&o| blocks.iter().all(|&b| self.rel_encloses(o, b)))
+    }
+
+    /// `true` if block `outer` is block `b` or encloses it.
+    fn rel_encloses(&self, outer: usize, mut b: usize) -> bool {
+        loop {
             if b == outer {
                 return true;
             }
@@ -186,15 +243,17 @@ impl Facts<'_> {
                 Some(up) => b = up,
                 None => return false,
             }
-        };
-        blocks.iter().copied().find(|&o| blocks.iter().all(|&b| encloses(o, b)))
+        }
     }
 
+    // @sace-calls param_written
     fn rel_stmt(&mut self, stmt: &MirStmt, block: usize) {
         match stmt {
             MirStmt::Let { name, ty, value } => {
                 let first = self.decl.insert(name.clone(), Some(block)).is_none();
-                if !first {
+                if first {
+                    self.seq.insert(name.clone(), self.seq.len());
+                } else {
                     self.decl.insert(name.clone(), None);
                 }
                 self.types.insert(name.clone(), ty.clone());
@@ -205,11 +264,13 @@ impl Facts<'_> {
                 self.rel_scan(value);
             }
             MirStmt::Assign { place, value } => {
+                self.param_written(&place.local);
                 let holds = !place.fields.is_empty() || holds_any(self.module, &place.ty);
                 self.rel_flow(&place.local, holds, value);
                 self.rel_scan(value);
             }
             MirStmt::ArraySet { place, index, value } => {
+                self.param_written(&place.local);
                 self.rel_flow(&place.local, true, value);
                 self.rel_scan(index);
                 self.rel_scan(value);
@@ -246,14 +307,25 @@ impl Facts<'_> {
             MirStmt::TrapIf { cond, .. } => self.rel_scan(cond),
             MirStmt::Return(Some(e)) => {
                 let c = self.rel_carried(e);
+                self.ret_borrowed |= c.borrowed;
                 self.returned.extend(c.names);
                 self.rel_scan(e);
             }
             MirStmt::Expr(e) => self.rel_scan(e),
-            MirStmt::Drop(place) if self.module.needs_drop(&place.ty) => {
-                self.pinned.insert(place.local.clone());
+            MirStmt::Drop(place) => {
+                if self.module.needs_drop(&place.ty) {
+                    self.pinned.insert(place.local.clone());
+                }
+                self.scrubbed.insert(place.local.clone());
             }
-            MirStmt::Return(None) | MirStmt::Drop(_) | MirStmt::Break | MirStmt::Continue => {}
+            MirStmt::Return(None) | MirStmt::Break | MirStmt::Continue => {}
+        }
+    }
+
+    /// A written parameter no longer holds the caller's handle only: its group stays pinned.
+    fn param_written(&mut self, local: &str) {
+        if self.params.remove(local).is_some() {
+            self.pinned.insert(local.to_string());
         }
     }
 
@@ -296,8 +368,9 @@ impl Facts<'_> {
             // A slice element is borrowed from the viewed storage, like a container read (P0-4).
             MirExprKind::View { op: ViewOp::SliceGet, .. } => out.borrowed = true,
             MirExprKind::ArrayLit(items) | MirExprKind::View { args: items, .. } => items.iter().for_each(|v| add(self.rel_carried(v), out)),
-            // A trusted `sal_std_*` extern returns fresh handles, never one of its arguments.
-            MirExprKind::Call { callee, .. } if std_extern_call(self.module, callee) => {}
+            // A trusted `sal_std_*` extern or a fresh-returning user function returns fresh
+            // handles, never one of its arguments.
+            MirExprKind::Call { callee, .. } if std_extern_call(self.module, callee) || self.fresh.contains(callee) => {}
             MirExprKind::Call { args, .. } => {
                 for a in args {
                     match a {

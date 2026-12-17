@@ -49,7 +49,8 @@ impl Inserter<'_> {
     /// Release the value saved in `copy`, then scrub an aggregate copy: it may hold inline
     /// secret bytes (its marks land on released handles, a no-op).
     fn release_copy(&mut self, copy: String, ty: MirType, out: &mut Vec<MirStmt>) {
-        self.release_leaves(MirExpr::new(ty.clone(), MirExprKind::Local(copy.clone())), 0, out);
+        let zero = MirExpr::new(INT64, MirExprKind::Int(0));
+        self.release_leaves(MirExpr::new(ty.clone(), MirExprKind::Local(copy.clone())), 0, &zero, out);
         if ty.is_aggregate() {
             out.push(MirStmt::Drop(MirPlace { local: copy, fields: Vec::new(), ty }));
         }
@@ -63,11 +64,11 @@ impl Inserter<'_> {
     /// scopes: such a local is aliased (or it is `lone` and never saves), so its dead value may
     /// still be shared and is left to the group, but the copy dies here.
     pub(super) fn exit_releases(&mut self, from: usize) -> Vec<MirStmt> {
-        let locals: Vec<(String, MirType)> = self.scopes.iter().skip(from).rev().flat_map(|s| s.locals.iter().rev().cloned()).collect();
+        let locals: Vec<(String, MirType, MirExpr)> = self.scopes.iter().skip(from).rev().flat_map(|s| s.locals.iter().rev().cloned()).collect();
         let mut out = Vec::new();
-        for (name, ty) in &locals {
+        for (name, ty, keep) in &locals {
             if !self.scopes.iter().any(|s| s.dropped.contains(name)) {
-                self.release_leaves(MirExpr::new(ty.clone(), MirExprKind::Local(name.clone())), 0, &mut out);
+                self.release_leaves(MirExpr::new(ty.clone(), MirExprKind::Local(name.clone())), 0, keep, &mut out);
             }
             let saved = self.scopes.iter().rev().flat_map(|s| s.stash.iter().rev()).filter(|(l, ..)| l == name);
             let saved: Vec<(String, MirType)> = saved.map(|(_, copy, t)| (copy.clone(), t.clone())).collect();
@@ -75,7 +76,7 @@ impl Inserter<'_> {
                 self.release_copy(copy, t, &mut out);
             }
         }
-        let stale = self.scopes.iter().skip(from).flat_map(|s| s.stash.iter()).filter(|(l, ..)| !locals.iter().any(|(n, _)| n == l));
+        let stale = self.scopes.iter().skip(from).flat_map(|s| s.stash.iter()).filter(|(l, ..)| !locals.iter().any(|(n, ..)| n == l));
         out.extend(stale.filter(|(.., t)| t.is_aggregate()).map(|(_, copy, t)| MirStmt::Drop(MirPlace { local: copy.clone(), fields: Vec::new(), ty: t.clone() })));
         out
     }
@@ -84,32 +85,32 @@ impl Inserter<'_> {
     // @sace-calls handle_leaf
     // @sace-calls release_call
     // @sace-calls release_variants
-    /// Release every handle leaf of side-effect-free place `e`.
-    fn release_leaves(&mut self, e: MirExpr, depth: usize, out: &mut Vec<MirStmt>) {
+    /// Release every handle leaf of side-effect-free place `e` (unless it is the handle `keep`).
+    fn release_leaves(&mut self, e: MirExpr, depth: usize, keep: &MirExpr, out: &mut Vec<MirStmt>) {
         let ty = e.ty.clone();
         if depth > MAX_DEPTH || !holds_leaf(self.module, &ty) {
             return;
         }
         match &ty {
             t if handle_leaf(t) => {
-                out.push(release_call(e, MirExpr::new(INT64, MirExprKind::Int(0))));
+                out.push(release_call(e, keep.clone()));
                 self.count += 1;
             }
             MirType::Record(name) => {
                 let fields = self.module.records.get(name).map(|r| r.fields.clone()).unwrap_or_default();
                 for f in fields {
                     let read = MirExpr::new(f.ty.clone(), MirExprKind::Field { base: Box::new(e.clone()), field: f.name.clone() });
-                    self.release_leaves(read, depth + 1, out);
+                    self.release_leaves(read, depth + 1, keep, out);
                 }
             }
             MirType::Array(elem, len) => {
                 for i in 0..*len {
                     let index = MirExpr::new(INT64, MirExprKind::Int(i128::try_from(i).unwrap_or(0)));
                     let read = MirExpr::new((**elem).clone(), MirExprKind::ArrayGet { array: Box::new(e.clone()), index: Box::new(index) });
-                    self.release_leaves(read, depth + 1, out);
+                    self.release_leaves(read, depth + 1, keep, out);
                 }
             }
-            MirType::Choice(name) => self.release_variants(e, name, depth, out),
+            MirType::Choice(name) => self.release_variants(e, name, depth, keep, out),
             _ => {}
         }
     }
@@ -126,7 +127,7 @@ impl Inserter<'_> {
     /// payload is live. A payload binding is a stack copy of its field, qualified like a user
     /// `match` binding (the variant's declared field qualifiers, under an outer `Secret` of `e`):
     /// one holding secret storage is scrubbed by a `Drop` after its releases.
-    fn release_variants(&mut self, e: MirExpr, name: &str, depth: usize, out: &mut Vec<MirStmt>) {
+    fn release_variants(&mut self, e: MirExpr, name: &str, depth: usize, keep: &MirExpr, out: &mut Vec<MirStmt>) {
         let variants = self.module.choices.get(name).map(|c| c.variants.clone()).unwrap_or_default();
         let rows = self.module.scrubs.fields.get(name).cloned().unwrap_or_default();
         let outer_secret = matches!(self.held_qual(&e), SecretQual::Secret(_));
@@ -147,7 +148,7 @@ impl Inserter<'_> {
                     self.quals.push((local.clone(), whole_qual(qual)));
                 }
                 bindings.push(MirBinding { local: local.clone(), field: f.name.clone(), ty: f.ty.clone() });
-                self.release_leaves(MirExpr::new(f.ty.clone(), MirExprKind::Local(local)), depth + 1, &mut body);
+                self.release_leaves(MirExpr::new(f.ty.clone(), MirExprKind::Local(local)), depth + 1, keep, &mut body);
             }
             body.append(&mut scrubs);
             arms.push(MirArm { pattern: MirPattern::Variant { name: v.name.clone(), tag: v.tag, bindings }, body });
