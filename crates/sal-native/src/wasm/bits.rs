@@ -50,21 +50,23 @@ impl WasmEmitter<'_> {
     // @sace-calls trap_exit
     /// Pops a shift / rotate count, traps unless `0 <= count < bit_width(value_width)`, and
     /// returns a local holding the count in the shifted value's representation.
-    fn store_checked_count(&mut self, count_width: IntWidth, value_width: IntWidth) -> u32 {
+    fn store_checked_count(&mut self, count_width: IntWidth, value_width: IntWidth, proved: bool) -> u32 {
         let (cvty, vvty) = (int_val_type(count_width), int_val_type(value_width));
         let count = self.fresh_local(cvty);
         self.code.local_set(count);
-        self.code.local_get(count);
-        let bits = value_width.bit_width();
-        if cvty == ValType::I64 {
-            self.code.i64_const(i64::from(bits));
-            self.code.op(0x5A);
-        } else {
-            self.code.i32_const(bits.cast_signed());
-            self.code.op(0x4F);
+        if !proved {
+            self.code.local_get(count);
+            let bits = value_width.bit_width();
+            if cvty == ValType::I64 {
+                self.code.i64_const(i64::from(bits));
+                self.code.op(0x5A);
+            } else {
+                self.code.i32_const(bits.cast_signed());
+                self.code.op(0x4F);
+            }
+            let exit = self.trap_exit();
+            trap_if_top(&mut self.code, exit);
         }
-        let exit = self.trap_exit();
-        trap_if_top(&mut self.code, exit);
         if cvty == vvty {
             return count;
         }
@@ -79,7 +81,7 @@ impl WasmEmitter<'_> {
     // @sace-calls store_checked_count
     // @sace-calls const_shift_count
     /// `&`, `|`, `^`, `<<` and `>>` (arithmetic for signed, logical for unsigned widths).
-    pub fn emit_bitwise_op(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
+    pub fn emit_bitwise_op(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr, proved: bool) -> Result<WasmScalar, WasmError> {
         let lw = self.emit_int_operand(lhs, "bitwise operators")?;
         let wide = int_val_type(lw) == ValType::I64;
         let pick = |narrow: u8, wide_op: u8| if wide { wide_op } else { narrow };
@@ -93,7 +95,7 @@ impl WasmEmitter<'_> {
                     }
                 } else {
                     let rw = self.emit_int_operand(rhs, "bitwise operators")?;
-                    let count = self.store_checked_count(rw, lw);
+                    let count = self.store_checked_count(rw, lw, proved);
                     self.code.local_get(count);
                 }
                 match op {
@@ -143,7 +145,7 @@ impl WasmEmitter<'_> {
     /// `rotateLeft(v, n)` / `rotateRight(v, n)`: checked count (elided for in-range literals),
     /// then a native 32/64-bit rotate or, for 8/16-bit widths, `(m << n) | (m >> (bits - n))` on
     /// the masked value.
-    pub fn emit_rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr) -> Result<WasmScalar, WasmError> {
+    pub fn emit_rotate(&mut self, left: bool, value: &MirExpr, count: &MirExpr, proved: bool) -> Result<WasmScalar, WasmError> {
         let width = self.emit_int_operand(value, "rotate")?;
         let bits = width.bit_width();
         if let Some(c) = const_shift_count(count, width) {
@@ -179,7 +181,7 @@ impl WasmEmitter<'_> {
         let v = self.fresh_local(int_val_type(width));
         self.code.local_set(v);
         let cw = self.emit_int_operand(count, "rotate")?;
-        let n = self.store_checked_count(cw, width);
+        let n = self.store_checked_count(cw, width, proved);
         if 32 <= bits {
             self.code.local_get(v);
             self.code.local_get(n);

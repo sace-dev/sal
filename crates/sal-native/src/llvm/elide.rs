@@ -79,7 +79,7 @@ fn elide_plan(fir: &sal_mir::fir::FirModule, valid: &BTreeMap<String, &FnFacts>,
 /// `entries` are the exported roots (`None`: every function is exported).
 #[must_use]
 pub fn elide_proved_contracts(module: &Module, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> (Module, ElisionReport) {
-    let el = elide_proved(module, facts, entries, allow_smt);
+    let el = elide_proved(module, sal_core::TargetId::Native, facts, entries, allow_smt);
     (el.module, el.report)
 }
 
@@ -108,8 +108,8 @@ pub(crate) struct Elided {
 // @sace-calls elide_all_proved
 // @sace-calls without_requires
 /// [`elide_proved_contracts`], plus body certificates and `requires`-free clone candidates.
-pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> Elided {
-    let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
+pub(crate) fn elide_proved(module: &Module, target: sal_core::TargetId, facts: &ProvedFacts, entries: Option<&[&str]>, allow_smt: bool) -> Elided {
+    let resolved = sal_core::resolve_module_for_target_cow(module, target);
     let module = resolved.as_ref();
     let mut report = ElisionReport::default();
     let spec = match lower_module_to_spec_mir(module, entries) {
@@ -129,16 +129,16 @@ pub(crate) fn elide_proved(module: &Module, facts: &ProvedFacts, entries: Option
             valid.insert(f.name.clone(), ff);
             continue;
         }
-        let native_name = sal_core::target_override_spec_name(&f.name, sal_core::TargetId::Native);
-        if let Some(ff) = facts.functions.get(&native_name) {
-            let mut native_fn = f.clone();
-            native_fn.name.clone_from(&native_name);
-            if ff.fir_hash == fir_fn_hash(&fir, &native_fn) {
+        let target_name = sal_core::target_override_spec_name(&f.name, target);
+        if let Some(ff) = facts.functions.get(&target_name) {
+            let mut target_fn = f.clone();
+            target_fn.name.clone_from(&target_name);
+            if ff.fir_hash == fir_fn_hash(&fir, &target_fn) {
                 valid.insert(f.name.clone(), ff);
                 continue;
             }
         }
-        if direct.is_some() || facts.functions.contains_key(&native_name) {
+        if direct.is_some() || facts.functions.contains_key(&target_name) {
             report.notes.push(format!("`{}`: FIR hash mismatch (stale facts), nothing elided", f.name));
         }
     }

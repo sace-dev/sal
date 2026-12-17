@@ -175,13 +175,15 @@ pub fn emit_float_binop(
 }
 
 // @sace-calls trap_exit
-pub fn emit_checked_wasm_int_cast(emitter: &mut WasmEmitter<'_>, sw: IntWidth, dw: IntWidth) {
+pub fn emit_checked_wasm_int_cast(emitter: &mut WasmEmitter<'_>, sw: IntWidth, dw: IntWidth, proved: bool) {
     if sw == dw {
         return;
     }
-    if IntWidth::can_widen(sw, dw) {
+    if proved || IntWidth::can_widen(sw, dw) {
         if sw.bit_width() <= 32 && dw.bit_width() == 64 {
             emitter.code.op(if sw.is_signed() { 0xAC } else { 0xAD });
+        } else if sw.bit_width() == 64 && dw.bit_width() <= 32 {
+            emitter.code.op(0xA7);
         }
         return;
     }
@@ -233,6 +235,7 @@ pub fn emit_checked_wasm_cast(
     emitter: &mut WasmEmitter<'_>,
     src: WasmScalar,
     dst: WasmScalar,
+    proved: bool,
 ) {
     if src == dst {
         return;
@@ -242,7 +245,7 @@ pub fn emit_checked_wasm_cast(
         return;
     }
     if let (WasmScalar::Int(sw), WasmScalar::Int(dw)) = (src, dst) {
-        emit_checked_wasm_int_cast(emitter, sw, dw);
+        emit_checked_wasm_int_cast(emitter, sw, dw, proved);
         return;
     }
     let src_vty = wasm_val_type(src);

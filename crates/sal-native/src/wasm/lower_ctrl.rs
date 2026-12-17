@@ -20,13 +20,13 @@ pub(super) enum PlaceRef {
 
 impl WasmEmitter<'_> {
     // @sace-calls emit_stmt
-    pub fn emit_block(&mut self, stmts: &[MirStmt]) -> Result<(), WasmError> {
+    
+pub fn emit_block(&mut self, stmts: &[MirStmt]) -> Result<(), WasmError> {
         for stmt in stmts {
             self.emit_stmt(stmt)?;
         }
         Ok(())
     }
-
     // @sace-calls emit_let
     // @sace-calls emit_assign
     // @sace-calls emit_if
@@ -41,6 +41,7 @@ impl WasmEmitter<'_> {
     // @sace-calls heap_fail
     // @sace-calls wasm_scrub
     // @sace-calls heap_mark_secrets
+    // @sace-calls wasm_proved_stmt
     fn emit_stmt(&mut self, stmt: &MirStmt) -> Result<(), WasmError> {
         match stmt {
             MirStmt::Let { name, ty, value } => self.emit_let(name, ty, value).and_then(|()| self.heap_mark_secrets(&MirPlace { local: name.clone(), fields: Vec::new(), ty: ty.clone() })),
@@ -50,8 +51,12 @@ impl WasmEmitter<'_> {
             MirStmt::ForRange { var, ty, start, end, body } => self.emit_for_range(var, ty, start, end, body),
             MirStmt::Break => self.emit_loop_exit(true),
             MirStmt::Continue => self.emit_loop_exit(false),
-            MirStmt::ArraySet { place, index, value } => self.emit_array_set(place, index, value),
+            MirStmt::ArraySet { place, index, value } => {
+                let kind = if matches!(place.ty, MirType::Slice(_)) { sal_mir::fir::SiteKind::SliceBounds } else { sal_mir::fir::SiteKind::ArrayBounds };
+                self.emit_array_set(place, index, value, self.wasm_proved_stmt(stmt, kind))
+            }
             MirStmt::Match { scrutinee, arms } => self.emit_match(scrutinee, arms),
+            MirStmt::TrapIf { code: sal_mir::mir::TRAP_CONTRACT, .. } if self.wasm_proved_stmt(stmt, sal_mir::fir::SiteKind::Contract) => Ok(()),
             MirStmt::TrapIf { cond, .. } => self.emit_trap_if(cond),
             MirStmt::Return(value) => self.emit_return(value.as_ref()),
             MirStmt::Expr(e) => self.emit_expr_stmt(e),

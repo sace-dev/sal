@@ -164,7 +164,7 @@ pub fn emit_dec_cast(emitter: &mut WasmEmitter<'_>, src: WasmScalar, dst: WasmSc
             };
             emitter.call_rt(sym);
             emit_check_arith_error(emitter);
-            emit_checked_wasm_int_cast(emitter, src_w, dw);
+            emit_checked_wasm_int_cast(emitter, src_w, dw, false);
         }
         (WasmScalar::F32 | WasmScalar::F64, WasmScalar::Decimal) => {
             if src == WasmScalar::F32 { emitter.code.op(0xBB); }

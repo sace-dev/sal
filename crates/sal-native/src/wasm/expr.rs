@@ -40,11 +40,12 @@ impl WasmEmitter<'_> {
     // @sace-calls wasm_wide_to_narrow
     // @sace-calls wasm_wide_popcount
     // @sace-calls own_scalar
+    // @sace-calls wasm_proved
     pub fn emit_scalar(&mut self, e: &MirExpr) -> Result<WasmScalar, WasmError> {
         match &e.kind {
             MirExprKind::Runtime { symbol, args, check_error } => return self.emit_runtime(symbol, args, *check_error, &e.ty),
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => return self.own_scalar(e),
-            MirExprKind::View { op, args } => return self.emit_view_scalar(*op, args, &e.ty),
+            MirExprKind::View { op, args } => return self.emit_view_scalar(*op, args, &e.ty, self.wasm_proved(e, sal_mir::fir::SiteKind::SliceBounds)),
             MirExprKind::Str(text) => return self.emit_str_lit(text),
             _ => {}
         }
@@ -63,22 +64,22 @@ impl WasmEmitter<'_> {
             MirExprKind::Local(name) => self.emit_local(name)?,
             MirExprKind::Field { .. } | MirExprKind::ArrayGet { .. } => {
                 let loc = match &e.kind {
-                    MirExprKind::ArrayGet { array, index } => self.emit_array_get(array, index)?,
+                    MirExprKind::ArrayGet { array, index } => self.emit_array_get(array, index, self.wasm_proved(e, sal_mir::fir::SiteKind::ArrayBounds))?,
                     _ => self.agg_loc(e)?,
                 };
                 let off = self.push_loc_base(&loc, 0);
                 self.wasm_load_scalar(scalar, off);
             }
-            MirExprKind::Unary { op, operand } => return self.emit_unary(*op, operand),
-            MirExprKind::Binary { op, lhs, rhs } => return self.emit_binary(*op, lhs, rhs),
+            MirExprKind::Unary { op, operand } => return self.emit_unary(e, *op, operand),
+            MirExprKind::Binary { op, lhs, rhs } => return self.emit_binary(e, *op, lhs, rhs),
             MirExprKind::Cast(inner) if matches!(inner.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) => {
                 return super::wide::wasm_wide_to_narrow(self, inner, scalar);
             }
             MirExprKind::Cast(inner) => {
                 let src = self.emit_scalar(inner)?;
-                emit_checked_wasm_cast(self, src, scalar);
+                emit_checked_wasm_cast(self, src, scalar, self.wasm_proved(e, sal_mir::fir::SiteKind::CastOverflow));
             }
-            MirExprKind::Rotate { left, value, count } => return self.emit_rotate(*left, value, count),
+            MirExprKind::Rotate { left, value, count } => return self.emit_rotate(*left, value, count, self.wasm_proved(e, sal_mir::fir::SiteKind::RotateCount)),
             MirExprKind::BitCount(kind, value) if matches!(value.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) => {
                 return super::wide::wasm_wide_popcount(self, *kind, value);
             }
@@ -112,7 +113,7 @@ impl WasmEmitter<'_> {
     }
 
     // @sace-calls emit_bit_not
-    fn emit_unary(&mut self, op: UnaryOp, operand: &MirExpr) -> Result<WasmScalar, WasmError> {
+    fn emit_unary(&mut self, e: &MirExpr, op: UnaryOp, operand: &MirExpr) -> Result<WasmScalar, WasmError> {
         if op == UnaryOp::BitNot {
             return self.emit_bit_not(operand);
         }
@@ -123,7 +124,8 @@ impl WasmEmitter<'_> {
                 Ok(WasmScalar::Decimal)
             }
             (UnaryOp::Neg, WasmScalar::Int(w)) => {
-                let res = emit_checked_wasm_int_neg(self, w);
+                let no_ovf = self.wasm_proved(e, sal_mir::fir::SiteKind::NegOverflow);
+                let res = emit_checked_wasm_int_neg(self, w, no_ovf);
                 self.lower_msg(res)
             }
             (UnaryOp::Neg, WasmScalar::F32) => {
@@ -147,12 +149,13 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_logical
     // @sace-calls wasm_wide_cmp
     // @sace-calls int32_binop_provably_safe
-    fn emit_binary(&mut self, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
+    fn emit_binary(&mut self, e: &MirExpr, op: BinOp, lhs: &MirExpr, rhs: &MirExpr) -> Result<WasmScalar, WasmError> {
+        use sal_mir::fir::SiteKind;
         if matches!(lhs.ty, MirType::Int(sal_core::numeric::IntWidth::Int128 | sal_core::numeric::IntWidth::UInt128)) {
             return super::wide::wasm_wide_cmp(self, op, lhs, rhs);
         }
         if op.is_bitwise() {
-            return self.emit_bitwise_op(op, lhs, rhs);
+            return self.emit_bitwise_op(op, lhs, rhs, self.wasm_proved(e, SiteKind::ShiftCount));
         }
         if matches!(op, BinOp::And | BinOp::Or) {
             return self.emit_logical(op == BinOp::And, lhs, rhs);
@@ -162,11 +165,24 @@ impl WasmEmitter<'_> {
         if wasm_val_type(lt) != wasm_val_type(rt) {
             return self.fail(format!("mismatched operand types for `{op}`"));
         }
+        let no_ovf = match op {
+            BinOp::Add => self.wasm_proved(e, SiteKind::AddOverflow),
+            BinOp::Sub => self.wasm_proved(e, SiteKind::SubOverflow),
+            BinOp::Mul => self.wasm_proved(e, SiteKind::MulOverflow),
+            BinOp::Div => self.wasm_proved(e, SiteKind::DivOverflow),
+            BinOp::Rem => self.wasm_proved(e, SiteKind::RemOverflow),
+            _ => false,
+        };
+        let no_zero = match op {
+            BinOp::Div => self.wasm_proved(e, SiteKind::DivZero),
+            BinOp::Rem => self.wasm_proved(e, SiteKind::RemZero),
+            _ => false,
+        };
         let res = match lt {
             WasmScalar::Decimal => emit_dec_binop(self, op),
             WasmScalar::Int(IntWidth::Int32)
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                    && super::range::int32_binop_provably_safe(op, lhs, rhs) =>
+                    && (no_ovf || super::range::int32_binop_provably_safe(op, lhs, rhs)) =>
             {
                 self.code.op(match op {
                     BinOp::Add => 0x6A,
@@ -175,8 +191,8 @@ impl WasmEmitter<'_> {
                 });
                 Ok(WasmScalar::Int(IntWidth::Int32))
             }
-            WasmScalar::Int(w) => emit_checked_wasm_int_binop(self, op, w),
-            WasmScalar::Bool => emit_checked_wasm_int_binop(self, op, IntWidth::Int64),
+            WasmScalar::Int(w) => emit_checked_wasm_int_binop(self, op, w, no_ovf, no_zero),
+            WasmScalar::Bool => emit_checked_wasm_int_binop(self, op, IntWidth::Int64, false, false),
             WasmScalar::F32 => emit_float_binop(&mut self.code, op, true),
             WasmScalar::F64 => emit_float_binop(&mut self.code, op, false),
         };

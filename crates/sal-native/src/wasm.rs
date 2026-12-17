@@ -19,6 +19,7 @@ mod lower;
 mod lower_ctrl;
 mod numeric;
 mod p112;
+pub mod proofs;
 mod str_lower;
 
 use sal_mir::mir::{MirError, MirFunction, MirLinkage, MirModule, MirParam, MirType};
@@ -82,6 +83,7 @@ pub(crate) struct ModCtx<'m> {
     pub(crate) mem_bytes: u32,
     /// First dynamic-heap byte (`align8(mem_bytes + rodata_len)`), used once a body calls a heap helper.
     pub(crate) heap_base: u32,
+    pub(crate) proved: crate::llvm::elide_body::ProvedNodes,
 }
 
 // @sace-calls mir_error_parts
@@ -108,10 +110,10 @@ fn reserved(function: &str, message: String) -> WasmError {
 // @sace-calls reserved
 // @sace-calls collect_rodata
 /// Call targets plus the interned function type index of every defined function.
-fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
+fn build_ctx<'m>(mir: &'m MirModule, ordered: &[&'m MirFunction], types: &mut Vec<FuncType>, rodata: rodata::RodataPool, mem_bytes: u32, proved: crate::llvm::elide_body::ProvedNodes) -> Result<(ModCtx<'m>, Vec<u32>), WasmError> {
     let helper_base = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
     let heap_base = heap::heap_base(mem_bytes, u32::try_from(rodata.bytes.len()).unwrap_or(u32::MAX));
-    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes, heap_base };
+    let mut ctx = ModCtx { mir, fns: BTreeMap::new(), externs: BTreeMap::new(), helper_base, rodata, mem_bytes, heap_base, proved };
     for ext in &mir.externs {
         // Externs WebAssembly 1.0 cannot express stay unbound (calling one fails closed).
         if let Ok((func_type, ret)) = layout::func_type(mir, &ext.name, &ext.params, &ext.ret, true) {
@@ -307,7 +309,7 @@ pub const MAX_WASM_MEMORY_PAGES: u32 = 1024;
 const WASM_PAGE_BYTES: u32 = 65_536;
 
 /// Build options for compiling a SAL [`Module`] to WebAssembly 1.0.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WasmBuildOptions {
     /// Initial linear-memory size in 64 KiB WebAssembly pages (`1..=1024`; defaults to `1` + rodata pages).
     pub initial_memory_pages: Option<u32>,
@@ -315,6 +317,10 @@ pub struct WasmBuildOptions {
     pub opt_size: bool,
     /// Release build profile (`--release`).
     pub release: bool,
+    /// Signed proof facts (`sal prove --emit-facts`) for fail-closed check elision.
+    pub proved_facts: Option<sal_mir::facts::ProvedFacts>,
+    /// Also admit two-solver SMT facts (`--elide=smt`) for contract elision.
+    pub elide_smt: bool,
 }
 
 /// Compile a type-checked SAL [`Module`] to a WebAssembly 1.0 binary with explicit [`WasmBuildOptions`].
@@ -325,17 +331,15 @@ pub fn compile_module_wasm_with_options(module: &Module, opts: WasmBuildOptions)
     compile_module_wasm_for_entries_with_options(module, None, opts)
 }
 
-// @sace-calls prepare_mir
+// @sace-calls lower_wasm_mir_with_proofs
 // @sace-calls resolve_heap
 // @sace-calls is_used
 // @sace-calls globals
 // @sace-calls memory_pages
 // @sace-calls append
-/// Compile a type-checked SAL [`Module`] to WebAssembly 1.0 with explicit [`WasmBuildOptions`],
-/// optionally pruning to `entries`.
-///
+/// Compile a type-checked SAL [`Module`] to WebAssembly 1.0 with [`WasmBuildOptions`], optionally pruning to `entries`.
 /// # Errors
-/// Returns [`WasmError::Lower`] or [`WasmError::Module`] on invalid options, lowering, or link failure.
+/// Returns [`WasmError`] on invalid options, lowering, or link failure.
 pub fn compile_module_wasm_for_entries_with_options(
     module: &Module,
     entries: Option<&[&str]>,
@@ -350,10 +354,7 @@ pub fn compile_module_wasm_for_entries_with_options(
             "invalid WASM initial memory pages `{p}`: expected {MIN_WASM_MEMORY_PAGES}..={MAX_WASM_MEMORY_PAGES}"
         )));
     }
-    let module = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Wasm);
-    // `Secret<T>` lowers to `T`; each scrub `Drop` zeroes its linear-memory bytes or fails closed.
-    let mut mir = sal_mir::mir::lower_module_to_mir(&module, entries).map_err(mir_error)?;
-    prepare_mir(&mut mir, &module, entries);
+    let (mir, proved) = proofs::lower_wasm_mir_with_proofs(module, entries, &opts)?;
     let mut ordered: Vec<&MirFunction> = mir.functions.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut rodata = rodata::collect_rodata(&mir, &ordered);
@@ -378,7 +379,7 @@ pub fn compile_module_wasm_for_entries_with_options(
     rodata.base = stack_bytes;
     layout::validate_layouts(&mir, stack_bytes)?;
     let mut types: Vec<FuncType> = Vec::new();
-    let (ctx, mut func_type_indices) = build_ctx(&mir, &ordered, &mut types, rodata, stack_bytes)?;
+    let (ctx, mut func_type_indices) = build_ctx(&mir, &ordered, &mut types, rodata, stack_bytes, proved)?;
     let lowered_wasm = sal_core::parallel::par_map(&ordered, 32, |&f| {
         let ret = ctx.fns.get(&f.name).map_or(RetShape::Void, |d| d.ret.clone());
         lower_wasm_function(&ctx, f, ret)

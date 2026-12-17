@@ -85,7 +85,7 @@ impl WasmEmitter<'_> {
                     None => self.fail(format!("record `{}` has no field `{field}`", type_name(&base.ty))),
                 }
             }
-            MirExprKind::ArrayGet { array, index } => self.emit_array_get(array, index),
+            MirExprKind::ArrayGet { array, index } => self.emit_array_get(array, index, self.wasm_proved(e, sal_mir::fir::SiteKind::ArrayBounds)),
             MirExprKind::ArrayLit(elems) => {
                 if let Some(addr) = self.ctx.rodata.lookup(elems, &e.ty) {
                     return Ok(MemLoc::Static(addr));
@@ -161,11 +161,11 @@ impl WasmEmitter<'_> {
                 }
                 let base = self.agg_loc(s)?;
                 let idx = self.emit_index(i)?;
-                let src = self.checked_elem_loc(&base, &e.ty, None, idx);
+                let src = self.checked_elem_loc(&base, &e.ty, None, idx, self.wasm_proved(e, sal_mir::fir::SiteKind::SliceBounds));
                 self.copy_bytes(&src, dst, mir.size_of(&e.ty));
                 Ok(())
             }
-            MirExprKind::View { op: op @ (ViewOp::AsSlice | ViewOp::SubSlice), args } => self.emit_view_into(*op, args, dst),
+            MirExprKind::View { op: op @ (ViewOp::AsSlice | ViewOp::SubSlice), args } => self.emit_view_into(*op, args, dst, self.wasm_proved(e, sal_mir::fir::SiteKind::SliceBounds)),
             MirExprKind::View { op: op @ (ViewOp::AsStrSlice | ViewOp::StrSubSlice), args } => self.emit_str_view_into(*op, args, dst),
             MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_agg_into(e, dst),
             _ if matches!(e.ty, MirType::Int(IntWidth::Int128 | IntWidth::UInt128)) => super::wide::wasm_wide_into(self, e, dst),

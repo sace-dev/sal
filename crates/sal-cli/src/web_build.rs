@@ -2,7 +2,7 @@
 //! `sal.manifest.json` workspace) compiles to `app.wasm` + `app.wasm.mjs`, every `web.chunks`
 //! island to `chunks/<name>.wasm` + `.wasm.mjs`; [`bundle`] then copies the `packages/sal-web`
 //! runtime (or writes a minimal embedded shell) and `web.assets`, and emits `index.html`,
-//! `_redirects` and `web-manifest.json`.
+//! `404.html`, `_redirects` and `web-manifest.json`.
 //!
 //! Without `--entry` or manifest `entries`, an app defining `salAppInit` / `salAppEvent` is
 //! tree-shaken to those hooks (so `--stdlib` drops native-only modules such as `stdlib::crypto`).
@@ -11,8 +11,8 @@
 //!
 //! Fail-closed: every compiled symbol must be WebAssembly-compatible (no `effects [io, net]`, no
 //! extern / `sal_std_*` FFI), every chunk / asset / runtime path must stay inside the workspace
-//! root, the output directory may not be or contain an input, and the bundle is staged and only
-//! swapped into place once complete ([`stage`]).
+//! root, the output directory may not be or contain an input, `--proofs` verifies signed facts
+//! fail-closed, and the bundle is staged and only swapped into place once complete ([`stage`]).
 
 mod bundle;
 mod runtime;
@@ -23,7 +23,11 @@ use crate::manifest::web::WebChunk;
 use crate::source::Loaded;
 use sal_codegen::{MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES, WasmBuildOptions};
 use sal_core::{Module, TargetId};
+use sal_mir::facts::ProvedFacts;
+use sal_prove::cache::hmac::hmac_load_key;
+use sal_prove::facts_sig::verify_signed_facts;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -31,13 +35,25 @@ use std::process::ExitCode;
 const APP_HOOKS: [&str; 2] = ["salAppInit", "salAppEvent"];
 
 const WEB_USAGE: &str =
-    "usage: sal build --target web [--entry <fn>]... [--wasm-memory-pages <1..=1024>] [--manifest <sal.manifest.json>] [--stdlib[=<dir>]] [<path>...] -o <out_dir>";
+    "usage: sal build --target web [--entry <fn>]... [--wasm-memory-pages <1..=1024>] [--proofs <facts>] [--elide=certified|smt] [--manifest <sal.manifest.json>] [--stdlib[=<dir>]] [<path>...] -o <out_dir>";
 
 struct WebRequest {
     input: Vec<String>,
     out: PathBuf,
     entries: Vec<String>,
     memory_pages: Option<u32>,
+    release: bool,
+    size: bool,
+    proofs: Option<String>,
+    elide_smt: bool,
+}
+
+/// Shared compile flags forwarded to every WASM unit (`app` and each lazy chunk).
+struct UnitProfile<'a> {
+    release: bool,
+    opt_size: bool,
+    facts: Option<&'a ProvedFacts>,
+    elide_smt: bool,
 }
 
 /// One compiled WebAssembly module and its ES2022 loader.
@@ -70,7 +86,7 @@ fn parse_pages(val: &str) -> Result<u32, String> {
 // @sace-calls take_entry
 // @sace-calls format_flag
 fn parse_web_flags(args: &[String]) -> Result<WebRequest, String> {
-    let mut req = WebRequest { input: Vec::new(), out: PathBuf::new(), entries: Vec::new(), memory_pages: None };
+    let mut req = WebRequest { input: Vec::new(), out: PathBuf::new(), entries: Vec::new(), memory_pages: None, release: false, size: false, proofs: None, elide_smt: false };
     let mut out = None;
     let mut cur = ArgCursor::new(args);
     while let Some((flag, inline)) = cur.next_arg() {
@@ -83,7 +99,16 @@ fn parse_web_flags(args: &[String]) -> Result<WebRequest, String> {
             }
             "--wasm-memory-pages" => req.memory_pages = Some(parse_pages(cur.value(flag, inline)?)?),
             "-o" | "--out" => out = Some(PathBuf::from(cur.value(flag, inline)?)),
-            "--release" | "--size" if inline.is_none() => {}
+            "--release" if inline.is_none() => req.release = true,
+            "--size" if inline.is_none() => {
+                req.release = true;
+                req.size = true;
+            }
+            "--proofs" => {
+                let val = cur.value(flag, inline).map_err(|_| "`--proofs` requires a facts file (`sal prove --emit-facts`)".to_owned())?;
+                req.proofs = Some(val.to_owned());
+            }
+            "--elide" if matches!(inline, Some("smt" | "certified")) => req.elide_smt = inline == Some("smt"),
             "--link" => return Err("`--link` applies to `--target native` objects".to_string()),
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{}` for `sal build --target web`", format_flag(other, inline)));
@@ -93,6 +118,24 @@ fn parse_web_flags(args: &[String]) -> Result<WebRequest, String> {
     }
     req.out = out.ok_or_else(|| format!("missing output directory `-o <out_dir>`\n{WEB_USAGE}"))?;
     Ok(req)
+}
+
+// @sace-calls hmac_load_key
+// @sace-calls verify_signed_facts
+/// Reads and verifies signed `--proofs` facts fail-closed (tampered/unsigned facts elide nothing).
+fn load_web_proofs(path: Option<&str>) -> Result<Option<ProvedFacts>, String> {
+    let Some(path) = path else { return Ok(None) };
+    let text = fs::read_to_string(path).map_err(|e| format!("reading proofs `{path}`: {e}"))?;
+    let verified = hmac_load_key().map_err(|e| format!("no key to verify it: {e}")).and_then(|key| verify_signed_facts(&text, &key));
+    match verified {
+        Ok(facts) => Ok(Some(facts)),
+        Err(e) => {
+            eprintln!("warning: proofs `{path}` failed facts signature verification ({e}): no contract check elided");
+            crate::output::line!("  proved contract checks elided: none (facts signature verification failed)");
+            crate::output::line!("  proved body checks elided: none (facts signature verification failed)");
+            Ok(None)
+        }
+    }
 }
 
 // @sace-calls analyze_module_targets
@@ -122,11 +165,12 @@ fn wasm_incompatibilities(module: &Module) -> Vec<String> {
 
 // @sace-calls retain_reachable_items
 // @sace-calls wasm_incompatibilities
+// @sace-calls proved_report
 // @sace-calls compile_module_wasm_with_options
 // @sace-calls compile_module_wasm_for_entries_with_options
 /// Resolves `module` for WebAssembly, tree-shakes it to `entries`, rejects any symbol that is
-/// not WebAssembly-compatible, and compiles it.
-fn compile_unit(module: &Module, entries: &[String], pages: Option<u32>, label: &str) -> Result<WasmUnit, String> {
+/// not WebAssembly-compatible, and compiles it (with verified `--proofs` elision when supplied).
+fn compile_unit(module: &Module, entries: &[String], pages: Option<u32>, prof: &UnitProfile<'_>, label: &str) -> Result<WasmUnit, String> {
     let resolved = sal_core::resolve_module_for_target_cow(module, TargetId::Wasm);
     let roots: Vec<&str> = entries.iter().map(String::as_str).collect();
     let shaken = if roots.is_empty() {
@@ -139,7 +183,25 @@ fn compile_unit(module: &Module, entries: &[String], pages: Option<u32>, label: 
     if !bad.is_empty() {
         return Err(format!("{label} is not WebAssembly-compatible (`--target web` is fail-closed):\n  {}", bad.join("\n  ")));
     }
-    let opts = WasmBuildOptions { initial_memory_pages: pages, opt_size: false, release: false };
+    if let Some(facts) = prof.facts {
+        let entry_opt = (!roots.is_empty()).then_some(roots.as_slice());
+        let (report, body) = sal_codegen::wasm::proofs::proved_report(target, facts, entry_opt, prof.elide_smt).unwrap_or_default();
+        for n in &report.notes {
+            eprintln!("note: {n}");
+        }
+        crate::output::line!(
+            "  [{label}] proved contract checks elided: {}",
+            if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") }
+        );
+        crate::output::line!("  [{label}] proved body checks elided: {}", if body.is_empty() { "none".to_string() } else { body.join(", ") });
+    }
+    let opts = WasmBuildOptions {
+        initial_memory_pages: pages,
+        opt_size: prof.opt_size,
+        release: prof.release,
+        proved_facts: prof.facts.cloned(),
+        elide_smt: prof.elide_smt,
+    };
     let built = if roots.is_empty() {
         sal_codegen::compile_module_wasm_with_options(target, opts)
     } else {
@@ -215,6 +277,7 @@ fn default_title(inputs: &[String]) -> String {
 // @sace-calls load_and_check
 // @sace-calls app_hook_entries
 // @sace-calls verify_dependency_targets
+// @sace-calls load_web_proofs
 // @sace-calls compile_unit
 // @sace-calls load_chunk
 // @sace-calls default_title
@@ -233,7 +296,9 @@ fn build_web(args: &[String]) -> Result<(), String> {
         req.entries = app_hook_entries(&loaded.module);
     }
     crate::source::verify_dependency_targets(&loaded, &[TargetId::Wasm], &req.entries).map_err(|_| String::new())?;
-    let app = compile_unit(&loaded.module, &req.entries, req.memory_pages, "app")?;
+    let facts = load_web_proofs(req.proofs.as_deref())?;
+    let prof = UnitProfile { release: req.release, opt_size: req.size, facts: facts.as_ref(), elide_smt: req.elide_smt };
+    let app = compile_unit(&loaded.module, &req.entries, req.memory_pages, &prof, "app")?;
     let web = manifest.and_then(|rm| rm.manifest.web.clone()).unwrap_or_default();
     let mut protected: Vec<PathBuf> = loaded.sources.starts.values().map(PathBuf::from).collect();
     protected.extend(req.input.iter().filter_map(|i| Path::new(i).canonicalize().ok()));
@@ -243,7 +308,7 @@ fn build_web(args: &[String]) -> Result<(), String> {
         for (name, chunk) in &web.chunks {
             let plan = load_chunk(&req.input, &loaded, &rm.root_dir, name, chunk)?;
             let module = plan.module.as_ref().unwrap_or(&loaded.module);
-            chunks.insert(name.clone(), compile_unit(module, &plan.entries, chunk.memory_pages, &format!("web chunk `{name}`"))?);
+            chunks.insert(name.clone(), compile_unit(module, &plan.entries, chunk.memory_pages, &prof, &format!("web chunk `{name}`"))?);
             protected.push(plan.path);
         }
     }

@@ -196,18 +196,40 @@ pub fn emit_i64_unsigned_arith(emitter: &mut WasmEmitter<'_>, op: BinOp) {
 }
 
 // @sace-calls trap_exit
-pub fn emit_checked_div_rem_wasm(emitter: &mut WasmEmitter<'_>, op: BinOp, w: IntWidth) {
+pub fn emit_checked_div_rem_wasm(emitter: &mut WasmEmitter<'_>, op: BinOp, w: IntWidth, no_zero: bool, no_overflow: bool) {
     let signed = w.is_signed();
+    let need_ovf = signed && !no_overflow;
+    let raw_op = if w.bit_width() <= 32 {
+        match (op, signed) {
+            (BinOp::Div, true) => 0x6D,
+            (BinOp::Div, false) => 0x6E,
+            (BinOp::Rem, true) => 0x6F,
+            _ => 0x70,
+        }
+    } else {
+        match (op, signed) {
+            (BinOp::Div, true) => 0x7F,
+            (BinOp::Div, false) => 0x80,
+            (BinOp::Rem, true) => 0x81,
+            _ => 0x82,
+        }
+    };
+    if no_zero && !need_ovf {
+        emitter.code.op(raw_op);
+        return;
+    }
     if w.bit_width() <= 32 {
         let (a, b) = emitter.scratch_i32_pair();
         let t = emitter.trap_exit();
-    let c = &mut emitter.code;
+        let c = &mut emitter.code;
         c.local_set(b);
         c.local_set(a);
-        c.local_get(b);
-        c.op(0x45);
-        trap_if_top(c, t);
-        if signed {
+        if !no_zero {
+            c.local_get(b);
+            c.op(0x45);
+            trap_if_top(c, t);
+        }
+        if need_ovf {
             c.local_get(a);
             c.i32_const(w.min_val() as i32);
             c.op(0x46);
@@ -219,22 +241,19 @@ pub fn emit_checked_div_rem_wasm(emitter: &mut WasmEmitter<'_>, op: BinOp, w: In
         }
         c.local_get(a);
         c.local_get(b);
-        c.op(match (op, signed) {
-            (BinOp::Div, true) => 0x6D,
-            (BinOp::Div, false) => 0x6E,
-            (BinOp::Rem, true) => 0x6F,
-            _ => 0x70,
-        });
+        c.op(raw_op);
     } else {
         let (a, b, _) = emitter.scratch_i64_triple();
         let t = emitter.trap_exit();
-    let c = &mut emitter.code;
+        let c = &mut emitter.code;
         c.local_set(b);
         c.local_set(a);
-        c.local_get(b);
-        c.op(0x50);
-        trap_if_top(c, t);
-        if signed {
+        if !no_zero {
+            c.local_get(b);
+            c.op(0x50);
+            trap_if_top(c, t);
+        }
+        if need_ovf {
             c.local_get(a);
             c.i64_const(i64::MIN);
             c.op(0x51);
@@ -246,12 +265,7 @@ pub fn emit_checked_div_rem_wasm(emitter: &mut WasmEmitter<'_>, op: BinOp, w: In
         }
         c.local_get(a);
         c.local_get(b);
-        c.op(match (op, signed) {
-            (BinOp::Div, true) => 0x7F,
-            (BinOp::Div, false) => 0x80,
-            (BinOp::Rem, true) => 0x81,
-            _ => 0x82,
-        });
+        c.op(raw_op);
     }
 }
 
@@ -259,8 +273,19 @@ pub fn emit_checked_wasm_int_binop(
     emitter: &mut WasmEmitter<'_>,
     op: BinOp,
     w: IntWidth,
+    no_ovf: bool,
+    no_zero: bool,
 ) -> Result<WasmScalar, &'static str> {
     match op {
+        BinOp::Add | BinOp::Sub | BinOp::Mul if no_ovf => {
+            let opcode = if w.bit_width() <= 32 {
+                match op { BinOp::Add => 0x6A, BinOp::Sub => 0x6B, _ => 0x6C }
+            } else {
+                match op { BinOp::Add => 0x7C, BinOp::Sub => 0x7D, _ => 0x7E }
+            };
+            emitter.code.op(opcode);
+            Ok(WasmScalar::Int(w))
+        }
         BinOp::Add | BinOp::Sub | BinOp::Mul => {
             if w.bit_width() <= 32 {
                 emit_sub64_checked_arith(emitter, op, w);
@@ -272,7 +297,7 @@ pub fn emit_checked_wasm_int_binop(
             Ok(WasmScalar::Int(w))
         }
         BinOp::Div | BinOp::Rem => {
-            emit_checked_div_rem_wasm(emitter, op, w);
+            emit_checked_div_rem_wasm(emitter, op, w, no_zero, no_ovf);
             Ok(WasmScalar::Int(w))
         }
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -288,6 +313,7 @@ pub fn emit_checked_wasm_int_binop(
 pub fn emit_checked_wasm_int_neg(
     emitter: &mut WasmEmitter<'_>,
     w: IntWidth,
+    no_ovf: bool,
 ) -> Result<WasmScalar, &'static str> {
     if !w.is_signed() {
         return Err("cannot negate unsigned integer in WebAssembly 1.0");
@@ -295,24 +321,28 @@ pub fn emit_checked_wasm_int_neg(
     if w.bit_width() <= 32 {
         let (a, _) = emitter.scratch_i32_pair();
         let t = emitter.trap_exit();
-    let c = &mut emitter.code;
+        let c = &mut emitter.code;
         c.local_set(a);
-        c.local_get(a);
-        c.i32_const(w.min_val() as i32);
-        c.op(0x46);
-        trap_if_top(c, t);
+        if !no_ovf {
+            c.local_get(a);
+            c.i32_const(w.min_val() as i32);
+            c.op(0x46);
+            trap_if_top(c, t);
+        }
         c.i32_const(0);
         c.local_get(a);
         c.op(0x6B);
     } else {
         let (a, _, _) = emitter.scratch_i64_triple();
         let t = emitter.trap_exit();
-    let c = &mut emitter.code;
+        let c = &mut emitter.code;
         c.local_set(a);
-        c.local_get(a);
-        c.i64_const(i64::MIN);
-        c.op(0x51);
-        trap_if_top(c, t);
+        if !no_ovf {
+            c.local_get(a);
+            c.i64_const(i64::MIN);
+            c.op(0x51);
+            trap_if_top(c, t);
+        }
         c.i64_const(0);
         c.local_get(a);
         c.op(0x7D);

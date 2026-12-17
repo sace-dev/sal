@@ -94,6 +94,7 @@ fn wasm_memory_pages_emits_section5_and_initial_sp_and_runs() {
         initial_memory_pages: Some(16),
         opt_size: true,
         release: true,
+        ..WasmBuildOptions::default()
     };
     let custom_art = compile_module_wasm_with_options(&module, opts).expect("compile 16-page wasm");
     assert_eq!(memory_initial_pages(&custom_art.bytes), 16);

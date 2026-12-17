@@ -103,7 +103,7 @@ impl WasmEmitter<'_> {
     // @sace-calls wasm_load_scalar
     // @sace-calls trap_exit
     /// `sliceLength` / `sliceGet` over array-backed slices; `StrSlice` reads (`wasm/str_lower.rs`).
-    pub fn emit_view_scalar(&mut self, op: ViewOp, args: &[MirExpr], ty: &MirType) -> Result<WasmScalar, WasmError> {
+    pub fn emit_view_scalar(&mut self, op: ViewOp, args: &[MirExpr], ty: &MirType, proved: bool) -> Result<WasmScalar, WasmError> {
         match (op, args) {
             (ViewOp::SliceLength, [s]) => {
                 let loc = self.agg_loc(s)?;
@@ -127,7 +127,7 @@ impl WasmEmitter<'_> {
                 };
                 let loc = self.agg_loc(s)?;
                 let idx = self.emit_index(i)?;
-                let at = self.checked_elem_loc(&loc, ty, None, idx);
+                let at = self.checked_elem_loc(&loc, ty, None, idx, proved);
                 self.push_mem_addr(&at);
                 self.wasm_load_scalar(elem, 0);
                 Ok(elem)
@@ -150,7 +150,7 @@ impl WasmEmitter<'_> {
     // @sace-calls agg_loc
     // @sace-calls trap_exit
     /// Writes `asSlice(array)` / `subSlice(slice, lo, hi)` into `dst`.
-    pub fn emit_view_into(&mut self, op: ViewOp, args: &[MirExpr], dst: &MemLoc) -> Result<(), WasmError> {
+    pub fn emit_view_into(&mut self, op: ViewOp, args: &[MirExpr], dst: &MemLoc, proved: bool) -> Result<(), WasmError> {
         if self.emit_list_view_into(op, args, dst)? {
             return Ok(());
         }
@@ -184,15 +184,17 @@ impl WasmEmitter<'_> {
                     self.code.local_set(local);
                 }
                 let (lo, hi) = (self.emit_index(lo)?, self.emit_index(hi)?);
-                for (a, b) in [(lo, None), (hi, Some(lo)), (len, Some(hi))] {
-                    self.code.local_get(a);
-                    match b {
-                        Some(b) => self.code.local_get(b),
-                        None => self.code.i64_const(0),
+                if !proved {
+                    for (a, b) in [(lo, None), (hi, Some(lo)), (len, Some(hi))] {
+                        self.code.local_get(a);
+                        match b {
+                            Some(b) => self.code.local_get(b),
+                            None => self.code.i64_const(0),
+                        }
+                        self.code.op(0x53);
+                        let exit = self.trap_exit();
+                        trap_if_top(&mut self.code, exit);
                     }
-                    self.code.op(0x53);
-                    let exit = self.trap_exit();
-                    trap_if_top(&mut self.code, exit);
                 }
                 self.code.local_get(base);
                 self.code.local_get(lo);

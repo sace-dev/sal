@@ -117,26 +117,28 @@ impl WasmEmitter<'_> {
 
     // @sace-calls trap_exit
     /// Traps unless `0 <= idx < len` (unsigned compare), then returns the element place.
-    pub(super) fn checked_elem_loc(&mut self, base: &MemLoc, elem: &MirType, len: Option<usize>, idx: u32) -> MemLoc {
+    pub(super) fn checked_elem_loc(&mut self, base: &MemLoc, elem: &MirType, len: Option<usize>, idx: u32, proved: bool) -> MemLoc {
         let stride = self.mir.size_of(elem).cast_signed();
-        let exit = self.trap_exit();
-        if let Some(len) = len {
-            self.code.local_get(idx);
-            self.code.i64_const(i64::try_from(len).unwrap_or(i64::MAX));
-        } else {
-            self.slice_word(base, 16);
-            self.code.op(0x50); // i64.eqz
-            self.code.op(0x45); // i32.eqz
+        if !proved {
+            let exit = self.trap_exit();
+            if let Some(len) = len {
+                self.code.local_get(idx);
+                self.code.i64_const(i64::try_from(len).unwrap_or(i64::MAX));
+            } else {
+                self.slice_word(base, 16);
+                self.code.op(0x50); // i64.eqz
+                self.code.op(0x45); // i32.eqz
+                trap_if_top(&mut self.code, exit);
+                self.slice_word(base, 8);
+                self.code.i64_const(0);
+                self.code.op(0x53); // i64.lt_s
+                trap_if_top(&mut self.code, exit);
+                self.code.local_get(idx);
+                self.slice_word(base, 8);
+            }
+            self.code.op(0x5A);
             trap_if_top(&mut self.code, exit);
-            self.slice_word(base, 8);
-            self.code.i64_const(0);
-            self.code.op(0x53); // i64.lt_s
-            trap_if_top(&mut self.code, exit);
-            self.code.local_get(idx);
-            self.slice_word(base, 8);
         }
-        self.code.op(0x5A);
-        trap_if_top(&mut self.code, exit);
         if len.is_some() {
             self.push_mem_addr(base);
         } else {
@@ -157,13 +159,13 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_index
     // @sace-calls checked_elem_loc
     /// Bounds-checked location of `array[index]` (the array is read first, then the index).
-    pub fn emit_array_get(&mut self, array: &MirExpr, index: &MirExpr) -> Result<MemLoc, WasmError> {
+    pub fn emit_array_get(&mut self, array: &MirExpr, index: &MirExpr, proved: bool) -> Result<MemLoc, WasmError> {
         let MirType::Array(elem, len) = &array.ty else {
             return self.fail(format!("`arrayGet` expects an Array, got `{}`", type_name(&array.ty)));
         };
         let base = self.agg_loc(array)?;
         let idx = self.emit_index(index)?;
-        Ok(self.checked_elem_loc(&base, elem, Some(*len), idx))
+        Ok(self.checked_elem_loc(&base, elem, Some(*len), idx, proved))
     }
 
     // @sace-calls place_ref
@@ -178,7 +180,7 @@ impl WasmEmitter<'_> {
     /// secret element (V2 App 3 B2) is staged in a pre-zeroed slot (`Slot::Revoked` never
     /// carries stale key bytes), the old slot is zeroed before the store, and the staged copy
     /// is zeroed after it.
-    pub fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr) -> Result<(), WasmError> {
+    pub fn emit_array_set(&mut self, place: &MirPlace, index: &MirExpr, value: &MirExpr, proved: bool) -> Result<(), WasmError> {
         let (elem, len, base) = match self.place_ref(place)? {
             PlaceRef::Mem { ty: MirType::Array(elem, len), loc } => (elem, Some(len), loc),
             PlaceRef::Mem { ty: MirType::Slice(elem), loc } => (elem, None, loc),
@@ -192,7 +194,7 @@ impl WasmEmitter<'_> {
                 self.zero_bytes(&tmp, size);
             }
             self.agg_into(value, &tmp)?;
-            let loc = self.checked_elem_loc(&base, &elem, len, idx);
+            let loc = self.checked_elem_loc(&base, &elem, len, idx, proved);
             if secret {
                 self.zero_bytes(&loc, size);
             }
@@ -205,7 +207,7 @@ impl WasmEmitter<'_> {
         let scalar = self.emit_scalar(value)?;
         let tmp = self.fresh_local(wasm_val_type(scalar));
         self.code.local_set(tmp);
-        let loc = self.checked_elem_loc(&base, &elem, len, idx);
+        let loc = self.checked_elem_loc(&base, &elem, len, idx, proved);
         let off = self.push_loc_base(&loc, 0);
         self.code.local_get(tmp);
         self.wasm_store_scalar(scalar, off);

@@ -115,3 +115,34 @@ fn symlinked_stylesheet_and_favicon_dirs_are_rejected() {
     let text = output_text(&out);
     assert!(!out.status.success() && text.contains("must be a regular file"), "{text}");
 }
+
+#[test]
+fn web_build_proofs_elides_checks_and_fails_closed_on_tamper() {
+    let tmp = super::TempDir::new("web_proofs");
+    tmp.write(
+        "calc.sal",
+        "function step(x: Int32) returns Int32\n  requires x >= 0 and x <= 1000\n  ensures result >= 1\ndo\n  let y = x + 1\n  return y * 2\nend\n",
+    );
+    let plain = sal(tmp.path(), &["build", "--target", "web", "--entry", "step", "calc.sal", "-o", "dist_plain"]);
+    assert!(plain.status.success(), "{}", output_text(&plain));
+    let plain_wasm = fs::read(tmp.path().join("dist_plain/app.wasm")).expect("plain wasm");
+
+    let prove = sal(tmp.path(), &["prove", "--solver", "rust", "--emit-facts", "calc.facts", "calc.sal"]);
+    assert!(prove.status.success(), "{}", output_text(&prove));
+
+    let proved = sal(tmp.path(), &["build", "--target", "web", "--proofs", "calc.facts", "--entry", "step", "calc.sal", "-o", "dist_proved"]);
+    let proved_txt = output_text(&proved);
+    assert!(proved.status.success(), "{proved_txt}");
+    let proved_wasm = fs::read(tmp.path().join("dist_proved/app.wasm")).expect("proved wasm");
+    assert!(proved_wasm.len() < plain_wasm.len(), "expected proof elision to shrink app.wasm ({} vs {}): {proved_txt}", proved_wasm.len(), plain_wasm.len());
+    assert!(proved_txt.contains("[app] proved body checks elided:"), "{proved_txt}");
+
+    let mut bad = fs::read_to_string(tmp.path().join("calc.facts")).expect("read facts");
+    bad.push_str("\n# tamper\n");
+    tmp.write("bad.facts", &bad);
+    let tampered = sal(tmp.path(), &["build", "--target", "web", "--proofs", "bad.facts", "--entry", "step", "calc.sal", "-o", "dist_bad"]);
+    let tampered_txt = output_text(&tampered);
+    assert!(tampered.status.success(), "{tampered_txt}");
+    assert!(tampered_txt.contains("signature verification failed"), "{tampered_txt}");
+    assert_eq!(fs::read(tmp.path().join("dist_bad/app.wasm")).expect("bad wasm"), plain_wasm);
+}

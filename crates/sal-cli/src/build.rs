@@ -146,8 +146,10 @@ fn parse_cli_flags(args: &[String]) -> Result<BuildRequest, ExitCode> {
         eprintln!("error: `--wasm-memory-pages` is only supported for `--target wasm`");
         return Err(ExitCode::FAILURE);
     }
-    if (cfg.proofs.is_some() || cfg.elide_set) && !(cfg.release && cfg.target == BuildTarget::Native) {
-        eprintln!("error: `--proofs` and `--elide` need an LLVM `--release` / `--size` native build");
+    if (cfg.proofs.is_some() || cfg.elide_set)
+        && !(cfg.target == BuildTarget::Wasm || (cfg.release && cfg.target == BuildTarget::Native))
+    {
+        eprintln!("error: `--proofs` and `--elide` need an LLVM `--release` / `--size` native build or `--target wasm`");
         return Err(ExitCode::FAILURE);
     }
     if cfg.debug.is_some() && !(cfg.release && cfg.target == BuildTarget::Native) {
@@ -223,6 +225,7 @@ fn emit_native_object(module: &sal_core::Module, entries: Option<&[&str]>, out: 
 // @sace-calls hmac_load_key
 // @sace-calls verify_signed_facts
 // @sace-calls proved_body_report
+// @sace-calls proved_report
 /// The proved facts of `--proofs`, after printing what they elide (to stderr when `quiet`, so
 /// stdout keeps only IR). An unreadable file is an error; a file whose HMAC does not verify
 /// under the per-user key (unsigned, tampered, forged, foreign, or from another prover build)
@@ -244,10 +247,20 @@ fn load_proved_facts(cfg: &BuildRequest, module: &sal_core::Module, quiet: bool)
             return Ok(None);
         }
     };
+    let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
+    let entries = (!roots.is_empty()).then_some(roots.as_slice());
+    if cfg.target == BuildTarget::Wasm {
+        let (report, body) = sal_codegen::wasm::proofs::proved_report(module, &facts, entries, cfg.elide_smt).unwrap_or_default();
+        for n in &report.notes {
+            eprintln!("note: {n}");
+        }
+        say(format!("  proved contract checks elided: {}", if report.elided.is_empty() { "none".to_string() } else { report.elided.join(", ") }));
+        say(format!("  proved body checks elided: {}", if body.is_empty() { "none".to_string() } else { body.join(", ") }));
+        return Ok(Some(facts));
+    }
     let resolved = sal_core::resolve_module_for_target_cow(module, sal_core::TargetId::Native);
     let module = resolved.as_ref();
-    let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
-    let (_, report) = elide_proved_contracts(module, &facts, (!roots.is_empty()).then_some(roots.as_slice()), cfg.elide_smt);
+    let (_, report) = elide_proved_contracts(module, &facts, entries, cfg.elide_smt);
     for n in &report.notes {
         eprintln!("note: {n}");
     }
@@ -305,10 +318,16 @@ fn emit_wasm_bundle(module: &sal_core::Module, cfg: &BuildRequest, check_us: u12
     };
     let roots: Vec<&str> = cfg.entries.iter().map(String::as_str).collect();
     let target_mod = shaken.as_ref().unwrap_or(resolved.as_ref());
+    let proved_facts = match load_proved_facts(cfg, target_mod, false) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
     let opts = WasmBuildOptions {
         initial_memory_pages: cfg.wasm_memory_pages,
         opt_size: cfg.size,
         release: cfg.release,
+        proved_facts,
+        elide_smt: cfg.elide_smt,
     };
     let artifact = match if roots.is_empty() {
         compile_module_wasm_with_options(target_mod, opts)

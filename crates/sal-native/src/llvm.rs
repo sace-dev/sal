@@ -28,7 +28,7 @@ mod container_words;
 mod control;
 mod debug;
 pub mod elide;
-mod elide_body;
+pub(crate) mod elide_body;
 mod expr;
 mod ffi_call;
 mod func;
@@ -144,7 +144,7 @@ fn lower_with_proofs(module: &Module, options: &LlvmBuildOptions, entries: Optio
         let (mir, dbg) = ll_lower(&module, options, entries)?;
         return Ok((mir, elide_body::ProvedNodes::new(), Vec::new(), dbg));
     };
-    let el = elide::elide_proved(&module, facts, entries, options.elide_smt);
+    let el = elide::elide_proved(&module, sal_core::TargetId::Native, facts, entries, options.elide_smt);
     let (mut mir, mut dbg) = ll_lower(&el.module, options, entries)?;
     let (proved, lines) = elide_body::link_proved(&mut mir, &el, entries, dbg.as_mut())?;
     Ok((mir, proved, lines, dbg))
