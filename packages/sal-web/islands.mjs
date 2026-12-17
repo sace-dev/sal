@@ -1,36 +1,23 @@
 // Island registry for sal-ui/v1 `island` nodes (+ re-exported lazy chunk loader). Zero deps, ES2022.
 
 import { isModuleChunk } from "./chunks.mjs";
+import { BUILTIN_ISLANDS, isConfigChunk, safeCall, toHandle } from "./islands_builtin.mjs";
 
 export { createChunkLoader, isModuleChunk, resolveChunkUrl } from "./chunks.mjs";
+export { BUILTIN_ISLANDS, isConfigChunk } from "./islands_builtin.mjs";
 
 const ISLAND_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** A mounter returns `() => void` or `{ update?(node), unmount? | cleanup? | destroy? }`. */
-function toHandle(result) {
-  if (typeof result === "function") return { cleanup: result, update: null };
-  if (!result || typeof result !== "object") return { cleanup: null, update: null };
-  const stop = ["unmount", "cleanup", "destroy"].find((m) => typeof result[m] === "function");
-  return {
-    cleanup: stop ? () => result[stop]() : null,
-    update: typeof result.update === "function" ? (node) => result.update(node) : null,
-  };
-}
-
-function safeCall(fn, onError) {
-  if (typeof fn !== "function") return;
-  try { fn(); } catch (err) { onError?.(err); }
-}
-
 /**
- * `mount(el, { island, chunk, id, value })` resolves the mounter (a registered handler, else the
- * `.mjs` chunk's `mount` / `default` export), awaits it and keeps the handle it returns (a cleanup
+ * `mount(el, { island, chunk, id, value })` resolves the mounter (a registered handler, a built-in such
+ * as `sal-gpu` from `options.builtins` (a JSON `chunk` is its config, not a URL), else the `.mjs`
+ * chunk's `mount` / `default` export), awaits it and keeps the handle it returns (a cleanup
  * function or `{ update?(node), unmount? | cleanup? | destroy? }`). `update(el, node)` forwards new
  * props to a kept island (the latest one is replayed once a pending mount settles). `unmount(el)` runs
  * the cleanup exactly once, even when it races a still-pending mount, so islands never leak.
  */
 export function createIslandRegistry(initialHandlers = {}, options = {}) {
-  const { chunkLoader = null, onError = null } = options;
+  const { chunkLoader = null, onError = null, builtins = BUILTIN_ISLANDS, env } = options;
   const handlers = new Map();
   const live = new Map(); // el -> { cancelled, cleanup, update, pending, next }
 
@@ -55,13 +42,15 @@ export function createIslandRegistry(initialHandlers = {}, options = {}) {
   async function resolveMounter(spec) {
     const handler = handlers.get(spec.island);
     let chunk = null;
-    if (typeof spec.chunk === "string" && spec.chunk !== "") {
+    if (typeof spec.chunk === "string" && spec.chunk !== "" && !isConfigChunk(spec.chunk)) {
       if (!chunkLoader) throw new Error("Island chunk requested without a chunk loader");
       chunk = isModuleChunk(spec.chunk)
         ? await chunkLoader.loadModuleChunk(spec.chunk)
         : await chunkLoader.loadWasmChunk(spec.chunk);
     }
     if (handler) return { fn: handler, chunk };
+    const builtin = Object.hasOwn(builtins ?? {}, spec.island) ? builtins[spec.island] : null;
+    if (typeof builtin === "function") return { fn: await builtin(), chunk };
     const fromModule = chunk && (typeof chunk.mount === "function" ? chunk.mount : chunk.default);
     if (typeof fromModule === "function") return { fn: fromModule, chunk };
     throw new Error(`No island mounter registered for: ${String(spec.island)}`);
@@ -74,7 +63,8 @@ export function createIslandRegistry(initialHandlers = {}, options = {}) {
     try {
       const { fn, chunk } = await resolveMounter(spec);
       if (token.cancelled) return false;
-      const ctx = { island: spec.island, chunk: spec.chunk, id: spec.id ?? "", value: spec.value ?? "", module: chunk, exports: chunk?.exports };
+      const ctx = { island: spec.island, chunk: spec.chunk, id: spec.id ?? "", value: spec.value ?? "", module: chunk,
+        exports: chunk?.exports, loader: chunkLoader, env };
       const handle = toHandle(await fn(el, ctx));
       if (token.cancelled) { safeCall(handle.cleanup, onError); return false; }
       Object.assign(token, handle, { pending: false });

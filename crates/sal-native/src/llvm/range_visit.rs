@@ -40,7 +40,7 @@ pub(super) fn range_visit_expr<'m>(e: &'m MirExpr, f: &mut dyn FnMut(Touch<'m>))
                 }
             }
         }
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => {
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
             for x in args {
                 range_visit_expr(x, f);
             }

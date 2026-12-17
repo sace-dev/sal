@@ -7,8 +7,10 @@
 use super::wgsl_edit::{edit_wrapper, record_wrapper, wgsl_ident};
 use super::wgsl_expr::{WgslFn, WgslSeqOperand, wgsl_capture, wgsl_is_literal, wgsl_emit_expr, wgsl_emit_operands, wgsl_flush, wgsl_local, wgsl_place_ref, wgsl_sequence, wgsl_use_helper};
 use super::wgsl_rt::{WgslHelper, WgslScalar, wgsl_scalar};
-use super::{TARGET, wgsl_fn_ident};
+use super::TARGET;
+use super::glsl_syntax::{GpuLang, glsl_ident};
 use crate::emit::{EmitError, unsupported};
+use crate::emit::float_math::{FloatLang, render_float_math};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType};
 use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
@@ -20,6 +22,8 @@ use std::fmt::Write as _;
 // @sace-calls wgsl_sequence
 // @sace-calls edit_wrapper
 // @sace-calls wgsl_fn_ident
+// @sace-calls glsl_ident
+// @sace-calls fn_ident
 pub(super) fn wgsl_emit_call(f: &mut WgslFn<'_, '_>, callee: &str, args: &[MirArg]) -> Result<String, EmitError> {
     let mir = f.mir;
     let target_fn = mir.functions.iter().find(|g| g.name == callee).ok_or_else(|| unsupported(TARGET, format!("call to `{callee}`")))?;
@@ -28,6 +32,16 @@ pub(super) fn wgsl_emit_call(f: &mut WgslFn<'_, '_>, callee: &str, args: &[MirAr
     let mut ops = Vec::with_capacity(args.len());
     for (idx, arg) in args.iter().enumerate() {
         match arg {
+            // GLSL `inout` takes any lvalue (copy-in / copy-out), field paths included.
+            MirArg::Place(p) if f.module.lang == GpuLang::Glsl => {
+                let path = p.fields.iter().fold(String::new(), |mut acc, x| {
+                    acc.push('.');
+                    acc.push_str(&glsl_ident(x));
+                    acc
+                });
+                rendered.push(format!("{}{path}", wgsl_local(f, &p.local)));
+                ops.push(WgslSeqOperand { ty: Some(p.ty.clone()), pos: f.setup.len(), had_call: false, had_user_call: false, is_literal: false, is_edit: true });
+            }
             MirArg::Place(p) => {
                 let path: String = p.fields.iter().map(|x| format!(".{}", wgsl_ident(x))).collect();
                 // Disjoint fields of one root share a single pointer (see `edit_wrapper`).
@@ -51,7 +65,7 @@ pub(super) fn wgsl_emit_call(f: &mut WgslFn<'_, '_>, callee: &str, args: &[MirAr
         }
     }
     wgsl_sequence(f, &mut rendered, &ops)?;
-    let target = if fields.is_empty() { wgsl_fn_ident(callee) } else { edit_wrapper(f, target_fn, &fields)? };
+    let target = if fields.is_empty() { f.module.lang.fn_ident(callee) } else { edit_wrapper(f, target_fn, &fields)? };
     f.user_calls += 1;
     f.calls += 1;
     if f.module.faulting.contains(callee) {
@@ -64,7 +78,7 @@ pub(super) fn wgsl_emit_call(f: &mut WgslFn<'_, '_>, callee: &str, args: &[MirAr
 /// `Record(values)` in field order, or through a wrapper taking source argument order.
 // @sace-calls wgsl_emit_operands
 // @sace-calls record_wrapper
-// @sace-calls wgsl_fn_ident
+// @sace-calls fn_ident
 pub(super) fn wgsl_emit_record(f: &mut WgslFn<'_, '_>, name: &str, fields: &[(String, MirExpr)]) -> Result<String, EmitError> {
     let mir = f.mir;
     let record = mir.records.get(name).ok_or_else(|| unsupported(TARGET, format!("unknown record `{name}`")))?;
@@ -76,7 +90,7 @@ pub(super) fn wgsl_emit_record(f: &mut WgslFn<'_, '_>, name: &str, fields: &[(St
         return Err(unsupported(TARGET, format!("record `{name}` field count mismatch")));
     }
     let values = wgsl_emit_operands(f, &fields.iter().map(|(_, v)| v).collect::<Vec<_>>())?;
-    let target = if order.iter().copied().eq(0..order.len()) { wgsl_fn_ident(name) } else { record_wrapper(f, record, order)? };
+    let target = if order.iter().copied().eq(0..order.len()) { f.module.lang.fn_ident(name) } else { record_wrapper(f, record, order)? };
     Ok(format!("{target}({})", values.join(", ")))
 }
 
@@ -167,4 +181,14 @@ pub(super) fn wgsl_rotate(f: &mut WgslFn<'_, '_>, left: bool, value: &MirExpr, c
         _ => return Err(unsupported(TARGET, "rotate on a non-32-bit integer")),
     };
     Ok(wgsl_use_helper(f, helper, &format!("{v}, {c}")))
+}
+
+/// A float intrinsic as its WGSL builtin; a `gpuSample*` read also declares the texture bindings.
+// @sace-calls wgsl_emit_operands
+// @sace-calls render_float_math
+pub(super) fn wgsl_float_math(f: &mut WgslFn<'_, '_>, op: sal_mir::mir::FloatOp, args: &[MirExpr], ty: &MirType) -> Result<String, EmitError> {
+    let values = wgsl_emit_operands(f, &args.iter().collect::<Vec<_>>())?;
+    f.module.uses_tex |= op.is_gpu_sample();
+    let lang = if f.module.lang == GpuLang::Glsl { FloatLang::Glsl } else { FloatLang::Wgsl };
+    render_float_math(lang, TARGET, op, *ty == MirType::Float32, &values)
 }

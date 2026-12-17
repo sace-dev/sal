@@ -60,7 +60,7 @@ fn collect_runtime_expr(e: &MirExpr, out: &mut Vec<String>) {
                 }
             }
         }
-        MirExprKind::View { args, .. } | MirExprKind::ArrayLit(args) => {
+        MirExprKind::View { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::FloatMath { args, .. } => {
             args.iter().for_each(|a| collect_runtime_expr(a, out));
         }
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {

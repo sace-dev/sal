@@ -15,6 +15,7 @@ use super::c_fn::FnCx;
 use super::c_ops::{TARGET, c_decimal_lit, c_decl, c_float_lit, c_ident, c_int_lit_typed, c_local, c_str_lit, c_type, c_zero, strip_outer_parens};
 use super::c_runtime::{c_width_suffix, c_width_type};
 use super::super::mir_common::check_mir_aliasing;
+use super::super::float_math::{FloatLang, render_float_math};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType, ViewOp, extern_symbol};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
@@ -152,6 +153,7 @@ impl FnCx<'_> {
     // @sace-calls indexed
     // @sace-calls view_expr
     // @sace-calls popcount_helper
+    // @sace-calls render_float_math
     fn rv_kind(&mut self, e: &MirExpr, pre: &mut Vec<String>) -> Out {
         Ok(match &e.kind {
             MirExprKind::Int(n) if e.ty == MirType::Bool => ((*n != 0).to_string(), false),
@@ -212,6 +214,11 @@ impl FnCx<'_> {
                 (format!("{}({v})", popcount_helper(self.uses, *kind, w)), eff)
             }
             MirExprKind::View { op, args } => self.view_expr(*op, args, pre)?,
+            MirExprKind::FloatMath { op, args } => {
+                let (vals, _, eff) = self.seq(&args.iter().collect::<Vec<_>>(), pre)?;
+                self.uses.uses_math = true;
+                (render_float_math(FloatLang::C, TARGET, *op, e.ty == MirType::Float32, &vals)?, eff)
+            }
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => return Err(unsupported(TARGET, "Own<T> boxes")),
         })
     }

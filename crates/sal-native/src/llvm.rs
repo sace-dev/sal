@@ -442,3 +442,5 @@ pub(crate) fn emit_ir_proved(mir: &MirModule, opt: LlvmOptLevel, entries: Option
     ll_finish_module(&mut out, &mut st, mir);
     Ok(out)
 }
+
+mod float_math;

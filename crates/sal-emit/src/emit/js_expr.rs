@@ -8,6 +8,7 @@ use super::super::EmitError;
 use super::super::common::unsupported;
 use super::super::mir_common::{check_mir_aliasing, is_hash_fn};
 use super::super::p112_views::render_view;
+use super::super::float_math::{FloatLang, render_float_math};
 use super::is_composite;
 use super::js_runtime::{TARGET, dec_lit, float_lit, int_bounds_args, int_lit, js_global, js_ident, js_local, js_tag, str_lit};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirModule, MirPlace, MirType, ViewOp};
@@ -257,6 +258,7 @@ fn exprs(args: &[MirExpr], m: &MirModule) -> Result<Vec<String>, EmitError> {
 // @sace-calls variant_name
 // @sace-calls owned
 // @sace-calls array_len
+// @sace-calls render_float_math
 pub(super) fn expr(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
     Ok(match &e.kind {
         MirExprKind::Int(n) => match e.ty {
@@ -277,6 +279,7 @@ pub(super) fn expr(e: &MirExpr, m: &MirModule) -> Result<String, EmitError> {
         MirExprKind::Call { callee, args } => call(callee, args, m)?,
         MirExprKind::Runtime { symbol, args, .. } => builtin(symbol, &exprs(args, m)?).ok_or_else(|| unsupported(TARGET, format!("runtime builtin `{symbol}`")))?,
         MirExprKind::View { op, args } => render_view(TARGET, *op, &exprs(args, m)?, "", 0).ok_or_else(|| unsupported(TARGET, format!("view operation `{op:?}`")))?,
+        MirExprKind::FloatMath { op, args } => render_float_math(FloatLang::Js, TARGET, *op, e.ty == MirType::Float32, &exprs(args, m)?)?,
         MirExprKind::Record { fields, .. } => object(None, fields, m)?,
         MirExprKind::Variant { choice, tag, fields } => object(Some(variant_name(m, choice, *tag)?), fields, m)?,
         MirExprKind::ArrayLit(values) => {

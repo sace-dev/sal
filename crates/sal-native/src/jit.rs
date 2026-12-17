@@ -312,11 +312,13 @@ impl JitBuildState {
         let frontend_config = isa.frontend_config();
         let ptr_ty = isa.pointer_type();
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+        // @sace-calls libm_jit_symbols
         // @sace-calls law_step
         builder.symbol("$sal_law_step", law_prop::law_step as *const u8);
         builder.symbol("__sal_rt_stack_guard", stack_guard::__sal_rt_stack_guard as *const u8);
         let mut registered_symbols = BTreeSet::new();
-        for (name, ptr) in crate::runtime::runtime_symbols().into_iter().chain(extra_jit_symbols()) {
+        let libm = float_math::libm_jit_symbols();
+        for (name, ptr) in crate::runtime::runtime_symbols().into_iter().chain(libm).chain(extra_jit_symbols()) {
             builder.symbol(name, ptr);
             registered_symbols.insert(name);
         }
@@ -389,3 +391,6 @@ pub fn compile_module_native_for_entry(sal_mod: &Module, entry: &str) -> Result<
 
 #[forbid(unsafe_code)]
 mod wide;
+
+#[forbid(unsafe_code)]
+mod float_math;

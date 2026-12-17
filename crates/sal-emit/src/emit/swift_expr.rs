@@ -11,6 +11,7 @@ use super::swift_stmt::FnCx;
 use super::{TARGET, TEMP_VIEW, heap_error, swift_ty, type_ident};
 use crate::emit::EmitError;
 use crate::emit::common::unsupported;
+use crate::emit::float_math::{FloatLang, render_float_math};
 use crate::emit::mir_common::{check_mir_aliasing, mir_place_path};
 use crate::emit::p112_views::render_view;
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirPlace, MirType, ViewOp};
@@ -53,6 +54,7 @@ impl FnCx<'_> {
     // @sace-calls array_len
     // @sace-calls view
     // @sace-calls heap_error
+    // @sace-calls render_float_math
     pub(super) fn expr(&self, e: &MirExpr) -> Result<String, EmitError> {
         Ok(match &e.kind {
             MirExprKind::Int(n) => int_lit(&e.ty, *n)?,
@@ -90,6 +92,10 @@ impl FnCx<'_> {
                 format!("Int64(({}).{method})", self.expr(value)?)
             }
             MirExprKind::View { op, args } => self.view(*op, args)?,
+            MirExprKind::FloatMath { op, args } => {
+                let vals = args.iter().map(|a| self.expr(a)).collect::<Result<Vec<_>, _>>()?;
+                render_float_math(FloatLang::Swift, TARGET, *op, e.ty == MirType::Float32, &vals)?
+            }
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => return Err(heap_error("`own` / `unbox`")),
         })
     }

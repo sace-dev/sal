@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 // @sace-calls words_slot_types
 // @sace-calls multi_word
 // @sace-calls runtime_arity
+// @sace-calls verify_float_math
 /// One expression; every operand and annotation type matches exactly.
 pub(super) fn verify_expr(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirError> {
     let scope = &ctx.func.name;
@@ -53,6 +54,7 @@ pub(super) fn verify_expr(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirErro
         MirExprKind::Unary { .. } | MirExprKind::Binary { .. } | MirExprKind::Cast(_) => verify_ops(ctx, expr),
         MirExprKind::ArrayLit(_) | MirExprKind::ArrayGet { .. } | MirExprKind::Rotate { .. } | MirExprKind::BitCount(_, _) | MirExprKind::Wrapping { .. } => verify_array(ctx, expr),
         MirExprKind::Call { callee, args } => verify_call(ctx, callee, args, &expr.ty),
+        MirExprKind::FloatMath { op, args } => verify_float_math(ctx, *op, args, &expr.ty),
         MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) | MirExprKind::View { .. } => verify_own_expr(ctx, expr),
         MirExprKind::Runtime { symbol, args, .. } => {
             let Some(arity) = runtime_arity(ctx.stage, symbol) else {
@@ -276,6 +278,23 @@ fn verify_array(ctx: &FnCtx<'_>, expr: &MirExpr) -> Result<(), MirError> {
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// A pure float intrinsic: `op.arity()` operands, each of the result's float type
+/// (`Float32` only for a texture sample).
+fn verify_float_math(ctx: &FnCtx<'_>, op: super::FloatOp, args: &[MirExpr], ty: &MirType) -> Result<(), MirError> {
+    let scope = &ctx.func.name;
+    let float = matches!(ty, MirType::Float32) || (*ty == MirType::Float64 && !op.is_gpu_sample());
+    if !float || args.len() != op.arity() {
+        return Err(verr(scope, format!("float intrinsic {op:?} expects {} {ty:?} operand(s), got {}", op.arity(), args.len())));
+    }
+    for a in args {
+        verify_expr(ctx, a)?;
+        if a.ty != *ty {
+            return Err(verr(scope, format!("float intrinsic {op:?} operand has {:?}, expected {ty:?}", a.ty)));
+        }
     }
     Ok(())
 }

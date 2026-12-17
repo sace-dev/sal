@@ -6,6 +6,7 @@ import { CONTAINERS, normalizeKind } from "./dom_style.mjs";
 import { META, isNode, keyOf, kids, strOrNull, tagFor } from "./dom_util.mjs";
 import { createEl, textOnly, updateEl } from "./dom_build.mjs";
 import { afterChildren, syncDialog } from "./dom_forms.mjs";
+import { isConfigChunk } from "./islands_builtin.mjs";
 
 export { UI_KINDS, computeClassName, headingLevel, isSafeUrl, normalizeKind } from "./dom_style.mjs";
 export { attachDelegatedEvents } from "./dom_events.mjs";
@@ -30,8 +31,8 @@ function patchNode(el, next, st, parentK) {
   const k = normalizeKind(next.k);
   const tag = tagFor(next, parentK);
   const meta = META.get(el);
-  const sameIsland = k !== "island" ||
-    (meta?.island === strOrNull(next.island) && meta?.chunk === strOrNull(next.chunk));
+  const sameIsland = k !== "island" || (meta?.island === strOrNull(next.island) && // JSON config chunk = props
+    (meta?.chunk === strOrNull(next.chunk) || (isConfigChunk(meta?.chunk) && isConfigChunk(next.chunk))));
   if (meta === undefined || meta.k !== k || meta.tag !== tag || !sameIsland) {
     const fresh = createEl(next, st, parentK);
     unmountTree(el, st);

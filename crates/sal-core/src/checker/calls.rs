@@ -1,5 +1,6 @@
 use super::alias::{PlaceAccess, record_arg_access};
 use super::bitwise::{check_popcount_builtin_call, check_rotate_builtin_call};
+use super::float_math::check_float_math_call;
 use super::builtins::{check_array_builtin_call, check_assert_builtin_call, check_builtin_variant_call};
 use super::exprs::{collect_expr_root_vars, expr_contains_try};
 use super::fn_types::{clamp_effects, is_ho_param};
@@ -357,9 +358,11 @@ impl<'a> FnChecker<'a> {
         // @sace-calls check_rotate_builtin_call
         // @sace-calls check_popcount_builtin_call
         // @sace-calls check_assert_builtin_call
+        // @sace-calls check_float_math_call
         if let Some(res) = check_rotate_builtin_call(self, callee, args, span, expected)
             .or_else(|| check_assert_builtin_call(self, callee, args, span))
             .or_else(|| check_popcount_builtin_call(self, callee, args, span))
+            .or_else(|| check_float_math_call(self, callee, args, span))
         {
             return res;
         }

@@ -92,7 +92,7 @@ pub(crate) fn walk_expr<'a>(expr: &'a MirExpr, visit: &mut dyn FnMut(MirNode<'a>
             walk_expr(b, visit);
         }
         MirExprKind::Call { args, .. } => args.iter().for_each(|a| if let MirArg::Value(v) = a { walk_expr(v, visit); }),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => {
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
             args.iter().for_each(|a| walk_expr(a, visit));
         }
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {

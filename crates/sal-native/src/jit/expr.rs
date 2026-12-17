@@ -32,6 +32,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     // @sace-calls binary
     // @sace-calls rotate
     // @sace-calls jit_pop_count
+    // @sace-calls jit_float_math
     // @sace-calls cast
     // @sace-calls array_elem_ptr
     // @sace-calls own_scalar
@@ -86,6 +87,7 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             },
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_scalar(e),
             MirExprKind::View { .. } => self.view_scalar(e),
+            MirExprKind::FloatMath { op, args } => self.jit_float_math(*op, args, &e.ty),
             MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_) => {
                 self.err("aggregate constructor used as a scalar")
             }

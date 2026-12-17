@@ -442,3 +442,4 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
 mod defer;
 mod refined;
 pub(crate) mod target_overrides;
+mod float_math;

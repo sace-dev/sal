@@ -12,6 +12,7 @@ use std::time::Instant;
 
 mod build;
 mod fmt_cmd;
+mod gpu_emit;
 mod lean_check;
 mod lean_cmd;
 mod prop_exec;
@@ -34,6 +35,7 @@ fn usage() {
            sal test  [--filter <substr>] [--prop-cases <n>] [--prop-seed <0xhex|u64>] [--exhaustive-limit <n>] [--no-prop-cache] <path>...\n\
            sal build [--target native|wasm|web] [--release] [--size] [--wasm-memory-pages <1..=1024>] [--proofs <facts> [--elide=smt]] [--entry <fn>]... <path>... -o <out_path>\n\
            sal emit  <c|rust|swift|kotlin|js|st|wgsl> [--header] [--abi=auto|native] [--fault=abort|flag] [--entry <fn>]... <path>...\n\
+           sal emit  <wgsl|glsl> [--stage=library|fragment|points] [--entry <fn>]... <path>...\n\
            sal emit  llvm [--size] [--entry <fn>]... <path>...\n\
            sal emit  lean [--prove[=kernel|native]] [--allow-unproved] [--entry <fn>]... [-o out.lean] <path>...\n\
            sal prove [--solver auto|rust|bitwuzla|z3|cross] [--jobs N] [--timeout-ms N] [--lean] [--json] [--emit-facts <path>] [--cache-dir <dir>] [--no-cache] [--entry <fn>]... <path>...\n\n\
@@ -278,6 +280,7 @@ fn parse_emit_flags(target: EmitTarget, args: &[String]) -> Result<EmitRequest, 
 // @sace-calls parse_emit_flags
 // @sace-calls shake_entries
 // @sace-calls verify_dependency_targets
+// @sace-calls route
 fn cmd_emit(args: &[String]) -> ExitCode {
     if args.is_empty() || (args.len() < 2 && !stdlib_resolve::active() && !manifest::manifest_active()) {
         usage();
@@ -289,9 +292,10 @@ fn cmd_emit(args: &[String]) -> ExitCode {
     if args[0] == "lean" {
         return lean_cmd::cmd_emit_lean(&args[1..]);
     }
+    if let Some(code) = gpu_emit::route(args) { return code; }
     let Some(target) = EmitTarget::parse(&args[0]) else {
         eprintln!(
-            "unknown target `{}` (expected: c, rust, swift, kotlin, js, st, wgsl, llvm, lean)",
+            "unknown target `{}` (expected: c, rust, swift, kotlin, js, st, wgsl, glsl, llvm, lean)",
             args[0]
         );
         return ExitCode::FAILURE;

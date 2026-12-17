@@ -24,7 +24,7 @@ const fn st_bits_of(w: IntWidth) -> &'static str {
 }
 
 /// `FUNCTION name : ret` with `inputs`, the shared fault `VAR_IN_OUT`s and `body` lines.
-fn st_p111_function(name: &str, ret: &str, inputs: &[(&str, &str)], body: &str) -> String {
+pub(super) fn st_p111_function(name: &str, ret: &str, inputs: &[(&str, &str)], body: &str) -> String {
     let mut text = format!("FUNCTION {name} : {ret}\nVAR_INPUT\n");
     for (input, ty) in inputs {
         let _ = writeln!(text, "    {input} : {ty};");
@@ -171,7 +171,7 @@ fn st_require_int(ty: &MirType, what: &str) -> Result<IntWidth, EmitError> {
 impl StFn<'_> {
     /// Calls helper `name` (registering its `text`) with `args`, guarding on `SAL_FAULT`.
     // @sace-calls call
-    fn st_p111_call(&mut self, out: &mut String, ind: usize, (name, text): (String, String), args: &str, ret: &str) -> String {
+    pub(super) fn st_p111_call(&mut self, out: &mut String, ind: usize, (name, text): (String, String), args: &str, ret: &str) -> String {
         self.trk.p111.insert(text);
         self.call(out, ind, &name, &format!("{args}, {ST_FAULT_ARGS}"), ret)
     }

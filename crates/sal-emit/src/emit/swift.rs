@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt::Write as _;
 use swift_ops::int_name;
 use swift_rt::swift_ident;
 
@@ -24,6 +25,7 @@ mod swift_stmt;
 mod swift_view;
 
 use super::common::unsupported;
+use super::float_math::mir_uses_float_math;
 use super::mir_common::{HEAP_WHY, is_hash_fn};
 use sal_core::targets::TargetId;
 use super::mir_common::{
@@ -32,7 +34,6 @@ use super::mir_common::{
 use super::{EmitError, p112, p112_views};
 use sal_mir::mir::{MirChoice, MirExtern, MirFunction, MirModule, MirParam, MirRecord, MirType, extern_symbol};
 use sal_core::ast::{Module, ParamMode};
-use std::fmt::Write as _;
 
 const TARGET: &str = "swift";
 
@@ -171,6 +172,7 @@ fn name_temp_view(e: EmitError) -> EmitError {
 // @sace-calls gate_mir
 // @sace-calls mir_uses_decimal
 // @sace-calls push_prelude
+// @sace-calls mir_uses_float_math
 // @sace-calls emit_declarations
 // @sace-calls emit_fn
 // @sace-calls attach_view_helpers
@@ -183,7 +185,12 @@ pub fn emit_swift_from_module(module: &Module) -> Result<String, EmitError> {
     gate_mir(&mir, TARGET, &MirTargetFeatures::from_target(TargetId::Swift))?;
     let mut out = String::new();
     let has_types = !(mir.records.is_empty() && mir.choices.is_empty());
-    swift_rt::push_prelude(&mut out, !mir.functions.is_empty(), has_types, mir_uses_decimal(&mir));
+    let uses_dec = mir_uses_decimal(&mir);
+    swift_rt::push_prelude(&mut out, !mir.functions.is_empty(), has_types, uses_dec);
+    // Transcendental float intrinsics (`sin`, `pow`, ...) come from Foundation (Darwin / Glibc).
+    if !uses_dec && mir_uses_float_math(&mir, |op| !op.is_exact()) {
+        out.push_str("import Foundation\n\n");
+    }
     emit_declarations(&mut out, &mir)?;
     let mut fns: Vec<&MirFunction> = mir.functions.iter().collect();
     fns.sort_by(|a, b| a.name.cmp(&b.name));

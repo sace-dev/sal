@@ -34,6 +34,7 @@ mod branch;
 pub mod container_layout;
 mod contracts;
 mod expr;
+mod float_math;
 pub mod ffi_abi;
 mod intrinsics;
 mod layout;
@@ -46,6 +47,7 @@ mod poly;
 pub mod prop_shape;
 pub mod props;
 mod reach;
+mod refined_guards;
 pub(crate) mod refs;
 mod scope;
 pub mod secret_scrub;
@@ -53,6 +55,7 @@ mod specs;
 pub mod sites;
 mod stmt;
 mod ty;
+mod verify;
 mod verify_expr;
 mod verify_own;
 
@@ -61,20 +64,19 @@ pub use refs::{body_slices_arrays, module_slices_lists, redirect_calls};
 pub use sites::{ObligationSite, SiteId, SiteKind, SiteNode, SitePart, obligation_site_nodes, obligation_sites};
 pub use reach::{EntryExports, NS_PREFIX, demangle_symbol, extern_symbol, mangle_symbol, resolve_entry, retain_reachable_items};
 pub use ty::ViewOp;
+pub use sal_core::builtins::float_math::FloatOp;
 pub use origin::{MirChoiceOrigin, MirFnOrigin, MirLinkage};
 pub(crate) use lower::lower_module_to_mir_spanned;
 pub use verify::{MirVerifyStage, mir_match_exhaustive, verify_mir, verify_mir_at, verify_mir_native};
 
-use sal_core::ast::{BinOp, Item, Module, ParamMode, UnaryOp};
-use sal_core::numeric::IntWidth;
+use sal_core::{ast::{BinOp, Item, Module, ParamMode, UnaryOp}, numeric::IntWidth};
 use std::collections::BTreeMap;
 
 /// Trap code for checked integer overflow (including signed `MIN / -1` and `MIN % -1`) and
 /// runtime (`sal_rt_*`) arithmetic errors, matching `sal_core::numeric::ArithError::Overflow`.
 pub const TRAP_OVERFLOW: u8 = 1;
 
-/// Trap code for integer division or remainder by zero (only `b == 0`; `MIN / -1` is
-/// [`TRAP_OVERFLOW`]).
+/// Trap code for integer division or remainder by zero (`MIN / -1` is [`TRAP_OVERFLOW`]).
 pub const TRAP_DIV_ZERO: u8 = 2;
 
 /// Trap code for out-of-range, NaN, or infinite checked casts.
@@ -198,6 +200,8 @@ pub enum MirExprKind {
     DeepClone(Box<MirExpr>),
     /// Zero-allocation `Slice` / `StrSlice` operation (bounds violations trap).
     View { op: ViewOp, args: Vec<MirExpr> },
+    /// Pure float intrinsic (`f32Sqrt`, `f64Pow`, `gpuSampleR`) over operands of type `ty`.
+    FloatMath { op: FloatOp, args: Vec<MirExpr> },
 }
 
 impl MirExpr {
@@ -419,8 +423,6 @@ pub fn lower_test_fns_to_mir(module: &Module) -> Result<(MirModule, Vec<String>)
     Ok((mir, names))
 }
 
-mod verify;
-
 /// MIR evaluates each range invariant into a reserved local followed by its trap.
 /// Execute that prefix before testing the bound, including on an empty range.
 #[must_use]
@@ -446,5 +448,3 @@ pub enum WrapOp {
     Sub,
     Mul,
 }
-
-mod refined_guards;

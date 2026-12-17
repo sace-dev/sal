@@ -5,12 +5,13 @@
 //! `||` whose right side calls anything becomes an explicit branch (Naga would otherwise hoist
 //! that call above the operator).
 
-use super::wgsl_call::{wgsl_array_get, wgsl_emit_call, wgsl_emit_record, wgsl_pop_count, wgsl_rotate};
+use super::wgsl_call::{wgsl_array_get, wgsl_emit_call, wgsl_emit_record, wgsl_float_math, wgsl_pop_count, wgsl_rotate};
 use super::wgsl_check::{wgsl_described, wgsl_type_of};
 use crate::emit::mir_common::{MirNode, walk_block};
-use super::wgsl_edit::{WgslWrappers, wgsl_ident};
+use super::wgsl_edit::WgslWrappers;
 use super::wgsl_rt::{WgslHelper, WgslScalar, wgsl_bin_helper, wgsl_cast_helper, wgsl_helper_faults, wgsl_helper_name, wgsl_scalar};
-use super::{TARGET, wgsl_local_name};
+use super::TARGET;
+use super::glsl_syntax::{GpuLang, glsl_float_lit, glsl_int_lit};
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirArg, MirExpr, MirExprKind, MirFunction, MirModule, MirPlace, MirStmt, MirType};
 use sal_core::ast::{BinOp, ParamMode, UnaryOp};
@@ -26,6 +27,10 @@ pub(super) struct WgslModule {
     pub(super) fault: bool,
     /// Functions already emitted whose body may set `sal_fault` (directly or via a callee).
     pub(super) faulting: BTreeSet<String>,
+    /// Some `gpuSample*` reads the module-scope `sal_tex` / `sal_samp` bindings.
+    pub(super) uses_tex: bool,
+    /// The dialect being printed.
+    pub(super) lang: GpuLang,
 }
 
 /// Per-function emission state. `setup` holds the statements (operand captures, guarded
@@ -69,7 +74,9 @@ pub(super) fn wgsl_start_function<'m, 's>(mir: &'m MirModule, func: &'m MirFunct
         }
         _ => {}
     });
-    let ptr_params = func.params.iter().filter(|p| p.mode == ParamMode::Edit).map(|p| p.name.as_str()).collect();
+    // GLSL `inout` parameters are plain lvalues: only WGSL passes `edit` places by pointer.
+    let wgsl = module.lang == GpuLang::Wgsl;
+    let ptr_params = func.params.iter().filter(|p| wgsl && p.mode == ParamMode::Edit).map(|p| p.name.as_str()).collect();
     WgslFn { mir, func, module, locals, ptr_params, vars, names: BTreeMap::new(), setup: String::new(), calls: 0, user_calls: 0, fault_calls: 0, may_fault: false, next_temp: 0 }
 }
 
@@ -82,23 +89,25 @@ pub(super) fn wgsl_new_temp(f: &mut WgslFn<'_, '_>) -> String {
 }
 
 /// WGSL name of local `name` (a `$` temporary takes the next `sal_temp<n>` on first use).
-// @sace-calls wgsl_local_name
+// @sace-calls local_name
 // @sace-calls wgsl_new_temp
 pub(super) fn wgsl_local(f: &mut WgslFn<'_, '_>, name: &str) -> String {
     if let Some(n) = f.names.get(name) {
         return n.clone();
     }
-    let n = wgsl_local_name(name).unwrap_or_else(|| wgsl_new_temp(f));
+    let n = f.module.lang.local_name(name).unwrap_or_else(|| wgsl_new_temp(f));
     f.names.insert(name.to_string(), n.clone());
     n
 }
 
 /// `x`, `(*p)` for an `edit` parameter, then `.field`s.
 // @sace-calls wgsl_local
+// @sace-calls ident
 pub(super) fn wgsl_place_ref(f: &mut WgslFn<'_, '_>, place: &MirPlace) -> String {
     let name = wgsl_local(f, &place.local);
     let mut out = if f.ptr_params.contains(place.local.as_str()) { format!("(*{name})") } else { name };
-    place.fields.iter().for_each(|field| out.push_str(&format!(".{}", wgsl_ident(field))));
+    let lang = f.module.lang;
+    place.fields.iter().for_each(|field| out.push_str(&format!(".{}", lang.ident(field))));
     out
 }
 
@@ -130,13 +139,22 @@ pub(super) struct WgslSeqOperand {
     pub(super) is_edit: bool,
 }
 
-/// Captures `value` into a `let sal_temp<n>` inserted at setup offset `position`.
+/// Captures `value` into a `let sal_temp<n>` (GLSL: `T sal_temp<n>`) inserted at setup offset
+/// `position`.
 // @sace-calls wgsl_new_temp
 // @sace-calls wgsl_type_of
+// @sace-calls decl
 pub(super) fn wgsl_capture(f: &mut WgslFn<'_, '_>, value: &mut String, ty: Option<&MirType>, position: usize) -> Result<(), EmitError> {
     let temp = wgsl_new_temp(f);
-    let annotation = ty.map(wgsl_type_of).transpose()?.map_or_else(String::new, |t| format!(": {t}"));
-    f.setup.insert_str(position, &format!("let {temp}{annotation} = {value};\n"));
+    let line = match (f.module.lang, ty) {
+        (GpuLang::Glsl, Some(ty)) => format!("{} = {value};\n", GpuLang::Glsl.decl(false, &temp, ty)?),
+        (GpuLang::Glsl, None) => return Err(unsupported(TARGET, "untyped GLSL temporary")),
+        (GpuLang::Wgsl, _) => {
+            let annotation = ty.map(wgsl_type_of).transpose()?.map_or_else(String::new, |t| format!(": {t}"));
+            format!("let {temp}{annotation} = {value};\n")
+        }
+    };
+    f.setup.insert_str(position, &line);
     *value = temp;
     Ok(())
 }
@@ -246,6 +264,7 @@ fn wgsl_op_symbol(op: BinOp) -> Result<&'static str, EmitError> {
 /// `&&` / `||`; a right side that calls anything runs inside an explicit branch.
 // @sace-calls wgsl_emit_expr
 // @sace-calls wgsl_new_temp
+// @sace-calls decl
 fn wgsl_logical(f: &mut WgslFn<'_, '_>, and: bool, lhs: &MirExpr, rhs: &MirExpr) -> Result<String, EmitError> {
     let left = wgsl_emit_expr(f, lhs)?;
     let (rhs_start, calls_before_rhs) = (f.setup.len(), f.calls);
@@ -256,7 +275,8 @@ fn wgsl_logical(f: &mut WgslFn<'_, '_>, and: bool, lhs: &MirExpr, rhs: &MirExpr)
     let rhs_setup = f.setup.split_off(rhs_start);
     let result = wgsl_new_temp(f);
     let guard = if and { result.clone() } else { format!("!{result}") };
-    let _ = writeln!(f.setup, "var {result}: bool = {left};\nif ({guard}) {{");
+    let head = f.module.lang.decl(true, &result, &MirType::Bool)?;
+    let _ = writeln!(f.setup, "{head} = {left};\nif ({guard}) {{");
     for line in rhs_setup.lines() {
         let _ = writeln!(f.setup, "    {line}");
     }
@@ -307,19 +327,22 @@ fn wgsl_unary(f: &mut WgslFn<'_, '_>, op: UnaryOp, operand: &MirExpr, ty: &MirTy
 // @sace-calls wgsl_use_helper
 // @sace-calls wgsl_cast_helper
 // @sace-calls wgsl_scalar
+// @sace-calls ty
 fn wgsl_cast(f: &mut WgslFn<'_, '_>, inner: &MirExpr, dst: &MirType) -> Result<String, EmitError> {
     let value = wgsl_emit_expr(f, inner)?;
     match (wgsl_scalar(&inner.ty), wgsl_scalar(dst)) {
         (Some(src), Some(to)) => Ok(match wgsl_cast_helper(src, to) {
             Some(helper) => wgsl_use_helper(f, helper, &value),
-            None => format!("{}({value})", wgsl_type_of(dst)?),
+            None => format!("{}({value})", f.module.lang.ty(dst)?),
         }),
-        (None, Some(WgslScalar::I32 | WgslScalar::U32)) if inner.ty == MirType::Bool => Ok(format!("{}({value})", wgsl_type_of(dst)?)),
+        (None, Some(WgslScalar::I32 | WgslScalar::U32)) if inner.ty == MirType::Bool => Ok(format!("{}({value})", f.module.lang.ty(dst)?)),
         (Some(WgslScalar::I32 | WgslScalar::U32), None) if *dst == MirType::Bool => Ok(format!("bool({value})")),
         _ => Err(unsupported(TARGET, format!("cast from {} to {}", wgsl_described(&inner.ty), wgsl_described(dst)))),
     }
 }
 
+// @sace-calls ident
+// @sace-calls ty
 /// WGSL text of `e`; its setup statements are appended to `f.setup`.
 // @sace-calls wgsl_int_lit
 // @sace-calls wgsl_float_lit
@@ -335,14 +358,20 @@ fn wgsl_cast(f: &mut WgslFn<'_, '_>, inner: &MirExpr, dst: &MirType) -> Result<S
 // @sace-calls wgsl_array_get
 // @sace-calls wgsl_rotate
 // @sace-calls wgsl_pop_count
+// @sace-calls wgsl_float_math
+// @sace-calls glsl_int_lit
+// @sace-calls glsl_float_lit
+// @sace-calls zero
 pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<String, EmitError> {
+    let glsl = f.module.lang == GpuLang::Glsl;
     match &e.kind {
+        MirExprKind::Int(n) if glsl => glsl_int_lit(*n, &e.ty).ok_or_else(|| unsupported(TARGET, format!("integer literal `{n}` outside 32 bits"))),
         MirExprKind::Int(n) => wgsl_int_lit(*n, &e.ty),
-        MirExprKind::Float(v) if e.ty == MirType::Float32 => Ok(wgsl_float_lit(*v)),
+        MirExprKind::Float(v) if e.ty == MirType::Float32 => Ok(if glsl { glsl_float_lit(*v) } else { wgsl_float_lit(*v) }),
         MirExprKind::Bool(b) => Ok(b.to_string()),
-        MirExprKind::Zero => wgsl_zero_of(&e.ty),
+        MirExprKind::Zero => f.module.lang.zero(f.mir, &e.ty),
         MirExprKind::Local(name) => Ok(wgsl_place_ref(f, &MirPlace { local: name.clone(), fields: Vec::new(), ty: e.ty.clone() })),
-        MirExprKind::Field { base, field } => Ok(format!("{}.{}", wgsl_emit_expr(f, base)?, wgsl_ident(field))),
+        MirExprKind::Field { base, field } => Ok(format!("{}.{}", wgsl_emit_expr(f, base)?, f.module.lang.ident(field))),
         MirExprKind::Unary { op, operand } => wgsl_unary(f, *op, operand, &e.ty),
         MirExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => wgsl_logical(f, *op == BinOp::And, lhs, rhs),
         MirExprKind::Binary { op, lhs, rhs } => wgsl_binary(f, *op, lhs, rhs),
@@ -351,7 +380,7 @@ pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<Stri
         MirExprKind::Record { name, fields } => wgsl_emit_record(f, name, fields),
         MirExprKind::ArrayLit(items) => {
             let values = wgsl_emit_operands(f, &items.iter().collect::<Vec<_>>())?;
-            Ok(format!("{}({})", wgsl_type_of(&e.ty)?, values.join(", ")))
+            Ok(format!("{}({})", f.module.lang.ty(&e.ty)?, values.join(", ")))
         }
         MirExprKind::ArrayGet { array, index } => wgsl_array_get(f, array, index),
         MirExprKind::Rotate { left, value, count } => wgsl_rotate(f, *left, value, count),
@@ -361,7 +390,9 @@ pub(super) fn wgsl_emit_expr(f: &mut WgslFn<'_, '_>, e: &MirExpr) -> Result<Stri
             let sym = match op { WrapOp::Add => "+", WrapOp::Sub => "-", WrapOp::Mul => "*" };
             Ok(format!("({l} {sym} {r})"))
         }
+        MirExprKind::BitCount(..) if glsl => Err(unsupported(TARGET, "bit counts (GLSL ES 3.00 has no `bitCount`)")),
         MirExprKind::BitCount(kind, value) if e.ty != MirType::Int(IntWidth::Int64) => wgsl_pop_count(f, *kind, value),
+        MirExprKind::FloatMath { op, args } => wgsl_float_math(f, *op, args, &e.ty),
         _ => Err(unsupported(TARGET, format!("expression of {} outside the WGSL subset", wgsl_described(&e.ty)))),
     }
 }

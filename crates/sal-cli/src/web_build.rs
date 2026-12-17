@@ -1,6 +1,7 @@
 //! `sal build --target web`: a one-command static web bundle. The app (`.sal` files or a
 //! `sal.manifest.json` workspace) compiles to `app.wasm` + `app.wasm.mjs`, every `web.chunks`
-//! island to `chunks/<name>.wasm` + `.wasm.mjs`; [`bundle`] then copies the `packages/sal-web`
+//! island to `chunks/<name>.wasm` + `.wasm.mjs`, every `web.shaders` entry to
+//! `shaders/<name>.wgsl` + `.glsl` ([`shaders`]); [`bundle`] then copies the `packages/sal-web`
 //! runtime (or writes a minimal embedded shell) and `web.assets`, and emits `index.html`,
 //! `404.html`, `_redirects` and `web-manifest.json`.
 //!
@@ -16,6 +17,7 @@
 
 mod bundle;
 mod runtime;
+mod shaders;
 mod stage;
 
 use crate::flags::{ArgCursor, format_flag, require_inputs};
@@ -281,6 +283,7 @@ fn default_title(inputs: &[String]) -> String {
 // @sace-calls compile_unit
 // @sace-calls load_chunk
 // @sace-calls default_title
+// @sace-calls compile_shaders
 // @sace-calls write_bundle
 fn build_web(args: &[String]) -> Result<(), String> {
     let mut req = parse_web_flags(args)?;
@@ -303,8 +306,10 @@ fn build_web(args: &[String]) -> Result<(), String> {
     let mut protected: Vec<PathBuf> = loaded.sources.starts.values().map(PathBuf::from).collect();
     protected.extend(req.input.iter().filter_map(|i| Path::new(i).canonicalize().ok()));
     let mut chunks = BTreeMap::new();
+    let mut shaders = BTreeMap::new();
     if let Some(rm) = manifest {
         protected.push(rm.root_dir.clone());
+        shaders = shaders::compile_shaders(&rm.root_dir, &web.shaders, &mut protected)?;
         for (name, chunk) in &web.chunks {
             let plan = load_chunk(&req.input, &loaded, &rm.root_dir, name, chunk)?;
             let module = plan.module.as_ref().unwrap_or(&loaded.module);
@@ -313,13 +318,14 @@ fn build_web(args: &[String]) -> Result<(), String> {
         }
     }
     let title = web.title.clone().or_else(|| manifest.map(|rm| rm.manifest.name.clone())).unwrap_or_else(|| default_title(&req.input));
-    let plan = bundle::Bundle { out: &req.out, root: manifest.map(|rm| rm.root_dir.as_path()), protected: &protected, web: &web, title: &title, app: &app, chunks: &chunks };
+    let plan = bundle::Bundle { out: &req.out, root: manifest.map(|rm| rm.root_dir.as_path()), protected: &protected, web: &web, title: &title, app: &app, chunks: &chunks, shaders: &shaders };
     let summary = bundle::write_bundle(&plan)?;
     crate::output::line!(
-        "Built web bundle in {}: app.wasm ({} B) + {} lazy chunk(s)\n  [runtime: {} | assets: {} file(s) | check: {} µs]",
+        "Built web bundle in {}: app.wasm ({} B) + {} lazy chunk(s) + {} shader(s)\n  [runtime: {} | assets: {} file(s) | check: {} µs]",
         req.out.display(),
         app.wasm.len(),
         chunks.len(),
+        shaders.len(),
         summary.runtime,
         summary.assets,
         loaded.check_us

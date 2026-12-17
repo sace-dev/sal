@@ -1,7 +1,7 @@
 //! Writes a `sal build --target web` bundle: `app.wasm(.mjs)`, `chunks/<name>.wasm(.mjs)`, the
-//! `sal-web/` runtime ([`super::runtime`]), `web.assets` (plus `web.stylesheets` / `web.favicon`,
+//! `shaders/<name>.wgsl` + `.glsl`, the `sal-web/` runtime ([`super::runtime`]), `web.assets` (plus `web.stylesheets` / `web.favicon`,
 //! deduplicated against them), `index.html` (HTML-escaped title, description, links and
-//! `<base href>`), the SPA fallbacks `_redirects` + `404.html` (a copy of `index.html`) and
+//! `<base href>`; a `web.fullscreen` edge-to-edge shell), the SPA fallbacks `_redirects` + `404.html` (a copy of `index.html`) and
 //! `web-manifest.json`.
 //!
 //! Every input path is validated and the output directory is checked against every protected
@@ -10,6 +10,7 @@
 //! overwrite generated files.
 
 use super::WasmUnit;
+use super::shaders::ShaderUnit;
 use super::runtime::{copy_runtime, find_runtime};
 use super::stage::{Staging, copy_file, ensure_dir, guard_out, resolve_out, write_file};
 use crate::manifest::web::WebConfig;
@@ -18,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const RESERVED_OUTPUTS: [&str; 8] = ["index.html", "404.html", "_redirects", "web-manifest.json", "app.wasm", "app.wasm.mjs", "sal-web", "chunks"];
+const RESERVED_OUTPUTS: [&str; 9] = ["index.html", "404.html", "_redirects", "web-manifest.json", "app.wasm", "app.wasm.mjs", "sal-web", "chunks", "shaders"];
 const MAX_ASSET_FILES: usize = 4096;
 const MAX_ASSET_DEPTH: usize = 16;
 const DEFAULT_BASE: &str = "/";
@@ -34,6 +35,7 @@ pub(super) struct Bundle<'a> {
     pub(super) title: &'a str,
     pub(super) app: &'a WasmUnit,
     pub(super) chunks: &'a BTreeMap<String, WasmUnit>,
+    pub(super) shaders: &'a BTreeMap<String, ShaderUnit>,
 }
 
 /// Bundle-relative (`/`-separated) `web.stylesheets` and `web.favicon` destinations.
@@ -78,7 +80,9 @@ fn favicon_mime(rel: &str) -> &'static str {
 // @sace-calls favicon_mime
 /// The page shell: `<base href>` makes every relative URL (and deep links such as `/users/42`)
 /// resolve against the bundle root; the app receives absolute URLs built from `document.baseURI`.
-fn index_html(title: &str, base: &str, description: Option<&str>, links: &PageLinks) -> String {
+/// `fullscreen` pins the viewport (no zoom, `viewport-fit=cover`) and tags `<body>` for
+/// `apollo_gpu.css`.
+fn index_html(title: &str, base: &str, description: Option<&str>, links: &PageLinks, fullscreen: bool) -> String {
     let desc = description.map(|d| format!("<meta name=\"description\" content=\"{}\">\n", html_escape(d))).unwrap_or_default();
     let icon = links.favicon.as_deref().map(|f| format!("<link rel=\"icon\" type=\"{}\" href=\"./{}\">\n", favicon_mime(f), html_escape(f))).unwrap_or_default();
     let mut sheets = String::new();
@@ -87,19 +91,24 @@ fn index_html(title: &str, base: &str, description: Option<&str>, links: &PageLi
         sheets.push_str(&html_escape(s));
         sheets.push_str("\">\n");
     }
+    let (viewport, body) = if fullscreen {
+        ("width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover", "<body class=\"sal-gpu-fullscreen\">")
+    } else {
+        ("width=device-width, initial-scale=1", "<body>")
+    };
     format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <base href="{base}">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="{viewport}">
 {desc}<title>{title}</title>
 {icon}<link rel="stylesheet" href="./sal-web/apollo.css">
 {sheets}<link rel="modulepreload" href="./sal-web/app.mjs">
 <link rel="modulepreload" href="./app.wasm.mjs">
 </head>
-<body>
+{body}
 <div id="app" class="sal-root"></div>
 <script type="module">
 import {{ mountSalApp }} from "./sal-web/app.mjs";
@@ -228,6 +237,11 @@ fn unit_json(prefix: &str, name: &str, unit: &WasmUnit) -> Value {
 // @sace-calls unit_json
 fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &[String], assets: &BTreeMap<PathBuf, PathBuf>, links: &PageLinks) -> Result<String, String> {
     let chunks: serde_json::Map<String, Value> = b.chunks.iter().map(|(name, unit)| (name.clone(), unit_json("chunks/", name, unit))).collect();
+    let shaders: serde_json::Map<String, Value> = b
+        .shaders
+        .iter()
+        .map(|(name, unit)| (name.clone(), json!({ "wgsl": format!("./shaders/{name}.wgsl"), "glsl": format!("./shaders/{name}.glsl"), "stage": unit.stage })))
+        .collect();
     let asset_list: Vec<String> = assets.keys().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
     let doc = json!({
         "format": 1,
@@ -235,6 +249,7 @@ fn web_manifest_json(b: &Bundle<'_>, base: &str, runtime: &str, runtime_files: &
         "base": base,
         "app": unit_json("", "app", b.app),
         "chunks": chunks,
+        "shaders": shaders,
         "assets": asset_list,
         "runtime": { "source": runtime, "files": runtime_files },
         "stylesheets": links.stylesheets,
@@ -288,13 +303,20 @@ fn write_staged(b: &Bundle<'_>, dir: &Path, runtime: Option<&super::runtime::Run
             write_file(&chunk_dir.join(format!("{name}.wasm.mjs")), unit.loader.as_bytes())?;
         }
     }
+    if !b.shaders.is_empty() {
+        let shader_dir = ensure_dir(dir, Path::new("shaders"))?;
+        for (name, unit) in b.shaders {
+            write_file(&shader_dir.join(format!("{name}.wgsl")), unit.wgsl.as_bytes())?;
+            write_file(&shader_dir.join(format!("{name}.glsl")), unit.glsl.as_bytes())?;
+        }
+    }
     let runtime_files = copy_runtime(dir, runtime)?;
     for (rel, src) in assets {
         let parent = rel.parent().map_or_else(|| Ok(dir.to_path_buf()), |p| ensure_dir(dir, p))?;
         copy_file(src, &parent.join(rel.file_name().unwrap_or_default()))?;
     }
     let base = b.web.base.as_deref().unwrap_or(DEFAULT_BASE);
-    let index = index_html(b.title, base, b.web.description.as_deref(), links);
+    let index = index_html(b.title, base, b.web.description.as_deref(), links, b.web.fullscreen);
     write_file(&dir.join("index.html"), index.as_bytes())?;
     write_file(&dir.join("404.html"), index.as_bytes())?;
     write_file(&dir.join("_redirects"), format!("{base}* {base}index.html 200\n").as_bytes())?;

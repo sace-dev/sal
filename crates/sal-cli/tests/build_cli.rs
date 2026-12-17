@@ -405,3 +405,6 @@ int main(void) {
 }
 
 mod common;
+
+#[path = "build_cli/gpu_emit.rs"]
+mod gpu_emit;

@@ -7,6 +7,9 @@ mod audit2;
 #[path = "p2_web_build/polish.rs"]
 mod polish;
 
+#[path = "p2_web_build/gpu.rs"]
+mod gpu;
+
 mod common;
 
 use common::{TempDir, node_available, output_text, sal};

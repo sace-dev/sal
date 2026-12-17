@@ -233,7 +233,7 @@ fn collect_expr(expr: &MirExpr, pool: &mut RodataPool) {
                 }
             }
         }
-        MirExprKind::Runtime { args, .. } | MirExprKind::View { args, .. } => {
+        MirExprKind::Runtime { args, .. } | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
             for a in args {
                 collect_expr(a, pool);
             }
@@ -339,7 +339,7 @@ fn scan_expr_mutated(expr: &MirExpr, out: &mut BTreeSet<String>) {
                 scan_expr_mutated(a, out);
             }
         }
-        MirExprKind::View { args, .. } | MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) => {
+        MirExprKind::View { args, .. } | MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::FloatMath { args, .. } => {
             for a in args {
                 scan_expr_mutated(a, out);
             }

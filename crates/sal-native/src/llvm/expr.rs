@@ -35,6 +35,7 @@ impl FnEmitter<'_> {
     // @sace-calls fits
     // @sace-calls rotate
     // @sace-calls ll_pop_count
+    // @sace-calls ll_float_math
     // @sace-calls array_get_addr
     // @sace-calls bytes_literal
     // @sace-calls own_scalar
@@ -105,6 +106,7 @@ impl FnEmitter<'_> {
                 Ok(self.narrow_i64(&raw, &e.ty))
             }
             MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => self.own_scalar(e),
+            MirExprKind::FloatMath { op, args } => self.ll_float_math(*op, args, &e.ty),
             MirExprKind::View { .. } => self.view_scalar(e),
             MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_) => {
                 self.err("aggregate constructor used as a scalar")

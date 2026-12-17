@@ -244,6 +244,7 @@ mod es_views;
 mod range;
 
 // @sace-calls checked_i32_helpers
+// @sace-calls float_math_helpers
 /// Appends lazily-requested internal helpers (never exported in Section 7) and returns their
 /// defined function indices by name.
 fn add_internal_helpers(
@@ -254,7 +255,8 @@ fn add_internal_helpers(
     wipe_fn: u32,
 ) -> BTreeMap<&'static str, u32> {
     let mut indices = BTreeMap::new();
-    for (name, type_idx, body) in checked::checked_i32_helpers(used, types, wipe_fn) {
+    let helpers = checked::checked_i32_helpers(used, types, wipe_fn).into_iter().chain(float_math::float_math_helpers(used, types));
+    for (name, type_idx, body) in helpers {
         let idx = u32::try_from(raw.len()).unwrap_or(u32::MAX);
         type_indices.push(type_idx);
         raw.push(body);
@@ -397,13 +399,7 @@ pub fn compile_module_wasm_for_entries_with_options(
     let (heap_reg, str_exports) = heap::heap_str::resolve_heap(ctx.mir, &ordered, &mut used_internal, heap_env);
     let (heap_used, heap_globals, mem_pages) = (heap_reg.is_used(), heap_reg.globals(), heap_reg.memory_pages(total_pages)?);
     let targets = add_entry_code(&ctx, &ordered, &mut types, &mut func_type_indices, &mut raw_bodies, heap_used, heap_reg.scrubs_secrets());
-    let mut internal_indices = add_internal_helpers(
-        &used_internal,
-        &mut types,
-        &mut func_type_indices,
-        &mut raw_bodies,
-        ctx.helper_base + entry::TRAP_WIPE,
-    );
+    let mut internal_indices = add_internal_helpers(&used_internal, &mut types, &mut func_type_indices, &mut raw_bodies, ctx.helper_base + entry::TRAP_WIPE);
     heap_reg.append(&mut types, &mut func_type_indices, &mut raw_bodies, &mut internal_indices);
     let (imports, import_indices) = resolve_imports(&ctx, &used_imports, &mut types)?;
     let import_count = u32::try_from(imports.len()).unwrap_or(u32::MAX);
@@ -447,3 +443,4 @@ pub fn compile_module_wasm_for_entries_with_options(
 }
 
 mod own_lower;
+mod float_math;

@@ -96,6 +96,10 @@ fn wgsl_narrow_expr(e: &mut MirExpr, temps: &BTreeMap<String, MirType>) -> bool 
             fields.iter_mut().for_each(|(_, v)| { wgsl_narrow_expr(v, temps); });
             None
         }
+        MirExprKind::FloatMath { args, .. } => {
+            args.iter_mut().for_each(|a| { wgsl_narrow_expr(a, temps); });
+            None
+        }
         _ => None,
     };
     let Some(ty) = new_ty else { return false };

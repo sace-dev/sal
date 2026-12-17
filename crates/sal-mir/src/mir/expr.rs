@@ -180,6 +180,7 @@ impl FnLower<'_, '_> {
     }
 
     // @sace-calls lower_intrinsic
+    // @sace-calls lower_float_math
     // @sace-calls spill_exprs
     // @sace-calls lower_builtin
     // @sace-calls lower_poly
@@ -253,6 +254,9 @@ impl FnLower<'_, '_> {
             return Ok(v);
         }
         if let Some(v) = self.lower_intrinsic(callee, args, hint)? {
+            return Ok(v);
+        }
+        if let Some(v) = self.lower_float_math(callee, args)? {
             return Ok(v);
         }
         self.lower_builtin(callee, args, type_args, hint)

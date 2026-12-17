@@ -140,12 +140,12 @@ impl Interpreter<'_> {
             let count = self.expr(frame, &count.expr, type_of(&value).as_ref())?;
             return self.builtin(name, &[value, count]);
         }
+        // @sace-calls float_math_call
+        if let Some(spec) = sal_core::builtins::float_math::float_math(name) { return self.float_math_call(frame, name, spec, args); }
         let values = if let Some(sig) = builtin_fn_sig(name) {
             self.arguments(frame, &sig, args)?
         } else {
-            args.iter()
-                .map(|arg| self.expr(frame, &arg.expr, None))
-                .collect::<Flow<Vec<_>>>()?
+            args.iter().map(|arg| self.expr(frame, &arg.expr, None)).collect::<Flow<Vec<_>>>()?
         };
         self.builtin(name, &values)
     }
@@ -153,6 +153,23 @@ impl Interpreter<'_> {
     /// `Some(x)` / `Ok(x)` / `Err(e)` / `None`: the payload takes its type from the expected
     /// `Option<T>` / `Result<T, E>`.
     // @sace-calls operand
+    /// Evaluate a pure `f32*`/`f64*` float-math builtin; `gpuSample*` has no CPU meaning.
+    fn float_math_call(
+        &mut self,
+        frame: &mut Frame,
+        name: &str,
+        spec: sal_core::builtins::float_math::FloatMathSpec,
+        args: &[CallArg],
+    ) -> Flow {
+        let ty = TypeExpr::named(spec.ty());
+        let values = args.iter().map(|arg| self.expr(frame, &arg.expr, Some(&ty))).collect::<Flow<Vec<_>>>()?;
+        match (spec.op.is_gpu_sample(), values.as_slice()) {
+            (false, [Value::Float32(a), rest @ ..]) => Ok(Value::Float32(spec.op.eval_f32(*a, match rest { [Value::Float32(b)] => *b, _ => 0.0 }))),
+            (false, [Value::Float64(a), rest @ ..]) => Ok(Value::Float64(spec.op.eval_f64(*a, match rest { [Value::Float64(b)] => *b, _ => 0.0 }))),
+            _ => Err(runtime(format!("`{name}` needs float operands on a CPU target")).into()),
+        }
+    }
+
     fn std_ctor(
         &mut self,
         frame: &mut Frame,

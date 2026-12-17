@@ -90,8 +90,9 @@ fn sal_rem_u32(a: u32, b: u32) -> u32 {
 
 fn sal_div_f32(a: f32, b: f32) -> f32 {
     if (b == 0.0) {
-        if (a == 0.0 || (bitcast<u32>(a) & 0x7fffffffu) > 0x7f800000u) { return bitcast<f32>(0x7fc00000u); }
-        return select(bitcast<f32>(0x7f800000u), bitcast<f32>(0xff800000u), ((bitcast<u32>(a) ^ bitcast<u32>(b)) & 0x80000000u) != 0u);
+        let sign: u32 = (bitcast<u32>(a) ^ bitcast<u32>(b)) & 0x80000000u;
+        if (a == 0.0 || (bitcast<u32>(a) & 0x7fffffffu) > 0x7f800000u) { return bitcast<f32>((sign & 0u) | 0x7fc00000u); }
+        return bitcast<f32>(sign | 0x7f800000u);
     }
     return a / b;
 }

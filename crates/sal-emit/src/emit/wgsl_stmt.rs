@@ -7,11 +7,12 @@
 //! fault unwinds to the host instead of spinning a loop on zeroed operands.
 
 use super::TARGET;
+use super::glsl_syntax::GpuLang;
 use super::wgsl_call::wgsl_array_set;
 use super::wgsl_check::wgsl_type_of;
-use super::wgsl_expr::{WgslFn, wgsl_capture, wgsl_emit_expr, wgsl_flush, wgsl_local, wgsl_new_temp, wgsl_place_ref, wgsl_zero_of};
+use super::wgsl_expr::{WgslFn, wgsl_capture, wgsl_emit_expr, wgsl_flush, wgsl_local, wgsl_new_temp, wgsl_place_ref};
 use crate::emit::{EmitError, unsupported};
-use sal_mir::mir::{MirExpr, MirExprKind, MirStmt, MirType};
+use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirStmt, MirType};
 use sal_core::numeric::IntWidth;
 use std::fmt::Write as _;
 
@@ -19,10 +20,10 @@ use std::fmt::Write as _;
 /// whole function is printed and it is known whether it can fault.
 pub(super) const WGSL_POLL_MARK: &str = "\u{1}sal_poll";
 
-/// `if (sal_fault != 0u) { return <zero>; }` for a function returning `ret`.
-// @sace-calls wgsl_zero_of
-pub(super) fn wgsl_fault_poll_text(ret: &MirType) -> Result<String, EmitError> {
-    let value = if *ret == MirType::Unit { String::new() } else { format!(" {}", wgsl_zero_of(ret)?) };
+/// `if (sal_fault != 0u) { return <zero>; }` for a function returning `ret` (same in GLSL).
+// @sace-calls zero
+pub(super) fn wgsl_fault_poll_text(lang: GpuLang, mir: &MirModule, ret: &MirType) -> Result<String, EmitError> {
+    let value = if *ret == MirType::Unit { String::new() } else { format!(" {}", lang.zero(mir, ret)?) };
     Ok(format!("if (sal_fault != 0u) {{ return{value}; }}"))
 }
 
@@ -32,13 +33,13 @@ pub(super) fn wgsl_fault_poll_text(ret: &MirType) -> Result<String, EmitError> {
 fn wgsl_poll_after(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, calls_before: usize) -> Result<(), EmitError> {
     if f.fault_calls > calls_before {
         f.module.fault = true;
-        let _ = writeln!(out, "{pad}{}", wgsl_fault_poll_text(&f.func.ret)?);
+        let _ = writeln!(out, "{pad}{}", wgsl_fault_poll_text(f.module.lang, f.mir, &f.func.ret)?);
     }
     Ok(())
 }
 
 /// `if (cond) { sal_fault = 1u; return <zero>; }`.
-// @sace-calls wgsl_zero_of
+// @sace-calls zero
 fn wgsl_fault_check(out: &mut String, pad: &str, cond: &str, f: &mut WgslFn<'_, '_>) -> Result<(), EmitError> {
     f.module.fault = true;
     f.may_fault = true;
@@ -46,7 +47,7 @@ fn wgsl_fault_check(out: &mut String, pad: &str, cond: &str, f: &mut WgslFn<'_, 
     if f.func.ret == MirType::Unit {
         let _ = writeln!(out, "{pad}    return;");
     } else {
-        let _ = writeln!(out, "{pad}    return {};", wgsl_zero_of(&f.func.ret)?);
+        let _ = writeln!(out, "{pad}    return {};", f.module.lang.zero(f.mir, &f.func.ret)?);
     }
     let _ = writeln!(out, "{pad}}}");
     Ok(())
@@ -64,7 +65,8 @@ fn wgsl_expr_stmt(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, e: &MirEx
     if matches!(e.kind, MirExprKind::Call { .. }) {
         let _ = writeln!(out, "{pad}{value};");
     } else if e.ty != MirType::Unit {
-        let _ = writeln!(out, "{pad}_ = {value};");
+        let discard = if f.module.lang == GpuLang::Glsl { "" } else { "_ = " };
+        let _ = writeln!(out, "{pad}{discard}{value};");
     }
     Ok(())
 }
@@ -75,6 +77,7 @@ fn wgsl_expr_stmt(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, e: &MirEx
 // @sace-calls wgsl_flush
 // @sace-calls wgsl_local
 // @sace-calls wgsl_type_of
+// @sace-calls decl
 fn wgsl_let(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (name, ty, value): (&str, &MirType, &MirExpr)) -> Result<(), EmitError> {
     if *ty == MirType::Unit {
         return wgsl_expr_stmt(out, pad, f, value);
@@ -82,7 +85,9 @@ fn wgsl_let(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (name, ty, valu
     let rhs = wgsl_emit_expr(f, value)?;
     wgsl_flush(f, out, pad);
     let local = wgsl_local(f, name);
-    if name == "old" || name.starts_with("old.") {
+    if f.module.lang == GpuLang::Glsl {
+        let _ = writeln!(out, "{pad}{} = {rhs};", GpuLang::Glsl.decl(true, &local, ty)?);
+    } else if name == "old" || name.starts_with("old.") {
         let _ = writeln!(out, "{pad}let {local} = {rhs};");
     } else {
         let kw = if f.vars.contains(name) { "var" } else { "let" };
@@ -91,7 +96,8 @@ fn wgsl_let(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (name, ty, valu
     Ok(())
 }
 
-/// `var i: T = start; let end: T = end; loop { if (!(i < end)) { break; } body continuing { i += 1 } }`.
+/// `var i: T = start; let end: T = end; loop { if (!(i < end)) { break; } body continuing { i += 1 } }`
+/// (GLSL: `T i = start; T end = end; for (;; i = i + 1) { if (!(i < end)) { break; } body }`).
 // @sace-calls wgsl_emit_expr
 // @sace-calls wgsl_flush
 // @sace-calls wgsl_local
@@ -99,22 +105,29 @@ fn wgsl_let(out: &mut String, pad: &str, f: &mut WgslFn<'_, '_>, (name, ty, valu
 // @sace-calls wgsl_type_of
 // @sace-calls wgsl_block
 // @sace-calls wgsl_poll_after
+// @sace-calls decl
 fn wgsl_for(out: &mut String, indent: usize, f: &mut WgslFn<'_, '_>, (var, ty, start, end, body): (&str, &MirType, &MirExpr, &MirExpr, &[MirStmt])) -> Result<(), EmitError> {
     let (pad, calls_before) = (" ".repeat(indent), f.fault_calls);
-    let wty = wgsl_type_of(ty)?;
+    let lang = f.module.lang;
     let first = wgsl_emit_expr(f, start)?;
     wgsl_flush(f, out, &pad);
     let name = wgsl_local(f, var);
-    let _ = writeln!(out, "{pad}var {name}: {wty} = {first};");
+    let _ = writeln!(out, "{pad}{} = {first};", lang.decl(true, &name, ty)?);
     let last = wgsl_emit_expr(f, end)?;
     wgsl_flush(f, out, &pad);
     let bound = wgsl_new_temp(f);
-    let one = if *ty == MirType::Int(IntWidth::UInt32) { "1u" } else { "1i" };
-    let _ = writeln!(out, "{pad}let {bound}: {wty} = {last};");
+    let unsigned = *ty == MirType::Int(IntWidth::UInt32);
+    let one = if unsigned { "1u" } else if lang == GpuLang::Glsl { "1" } else { "1i" };
+    let _ = writeln!(out, "{pad}{} = {last};", lang.decl(false, &bound, ty)?);
     wgsl_poll_after(out, &pad, f, calls_before)?;
-    let _ = writeln!(out, "{pad}loop {{\n{pad}    {WGSL_POLL_MARK}\n{pad}    if (!({name} < {bound})) {{ break; }}");
+    let head = if lang == GpuLang::Glsl { format!("for (;; {name} = {name} + {one}) {{") } else { "loop {".to_string() };
+    let _ = writeln!(out, "{pad}{head}\n{pad}    {WGSL_POLL_MARK}\n{pad}    if (!({name} < {bound})) {{ break; }}");
     wgsl_block(out, body, indent + 4, f)?;
-    let _ = writeln!(out, "{pad}    continuing {{\n{pad}        {name} = {name} + {one};\n{pad}    }}\n{pad}}}");
+    if lang == GpuLang::Glsl {
+        let _ = writeln!(out, "{pad}}}");
+    } else {
+        let _ = writeln!(out, "{pad}    continuing {{\n{pad}        {name} = {name} + {one};\n{pad}    }}\n{pad}}}");
+    }
     Ok(())
 }
 
@@ -136,7 +149,8 @@ fn wgsl_while(out: &mut String, indent: usize, f: &mut WgslFn<'_, '_>, cond: &Mi
             wgsl_capture(f, &mut cond, Some(&MirType::Bool), at)?;
         }
         let inner = format!("{pad}    ");
-        let _ = writeln!(out, "{pad}loop {{\n{inner}{WGSL_POLL_MARK}");
+        let head = if f.module.lang == GpuLang::Glsl { "for (;;) {" } else { "loop {" };
+        let _ = writeln!(out, "{pad}{head}\n{inner}{WGSL_POLL_MARK}");
         wgsl_flush(f, out, &inner);
         wgsl_poll_after(out, &inner, f, calls_before)?;
         let _ = writeln!(out, "{pad}    if (!({cond})) {{ break; }}");

@@ -59,7 +59,9 @@ pub(crate) fn expr_children(e: &MirExpr) -> Vec<&MirExpr> {
             MirArg::Value(v) => Some(v),
             MirArg::Place(_) => None,
         }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter().collect(),
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
+            args.iter().collect()
+        }
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
         MirExprKind::Int(_)
         | MirExprKind::Float(_)
@@ -88,7 +90,9 @@ pub(crate) fn expr_children_mut(e: &mut MirExpr) -> Vec<&mut MirExpr> {
             MirArg::Value(v) => Some(v),
             MirArg::Place(_) => None,
         }).collect(),
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => args.iter_mut().collect(),
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
+            args.iter_mut().collect()
+        }
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter_mut().map(|(_, v)| v).collect(),
         MirExprKind::Int(_)
         | MirExprKind::Float(_)

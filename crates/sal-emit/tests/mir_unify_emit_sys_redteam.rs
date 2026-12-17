@@ -110,7 +110,7 @@ fn p0_1_wgsl_rejects_value_aliasing_of_edit_and_take_places() {
 fn p2_1_wgsl_div_by_negative_zero_flips_the_infinity_sign() {
     let src = "function entry(k: Int32, a: Float32) returns Int32\n  let z: Float32 = -(k as Float32)\n  let r: Float32 = a / z\n  if r < 0.0\n    return 1\n  end\n  return 2\nend\n";
     let wgsl = emit(src, EmitTarget::Wgsl, "negzero");
-    assert!(wgsl.contains("((bitcast<u32>(a) ^ bitcast<u32>(b)) & 0x80000000u) != 0u"), "{wgsl}");
+    assert!(wgsl.contains("let sign: u32 = (bitcast<u32>(a) ^ bitcast<u32>(b)) & 0x80000000u;") && wgsl.contains("bitcast<f32>(sign | 0x7f800000u)"), "{wgsl}");
     if let Some(got) = wgsl_run(src, "negzero", "entry(0, 1.0) * 10 + entry(0, -1.0)") {
         assert_eq!(got, Ok(12), "1/-0 must be -inf, -1/-0 must be +inf");
     }

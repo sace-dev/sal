@@ -28,6 +28,7 @@ impl WasmEmitter<'_> {
     // @sace-calls emit_array_get
     // @sace-calls emit_rotate
     // @sace-calls emit_pop_count
+    // @sace-calls emit_float_math
     // @sace-calls emit_view_scalar
     // @sace-calls emit_call
     // @sace-calls heap_fail
@@ -84,6 +85,7 @@ impl WasmEmitter<'_> {
                 return super::wide::wasm_wide_popcount(self, *kind, value);
             }
             MirExprKind::BitCount(kind, value) => return self.emit_pop_count(*kind, value),
+            MirExprKind::FloatMath { op, args } => return self.emit_float_math(*op, args, scalar),
             MirExprKind::Wrapping { op, lhs, rhs } => return super::bits::emit_wrapping(self, *op, lhs, rhs),
             MirExprKind::Call { callee, args } => {
                 if self.emit_call(callee, args, None)?.is_none() {

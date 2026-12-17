@@ -26,6 +26,7 @@ pub use lean_refined::{
     lean_refined_proof_tactic, lean_refined_prop, lean_refined_result_goal,
 };
 pub use sal_mir::targets::EmitTarget;
+pub use wgsl::{GpuStage, emit_glsl_from_module, emit_glsl_stage_from_module, emit_wgsl_from_module, emit_wgsl_stage_from_module};
 
 /// All seven source-emitter targets in canonical capability-matrix order.
 pub const ALL_EMIT_TARGETS: [EmitTarget; 7] = [
@@ -105,3 +106,5 @@ pub fn emit_module(module: &Module, target: EmitTarget) -> Result<String, EmitEr
         EmitTarget::Wgsl => wgsl::emit_wgsl_from_module(&module),
     }
 }
+
+mod float_math;

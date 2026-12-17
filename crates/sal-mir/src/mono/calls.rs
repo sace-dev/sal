@@ -283,6 +283,14 @@ impl FnCx<'_> {
                 (rebuild(vec![with_expr(a, x), with_expr(b, y)]), ty)
             }
             ("popCount" | "leadingZeros" | "trailingZeros", [v]) => (rebuild(vec![with_expr(v, self.expr(&v.expr, None)?.0)]), TypeExpr::named("Int")),
+            (name, _) if let Some(spec) = sal_core::builtins::float_math::float_math(name) => {
+                let ty = TypeExpr::named(spec.ty());
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(with_expr(a, self.expr(&a.expr, Some(&ty))?.0));
+                }
+                (rebuild(out), ty)
+            }
             ("assert", [c]) => (rebuild(vec![with_expr(c, self.expr(&c.expr, Some(&TypeExpr::named("Bool")))?.0)]), unit),
             ("assertEq", [l, r]) => {
                 let ((lx, lt), (rx, _)) = self.operands(&l.expr, &r.expr, None)?;

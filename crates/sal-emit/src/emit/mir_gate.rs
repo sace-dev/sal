@@ -41,6 +41,8 @@ pub(crate) struct MirTargetFeatures {
     pub allow_own: bool,
     pub allow_containers: bool,
     pub allow_externs: bool,
+    /// `gpuSample*` texture reads (GPU shader targets).
+    pub allow_gpu_texture: bool,
     pub edit: EditSupport,
     pub builtins: BuiltinSupport,
 }
@@ -67,6 +69,7 @@ impl MirTargetFeatures {
             allow_own: p.heap,
             allow_containers: p.heap,
             allow_externs: p.ffi,
+            allow_gpu_texture: p.gpu_texture,
             edit: p.edit,
             builtins: p.builtins,
         }
@@ -234,6 +237,7 @@ fn node_denial(mir: &MirModule, node: MirNode<'_>, target: &'static str, feats: 
                     deny(feats.allow_own, &format!("`own` / `unbox`: {HEAP_WHY}"))
                 }
                 MirExprKind::DecLit(_) => deny(feats.allow_decimal, "Decimal"),
+                MirExprKind::FloatMath { op, .. } if op.is_gpu_sample() => deny(feats.allow_gpu_texture, "`gpuSample*` texture reads (GPU targets only)"),
                 MirExprKind::Str(_) => deny(feats.allow_string, "String"),
                 MirExprKind::Call { callee, args } => {
                     if is_hash_fn(callee) {

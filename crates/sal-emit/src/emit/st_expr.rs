@@ -307,6 +307,7 @@ impl StFn<'_> {
     // @sace-calls bit_not
     // @sace-calls rotate
     // @sace-calls st_pop_count
+    // @sace-calls st_float_math
     // @sace-calls array_get
     // @sace-calls aggregate_temp
     // @sace-calls st_wrapping
@@ -338,6 +339,7 @@ impl StFn<'_> {
             MirExprKind::ArrayGet { array, index } => self.array_get(out, ind, array, index),
             MirExprKind::Rotate { left, value, count } => self.rotate(out, ind, *left, value, count),
             MirExprKind::BitCount(kind, value) => self.st_pop_count(out, ind, *kind, value),
+            MirExprKind::FloatMath { op, args } => self.st_float_math(out, ind, *op, args, &e.ty),
             MirExprKind::Wrapping { op, lhs, rhs } => {
                 let MirType::Int(w) = e.ty else { return Err(unsupported(TARGET, "wrapping on non-integer")); };
                 let [l, r] = <[String; 2]>::try_from(self.operands(out, ind, &[lhs, rhs])?).map_err(|_| unsupported(TARGET, "wrapping operands"))?;

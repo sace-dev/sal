@@ -34,15 +34,15 @@ pub mod c {
     /// `sigaction`, `clock_gettime`, ...) and the `sal emit c` fault flag pair (`sal_fault`,
     /// `sal_fault_code`). `wait` / `time`-style POSIX names no backend calls stay usable.
     pub const RESERVED_C_SYMBOLS: &[&str] = &[
-        "_exit", "_fini", "_init", "_start", "abort", "aligned_alloc", "atexit", "bcmp", "bcopy", "bzero", "calloc", "ceil",
+        "_exit", "_fini", "_init", "_start", "abort", "aligned_alloc", "atan2", "atan2f", "atexit", "bcmp", "bcopy", "bzero", "calloc", "ceil",
         "ceilf", "clock_gettime", "close", "cos", "cosf", "dl_iterate_phdr", "environ", "errno", "exit", "exp", "expf",
-        "fabs", "fclose", "fflush", "floor", "floorf", "fma", "fmaf", "fmod", "fmodf", "fopen", "fprintf", "fputc", "fputs",
+        "fabs", "fabsf", "fclose", "fflush", "floor", "floorf", "fma", "fmaf", "fmax", "fmaxf", "fmin", "fminf", "fmod", "fmodf", "fopen", "fprintf", "fputc", "fputs",
         "fread", "free", "fwrite", "getauxval", "getenv", "getrandom", "log", "logf", "longjmp", "main", "malloc", "memchr",
         "memcmp", "memcpy", "memmove", "memset", "mmap", "mprotect", "munmap", "nearbyint", "nearbyintf", "open",
         "posix_memalign", "pow", "powf", "printf", "putchar", "puts", "raise", "read", "realloc", "rint", "round", "roundf",
         "rust_begin_unwind", "rust_eh_personality", "sal_fault", "sal_fault_code", "setjmp", "sigaction", "sigaltstack",
         "signal", "sin", "sinf", "snprintf", "sprintf", "sqrt", "sqrtf", "strchr", "strcmp", "strcpy", "strlen", "strncmp",
-        "strtod", "strtol", "syscall", "sysconf", "trunc", "truncf", "write", "writev",
+        "strtod", "strtol", "syscall", "sysconf", "tan", "tanf", "trunc", "truncf", "write", "writev",
     ];
 
     /// The C standard (`"C11"` or `"C23"`) that makes `name` a keyword, if one does.

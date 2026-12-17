@@ -1,9 +1,11 @@
 //! Optional `web` section of `sal.manifest.json` for `sal build --target web`: the page title,
 //! the `<base href>` the bundle is served under, lazily loaded WebAssembly chunks (islands), static
-//! assets, page stylesheets / favicon / description, and a `packages/sal-web` runtime override. Every chunk / asset path is checked lexically here (relative, no `..`, no `\`, no
+//! assets, page stylesheets / favicon / description, a `packages/sal-web` runtime override, pure-SAL
+//! GPU `shaders` and the `fullscreen` page shell. Every chunk / shader / asset path is checked lexically here (relative, no `..`, no `\`, no
 //! control characters); `sal build --target web` resolves it again against the canonical
 //! workspace root, rejecting symbolic links.
 
+use sal_codegen::emit::GpuStage;
 use sal_codegen::{MAX_WASM_MEMORY_PAGES, MIN_WASM_MEMORY_PAGES};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +13,7 @@ use std::path::{Component, Path};
 
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_CHUNK_NAME_BYTES: usize = 64;
+const MAX_SHADER_NAME_BYTES: usize = 64;
 const MAX_BASE_CHARS: usize = 256;
 const MAX_DESCRIPTION_CHARS: usize = 320;
 const STYLESHEET_EXTENSIONS: [&str; 1] = ["css"];
@@ -35,6 +38,19 @@ pub(crate) struct WebConfig {
     pub favicon: Option<String>,
     /// `<meta name="description">` text.
     pub description: Option<String>,
+    /// `shader_name -> shader`, compiled to `shaders/<name>.wgsl` + `shaders/<name>.glsl`.
+    pub shaders: BTreeMap<String, WebShader>,
+    /// Edge-to-edge page shell for a full-screen `sal-gpu` app (no zoom, `viewport-fit=cover`).
+    pub fullscreen: bool,
+}
+
+/// One pure-SAL GPU shader for the `sal-gpu` island.
+#[derive(Debug, Clone)]
+pub(crate) struct WebShader {
+    /// Workspace-relative `.sal` source file.
+    pub entry: String,
+    /// Stage wrapper: `fragment` (default), `points` or `library`.
+    pub stage: GpuStage,
 }
 
 /// One lazily loaded WebAssembly chunk.
@@ -143,6 +159,35 @@ fn valid_chunk_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_CHUNK_NAME_BYTES && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// `[a-z0-9_-]{1,64}`: the shader is fetched as `./shaders/<name>.wgsl` / `.glsl`.
+fn valid_shader_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_SHADER_NAME_BYTES && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+// @sace-calls valid_shader_name
+// @sace-calls validate_relative_path
+/// `web.shaders.<name>`: `{ "entry": "<file>.sal", "stage": "fragment" | "points" | "library" }`.
+fn parse_shader(name: &str, val: &Value, origin: &str) -> Result<WebShader, String> {
+    if !valid_shader_name(name) {
+        return Err(format!("{origin}: invalid web shader name `{}` (expected 1..={MAX_SHADER_NAME_BYTES} lowercase ASCII letters, digits, `_` or `-`)", name.escape_debug()));
+    }
+    let ctx = format!("{origin}: web.shaders.{name}");
+    let obj = val.as_object().ok_or_else(|| format!("{ctx} must be a JSON object"))?;
+    if let Some(key) = obj.keys().find(|k| !matches!(k.as_str(), "entry" | "stage")) {
+        return Err(format!("{ctx} has unknown field `{key}`"));
+    }
+    let entry = obj.get("entry").and_then(Value::as_str).ok_or_else(|| format!("{ctx} missing string field `entry`"))?.to_owned();
+    validate_relative_path(&entry, &format!("{ctx}.entry"))?;
+    if Path::new(&entry).extension().is_none_or(|ext| ext != "sal") {
+        return Err(format!("{ctx}.entry `{entry}` must be a .sal file"));
+    }
+    let stage = match obj.get("stage") {
+        None => GpuStage::Fragment,
+        Some(v) => v.as_str().and_then(GpuStage::parse).ok_or_else(|| format!("{ctx}.stage must be one of \"fragment\", \"points\", \"library\""))?,
+    };
+    Ok(WebShader { entry, stage })
+}
+
 // @sace-calls validate_relative_path
 // @sace-calls valid_chunk_name
 // @sace-calls parse_string_list
@@ -182,11 +227,12 @@ fn parse_chunk(name: &str, val: &Value, origin: &str) -> Result<WebChunk, String
 // @sace-calls parse_stylesheets
 // @sace-calls parse_favicon
 // @sace-calls parse_description
+// @sace-calls parse_shader
 /// Parses the optional `web` manifest object.
 pub(super) fn parse_web(val: &Value, origin: &str) -> Result<WebConfig, String> {
     let obj = val.as_object().ok_or_else(|| format!("{origin}: field `web` must be a JSON object"))?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "title" | "base" | "chunks" | "assets" | "runtime_dir" | "stylesheets" | "favicon" | "description") {
+        if !matches!(key.as_str(), "title" | "base" | "chunks" | "assets" | "runtime_dir" | "stylesheets" | "favicon" | "description" | "shaders" | "fullscreen") {
             return Err(format!("{origin}: unknown `web` field `{key}`"));
         }
     }
@@ -230,5 +276,15 @@ pub(super) fn parse_web(val: &Value, origin: &str) -> Result<WebConfig, String> 
     let stylesheets = parse_stylesheets(obj, origin)?;
     let favicon = parse_favicon(obj.get("favicon"), origin)?;
     let description = parse_description(obj.get("description"), origin)?;
-    Ok(WebConfig { title, base, chunks, assets, runtime_dir, stylesheets, favicon, description })
+    let mut shaders = BTreeMap::new();
+    if let Some(v) = obj.get("shaders") {
+        for (name, shader) in v.as_object().ok_or_else(|| format!("{origin}: `web.shaders` must be a JSON object"))? {
+            shaders.insert(name.clone(), parse_shader(name, shader, origin)?);
+        }
+    }
+    let fullscreen = match obj.get("fullscreen") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| format!("{origin}: `web.fullscreen` must be `true` or `false`"))?,
+    };
+    Ok(WebConfig { title, base, chunks, assets, runtime_dir, stylesheets, favicon, description, shaders, fullscreen })
 }

@@ -109,6 +109,8 @@ pub struct TargetProfile {
     pub array_return: bool,
     /// Zero-length `Array<T, 0>`.
     pub zero_array: bool,
+    /// `gpuSample*` texture reads (`crate::builtins::float_math`): GPU shader targets only.
+    pub gpu_texture: bool,
     pub secret: SecretSupport,
     pub edit: EditSupport,
     pub builtins: BuiltinSupport,
@@ -123,7 +125,7 @@ const NATIVE: TargetProfile = TargetProfile {
     id: TargetId::Native, label: "Native", host: false, device: false, emitted: false, heap: true, own: true,
     int8_16: true, scalar64: true, int128: true, decimal: true, string: true, bytes: true,
     payload_choice: true, match_: true, recursion: true, hosted_effects: true, effects: true,
-    ffi: true, interfaces: true, slice: true, hash: true, slice_agg: true, array_return: true, zero_array: true,
+    ffi: true, interfaces: true, slice: true, hash: true, slice_agg: true, array_return: true, zero_array: true, gpu_texture: false,
     secret: SecretSupport::Full, edit: EDIT_ALL,
     builtins: BuiltinSupport { decimal: true, string_view: true, string_concat: true, all: true },
 };
@@ -164,7 +166,7 @@ const JS: TargetProfile = TargetProfile {
 /// WebGPU compute subset: pure, acyclic, 32-bit, zero-alloc, no `match`.
 const WGSL: TargetProfile = TargetProfile {
     id: TargetId::Wgsl, label: "WGSL", int8_16: false, scalar64: false, match_: false,
-    effects: false, zero_array: false, ..ST
+    effects: false, zero_array: false, gpu_texture: true, ..ST
 };
 
 /// The canonical matrix in [`TargetId::ALL`] order.
@@ -176,7 +178,7 @@ const ST: TargetProfile = TargetProfile {
     int8_16: true, scalar64: true, int128: false, decimal: false, string: false, bytes: false,
     payload_choice: false, match_: true, recursion: false, hosted_effects: false, effects: true,
     ffi: false, interfaces: false, slice: false, hash: false, slice_agg: false, array_return: true,
-    zero_array: true, secret: SecretSupport::None, edit: EDIT_ALL, builtins: NO_BUILTINS,
+    zero_array: true, gpu_texture: false, secret: SecretSupport::None, edit: EDIT_ALL, builtins: NO_BUILTINS,
 };
 
 /// Every target whose profile fails `supported`, in canonical order.
@@ -222,6 +224,7 @@ mod tests {
         assert_eq!(emitted, &TargetId::ALL[2..]);
         assert_eq!(targets_without(|p| !p.device), [TargetId::Wgsl, TargetId::St]);
         assert_eq!(targets_without(|p| !p.host), [TargetId::Swift, TargetId::Kotlin, TargetId::Js]);
+        assert_eq!(targets_without(|p| !p.gpu_texture), [TargetId::Wgsl]);
     }
 
     #[test]

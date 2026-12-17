@@ -105,7 +105,7 @@ fn push_expr_children<'a>(e: &'a MirExpr, stack: &mut Vec<&'a MirExpr>) {
             stack.push(a);
             stack.push(b);
         }
-        MirExprKind::ArrayLit(elems) => stack.extend(elems),
+        MirExprKind::ArrayLit(elems) | MirExprKind::FloatMath { args: elems, .. } => stack.extend(elems),
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => {
             for (_, v) in fields {
                 stack.push(v);

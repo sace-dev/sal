@@ -23,7 +23,7 @@ fn is_builtin_symbol(name: &str) -> bool {
         || is_builtin_generic(name)
         || lookup_builtin(name).is_some()
         || POLY_BUILTINS.contains(&name)
-        || CORE_INTRINSICS.contains(&name)
+        || CORE_INTRINSICS.contains(&name) || crate::builtins::float_math::is_float_math(name)
         || matches!(name, "Some" | "None" | "Ok" | "Err" | "Unit")
 }
 

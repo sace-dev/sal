@@ -8,6 +8,7 @@ use super::rust_call::{rs_array_get, rs_call};
 use super::rust_runtime::{RsUses, rs_int_info, rs_shift_helper, rs_use_views};
 use super::super::mir_common::mir_local_path;
 use super::super::p112_views::{render_view, view_type};
+use super::super::float_math::{FloatLang, render_float_math};
 use super::super::{EmitError, unsupported};
 use sal_mir::mir::{MirExpr, MirExprKind, MirModule, MirType, ViewOp};
 use sal_core::ast::{BinOp, UnaryOp};
@@ -124,6 +125,7 @@ fn cloned(text: &str) -> String {
 // @sace-calls rs_binary
 // @sace-calls rs_array_get
 // @sace-calls rs_shift_helper
+// @sace-calls render_float_math
 pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
     match &e.kind {
         MirExprKind::Int(n) => match &e.ty {
@@ -175,6 +177,10 @@ pub fn rs_expr(cx: &mut RsCx<'_>, e: &MirExpr) -> Result<String, EmitError> {
             Ok(format!("i64::from(({}).{method}())", rs_expr(cx, value)?))
         }
         MirExprKind::View { op, args } => rs_view(cx, *op, args),
+        MirExprKind::FloatMath { op, args } => {
+            let vals = args.iter().map(|a| rs_expr(cx, a)).collect::<Result<Vec<_>, _>>()?;
+            render_float_math(FloatLang::Rust, TARGET, *op, e.ty == MirType::Float32, &vals)
+        }
         MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => Err(unsupported(TARGET, "Own<T> boxes")),
     }
 }

@@ -80,7 +80,7 @@ fn is_builtin_name(name: &str) -> bool {
     lookup_builtin(name).is_some()
         || is_builtin_type_name(name)
         || POLY_BUILTINS.contains(&name)
-        || CORE_INTRINSICS.contains(&name)
+        || CORE_INTRINSICS.contains(&name) || crate::builtins::float_math::is_float_math(name)
         || matches!(name, "Some" | "None" | "Ok" | "Err")
 }
 

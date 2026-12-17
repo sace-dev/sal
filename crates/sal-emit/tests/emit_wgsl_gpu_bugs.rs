@@ -236,9 +236,10 @@ end
 ";
     let wgsl = check_and_emit(src);
     let div_f32 = helper_block(&wgsl, "fn sal_div_f32(a: f32, b: f32) -> f32");
-    assert!(div_f32.contains("bitcast<f32>(0x7fc00000u)"), "{div_f32}");
-    assert!(div_f32.contains("bitcast<f32>(0x7f800000u)"), "{div_f32}");
-    assert!(div_f32.contains("bitcast<f32>(0xff800000u)"), "{div_f32}");
+    // Runtime bit patterns: Tint (Chrome WebGPU) rejects NaN / infinity const-expressions.
+    assert!(div_f32.contains("bitcast<f32>((sign & 0u) | 0x7fc00000u)"), "{div_f32}");
+    assert!(div_f32.contains("bitcast<f32>(sign | 0x7f800000u)"), "{div_f32}");
+    assert!(!div_f32.contains("bitcast<f32>(0x"), "no const NaN / infinity in sal_div_f32:\n{div_f32}");
     // SAL-MIR folds `0.0 / 0.0` to the exact quiet-NaN bits; `a / b` still uses `sal_div_f32`.
     assert!(wgsl.contains("let nan: f32 = bitcast<f32>(0x7fc00000u);"), "{wgsl}");
     assert!(wgsl.contains("return sal_f32_to_i32(nan);"), "{wgsl}");

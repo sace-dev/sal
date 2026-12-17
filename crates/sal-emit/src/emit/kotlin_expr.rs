@@ -9,6 +9,7 @@ use super::kotlin_agg::{kt_copy_paren, kt_needs_copy};
 use super::kotlin_stmt::FnCx;
 use super::{TARGET, kt_ident, kt_name, kt_type};
 use crate::emit::{EmitError, escape_quoted_str, unsupported};
+use crate::emit::float_math::{FloatLang, render_float_math};
 use sal_mir::mir::{MirExpr, MirExprKind, MirField, MirModule, MirPlace, MirType, ViewOp};
 use sal_core::ast::{BinOp, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -234,6 +235,7 @@ fn binary(op: BinOp, lhs: &MirExpr, rhs: &MirExpr, cx: &FnCx<'_>) -> Result<Stri
 // @sace-calls array_get
 // @sace-calls rotate
 // @sace-calls kt_pop_count
+// @sace-calls render_float_math
 // @sace-calls view
 pub fn expr(e: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
     use super::{kotlin_call as call, kotlin_p111 as p111};
@@ -265,6 +267,10 @@ pub fn expr(e: &MirExpr, cx: &FnCx<'_>) -> Result<String, EmitError> {
             format!("((({}).toLong() {sym} ({}).toLong())).{}()", expr(lhs, cx)?, expr(rhs, cx)?, kt_to_method(w))
         }
         MirExprKind::View { op, args } => p111::view(*op, args, cx)?,
+        MirExprKind::FloatMath { op, args } => {
+            let vals = args.iter().map(|a| expr(a, cx)).collect::<Result<Vec<_>, _>>()?;
+            render_float_math(FloatLang::Kotlin, TARGET, *op, e.ty == MirType::Float32, &vals)?
+        }
         MirExprKind::OwnNew(_) | MirExprKind::Unbox { .. } | MirExprKind::DeepClone(_) => {
             return Err(unsupported(TARGET, "Own<T> boxes need the SAL heap runtime"));
         }

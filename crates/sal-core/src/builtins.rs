@@ -446,3 +446,5 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinSpec> {
 pub fn lookup_builtin_by_rt(symbol: &str) -> Option<BuiltinSpec> {
     BUILTIN_SPECS.iter().copied().find(|spec| spec.matches_rt(symbol))
 }
+
+pub mod float_math;

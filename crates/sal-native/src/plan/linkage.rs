@@ -80,7 +80,7 @@ fn collect_expr_callees<'m>(e: &'m MirExpr, out: &mut BTreeSet<&'m str>) {
             collect_expr_callees(a, out);
             collect_expr_callees(b, out);
         }
-        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } => {
+        MirExprKind::Runtime { args, .. } | MirExprKind::ArrayLit(args) | MirExprKind::View { args, .. } | MirExprKind::FloatMath { args, .. } => {
             for x in args {
                 collect_expr_callees(x, out);
             }

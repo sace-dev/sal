@@ -254,7 +254,7 @@ fn eager_kids(e: &mut MirExpr) -> Vec<&mut MirExpr> {
         MirExprKind::Binary { lhs: a, rhs: b, .. } | MirExprKind::ArrayGet { array: a, index: b } | MirExprKind::Rotate { value: a, count: b, .. }
         | MirExprKind::Wrapping { lhs: a, rhs: b, .. } => vec![&mut **a, &mut **b],
         MirExprKind::Record { fields, .. } | MirExprKind::Variant { fields, .. } => fields.iter_mut().map(|(_, v)| v).collect(),
-        MirExprKind::ArrayLit(items) | MirExprKind::Runtime { args: items, .. } => items.iter_mut().collect(),
+        MirExprKind::ArrayLit(items) | MirExprKind::Runtime { args: items, .. } | MirExprKind::FloatMath { args: items, .. } => items.iter_mut().collect(),
         MirExprKind::Call { args, .. } => args.iter_mut().filter_map(|a| match a {
             MirArg::Value(v) => Some(v),
             MirArg::Place(_) => None,

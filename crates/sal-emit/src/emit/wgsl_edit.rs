@@ -8,6 +8,7 @@
 use super::wgsl_check::wgsl_type_of;
 use super::wgsl_expr::WgslFn;
 use super::{TARGET, wgsl_fn_ident};
+use super::glsl_syntax::{GpuLang, glsl_decl, glsl_fn_ident};
 use crate::emit::{EmitError, unsupported};
 use sal_mir::mir::{MirFunction, MirRecord, MirType};
 use sal_core::ast::ParamMode;
@@ -44,14 +45,15 @@ impl WgslWrappers {
         name
     }
 
-    /// The wrapper for `key`, declaring `fn <name><declaration>` the first time.
+    /// The wrapper for `key`, declaring `<head><name><declaration>` (WGSL `head`: `fn `, GLSL:
+    /// the return type) the first time.
     // @sace-calls available_name
-    fn register_wgsl_wrapper(&mut self, key: WgslWrapperKey, stem: &str, declaration: &str) -> String {
+    fn register_wgsl_wrapper(&mut self, key: WgslWrapperKey, stem: &str, (head, declaration): (&str, &str)) -> String {
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
         let name = self.available_name(stem);
-        self.pending.push(format!("fn {name}{declaration}"));
+        self.pending.push(format!("{head}{name}{declaration}"));
         self.occupied.insert(name.clone());
         self.names.insert(key, name.clone());
         name
@@ -172,7 +174,7 @@ pub(super) fn edit_wrapper(f: &mut WgslFn<'_, '_>, callee: &MirFunction, fields:
         (format!(" -> {ty}"), format!("{copy_in}    let {result}: {ty} = {call};\n{copy_out}    return {result};\n"))
     };
     let declaration = format!("({}){ret} {{\n{body}}}\n\n", params.join(", "));
-    Ok(wrappers.register_wgsl_wrapper(WgslWrapperKey::Edit(callee.name.clone(), shape), &stem, &declaration))
+    Ok(wrappers.register_wgsl_wrapper(WgslWrapperKey::Edit(callee.name.clone(), shape), &stem, ("fn ", &declaration)))
 }
 
 /// `sal_construct_<R>(args in source order) -> R`: arguments are evaluated left to right where
@@ -181,14 +183,17 @@ pub(super) fn edit_wrapper(f: &mut WgslFn<'_, '_>, callee: &MirFunction, fields:
 // @sace-calls wgsl_type_of
 // @sace-calls available_name
 // @sace-calls register_wgsl_wrapper
+// @sace-calls glsl_decl
+// @sace-calls glsl_fn_ident
 pub(super) fn record_wrapper(f: &mut WgslFn<'_, '_>, record: &MirRecord, order: Vec<usize>) -> Result<String, EmitError> {
+    let glsl = f.module.lang == GpuLang::Glsl;
     let wrappers = &mut f.module.wrappers;
     let mut params = Vec::with_capacity(order.len());
     let mut fields = vec![String::new(); record.fields.len()];
     for (index, &position) in order.iter().enumerate() {
         let name = wrappers.available_name(&format!("sal_argument{index}"));
         let field = record.fields.get(position).ok_or_else(|| unsupported(TARGET, format!("field #{position} of `{}`", record.name)))?;
-        params.push(format!("{name}: {}", wgsl_type_of(&field.ty)?));
+        params.push(if glsl { glsl_decl(&field.ty, &name)? } else { format!("{name}: {}", wgsl_type_of(&field.ty)?) });
         if let Some(slot) = fields.get_mut(position) {
             *slot = name;
         }
@@ -196,9 +201,11 @@ pub(super) fn record_wrapper(f: &mut WgslFn<'_, '_>, record: &MirRecord, order: 
     if fields.iter().any(String::is_empty) {
         return Err(unsupported(TARGET, format!("duplicate field on `{}`", record.name)));
     }
-    let callee = wgsl_fn_ident(&record.name);
-    let declaration = format!("({}) -> {callee} {{\n    return {callee}({});\n}}\n\n", params.join(", "), fields.join(", "));
-    Ok(wrappers.register_wgsl_wrapper(WgslWrapperKey::Record(callee.clone(), order), &format!("sal_construct_{callee}"), &declaration))
+    let callee = if glsl { glsl_fn_ident(&record.name) } else { wgsl_fn_ident(&record.name) };
+    let ret = if glsl { String::new() } else { format!(" -> {callee}") };
+    let declaration = format!("({}){ret} {{\n    return {callee}({});\n}}\n\n", params.join(", "), fields.join(", "));
+    let head = if glsl { format!("{callee} ") } else { "fn ".to_string() };
+    Ok(wrappers.register_wgsl_wrapper(WgslWrapperKey::Record(callee.clone(), order), &format!("sal_construct_{callee}"), (&head, &declaration)))
 }
 
 #[cfg(test)]

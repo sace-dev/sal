@@ -66,6 +66,12 @@ impl Node {
             self.reject_unless(poly_builtin_support(callee), &Why::UsesBuiltin(callee.to_string()));
         } else if CORE_INTRINSICS.contains(&callee) {
             // Lowered by every backend; operand types are checked via their declarations.
+        } else if let Some(spec) = crate::builtins::float_math::float_math(callee) {
+            // Pure scalar intrinsics: `f64*` needs 64-bit scalars, `gpuSample*` a GPU texture.
+            self.use_named_type(spec.ty());
+            if spec.op.is_gpu_sample() {
+                self.reject_unless(|p| p.gpu_texture, &Why::UsesBuiltin(callee.to_string()));
+            }
         } else if callee.starts_with("$spec.") {
             // Parser-desugared proof annotation (`invariant`, `decreases`, `forall`, `exists`):
             // never a symbol edge. Its operands are still scanned by the caller, since `sal-mir`

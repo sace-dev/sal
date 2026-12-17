@@ -222,3 +222,6 @@ fn st_ast_type_gate(ty: &TypeExpr) -> Result<(), EmitError> {
         TypeExpr::Named(_) => Ok(()),
     }
 }
+
+#[path = "st_float.rs"]
+mod st_float;

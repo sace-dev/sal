@@ -138,7 +138,7 @@ impl FnCx<'_> {
                 other => return Err(unsupported(&self.fn_name, format!("an integer literal of type {other:?}"))),
             },
             MirExprKind::Bool(v) => FirExpr::Lit(FirLit::Bool(*v)),
-            MirExprKind::Float(_) => return Err(unsupported(&self.fn_name, "floating-point values")),
+            MirExprKind::Float(_) | MirExprKind::FloatMath { .. } => return Err(unsupported(&self.fn_name, "floating-point values")),
             MirExprKind::Str(_) => return Err(unsupported(&self.fn_name, "strings")),
             MirExprKind::DecLit(_) => return Err(unsupported(&self.fn_name, "`Decimal` values")),
             MirExprKind::Zero => FirExpr::Default(self.ty(&e.ty)?),
