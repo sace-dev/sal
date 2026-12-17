@@ -36,14 +36,12 @@ export function wasmFn(exports, name) {
   const fn = name ? exports?.[name] : null;
   if (typeof fn !== "function") return null;
   let big = false;
-  const run = (a, b, c, d, e) => (big
-    ? fn(BigInt(Math.trunc(a ?? 0)), BigInt(Math.trunc(b ?? 0)), BigInt(Math.trunc(c ?? 0)), BigInt(Math.trunc(d ?? 0)), BigInt(Math.trunc(e ?? 0)))
-    : fn(a, b, c, d, e));
-  return (a, b, c, d, e) => {
-    try { return run(a, b, c, d, e); } catch (err) {
+  const run = (args) => (big ? fn(...args.map((v) => BigInt(Math.trunc(v ?? 0)))) : fn(...args));
+  return (...args) => {
+    try { return run(args); } catch (err) {
       if (big || !(err instanceof TypeError) || !/BigInt/i.test(String(err.message))) throw err;
       big = true;
-      return run(a, b, c, d, e);
+      return run(args);
     }
   };
 }
@@ -57,7 +55,7 @@ export function bindSim(exports, props) {
   for (const k of ["stepFn", "initFn", "pointerFn", "actionFn", "renderFn"]) fns[k] = wasmFn(exports, props[k]);
   let buf = null, params = null, verts = null, tex = null;
   const sim = {
-    memory, fns, props,
+    memory, fns, props, ptrOf: ptr,
     /** Typed views over WASM memory, recreated only when memory grows (or props change). */
     views() {
       if (buf === memory.buffer && params) return sim;

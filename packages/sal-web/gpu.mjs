@@ -25,7 +25,8 @@ export async function mountSalGpu(el, ctx = {}) {
   const uni = new Float32Array(UNIFORM_FLOATS);
   const st = { time: 0, aspect: 1, mx: 0.5, my: 0.5, down: 0, preset: Number(props.preset), flags: Number(props.flags), dpr: 1, w: 1, h: 1 };
   const stage = createStage(el, doc, env, st);
-  const call = (fn, a, b, c, d, e) => { try { fn?.(a, b, c, d, e); } catch (err) { env.onError?.(err); } };
+  const sp = () => (sim ? sim.ptrOf(sim.props.statePtr) : 0);
+  const call = (fn, ...args) => { try { const p = sp(); fn?.(...(p ? [p, ...args] : args)); } catch (err) { env.onError?.(err); } };
   const input = createGpuInput(el, {
     pointer: (k, x, y, dx, dy) => call(sim?.fns.pointerFn, k, x, y, dx, dy),
     action: (code, a, b) => call(sim?.fns.actionFn, code, a, b),
@@ -35,7 +36,7 @@ export async function mountSalGpu(el, ctx = {}) {
   async function start() {
     sim = bindSim(await loadSim(ctx, props), props);
     renderer = await openRenderer(stage, env, base, sim, uni);
-    sim.fns.initFn?.(stage.canvas.width, stage.canvas.height);
+    call(sim.fns.initFn, stage.canvas.width, stage.canvas.height);
   }
   const t0 = env.now();
   let last = t0;
@@ -47,8 +48,9 @@ export async function mountSalGpu(el, ctx = {}) {
       const t = env.now(), dt = Math.min(0.1, Math.max(0, (t - last) / 1000)), c = stage.canvas;
       last = t;
       stage.size();
-      sim.fns.stepFn?.(dt);
-      sim.fns.renderFn?.(c.width, c.height);
+      call(sim.fns.stepFn, dt);
+      const outPtr = sim.ptrOf(sim.props.texPtr) || sim.ptrOf(sim.props.vertsPtr);
+      if (sim.fns.renderFn) { if (outPtr) call(sim.fns.renderFn, outPtr, c.width, c.height); else call(sim.fns.renderFn, c.width, c.height); }
       st.time = (t - t0) / 1000; st.mx = input.state.mx; st.my = input.state.my; st.down = input.state.down;
       packUniforms(uni, st, sim.params);
       renderer.frame(c.width, c.height);

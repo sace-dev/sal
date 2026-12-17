@@ -16,15 +16,22 @@ export function defaultEnv() {
   };
 }
 
+const withMemory = (ex, inst) => {
+  if (ex?.memory) return ex;
+  const memory = inst?.memory ?? inst?.exports?.memory;
+  return memory ? { ...ex, memory } : ex;
+};
+
 /** Sim exports: `ctx.exports` (chunk-backed island), the `sim` chunk via the loader, else `ctx.sal`. */
 export async function loadSim(ctx, props) {
   if (ctx.exports?.memory) return ctx.exports;
   const loader = ctx.loader ?? ctx.chunkLoader;
   if (props.sim !== "" && loader) {
     const named = await loader.lookupChunk?.(props.sim);
-    return (await loader.loadWasmChunk(named ? props.sim : `./${props.sim}.wasm`)).exports;
+    const res = await loader.loadWasmChunk(named ? props.sim : `./${props.sim}.wasm`);
+    return withMemory(res.exports, res.instance);
   }
-  const sal = ctx.sal?.exports ?? ctx.sal;
+  const sal = withMemory(ctx.sal?.exports ?? ctx.sal, ctx.sal?.instance ?? ctx.sal);
   if (sal?.memory) return sal;
   throw new Error("sal-gpu: no sim WASM (set `sim` and provide a chunk loader, or pass exports)");
 }

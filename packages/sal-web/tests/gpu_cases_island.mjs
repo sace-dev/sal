@@ -35,6 +35,10 @@ test("registry resolves built-in `sal-gpu` (JSON chunk = config, sim via the chu
   assert.deepEqual(m.errors, []);
   reg.unmount(el);
   assert.equal(el.childNodes.length, 0);
+  const { memory, ...wrapped } = sim.exports; // `.wasm.mjs` bridge exposes memory on `instance`, not `exports`
+  loader.loadWasmChunk = async () => ({ exports: wrapped, instance: { exports: { memory } } });
+  assert.equal(await reg.mount(el, { island: "sal-gpu", chunk: cfg() }), true);
+  reg.unmount(el);
 });
 
 test("a registered handler overrides the built-in; custom builtins are injectable", async () => {
