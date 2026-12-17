@@ -8,12 +8,15 @@
 //! R1; every other builtin copies or returns a fresh handle). A group is *pinned* (never
 //! released) when one member is a parameter, an `Own` holder or the `Drop` target of an `Own`
 //! value (a `Secret` scrub `Drop` only marks or zeroes, so a scrubbed `Secret<String>` is still
-//! released after it, which zeroes its bytes); when a value of the group is returned, stored as
+//! released after it, which zeroes its bytes); when a value of the group is stored as
 //! an un-retained handle word (not a child container or `String`) in a container, boxed, or read from a container or a
 //! slice (a borrowed `R5` read, unless it is the fresh `$al` alias `poly.rs` builds over a value
 //! with no un-retained word); or when no declaring block of the group encloses all the others. Else
 //! the members declared in that outermost block are released when it ends (members declared
-//! in nested blocks die first and only alias the same handles or leak, never dangle).
+//! in nested blocks die first and only alias the same handles or leak, never dangle). A group
+//! whose value is returned (and is otherwise unpinned) has no scope-exit release, but a lone
+//! single-handle local of it still releases each value an overwrite replaced (`var out = ""; ..
+//! out = stringConcat(out, ..); return out` leaked every intermediate `String` before).
 
 use super::super::links::AliasGroups;
 use super::{fresh_result, handle_leaf, releasable_type, std_extern_call};
@@ -51,6 +54,9 @@ struct Facts<'m> {
     module: &'m MirModule,
     groups: AliasGroups,
     pinned: BTreeSet<String>,
+    /// Locals whose current value a `return` hands out: their group keeps its last value (no
+    /// scope-exit release), but each value an overwrite replaced is dead and still released.
+    returned: BTreeSet<String>,
     /// Declaring block of each `Let` local (`None` once declared in two blocks).
     decl: BTreeMap<String, Option<usize>>,
     types: BTreeMap<String, MirType>,
@@ -84,6 +90,7 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
         module,
         groups: AliasGroups::default(),
         pinned: BTreeSet::new(),
+        returned: BTreeSet::new(),
         decl: BTreeMap::new(),
         types: BTreeMap::new(),
         parents: Vec::new(),
@@ -91,9 +98,11 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
     };
     facts.pinned.extend(f.params.iter().map(|p| p.name.clone()));
     facts.rel_block(body, None);
-    let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned));
+    let groups = facts.groups.groups(facts.decl.keys().chain(&facts.pinned).chain(&facts.returned));
     let mut out = Plan { releasable: BTreeSet::new(), reassign: BTreeMap::new(), lone: BTreeSet::new() };
     for members in groups.values() {
+        // A returned group keeps its final value, so only its overwrites release (`keep` = new).
+        let returned = members.iter().any(|m| facts.returned.contains(m));
         let fed_fresh = |m: &String| facts.inflow.get(m).is_none_or(|from| from.iter().all(|n| staging(n)));
         let lone = members.iter().filter(|m| !staging(m)).count() == 1 && members.iter().all(fed_fresh);
         let blocks: Option<BTreeSet<usize>> = members.iter().filter_map(|m| facts.decl.get(m).copied()).collect();
@@ -107,12 +116,14 @@ pub(super) fn plan(module: &MirModule, f: &MirFunction, body: &[MirStmt]) -> Pla
             if owner.is_some() && staging(m) {
                 continue;
             }
-            out.releasable.insert(m.clone());
+            if !returned {
+                out.releasable.insert(m.clone());
+            }
             if members.iter().all(|o| o == m || read_once(o)) && handle_leaf(ty) && !m.starts_with('$') {
                 let temps = members.iter().filter(|o| *o != m).filter_map(|o| facts.types.get(o).filter(|t| handle_leaf(t)).map(|t| (o.clone(), t.clone())));
                 out.reassign.insert(m.clone(), temps.collect());
             }
-            if owner == Some(m) {
+            if owner == Some(m) && !returned {
                 out.lone.insert(m.clone());
             }
         }
@@ -235,7 +246,7 @@ impl Facts<'_> {
             MirStmt::TrapIf { cond, .. } => self.rel_scan(cond),
             MirStmt::Return(Some(e)) => {
                 let c = self.rel_carried(e);
-                self.pinned.extend(c.names);
+                self.returned.extend(c.names);
                 self.rel_scan(e);
             }
             MirStmt::Expr(e) => self.rel_scan(e),

@@ -14,7 +14,8 @@
 //! handle without a runtime `rc` bump form one alias group, and a group is released only when
 //! nothing outlives it (no parameter, returned value, borrowed container read, `Own` box,
 //! `Drop` target of an `Own` value or un-retained handle stored in a container), and all its
-//! declared members live in the same block. Values the runtime retains on a container write
+//! declared members live in the same block. A returned value only skips the scope-exit release:
+//! the values its local overwrote are dead and still released. Values the runtime retains on a container write
 //! (child containers and `String`s, which it stores as its own copy, R1) are safe to release
 //! after the write. A released `Secret<String>` was
 //! marked by its scrub `Drop`, so the runtime zeroes its bytes as it frees them (V2 App 3 P1-B6).
