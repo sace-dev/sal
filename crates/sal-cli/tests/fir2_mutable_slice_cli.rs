@@ -198,7 +198,7 @@ fn rejected(dir: &Path) {
 
 #[test]
 fn certified_stores_and_hostile_calls() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("mutable-slice");
     certified(&dir);

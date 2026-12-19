@@ -79,11 +79,19 @@ pub(super) fn rules(fir: &LeanFir<'_>, caller: &FirFn) -> Result<Vec<Rule>, Emit
         .enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
 }
 
-/// Rules for a `law` over `roots`: only loop callees, whose bodies the direct proof cannot
-/// usefully unfold; the law then cites their proved `«$total»` facts instead.
+/// Rules for a `law` over `roots`: loop callees (whose bodies the direct proof cannot usefully
+/// unfold) and callees with `ensures`, so the law can cite their proved `«$total»` / `noFault` +
+/// `ensures_<i>_holds` facts before falling back to unfolding every callee body.
 // @sace-calls call_rule
+// @sace-calls law_modular
 pub(super) fn law_rules(fir: &LeanFir<'_>, roots: &BTreeSet<String>) -> Result<Vec<Rule>, EmitError> {
-    roots.iter().filter_map(|n| fir.function(n)).filter(|f| annotated(&f.body) || fir.fn_has_target_overrides(&f.name)).enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
+    roots.iter().filter_map(|n| fir.function(n)).filter(|f| law_modular(fir, f)).enumerate().map(|(i, f)| call_rule(fir, f, i)).collect()
+}
+
+/// True when a `law` calling `f` gets a `$call` rule for it (see [`law_rules`]); `f` then also
+/// needs its `noFault` theorem even when it cannot fault.
+pub(super) fn law_modular(fir: &LeanFir<'_>, f: &FirFn) -> bool {
+    annotated(&f.body) || fir.fn_has_target_overrides(&f.name) || !f.ensures.is_empty()
 }
 
 /// Failure is excluded separately: holds alone is vacuous on an error.

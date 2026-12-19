@@ -10,7 +10,7 @@ use backend_parity::temp_dir;
 use sal_codegen::llvm::find_clang;
 
 fn check(label: &str, source: &str, harness: &str, abort: bool, verify: impl Fn(&str, &str)) {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     find_clang().expect("clang");
     let dir = temp_dir(label);
     std::fs::write(dir.join("case.sal"), source).expect("source");
@@ -315,7 +315,7 @@ fn corrupt_spine() {
 
 #[test]
 fn composed_axioms() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let dir = temp_dir("axioms");
     std::fs::write(dir.join("tree.sal"), CARTESIAN).expect("source");
     let output = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(&dir)

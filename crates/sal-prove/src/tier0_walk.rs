@@ -76,7 +76,8 @@ impl<'a> Tier0<'a> {
     // @sace-calls walk_prim
     // @sace-calls walk_loop
     // @sace-calls refine
-    /// [`Self::walk`] of any other node (its fuel is already spent).
+    // @sace-calls walk_requires
+/// [`Self::walk`] of any other node (its fuel is already spent).
     fn walk_node(&mut self, e: &'a FirExpr, env: &mut Env<'a>) -> Abs {
         match e {
             FirExpr::Lit(FirLit::Int(v, _)) => Abs::int(Iv::exact(*v)),
@@ -87,13 +88,18 @@ impl<'a> Tier0<'a> {
             FirExpr::Lit(FirLit::Unit | FirLit::Dec(..)) | FirExpr::Default(_) => Abs::Top,
             FirExpr::Let { .. } | FirExpr::Check { .. } | FirExpr::Ret(_) => self.walk(e, env),
             FirExpr::Ite { cond, then_e, else_e } => {
-                self.walk(cond, env);
+                let c = self.walk(cond, env);
                 let (mut t_env, mut e_env) = (env.clone(), env.clone());
                 Self::refine(&mut t_env, cond, true);
                 Self::refine(&mut e_env, cond, false);
                 let t = self.walk(then_e, &mut t_env);
                 let f = self.walk(else_e, &mut e_env);
-                t.join(&f)
+                // Both branches are walked (their sites recorded); a decided condition picks the value.
+                match c {
+                    Abs::Bool(Some(true)) => t,
+                    Abs::Bool(Some(false)) => f,
+                    _ => t.join(&f),
+                }
             }
             FirExpr::Match { scrutinee, arms } => {
                 self.walk(scrutinee, env);
@@ -114,10 +120,7 @@ impl<'a> Tier0<'a> {
                 self.walk_all(args, env);
                 self.fir.function(callee).map_or(Abs::Top, |f| Abs::top_of(&f.ret))
             }
-            FirExpr::Requires { args, .. } => {
-                self.walk_all(args, env);
-                Abs::Bool(None)
-            }
+            FirExpr::Requires { callee, clause, args } => self.walk_requires(callee, *clause, args, env),
             FirExpr::Ctor { fields, .. } => {
                 for (_, f) in fields {
                     self.walk(f, env);
@@ -246,4 +249,70 @@ impl<'a> Tier0<'a> {
         let last = self.loop_pass(var, var_abs, state, &inv, body, env);
         inv.join(&last)
     }
+    // @sace-calls walk
+    // @sace-calls coerce
+    // @sace-calls tier0_req_rename
+    /// Call-site `requires` clause `clause` of `callee` on `args`: the clause body walked over
+    /// the arguments' abstract values in a fresh environment, recording no site (the callee's
+    /// own checks are not the caller's). Caller slice identities are renamed to the callee's
+    /// slice parameters (dropped when no parameter carries them), so no caller variable id can
+    /// alias a callee one. Fails closed (`Bool(None)`) on an unknown callee or clause, past
+    /// [`TIER0_REQ_DEPTH`] nested clauses, and when the walk runs out of fuel or meets an
+    /// unsupported spec.
+    fn walk_requires(&mut self, callee: &str, clause: u32, args: &'a [FirExpr], env: &mut Env<'a>) -> Abs {
+        let vals: Vec<Abs> = args.iter().map(|x| self.walk(x, env)).collect();
+        let Some(c) = self.fir.function(callee).and_then(|f| f.requires.iter().find(|c| c.index == clause)) else {
+            return Abs::Bool(None);
+        };
+        if self.req_depth >= TIER0_REQ_DEPTH || self.fuel == 0 || c.params.len() != vals.len() {
+            return Abs::Bool(None);
+        }
+        let mut slices: std::collections::BTreeMap<sal_mir::fir::FirVar, sal_mir::fir::FirVar> = std::collections::BTreeMap::new();
+        for (b, v) in c.params.iter().zip(&vals) {
+            if let (FirType::Slice(_), Abs::Slice(s)) = (&b.ty, v) {
+                slices.entry(*s).or_insert(b.var);
+            }
+        }
+        let mut sub = Env::default();
+        for (b, v) in c.params.iter().zip(vals) {
+            let v = match (&b.ty, v) {
+                (FirType::Slice(_), Abs::Slice(s)) => Abs::Slice(slices.get(&s).copied().unwrap_or(b.var)),
+                (FirType::Slice(_), _) => Abs::Slice(b.var),
+                (_, v) => tier0_req_rename(v, &slices),
+            };
+            sub.vals.insert(b.var, v.coerce(&b.ty));
+        }
+        let (recording, before) = (self.recording, self.fuel);
+        let budget = before.min(TIER0_REQ_FUEL);
+        self.recording = false;
+        self.req_depth += 1;
+        self.fuel = budget;
+        let holds = self.walk(&c.body, &mut sub);
+        let left = self.fuel;
+        self.req_depth -= 1;
+        self.recording = recording;
+        self.fuel = before - (budget - left);
+        match holds {
+            Abs::Bool(b) if left > 0 => Abs::Bool(b),
+            _ => Abs::Bool(None),
+        }
+    }
 }
+
+/// `v` with every caller slice identity renamed through `slices` (dropped when absent).
+fn tier0_req_rename(v: Abs, slices: &std::collections::BTreeMap<sal_mir::fir::FirVar, sal_mir::fir::FirVar>) -> Abs {
+    let map = |s: Option<sal_mir::fir::FirVar>| s.and_then(|s| slices.get(&s).copied());
+    match v {
+        Abs::Int { iv, len_of, below_len } => Abs::Int { iv, len_of: map(len_of), below_len: map(below_len) },
+        Abs::Slice(s) => slices.get(&s).map_or(Abs::Top, |t| Abs::Slice(*t)),
+        Abs::Tuple(vs) => Abs::Tuple(vs.into_iter().map(|x| tier0_req_rename(x, slices)).collect()),
+        other => other,
+    }
+}
+
+/// Abstract steps one call-site `requires` evaluation may spend (charged to the owner's fuel).
+const TIER0_REQ_FUEL: u64 = 20_000;
+
+/// Nested call-site `requires` clauses evaluated before Tier 0 gives up on one (recursive and
+/// mutually recursive clauses stay unknown).
+const TIER0_REQ_DEPTH: u8 = 4;

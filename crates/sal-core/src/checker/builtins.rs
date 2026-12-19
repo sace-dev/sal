@@ -340,7 +340,7 @@ pub(super) fn check_assert_builtin_call(
                 checker.push(
                     span,
                     format!("information-flow violation: `assertEq` cannot compare secret-containing values `{l}` and `{r}`"),
-                    Some("declassify or verify secrets via a constant-time boundary helper".to_string()),
+                    Some(super::hints::secret_compare_hint()),
                 );
             } else if !checker.table.types_equal(&l, &r) {
                 checker.push(span, format!("`assertEq` operands must have the same type, got `{l}` and `{r}`"), None);

@@ -14,7 +14,7 @@ use super::arrays::clif_mem_bytes;
 use crate::plan::linkage::CallableIndex;
 use sal_mir::mir::{MirDecFrame, MirExpr, MirFunction, MirModule, MirPlace, MirStmt, MirType};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{Block, Function, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind, TrapCode, Type, Value, types};
+use cranelift_codegen::ir::{Block, Function, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind, Type, Value, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Module as ClifModule};
@@ -32,6 +32,8 @@ pub(crate) struct LowerEnv<'a> {
     pub recursive: &'a BTreeSet<String>,
     /// `--proofs`: executable-MIR nodes whose runtime check is certified (empty otherwise).
     pub proved: &'a sal_mir::elide::ProvedNodes,
+    /// JIT located traps: statement spans and the site table (`None`: unlocated traps).
+    pub sites: Option<&'a super::trap_sites::JitSiteTable>,
 }
 
 /// Where a memory-resident value lives.
@@ -67,28 +69,19 @@ pub(crate) struct FnLowerer<'a, 'b, 'c, M: ClifModule> {
     pub loop_stack: Vec<(Block, Block)>,
     sret: Option<Value>,
     dec_mark: Option<Value>,
-    trap_blocks: BTreeMap<u8, Block>,
-}
-
-/// Cranelift trap code reported by an AOT hardware trap for a `TRAP_*` code.
-fn trap_code(code: u8) -> TrapCode {
-    match code {
-        sal_mir::mir::TRAP_DIV_ZERO => TrapCode::INTEGER_DIVISION_BY_ZERO,
-        sal_mir::mir::TRAP_CAST => TrapCode::BAD_CONVERSION_TO_INTEGER,
-        sal_mir::mir::TRAP_BOUNDS => TrapCode::HEAP_OUT_OF_BOUNDS,
-        sal_mir::mir::TRAP_CONTRACT => TrapCode::user(4).unwrap_or(TrapCode::INTEGER_OVERFLOW),
-        sal_mir::mir::TRAP_ASSERT => TrapCode::user(6).unwrap_or(TrapCode::INTEGER_OVERFLOW),
-        _ => TrapCode::INTEGER_OVERFLOW,
-    }
+    /// Trap block of each `(TRAP_* code, site id)` (site `0`: the shared unlocated block).
+    pub(super) trap_blocks: BTreeMap<(u8, u32), Block>,
+    pub(super) sites: super::trap_sites::FnSites<'a>,
 }
 
 /// Pseudo trap code of the JIT "callee already reported an error" exit.
-const BAIL: u8 = 0;
+pub(super) const BAIL: u8 = 0;
 
 // @sace-calls emit_return
 // @sace-calls bind_params
-// @sace-calls finish_traps
+// @sace-calls clif_finish_trap_blocks
 // @sace-calls clif_stack_guard
+// @sace-calls new
 /// Lower one `SAL-MIR` function into `func` (whose signature is already set).
 pub(crate) fn lower_function<M: ClifModule>(
     func: &mut Function,
@@ -107,7 +100,7 @@ pub(crate) fn lower_function<M: ClifModule>(
         env, f, b: &mut b, module, cache,
         locals: BTreeMap::new(), terminated: false, loop_stack: Vec::new(),
         sret: if f.ret.is_aggregate() { params.get(f.params.len()).copied() } else { None },
-        dec_mark: None, trap_blocks: BTreeMap::new(),
+        dec_mark: None, trap_blocks: BTreeMap::new(), sites: super::trap_sites::FnSites::new(env, f),
     };
     l.bind_params(&params)?;
     if env.recursive.contains(&f.name) {
@@ -120,7 +113,7 @@ pub(crate) fn lower_function<M: ClifModule>(
     if !l.terminated {
         l.emit_return(None)?;
     }
-    l.finish_traps()?;
+    l.clif_finish_trap_blocks()?;
     b.seal_all_blocks();
     b.finalize(env.frontend_config);
     Ok(())
@@ -210,14 +203,17 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     }
 
     /// Function result ABI type (aggregates return `i64 0`).
-    fn ret_abi(&self) -> Type {
+    pub(super) fn ret_abi(&self) -> Type {
         abi_type(&self.f.ret, types::I64)
     }
 
-    /// Branch to the shared trap block of `code` when `cond` is non-zero.
+    // @sace-calls clif_trap_site
+    /// Branch to the trap block of `code` (shared, or the cold block of a located JIT check) when
+    /// `cond` is non-zero.
     pub fn trap_if(&mut self, cond: Value, code: u8) {
         let next = self.b.create_block();
-        let trap = *self.trap_blocks.entry(code).or_insert_with(|| self.b.create_block());
+        let site = self.clif_trap_site(code);
+        let trap = *self.trap_blocks.entry((code, site)).or_insert_with(|| self.b.create_block());
         self.b.ins().brif(cond, trap, &[], next, &[]);
         self.b.switch_to_block(next);
     }
@@ -230,28 +226,8 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
         Ok(())
     }
 
-    // @sace-calls ret_abi
-    /// Fill every trap block used by this function.
-    fn finish_traps(&mut self) -> Result<(), JitError> {
-        let blocks = std::mem::take(&mut self.trap_blocks);
-        for (code, block) in blocks {
-            self.b.switch_to_block(block);
-            match self.env.mode {
-                ClifTargetMode::Aot => {
-                    self.b.ins().trap(trap_code(code));
-                }
-                ClifTargetMode::Jit => {
-                    if code != BAIL {
-                        let code = self.b.ins().iconst(types::I64, i64::from(code));
-                        self.rt("sal_rt_set_trap", &[code])?;
-                    }
-                    let zero = self.zero_of(self.ret_abi());
-                    self.b.ins().return_(&[zero]);
-                }
-            }
-        }
-        Ok(())
-    }
+    // @sace-calls wide_const
+    
 
     pub fn zero_of(&mut self, ty: Type) -> Value {
         match ty {
@@ -295,7 +271,10 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
     // @sace-calls emit_drop
     // @sace-calls assign
     // @sace-calls clif_bind_scalar
+    // @sace-calls enter_stmt
+    // @sace-calls leave_stmt
     fn stmt(&mut self, stmt: &MirStmt) -> Result<(), JitError> {
+        let site = self.sites.enter_stmt(stmt);
         match stmt {
             MirStmt::Let { name, ty, value } => {
                 let local = if ty.is_aggregate() {
@@ -326,6 +305,7 @@ impl<'a, M: ClifModule> FnLowerer<'a, '_, '_, M> {
             }
             MirStmt::Drop(place) => self.emit_drop(place)?,
         }
+        self.sites.leave_stmt(site);
         Ok(())
     }
 

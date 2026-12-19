@@ -157,7 +157,7 @@ fn body<'a>(ir: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn store_exiting_and_slice_len_modular_gate() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let Some(clang) = sal_codegen::llvm::find_clang() else { return };
     let dir = backend_parity::temp_dir("store-modular-gate");
     std::fs::write(dir.join("mod.sal"), STORE_MODULAR_SRC).expect("write");
@@ -237,7 +237,7 @@ int main(void) {
 
 #[test]
 fn exec_partial_loop_and_modular_holds_gate() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let dir = backend_parity::temp_dir("exec-modular-gate");
     std::fs::write(dir.join("exec.sal"), EXEC_MODULAR_SRC).expect("write");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));

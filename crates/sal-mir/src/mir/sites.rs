@@ -74,13 +74,18 @@ pub enum SitePart {
 }
 
 /// One numbered obligation site.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `span` is diagnostic only: the SAL source location of the site (see [`crate::spec_spans`]),
+/// `None` unless a caller attached it. The canonical `FIR` printer never prints it, no hash
+/// reads it and equality ignores it, so moving a function never changes what its sites are.
+#[derive(Debug, Clone)]
 pub struct ObligationSite {
     pub id: SiteId,
     pub kind: SiteKind,
     pub part: SitePart,
     /// For [`SiteKind::Requires`]: the callee and its `requires` clause index.
     pub callee: Option<(String, u32)>,
+    pub span: Option<sal_core::ast::Span>,
 }
 
 /// Lookup key of a site: MIR node address, kind, and sub-index (callee clause).
@@ -106,13 +111,13 @@ pub(crate) struct SiteNumbering {
     pub sites: Vec<ObligationSite>,
     keys: BTreeMap<SiteKey, SiteId>,
     /// The anchor node of every site, by [`SiteId`].
-    nodes: Vec<SiteNode>,
+    pub(crate) nodes: Vec<SiteNode>,
 }
 
 impl SiteNumbering {
     fn push(&mut self, key: SiteKey, part: SitePart, callee: Option<(String, u32)>, stmt: bool) -> SiteId {
         let id = SiteId(u32::try_from(self.sites.len()).unwrap_or(u32::MAX));
-        self.sites.push(ObligationSite { id, kind: key.1, part, callee });
+        self.sites.push(ObligationSite { id, kind: key.1, part, callee, span: None });
         self.nodes.push(SiteNode { addr: key.0, stmt });
         self.keys.insert(key, id);
         id
@@ -258,3 +263,12 @@ pub(crate) fn site_expr_kinds(e: &MirExpr) -> Vec<SiteKind> {
         _ => Vec::new(),
     }
 }
+
+impl PartialEq for ObligationSite {
+    /// Site identity: everything but the diagnostic-only `span`.
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.kind == other.kind && self.part == other.part && self.callee == other.callee
+    }
+}
+
+impl Eq for ObligationSite {}

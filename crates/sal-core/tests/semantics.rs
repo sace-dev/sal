@@ -320,7 +320,7 @@ function unwrapOption(opt: Option<Int>) returns Option<Int> do\n  let y: Int = t
     check_module(&m).expect("extern function with [ffi] and try expr check cleanly");
     let bad_ffi = "extern function c_read(fd: Int) returns Int effects [ffi]\nfunction pureBad(fd: Int) returns Int do\n  return c_read(fd)\nend\n";
     let err = check_module(&parse_module(bad_ffi).expect("parse")).expect_err("pure calling ffi");
-    assert!(has_diag(&err, "missing [\"ffi\"]"), "{:?}", err.diagnostics);
+    assert!(has_diag(&err, "missing effects [ffi]"), "{:?}", err.diagnostics);
     let bad_try = "function badTry(x: Int) returns Int do\n  return try x\nend\n";
     let err2 = check_module(&parse_module(bad_try).expect("parse")).expect_err("try on Int");
     assert!(has_diag(&err2, "`try` requires"), "{:?}", err2.diagnostics);
@@ -361,9 +361,9 @@ end
 
     let bad_alloc = "function pureList() returns Int do\n  return listNew()\nend\n";
     let err = check_module(&parse_module(bad_alloc).expect("parse")).expect_err("reject alloc in pure");
-    assert!(has_diag(&err, "missing [\"alloc\"]"), "{:?}", err.diagnostics);
+    assert!(has_diag(&err, "missing effects [alloc]"), "{:?}", err.diagnostics);
 
     let bad_io = "function purePrint() returns Int do\n  return printInt(1)\nend\n";
     let err2 = check_module(&parse_module(bad_io).expect("parse")).expect_err("reject io in pure");
-    assert!(has_diag(&err2, "missing [\"io\"]"), "{:?}", err2.diagnostics);
+    assert!(has_diag(&err2, "missing effects [io]"), "{:?}", err2.diagnostics);
 }

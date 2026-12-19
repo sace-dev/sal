@@ -140,6 +140,7 @@ pub(crate) fn lean_skipped_laws(module: &Module, entries: &[String]) -> Vec<Stri
 /// Kernel-checks `emitted` (see [`lean_check_run`]); the elapsed milliseconds and the axioms used.
 /// With `demote`, the theorems to retry as unproved obligations instead of an error (see
 /// [`lean_prove_demoting`]): those Lean rejected outright, else every one rejected.
+// @sace-calls lean_diag_brief
 fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode, demote: Option<&BTreeSet<String>>) -> Result<LeanVerdict, String> {
     let native: &[&str] = if mode == LeanProveMode::Native { &LEAN_NATIVE_AXIOMS } else { &[] };
     let allowed: Vec<&str> = LEAN_STD_AXIOMS.iter().chain(native).copied().collect();
@@ -154,7 +155,7 @@ fn lean_prove(emitted: &LeanEmitted, mode: LeanProveMode, demote: Option<&BTreeS
             return Ok(LeanVerdict::Demote(run.ms, failed));
         }
     }
-    let why: Vec<String> = run.rejected.iter().map(|(t, w)| format!("theorem `{t}`: {w}")).chain(run.errors.iter().cloned()).take(40).collect();
+    let why: Vec<String> = run.rejected.iter().map(|(t, w)| format!("theorem `{t}`: {w}\n{}", crate::lean_diag::lean_diag_brief(emitted, t, w))).chain(run.errors.iter().cloned()).take(40).collect();
     Err(format!("lean rejected the extraction:\n{}", why.join("\n")))
 }
 

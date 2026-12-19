@@ -316,11 +316,11 @@ fn lean_theorem(o: &LeanObligation, prior: &[String], out: &mut String) {
     }
     let at = if hyp_names.is_empty() { String::new() } else { format!(" at {} ⊢", hyp_names.join(" ")) };
     let (quantified, for_alt) = (o.quantified, if o.stmt.starts_with("∀ «$e», ") { super::lean_expr::lean_loop::for_ok_alt(prior) } else { String::new() });
-    let arithmetic = if o.stmt.starts_with("∀ «$e», ") && o.hyps.is_empty() {
-        format!("first | (solve | sal_nofault) | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok{for_alt}")
-    } else {
-        format!("first | (solve | simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega) | sal_ok{for_alt}")
-    };
+    // The whole-goal widened-`UInt128` closer runs only when a U128 check is present: a bare
+    // contextual `simp_all` over a long unsplit `if` chain exhausts the heartbeats before `sal_ok`.
+    let u128 = "(solve | (simp only [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128] at *) <;> simp_all [SalRt.inRangeU128, SalRt.valU128, SalRt.addOkU128, SalRt.cvtI64U128, SalRt.valI64] <;> omega)";
+    let nofault = if o.stmt.starts_with("∀ «$e», ") && o.hyps.is_empty() { "(solve | sal_nofault) | " } else { "" };
+    let arithmetic = format!("first | {nofault}{u128} | sal_ok{for_alt}");
     let (range_tactic, quant_tactic);
     let close = if o.stmt.starts_with("SalRt.exitWP ") {
         "(first | ((try simp) <;> apply SalRt.exitRule) | (repeat' (first | (with_reducible apply SalRt.exitRule) | (with_reducible intro) | (with_reducible apply And.intro) | (simp only [SalRt.exitWP_ok, SalRt.exitWP_error, SalRt.exitWP_bind, SalRt.exitWP_ite, SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.ite_prop_both, SalRt.ite_prop_false, SalRt.ite_prop_true_r, SalRt.ite_prop_true_l, ite_true, ite_false, ↓reduceIte]) | split))) <;> simp_all [SalRt.valI64, SalRt.indexOk, SalRt.inRangeI64, SalRt.addOkI64, SalRt.subOkI64, SalRt.mulOkI64, SalRt.valU128, SalRt.valI128, SalRt.inRangeU128, SalRt.addOkU128, SalRt.subOkU128, SalRt.mulOkU128, SalRt.inRangeI128, SalRt.addOkI128, SalRt.subOkI128, SalRt.mulOkI128] <;> intros <;> (repeat' (first | split | simp_all)) <;> first | trivial | omega | grind"
@@ -399,6 +399,7 @@ fn lean_obligation_def(o: &LeanObligation, note: &str, out: &mut String) {
 // @sace-calls lean_push_theorem
 // @sace-calls companion_theorem
 // @sace-calls for_ok_rule
+// @sace-calls law_modular
 pub(super) fn lean_obligations(
     fir: &LeanFir<'_>, fns: &[&FirFn], opts: &super::LeanEmitOptions, per_clause_loops: bool,
     skip: &BTreeSet<String>, out: &mut String, emitted: &mut LeanEmitted,
@@ -406,7 +407,7 @@ pub(super) fn lean_obligations(
     let mut items: Vec<(LeanObligation, Option<String>, Option<&str>)> = Vec::new();
     let mut called = BTreeSet::new();
     for f in fns { lean_callees(&f.body, &mut called); }
-    for law in &fir.laws { let mut lc = BTreeSet::new(); law.requires.iter().chain(&law.ensures).for_each(|c| lean_callees(&c.body, &mut lc)); called.extend(lc.into_iter().filter(|n| fir.fn_has_target_overrides(n))); }
+    for law in &fir.laws { let mut lc = BTreeSet::new(); law.requires.iter().chain(&law.ensures).for_each(|c| lean_callees(&c.body, &mut lc)); called.extend(lc.into_iter().filter(|n| fir.fn_has_target_overrides(n) || fir.function(n).is_some_and(|f| lean_call::law_modular(fir, f)))); }
     let mut seal_at: Vec<(usize, String)> = Vec::new();
     for f in fns {
         items.extend(lean_fn_obligations(fir, f, called.contains(&f.name), per_clause_loops)?.into_iter().map(|o| (o, None, None)));

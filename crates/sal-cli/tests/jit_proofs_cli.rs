@@ -103,6 +103,7 @@ fn sal_run_proofs_keeps_results_and_traps_and_fails_closed() {
         let plain = ok(&dir, &["run", "m.sal", "runEntry", x]);
         let proved = ok(&dir, &["run", "--proofs", "m.facts", "m.sal", "runEntry", x]);
         assert!(proved.contains("helperStep:") && proved.contains("boundedDouble:"), "expected elided body checks:\n{proved}");
+        assert!(proved.contains(CALL_SITE_REQUIRES) && !proved.contains("runEntry requires"), "Tier 0 call-site requires:\n{proved}");
         assert_eq!(result_line(&plain), result_line(&proved), "x={x}");
         assert!(!result_line(&plain).is_empty(), "{plain}");
     }
@@ -141,6 +142,7 @@ fn plain_sal_build_proofs_shrinks_the_cranelift_object_and_fails_closed() {
     let (log, proved) = build(&["--proofs", "m.facts"], "proved.o");
     eprintln!("Cranelift AOT object sizes: plain={} B, proved={} B", plain.len(), proved.len());
     assert!(log.contains("helperStep:") && log.contains("runEntry:"), "{log}");
+    assert!(log.contains(CALL_SITE_REQUIRES) && !log.contains("runEntry requires"), "{log}");
     assert!(!log.contains("LLVM"), "a plain build stays on Cranelift:\n{log}");
     assert!(proved.len() < plain.len(), "certified checks must shrink the object");
     let (bad_log, tampered) = build(&["--proofs", "bad.facts", "--elide=smt"], "bad.o");
@@ -148,3 +150,6 @@ fn plain_sal_build_proofs_shrinks_the_cranelift_object_and_fails_closed() {
     assert_eq!(tampered, plain, "a tampered MAC elides nothing");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The call-site `requires` of `runEntry` Tier 0 certifies from its own `requires` (`x <= 500`).
+const CALL_SITE_REQUIRES: &str = "helperStep requires 0, helperStep requires 1, helperStep requires 2, boundedDouble requires 0";

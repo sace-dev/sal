@@ -11,6 +11,7 @@
 //!   and token-aware `rename_symbol_body`.
 
 pub mod cache;
+mod derived;
 mod import;
 pub mod manifest;
 mod project;
@@ -90,12 +91,15 @@ impl LanguageAdapter for SalAdapter {
         SoundnessMode::StaticSound
     }
 
+    /// Unchanged callers of a symbol this tx deletes, their refs re-resolved against
+    /// `snapshot + writes` (see [`derived::rebind_dead_ref_callers`]).
+    // @sace-calls rebind_dead_ref_callers
     fn compute_derived_writes(
         &self,
-        _snapshot: &Snapshot,
-        _writes: &BTreeMap<SymbolId, SymbolVersion>,
+        snapshot: &Snapshot,
+        writes: &BTreeMap<SymbolId, SymbolVersion>,
     ) -> BTreeMap<SymbolId, SymbolVersion> {
-        BTreeMap::new()
+        derived::rebind_dead_ref_callers(snapshot, writes)
     }
 
     fn classify_compat(&self, old: &Contract, new: &Contract) -> CompatClass {

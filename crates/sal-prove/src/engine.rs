@@ -111,6 +111,7 @@ pub fn prove_module(input: ProveInput<'_>, exec: Option<&mut dyn CaseExecutor>, 
 // @sace-calls engine_tripwire
 // @sace-calls engine_law_failures
 // @sace-calls engine_results
+// @sace-calls annotate_report
 /// [`prove_module`] reusing `known` verdicts (from the proof cache): their obligations are not
 /// proved again, and laws whose obligations are all known are not pre-filtered. A known
 /// proof the pre-filter contradicts is still a soundness error.
@@ -181,6 +182,7 @@ pub fn prove_module_cached(input: ProveInput<'_>, known: &Verdicts, mut exec: Op
         }
     }
     report.results = engine_results(obligations, verdicts, &cached, why);
+    crate::hints::annotate_report(input.fir, opts.smt.as_ref().is_some_and(|c| !c.engines.is_empty()), &mut report);
     report.micros = start.elapsed().as_micros();
     report
 }

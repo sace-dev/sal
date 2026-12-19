@@ -29,6 +29,7 @@ fn prove(dir: &Path, src: &Path, args: &[&str]) -> (Output, Vec<String>, Duratio
         .arg("--json")
         .args(args)
         .arg(src)
+        .env_remove("SAL_CACHE_DIR")
         .env("SAL_CACHE_KEY_FILE", dir.join("cache.key"))
         .output()
         .expect("run sal");

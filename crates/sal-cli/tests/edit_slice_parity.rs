@@ -166,7 +166,7 @@ fn edit_slice_traps() {
     for index in [-1, 1] {
         assert!(jit.call_i64("put", &[index]).is_err());
     }
-    if Command::new("node").arg("--version").output().is_ok() {
+    if backend_parity::require_node() {
         let wasm = sal_codegen::compile_module_wasm(&module).expect("WASM");
         let put = |i| sal_codegen::wasm::run_wasm_with_runtime(&wasm.bytes, "put", &[i]);
         assert_eq!(put(0).ok(), Some(9));

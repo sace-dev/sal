@@ -148,11 +148,9 @@ fn int32_counterexample_traps_buggy_vault_and_passes_fixed_vault() {
     let trace = fixture("vault_int32_overflow.itf.json");
     let (ok, text) = replay(&plant(&INT32_BUG), &trace);
     assert!(!ok, "the Int32 vault must not survive Quint's counterexample:\n{text}");
-    assert_lines(&text, &[
-        "PASS state 2  deposit(slot = 0, amount = 9)",
-        "FAIL state 3  deposit(slot = 0, amount = 1500000000): `deposit` trapped: overflow",
-        "replay: 3 passed, 1 failed (state 3, action `deposit`)",
-    ]);
+    assert_lines(&text, &["PASS state 2  deposit(slot = 0, amount = 9)", "replay: 3 passed, 1 failed (state 3, action `deposit`)"]);
+    let head = "FAIL state 3  deposit(slot = 0, amount = 1500000000): `deposit` trapped: overflow at ";
+    assert_trap_line(&text, head, "vault.sal:25:4 in `deposit` (`v.total + (amount as Int32)`)");
     let (ok, text) = replay(VAULT, &trace);
     assert!(ok, "{text}");
     assert_lines(&text, &["PASS state 3  deposit(slot = 0, amount = 1500000000)", "replay: 4 passed, 0 failed (2 invariant check(s) per state)"]);
@@ -180,7 +178,14 @@ fn contract_violations_and_field_divergences_report_the_exact_state() {
     let valid = fixture("vault_valid.itf.json");
     let (ok, text) = replay(&plant(&[("requires amount >= 1", "requires amount >= 1 and amount < 1000")]), &valid);
     assert!(!ok, "{text}");
-    assert_lines(&text, &["FAIL state 2  withdraw(slot = 0, amount = 1500000000): `withdraw` trapped: contract violated", "replay: 2 passed, 1 failed, 5 not replayed (state 2, action `withdraw`)"]);
+    assert_lines(&text, &["replay: 2 passed, 1 failed, 5 not replayed (state 2, action `withdraw`)"]);
+    let head = "FAIL state 2  withdraw(slot = 0, amount = 1500000000): `withdraw` trapped: contract violated at ";
+    assert_trap_line(&text, head, "vault.sal:33:3 in `withdraw` (`requires amount >= 1 and amount < 1000`)");
+    let inv = "function invScaled(s: Vault) returns Bool do\n  return s.total * 2000000000000000000 >= 0\nend\n";
+    let (ok, text) = replay(&format!("{VAULT}{inv}"), &valid);
+    assert!(!ok, "{text}");
+    let line = VAULT.lines().count() + 2;
+    assert!(text.lines().any(|l| l.starts_with("FAIL state 3  deposit(slot = 2, amount = 5): invariant `invScaled` trapped: overflow at ") && l.ends_with(&format!("/vault.sal:{line}:3 in `invScaled` (`s.total * 2000000000000000000`)"))), "{text}");
     let (ok, text) = replay(&plant(&[("Locked(by: who)", "Locked(by: who + 1)"), ("s.sealed = true", "s.sealed = false")]), &valid);
     assert!(!ok, "{text}");
     assert_lines(&text, &["FAIL state 7  lock(who = 7): the SAL state diverges from the trace", "    phase.Locked.by: expected 7, actual 8", "    sealed: expected true, actual false"]);
@@ -281,7 +286,7 @@ fn unreplayed_fields_and_non_unit_nullary_payloads_fail_closed() {
 fn transition_traps_are_reported_without_leaf_probes_or_invariants() {
     let (ok, text) = replay_json(NOTE, &note_trace(0, "a\u{2028}b"));
     assert!(!ok, "{text}");
-    assert_lines(&text, &["FAIL state 0  init(n = 0): `init` trapped: contract violated"]);
+    assert_trap_line(&text, "FAIL state 0  init(n = 0): `init` trapped: contract violated at ", "vault.sal:6:3 in `init` (`requires n > 0`)");
     for sep in ['\u{2028}', '\u{2029}'] {
         let (ok, text) = replay_json(NOTE, &note_trace(1, &format!("a{sep}b")));
         assert!(!ok && text.contains(&format!("holds U+{:04X}, which a SAL string literal cannot spell", u32::from(sep))), "{text}");
@@ -330,4 +335,9 @@ fn live_quint_counterexamples_replay() {
     assert!(!ok && text.contains("the SAL state diverges from the trace"), "{text}");
     let (ok, text) = replay(&plant(&OVERDRAFT_BUG), &overdraft);
     assert!(!ok && text.contains("invariant `invSlotsNonNegative` is violated"), "{text}");
+}
+
+/// Asserts a line `<head><temp dir>/<tail>`: a located trap names the replayed `.sal` file.
+fn assert_trap_line(text: &str, head: &str, tail: &str) {
+    assert!(text.lines().any(|l| l.starts_with(head) && l.ends_with(&format!("/{tail}"))), "missing line `{head}…/{tail}` in:\n{text}");
 }

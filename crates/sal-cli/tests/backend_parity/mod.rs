@@ -1,7 +1,8 @@
 //! Shared cross-backend parity harness: one integer-ABI SAL module runs on the Cranelift JIT,
 //! LLVM `-O3` and `-Oz` objects, the Cranelift AOT object, WebAssembly (node) and the Lean
 //! extraction (`#eval`), and every backend must return the reference value of every case.
-//! Backends whose toolchain is missing (clang, node, Lean 4.36) are skipped with a note.
+//! A missing clang skips the LLVM/AOT rows with a note; a missing node or Lean 4.36 fails closed
+//! unless `SAL_ALLOW_MISSING_TOOLS` explicitly allows skipping it.
 
 #![allow(dead_code)]
 
@@ -15,6 +16,11 @@ use sal_core::{check_module, parse_module};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// Also loaded by the other shared test module (common or backend_parity) in one binary.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
 
 /// `(function, Int arguments, expected Int result)`.
 pub type Case = (&'static str, Vec<i64>, i64);
@@ -116,6 +122,25 @@ fn node_available() -> bool {
     Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
+/// Whether the Lean 4.36 toolchain is available. A missing one fails closed (panics) unless
+/// `SAL_ALLOW_MISSING_TOOLS` explicitly allows skipping `lean`, in which case `false`.
+// @sace-calls lean_available
+pub fn require_lean() -> bool {
+    missing_tools::require_available("lean", "SAL_LEAN (or elan's ~/.elan/bin/lean)", lean_available())
+}
+
+/// Whether `node` runs, failing closed as [`require_lean`].
+// @sace-calls node_available
+pub fn require_node() -> bool {
+    missing_tools::require_available("node", "PATH (`node` has no override variable)", node_available())
+}
+
+/// Whether Z3 is available (`$SAL_Z3`, else `z3` on `PATH`), failing closed as [`require_lean`].
+pub fn require_z3() -> bool {
+    let found = std::env::var_os("SAL_Z3").is_some() || Command::new("z3").arg("-version").output().is_ok_and(|o| o.status.success());
+    missing_tools::require_available("z3", "SAL_Z3", found)
+}
+
 /// Runs every case on every available backend; returns the LLVM IR for codegen checks.
 pub fn run_all_backends(label: &str, src: &str, cases: &[Case]) -> Report {
     run_backends(label, src, cases, true)
@@ -141,19 +166,15 @@ pub fn run_backends(label: &str, src: &str, cases: &[Case], include_lean: bool) 
     } else {
         eprintln!("{label}: skipping LLVM/AOT execution (no clang)");
     }
-    if node_available() {
+    if require_node() {
         let wasm = compile_module_wasm(&module).unwrap_or_else(|e| panic!("{label}: WASM: {e}"));
         for (name, args, want) in cases {
             let got = run_wasm_with_runtime(&wasm.bytes, name, args).unwrap_or_else(|e| panic!("{label}: WASM {name}{args:?}: {e}"));
             assert_eq!(got, *want, "{label}: WASM {name}{args:?}");
         }
-    } else {
-        eprintln!("{label}: skipping WASM (no node)");
     }
-    if include_lean && lean_available() {
+    if include_lean && require_lean() {
         run_lean(label, &dir, &module, cases);
-    } else if include_lean {
-        eprintln!("{label}: skipping Lean (no Lean 4.36 toolchain; set SAL_LEAN)");
     }
     let _ = std::fs::remove_dir_all(&dir);
     report

@@ -12,7 +12,7 @@ mod gpu;
 
 mod common;
 
-use common::{TempDir, node_available, output_text, sal};
+use common::{TempDir, output_text, require_node_on_path, sal};
 use std::fs;
 use std::path::Path;
 
@@ -91,7 +91,7 @@ fn single_file_web_build_emits_static_bundle() {
     assert_eq!(manifest["app"]["wasm_bytes"].as_u64(), Some(wasm.len() as u64));
     assert_eq!(manifest["runtime"]["source"], "embedded");
     assert!(manifest["chunks"].as_object().is_some_and(serde_json::Map::is_empty));
-    if node_available() {
+    if require_node_on_path() {
         let check = std::process::Command::new("node").arg("--check").arg(dist.join("sal-web/app.mjs")).output().expect("run node");
         assert!(check.status.success(), "embedded app.mjs is not valid ES: {}", output_text(&check));
     }

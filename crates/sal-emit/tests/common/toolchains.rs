@@ -32,6 +32,23 @@ impl HostToolchains {
                 .or_else(|| find_host_tool(Some("SAL_IEC2C_BIN"), "iec2c", &["-h"])),
         }
     }
+
+    /// [`Self::discover`], failing closed (see [`require_tool_or_skip`]) for every verification
+    /// tool but the C compiler: a missing one panics unless `SAL_ALLOW_MISSING_TOOLS` allows it.
+    // @sace-calls discover
+    // @sace-calls require_tool_or_skip
+    pub fn discover_required() -> Self {
+        let found = Self::discover();
+        Self {
+            cc: found.cc,
+            rustc: require_tool_or_skip("rustc", "RUSTC", found.rustc),
+            node: require_tool_or_skip("node", "PATH (`node` has no override variable)", found.node),
+            swiftc: require_tool_or_skip("swiftc", "SAL_SWIFTC_BIN", found.swiftc),
+            naga: require_tool_or_skip("naga", "SAL_NAGA_BIN", found.naga),
+            kotlinc: require_tool_or_skip("kotlinc", "SAL_KOTLINC_BIN", found.kotlinc),
+            iec2c: require_tool_or_skip("iec2c", "SAL_IEC2C_BIN", found.iec2c),
+        }
+    }
 }
 
 pub fn probe_tool(cmd: &Path, probe_args: &[&str]) -> bool {
@@ -74,6 +91,51 @@ pub fn find_rustc() -> PathBuf {
 // @sace-calls find_host_tool
 pub fn find_wgsl_runner() -> Option<PathBuf> {
     find_host_tool(Some("SAL_WGSL_RUNNER_BIN"), "sal-wgsl-runner", &["--version"])
+}
+
+/// The discovered `tool` binary. When it is missing, panics (fail closed) naming the tool and
+/// its override `env_hint`, unless `SAL_ALLOW_MISSING_TOOLS` explicitly allows skipping it, in
+/// which case `None` (the caller skips with a `SKIPPED (SAL_ALLOW_MISSING_TOOLS)` note).
+pub fn require_tool_or_skip(tool: &str, env_hint: &str, found: Option<PathBuf>) -> Option<PathBuf> {
+    super::missing_tools::require_found(tool, env_hint, found)
+}
+
+/// `swiftc` (`SAL_SWIFTC_BIN` overrides), failing closed as [`require_tool_or_skip`].
+// @sace-calls require_tool_or_skip
+// @sace-calls find_swiftc
+pub fn require_swiftc() -> Option<PathBuf> {
+    require_tool_or_skip("swiftc", "SAL_SWIFTC_BIN", find_swiftc())
+}
+
+/// `kotlinc` (`SAL_KOTLINC_BIN` overrides), failing closed as [`require_tool_or_skip`].
+// @sace-calls require_tool_or_skip
+// @sace-calls find_kotlinc
+pub fn require_kotlinc() -> Option<PathBuf> {
+    require_tool_or_skip("kotlinc", "SAL_KOTLINC_BIN", find_kotlinc())
+}
+
+/// `sal-wgsl-runner` (`SAL_WGSL_RUNNER_BIN` overrides), failing closed as [`require_tool_or_skip`].
+// @sace-calls require_tool_or_skip
+// @sace-calls find_wgsl_runner
+pub fn require_wgsl_runner() -> Option<PathBuf> {
+    require_tool_or_skip("sal-wgsl-runner", "SAL_WGSL_RUNNER_BIN", find_wgsl_runner())
+}
+
+/// A runnable `rustc` (`RUSTC` overrides), failing closed as [`require_tool_or_skip`].
+// @sace-calls require_tool_or_skip
+// @sace-calls find_rustc
+// @sace-calls probe_tool
+pub fn require_rustc() -> Option<PathBuf> {
+    let rustc = find_rustc();
+    let found = probe_tool(&rustc, &["--version"]).then_some(rustc);
+    require_tool_or_skip("rustc", "RUSTC", found)
+}
+
+/// Whether `node` runs; `false` only when `SAL_ALLOW_MISSING_TOOLS` allows skipping it,
+/// otherwise a missing `node` panics (fail closed).
+// @sace-calls node_available
+pub fn require_node() -> bool {
+    super::missing_tools::require_available("node", "PATH (`node` has no override variable)", node_available())
 }
 
 // @sace-calls probe_tool
@@ -128,10 +190,13 @@ pub fn run_kotlinc_files(kotlinc_bin: &Path, files: &[PathBuf], jar_path: &Path)
     cmd.arg("-d").arg(jar_path).output().expect("spawn kotlinc")
 }
 
-/// Validates `wgsl` with Naga when `SAL_NAGA_BIN` or `naga` (on `PATH` or `~/.local/bin`) runs.
+/// Validates `wgsl` with Naga (`SAL_NAGA_BIN`, else `naga` on `PATH` or `~/.local/bin`). A
+/// missing Naga fails closed (panics) unless `SAL_ALLOW_MISSING_TOOLS` allows skipping `naga`.
 // @sace-calls find_host_tool
+// @sace-calls require_tool_or_skip
 pub fn naga_validate_if_available(wgsl: &str) {
-    let Some(bin) = find_host_tool(Some("SAL_NAGA_BIN"), "naga", &["--version"]) else { return; };
+    let found = find_host_tool(Some("SAL_NAGA_BIN"), "naga", &["--version"]);
+    let Some(bin) = require_tool_or_skip("naga", "SAL_NAGA_BIN", found) else { return; };
     let dir = TempDir::new("wgsl_naga");
     let path = dir.path().join("shader.wgsl");
     fs::write(&path, wgsl).expect("write WGSL");

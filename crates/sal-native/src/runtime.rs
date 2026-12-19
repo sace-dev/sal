@@ -1,5 +1,6 @@
 //! Zero-GC, deterministic handle-based C-ABI runtime for Cranelift JIT and AOT SAL binaries.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -64,6 +65,7 @@ pub use pool::{
     sal_rt_pool_new_bounded_words, sal_rt_pool_set,
 };
 pub use secret_abi::{sal_rt_own_scrub, sal_rt_secret_scrub_bytes, sal_rt_secret_scrub_str};
+pub use trap_site::{sal_rt_set_trap_site, take_trap_info};
 pub use words_ffi::{
     sal_rt_words_clone, sal_rt_words_drop, sal_rt_words_rc, sal_rt_words_len,
     sal_rt_list_new_words, sal_rt_list_push_words, sal_rt_list_get_words, sal_rt_list_set_words,
@@ -82,7 +84,6 @@ use own::OwnBox;
 use pool::GenPool;
 use sal_core::numeric::Decimal128;
 use sal_mir::trap::TrapCode;
-use std::cell::RefCell;
 
 pub(crate) struct RuntimeState {
     pub(crate) next_handle: i64,
@@ -207,10 +208,13 @@ pub extern "C" fn sal_rt_set_trap(code: i64) -> i64 {
 }
 
 // @sace-calls from_u8
+// @sace-calls take_site
 /// Take (and clear) the pending trap of this thread: `Some(TRAP_*)` if the sticky error flag
 /// was set. A JIT trap reports its own code; a runtime builtin error reports the exact
 /// [`TrapCode`] it recorded (`Bounds` for an index, `Cast` for a conversion, else `Overflow`).
+/// Its site id is cleared too ([`take_trap_info`] reads it first).
 pub fn take_trap() -> Option<u8> {
+    let _ = trap_site::take_site();
     let code = LAST_TRAP_CODE.try_with(|last| last.replace(0)).unwrap_or(0);
     let pending = sal_rt_take_arith_error();
     let builtin = u8::try_from(pending).ok().and_then(TrapCode::from_u8).unwrap_or(TrapCode::Overflow);
@@ -438,3 +442,5 @@ pub fn runtime_symbols() -> Vec<(&'static str, *const u8)> {
         sal_rt_str_data, sal_rt_bytes_data, sal_rt_bytes_from_slice, sal_rt_str_from_utf8_owned,
     ]
 }
+
+mod trap_site;

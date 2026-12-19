@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{check_sal, locate_matiec, output_text};
+use common::{check_sal, output_text, require_matiec};
 use sal_core::ast::Module;
 use sal_core::{TargetId, expand_module_target_overrides_for_spec, target_override_spec_name};
 use sal_emit::emit::{EmitProofs, emit_module_with_proofs};
@@ -72,9 +72,9 @@ fn pou<'s>(st: &'s str, name: &str) -> &'s str {
     &rest[..rest.find("END_FUNCTION").unwrap_or(rest.len())]
 }
 
-/// `iec2c` accepts `st` (skipped when MatIEC is not installed).
+/// `iec2c` accepts `st` (a missing MatIEC fails closed unless `SAL_ALLOW_MISSING_TOOLS` allows it).
 fn matiec_accepts(st: &str, label: &str) {
-    if let Some(tool) = locate_matiec() {
+    if let Some(tool) = require_matiec() {
         let out = tool.run_iec2c(st, label);
         assert!(out.status.success(), "iec2c rejected `{label}`:\n{}\n{st}", output_text(&out));
     }

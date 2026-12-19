@@ -425,3 +425,4 @@ mod output {
 
 mod flags;
 mod manifest;
+mod lean_diag;

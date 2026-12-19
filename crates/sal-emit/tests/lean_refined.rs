@@ -11,6 +11,15 @@ use sal_emit::emit::{
 };
 use std::process::Command;
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
+/// Whether `lean` (from `PATH`) runs. A missing one fails closed (panics) unless
+/// `SAL_ALLOW_MISSING_TOOLS` allows skipping `lean`, in which case `false`.
+fn require_lean_on_path() -> bool {
+    missing_tools::require_available("lean", "PATH (this test runs `lean` from PATH)", Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success()))
+}
+
 const REFINED_AND_OVERRIDES_SAL: &str = "\
 type UInt24 = UInt32 where self <= 16777215
 type Int24 = Int32 where self >= -8388608 and self <= 8388607
@@ -125,8 +134,7 @@ fn refined_type_aliases_and_target_overrides_kernel_prove_in_lean() {
     assert!(!emitted.source.contains("native_decide"));
     assert!(!emitted.source.contains("bv_decide"));
 
-    let lean_available = Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success());
-    if !lean_available {
+    if !require_lean_on_path() {
         return;
     }
 
@@ -198,7 +206,7 @@ end
     assert!(!law_thm.contains("decide +kernel"), "C1: law MUST NOT use decide +kernel on overridden fn:
 {law_thm}");
 
-    if !Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    if !require_lean_on_path() {
         return;
     }
     let path = std::env::temp_dir().join(format!("sal_c1_exploit_{}.lean", std::process::id()));
@@ -254,7 +262,7 @@ end
     assert!(!caller_thm.contains("divisor.eq_def"), "modular caller must not unfold divisor.eq_def:
 {caller_thm}");
 
-    if !Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    if !require_lean_on_path() {
         return;
     }
     let path = std::env::temp_dir().join(format!("sal_c1_sound_{}.lean", std::process::id()));

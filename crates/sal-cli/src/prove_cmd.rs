@@ -19,7 +19,6 @@ use sal_codegen::jit::{LawHarnessModule, compile_law_harnesses_native};
 use sal_codegen::mir::props::LawHarnessEntry;
 use sal_mir::facts::{FactTrust, FnFacts, ProvedFacts, fir_fn_hash};
 use sal_mir::fir::{FirModule, SitePart, lower_spec_to_fir_partial};
-use sal_mir::spec::lower_module_to_spec_mir;
 use sal_prop::CaseExecutor;
 use sal_prove::cache::hmac::hmac_load_or_create_key;
 use sal_prove::cache::{FsProofCache, cache_keys, cache_lookup, cache_store, lean_prelude_id};
@@ -173,7 +172,10 @@ fn prove_cache(req: &ProveRequest, anchor: &Path, notes: &mut Vec<String>) -> Op
     }
     let root = match &req.cache_dir {
         Some(dir) => dir.clone(),
-        None => anchor.parent()?.join(".sal-cache"),
+        None => match std::env::var_os("SAL_CACHE_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => anchor.parent()?.join(".sal-cache"),
+        },
     };
     match hmac_load_or_create_key() {
         Ok(k) => Some(FsProofCache::new(&root, Some(k))),
@@ -195,6 +197,11 @@ fn prove_cache(req: &ProveRequest, anchor: &Path, notes: &mut Vec<String>) -> Op
 // @sace-calls lean_prelude_id
 // @sace-calls lean_rt_prelude_text
 // @sace-calls law_site_is_obligation
+// @sace-calls lower_module_to_spec_mir_spanned
+// @sace-calls fir_attach_site_spans
+// @sace-calls prove_locate_notes
+// @sace-calls prove_lean_at
+// @sace-calls lean_diag_report
 /// `sal prove ...` (arguments after `prove`).
 pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let req = match prove_flags(args) {
@@ -205,7 +212,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
         }
     };
     let start = Instant::now();
-    let Ok(crate::source::Loaded { module, anchor, manifest, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
+    let Ok(crate::source::Loaded { module, anchor, manifest, sources, .. }) = load_and_check(&req.input) else { return ExitCode::FAILURE };
     let base_entries = if req.entries.is_empty() { manifest.map_or_else(Vec::new, |m| m.manifest.entries) } else { req.entries.clone() };
     let mut effective_entries = base_entries.clone();
     if !effective_entries.is_empty() {
@@ -224,14 +231,15 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
     let expanded = sal_core::expand_module_target_overrides_for_spec(&module);
     let verify_module = sal_prove::lower_refined_module_contracts(&expanded);
     let entries: Vec<&str> = effective_entries.iter().map(String::as_str).collect();
-    let spec = match lower_module_to_spec_mir(&verify_module, (!entries.is_empty()).then_some(entries.as_slice())) {
+    let (spec, spans) = match sal_mir::spec_spans::lower_module_to_spec_mir_spanned(&verify_module, (!entries.is_empty()).then_some(entries.as_slice())) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("prove error: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let (fir, skipped) = lower_spec_to_fir_partial(&spec);
+    let (mut fir, skipped) = lower_spec_to_fir_partial(&spec);
+    sal_mir::fir::site_spans::fir_attach_site_spans(&spec, &spans, &mut fir);
     let skipped: Vec<(String, String)> = skipped.into_iter().map(|(n, e)| (n, e.to_string())).collect();
     let plan = plan_solvers(req.solver, &detect_solver);
     let mut notes = plan.notes.clone();
@@ -264,6 +272,7 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
             Ok(o) => {
                 bytes = o.bytes;
                 prove_apply_kernel(&fir, &o.targets, &o.sites, &mut report);
+                report.diagnostics = crate::lean_diag::lean_diag_report(&fir, &o.failures, &report, &|owner, clause| prove_lean_at(&spec, &spans, &fir, &sources, owner, clause));
                 report.notes.push(format!("lean kernel proved {} theorem(s) and {} per-site goal(s) in {} ms ({} run(s))", o.theorems.len(), o.sites.len(), o.ms, o.rounds));
                 if !o.unsupported.is_empty() {
                     report.notes.push(format!("lean cannot extract (left unproved): {}", o.unsupported.join(", ")));
@@ -286,7 +295,49 @@ pub(crate) fn cmd_prove(args: &[String]) -> ExitCode {
             }
         }
     }
+    prove_locate_notes(&mut report, &sources);
     report.micros = start.elapsed().as_micros();
     crate::output::write(format_args!("{}", if req.json { report.render_ndjson() } else { report.render_human() }));
     if report.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+// @sace-calls locate
+// @sace-calls prove_display_path
+/// Moves every site note of `report` from the joined module's lines to its source file and
+/// line, with the text of that line.
+fn prove_locate_notes(report: &mut ProveReport, sources: &sal_mir::debug_map::DebugSources) {
+    let mut texts: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+    for note in report.site_notes.values_mut().filter(|n| n.line > 0) {
+        let (file, at) = sources.locate(sal_core::ast::Span::new(note.line, note.col));
+        let text = texts.entry(file.to_string()).or_insert_with(|| std::fs::read_to_string(file).ok());
+        note.snippet = text.as_deref().and_then(|t| t.lines().nth(usize::try_from(at.line).ok()?.checked_sub(1)?)).map(str::to_string);
+        note.file = (file != "<module>").then(|| prove_display_path(file));
+        (note.line, note.col) = (at.line, at.col);
+    }
+}
+
+// @sace-calls clause_span
+// @sace-calls locate
+// @sace-calls prove_display_path
+/// The SAL `file:line:col` of `clause` of `owner` (the clause, else the owner's declaration),
+/// for a Lean diagnostic (see [`crate::lean_diag`]).
+fn prove_lean_at(spec: &sal_mir::spec::SpecModule, spans: &sal_mir::spec_spans::SpecSpans, fir: &FirModule, sources: &sal_mir::debug_map::DebugSources, owner: &str, clause: &crate::lean_diag::LeanClause) -> Option<String> {
+    use crate::lean_diag::LeanClause;
+    let span = match clause {
+        LeanClause::Requires(i) => spans.clause_span(spec, owner, SitePart::Requires(*i)),
+        LeanClause::Ensures(i) => spans.clause_span(spec, owner, SitePart::Ensures(*i)),
+        LeanClause::Sites(ids) => fir.function(owner).and_then(|f| f.sites.iter().find(|s| ids.contains(&s.id))).and_then(|s| s.span),
+        _ => None,
+    };
+    let span = span.or_else(|| spans.clause_span(spec, owner, SitePart::Body)).or_else(|| spans.clause_span(spec, owner, SitePart::Ensures(0)))?;
+    let (file, at) = sources.locate(span);
+    Some(if file == "<module>" { format!("{}:{}", at.line, at.col) } else { format!("{}:{}:{}", prove_display_path(file), at.line, at.col) })
+}
+
+/// `file` relative to the working directory when it lies under it (diagnostics stay short).
+fn prove_display_path(file: &str) -> String {
+    let path = Path::new(file);
+    let cwd = std::env::current_dir().ok();
+    let rel = cwd.iter().flat_map(|d| [Some(d.clone()), d.canonicalize().ok()]).flatten().find_map(|d| path.strip_prefix(&d).ok().map(Path::to_path_buf));
+    rel.map_or_else(|| file.to_string(), |r| r.display().to_string())
 }

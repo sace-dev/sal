@@ -11,7 +11,7 @@ use sal_mir::fir::{FirCmp, FirPrim, dec_fixed_text, dec_from_fixed_text};
 use sal_prove::smt::encode_bv::BvDialect;
 use sal_prove::smt::encode_lia::LiaDialect;
 use sal_prove::smt::model::parse_model;
-use sal_prove::smt::pool::{SolverKind, detect_solver, process_spawner};
+use sal_prove::smt::pool::{SolverKind, process_spawner};
 use sal_prove::smt::sexpr::parse_sx;
 use sal_prove::smt::term_eval::{TVal, tv_eval};
 use sal_prove::smt::vc::encode_owner;
@@ -142,7 +142,7 @@ function rebateInline(units: Int32) returns Decimal\n requires units >= 0 and un
 #[test]
 fn negative_literal_factors_stay_linear_and_prove() {
     let fir = common::fir_of(NEG_RATE);
-    let z3 = detect_solver(SolverKind::Z3);
+    let z3 = common::require_solver_or_skip(SolverKind::Z3);
     let mut worker = z3.as_ref().map(|info| SolverWorker::new(process_spawner(info), info.kind.preamble(), Duration::from_secs(20)));
     for owner in ["rebate", "rebateInline"] {
         let queries = encode_owner(&fir, owner, &LiaDialect, EncoderBugs::default()).unwrap_or_else(|e| panic!("{owner}: `x * (-0.05)` is linear: {e}"));
@@ -153,17 +153,13 @@ fn negative_literal_factors_stay_linear_and_prove() {
             }
         }
     }
-    if z3.is_none() {
-        eprintln!("skipping live solver: no z3");
-    }
 }
 
 /// Track 3 NIT: with Z3 configured, a `Decimal` owner that `LIA` cannot encode either (a product of
 /// two variables) reports the `LIA` reason, not the bit-vector dialect's "needs Z3".
 #[test]
 fn nonlinear_decimal_reports_the_lia_reason() {
-    let Some(info) = detect_solver(SolverKind::Z3) else {
-        eprintln!("skipping live solver: no z3");
+    let Some(info) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
     let fir = common::fir_of("function area(x: Decimal, y: Decimal) returns Decimal\n return x * y\nend\n");

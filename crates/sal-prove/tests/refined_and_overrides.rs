@@ -1,6 +1,8 @@
 //! Unit and solver-backed tests for refined bounded integer helpers ([`sal_prove::refined`])
 //! and multi-body `target(...)` override verification ([`sal_prove::target_overrides`]).
 
+mod common;
+
 use sal_core::TargetId;
 use sal_core::ast::{BinOp, Expr, Item, Span, UnaryOp};
 use sal_core::numeric::IntWidth;
@@ -188,7 +190,7 @@ fn refined_predicates_encode_to_smt_bv_and_lia_and_prove_with_z3() {
     assert!(lia_assumptions[0].contains("(>= p 1)"));
     assert!(lia_assumptions[1].contains("281474976710655"));
 
-    let Some(info) = detect_solver(SolverKind::Z3) else {
+    let Some(info) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
     let mut worker = SolverWorker::new(process_spawner(&info), info.kind.preamble(), Duration::from_secs(5));
@@ -278,7 +280,7 @@ end
     assert_eq!(s.base_fn, "clampByte");
     assert_eq!(s.variants.len(), 3);
     assert!(!s.any_refuted(), "valid overrides must not be refuted: {report:?}");
-    if detect_solver(SolverKind::Z3).is_some() {
+    if common::require_solver_or_skip(SolverKind::Z3).is_some() {
         assert!(s.all_proved(), "all valid target overrides should be proved: {s:?}");
     }
 }
@@ -319,7 +321,7 @@ end
         ],
     );
 
-    let Some(_) = detect_solver(SolverKind::Z3) else {
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
     let (report, summaries) =

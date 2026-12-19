@@ -193,7 +193,7 @@ end
 
 #[test]
 fn signed_slice_bounds() {
-    if !backend_parity::lean_available() { eprintln!("no Lean toolchain"); return; }
+    if !backend_parity::require_lean() { return; }
     let dir = temp_dir("slice-facts");
     let src = dir.join("read.sal");
     let facts = dir.join("proofs");

@@ -1,6 +1,6 @@
 //! Shared test harness helpers for `sal-cli` integration tests: RAII temp directories,
 //! `sal` CLI execution, native C-driver build & link, LLVM IR / MIR inspection, dead-stack
-//! secret probes, and optional host toolchain probes (`cc`, `node`, `lean`).
+//! secret probes, and host toolchain probes (`cc`, `node`, `lean`; `node` / `lean` fail closed).
 
 #![allow(dead_code)]
 
@@ -10,6 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+// Also loaded by the other shared test module (common or backend_parity) in one binary.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../sal-prove/tests/common/missing_tools.rs"]
+pub mod missing_tools;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -117,6 +122,27 @@ pub fn node_available() -> bool {
 pub fn lean_available() -> bool {
     std::env::var_os("SAL_LEAN").is_some()
         || std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".elan/bin/lean").exists())
+}
+
+/// Fail closed on a missing external `tool`: `true` when `available`; otherwise panics naming
+/// the tool and its override `env_hint`, unless `SAL_ALLOW_MISSING_TOOLS` explicitly allows
+/// skipping it, in which case `false` (with a `SKIPPED (SAL_ALLOW_MISSING_TOOLS)` note).
+pub fn require_tool(tool: &str, env_hint: &str, available: bool) -> bool {
+    missing_tools::require_available(tool, env_hint, available)
+}
+
+/// [`lean_available`], failing closed as [`require_tool`].
+// @sace-calls require_tool
+// @sace-calls lean_available
+pub fn require_lean_toolchain() -> bool {
+    require_tool("lean", "SAL_LEAN (or elan's ~/.elan/bin/lean)", lean_available())
+}
+
+/// [`node_available`], failing closed as [`require_tool`].
+// @sace-calls require_tool
+// @sace-calls node_available
+pub fn require_node_on_path() -> bool {
+    require_tool("node", "PATH (`node` has no override variable)", node_available())
 }
 
 /// Builds `src` with `sal build --target native [--release]` and links it with `harness_c`

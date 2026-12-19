@@ -153,7 +153,7 @@ fn run(dir: &Path, program: &Path, args: &[&str]) -> String {
 // @sace-calls check_entries
 #[test]
 fn proved_c_entries_reject_overlapping_mutation() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     if sal_codegen::llvm::find_clang().is_none() { return; }
     let dir = backend_parity::temp_dir("slice-entry");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));

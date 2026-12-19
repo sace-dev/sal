@@ -188,13 +188,17 @@ impl SolverWorker {
             ["unsat"] => SolverAnswer::Unsat,
             ["unknown"] => SolverAnswer::Unknown("solver answered unknown".into()),
             ["sat"] => {
-                let mv = format!("sal-mv-{id}");
-                let asked = self.live().and_then(|t| t.send(&format!("{}\n(echo \"{mv}\")\n", model_request(&q.params))));
-                match asked.and_then(|()| self.until_marker(&mv, deadline)) {
-                    Ok(model) => SolverAnswer::Sat(Some(model.join(" "))),
-                    Err(e) => {
-                        self.kill();
-                        return SolverAnswer::Unknown(format!("model: {e}"));
+                if q.params.iter().all(|p| p.leaves.is_empty()) {
+                    SolverAnswer::Sat(Some("()".to_string()))
+                } else {
+                    let mv = format!("sal-mv-{id}");
+                    let asked = self.live().and_then(|t| t.send(&format!("{}\n(echo \"{mv}\")\n", model_request(&q.params))));
+                    match asked.and_then(|()| self.until_marker(&mv, deadline)) {
+                        Ok(model) => SolverAnswer::Sat(Some(model.join(" "))),
+                        Err(e) => {
+                            self.kill();
+                            return SolverAnswer::Unknown(format!("model: {e}"));
+                        }
                     }
                 }
             }

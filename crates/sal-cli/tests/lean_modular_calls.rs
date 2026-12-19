@@ -61,7 +61,7 @@ end
 
 #[test]
 fn modular_calls() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     if find_clang().is_none() { return; }
     let dir = temp_dir("modular");
     std::fs::write(dir.join("calls.sal"), SOURCE).expect("source");

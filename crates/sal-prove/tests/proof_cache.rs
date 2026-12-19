@@ -74,3 +74,29 @@ fn entries_round_trip_and_tampering_fails_closed() {
     assert!(matches!(open.load(&keys["plain"].shallow), CacheLookup::Rejected(_)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn moving_a_function_moves_its_site_spans_but_never_its_hash() {
+    let spanned = |src: &str| {
+        let module = sal_core::parse_module(src).expect("parse");
+        let (spec, spans) = sal_mir::spec_spans::lower_module_to_spec_mir_spanned(&module, None).expect("spec");
+        let mut fir = sal_mir::fir::lower_spec_to_fir(&spec).expect("fir");
+        sal_mir::fir::site_spans::fir_attach_site_spans(&spec, &spans, &mut fir);
+        fir
+    };
+    let base = spanned(BASE);
+    let shifted = spanned(&BASE.replace("function twice", "\n\n\n\nfunction twice"));
+    let (a, b) = (base.function("twice").expect("twice"), shifted.function("twice").expect("twice"));
+    assert_eq!(sal_mir::facts::fir_fn_hash(&base, a), sal_mir::facts::fir_fn_hash(&shifted, b), "blank lines never change the FIR hash");
+    assert_eq!(sal_mir::fir::print_fir_fn(&base, a), sal_mir::fir::print_fir_fn(&shifted, b));
+    assert_eq!(owner_keys(&base, "twice", "tier0"), owner_keys(&shifted, "twice", "tier0"));
+    assert_eq!(a.sites, b.sites, "site identity ignores spans");
+    let plain = common::fir_of(BASE);
+    assert_eq!(sal_mir::facts::fir_fn_hash(&plain, plain.function("twice").expect("twice")), sal_mir::facts::fir_fn_hash(&base, a), "spans never reach the hash");
+    let line = |f: &sal_mir::fir::FirFn| f.sites.iter().find(|s| s.kind == sal_mir::fir::SiteKind::AddOverflow).and_then(|s| s.span).map(|s| s.line);
+    let at = line(a).expect("the add site is located");
+    assert_eq!(line(b), Some(at + 4), "the span moves with the function");
+    assert!(BASE.lines().nth(usize::try_from(at).expect("line") - 1).is_some_and(|l| l.contains("y + y")), "line {at}");
+    let ens = base.function("clampSmall").and_then(|f| f.sites.iter().find(|s| s.kind == sal_mir::fir::SiteKind::Ensures)).and_then(|s| s.span);
+    assert_eq!(ens.map(|s| s.line), Some(5), "an ensures obligation is located at its clause");
+}

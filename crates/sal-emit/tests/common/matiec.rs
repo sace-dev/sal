@@ -41,6 +41,17 @@ pub fn locate_matiec() -> Option<MatiecTool> {
     Some(MatiecTool { iec2c, lib_dir, c_inc })
 }
 
+/// MatIEC (`iec2c`, `SAL_IEC2C_BIN` overrides) with its C runtime headers (`iec_std_lib.h`,
+/// `MATIEC_INCLUDE_PATH` overrides). When either is missing, panics (fail closed) unless
+/// `SAL_ALLOW_MISSING_TOOLS` explicitly allows skipping `iec2c`, in which case `None`.
+// @sace-calls locate_matiec
+pub fn require_matiec() -> Option<MatiecTool> {
+    let tool = super::missing_tools::require_found("iec2c", "SAL_IEC2C_BIN", locate_matiec())?;
+    let headers = tool.c_inc.is_some().then_some(());
+    super::missing_tools::require_found("iec2c", "MATIEC_INCLUDE_PATH (MatIEC `lib` dir with C/iec_std_lib.h)", headers)?;
+    Some(tool)
+}
+
 impl MatiecTool {
     /// Lowers `st_src` into `out_dir` with `iec2c -f -l -p [-I lib_dir] -T out_dir prog.st`.
     pub fn run_iec2c_into(&self, st_src: &str, st_path: &Path, out_dir: &Path) -> Output {

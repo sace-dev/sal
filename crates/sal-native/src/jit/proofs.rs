@@ -153,7 +153,7 @@ pub fn proved_clif_text(sal_mod: &Module, entries: Option<&[&str]>, proofs: Opti
     let callables = crate::plan::linkage::CallableIndex::new(&mir);
     let recursive = crate::plan::linkage::mir_recursive_fns(&mir);
     let mode = ClifTargetMode::Aot;
-    let env = LowerEnv { mir: &mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive, proved: &proved };
+    let env = LowerEnv { mir: &mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive, proved: &proved, sites: None };
     let mut cache = BuiltinCache::new(mode.data_linkage());
     let mut fn_ctx = FunctionBuilderContext::new();
     let mut out = BTreeMap::new();

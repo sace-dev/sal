@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check_sal, find_matiec_c_fn, locate_matiec, matiec_preamble};
+use common::{check_sal, find_matiec_c_fn, matiec_preamble, require_matiec};
 use sal_emit::{EmitError, EmitTarget, emit_module};
 use std::fmt::Write as _;
 use std::process::Command;
@@ -195,7 +195,7 @@ fn rejects_case_insensitive_st_identifier_collisions() {
 }
 
 fn execute_st_contract_cases(st_src: &str, cases: &[(&str, i64, i32, i32)]) {
-    let Some(matiec) = locate_matiec() else { return; };
+    let Some(matiec) = require_matiec() else { return; };
     let Some((_dir, exe_path)) = matiec.compile_st_driver(
         "st_contracts_exec",
         st_src,

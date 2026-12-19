@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{TempDir, check_sal, locate_matiec};
+use common::{TempDir, check_sal, require_matiec};
 use sal_emit::{EmitTarget, emit_module};
 use sal_core::{check_module, parse_module};
 use std::fs;
@@ -83,7 +83,7 @@ fn compile_target(tools: &common::HostToolchains, target: EmitTarget, src: &str,
             fs::write(&wgsl_path, src).expect("write WGSL source");
             Command::new(bin).arg(&wgsl_path).output().expect("spawn naga")
         }),
-        EmitTarget::St => locate_matiec().map(|m| m.run_iec2c(src, &format!("kw_{label}"))),
+        EmitTarget::St => require_matiec().map(|m| m.run_iec2c(src, &format!("kw_{label}"))),
         EmitTarget::Kotlin | EmitTarget::Quint => None,
     }
 }
@@ -134,7 +134,7 @@ function runStMatrix(m: StMetrics) returns Int32\n  effects none\ndo\n\
         assert!(st.contains(&format!("    {escaped} : DINT;")), "ST missing decl `{escaped}`");
         assert!(st.contains(&format!("m.{escaped}")), "ST missing access `m.{escaped}`");
     }
-    if let Some(matiec) = locate_matiec() {
+    if let Some(matiec) = require_matiec() {
         let out = matiec.run_iec2c(&st, "kw_matrix");
         assert!(
             out.status.success(),
@@ -177,7 +177,7 @@ function runKtMatrix(r: KtRecord) returns Int32\n  effects none\ndo\n\
         assert!(kt.contains(&format!("var {escaped}: Int")), "Kotlin missing `{escaped}`:\n{kt}");
         assert!(kt.contains(&format!("r.{escaped}")), "Kotlin missing `r.{escaped}`:\n{kt}");
     }
-    let tools = common::HostToolchains::discover();
+    let tools = common::HostToolchains::discover_required();
     if let Some(ref kotlinc) = tools.kotlinc {
         let dir = TempDir::new("kw_kt_matrix");
         let (kt_path, jar_path) = (dir.path().join("Prog.kt"), dir.path().join("prog.jar"));
@@ -194,7 +194,7 @@ function runKtMatrix(r: KtRecord) returns Int32\n  effects none\ndo\n\
 
 #[test]
 fn cross_target_keyword_audit_emits_and_compiles_with_host_toolchains() {
-    let tools = common::HostToolchains::discover();
+    let tools = common::HostToolchains::discover_required();
     let kt_batch_dir = TempDir::new("kw_kt_batch");
     let mut all_kt_files = Vec::new();
 
@@ -245,7 +245,7 @@ function combineCross(mid: Int32, exp: Int32, step: Int32, dt: Int32, val: Int32
 function runCross(b: CrossBox) returns Int32\n  effects none\ndo\n\
   return combineCross(b.mid, b.exp, b.step, b.dt, b.val, b.object, b.actor)\nend\n";
     let module = check_sal(src);
-    let tools = common::HostToolchains::discover();
+    let tools = common::HostToolchains::discover_required();
     for target in ALL_SOURCE_TARGETS {
         let emitted = emit_module(&module, target)
             .unwrap_or_else(|e| panic!("emit {target:?} failed on combined cross module: {e}"));
@@ -281,7 +281,7 @@ fn wgsl_predeclared_types_and_textures_escape_cleanly() {
         "i32", "u32", "bool", "texture_1d", "texture_2d", "texture_2d_array", "texture_3d",
         "texture_cube", "texture_storage_2d", "texture_depth_2d", "texture_external",
     ];
-    let tools = common::HostToolchains::discover();
+    let tools = common::HostToolchains::discover_required();
     for kw in predeclared {
         let src = single_keyword_probe_sal(kw);
         let module = check_sal(&src);

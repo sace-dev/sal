@@ -196,8 +196,8 @@ pub fn carry_spans<R, E>(mir: &mut MirModule, map: &mut MirDebugMap, pass: impl 
 #[derive(Debug, Default)]
 pub(crate) struct LoweredSpans {
     /// Declaration span of each lowered function (a lifted closure is declared at its literal).
-    decls: BTreeMap<String, Span>,
-    stmts: FnSpans,
+    pub(crate) decls: BTreeMap<String, Span>,
+    pub(crate) stmts: FnSpans,
 }
 
 impl LoweredSpans {

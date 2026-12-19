@@ -1,8 +1,10 @@
+mod common;
+
 use sal_core::{TargetId, check_module, check_module_native_owned, parse_module};
 use sal_mir::fir::lower_spec_to_fir;
 use sal_mir::spec::lower_module_to_spec_mir;
 use sal_prove::smt::EncoderBugs;
-use sal_prove::smt::pool::{SolverChoice, detect_solver, plan_solvers, process_spawner};
+use sal_prove::smt::pool::{SolverChoice, SolverKind, detect_solver, plan_solvers, process_spawner};
 use sal_prove::{
     ObligationVerdict, ProveInput, ProveOptions, SmtConfig, SmtEngine, enumerate_obligations,
     prove_module, prove_module_all_targets,
@@ -10,6 +12,8 @@ use sal_prove::{
 use std::time::Duration;
 
 fn prove_opts_auto() -> ProveOptions {
+    // Fail closed: the SMT-only assertions below run only when a solver is configured.
+    let _ = common::require_any_solver_or_skip(&[SolverKind::Bitwuzla, SolverKind::Z3]);
     let plan = plan_solvers(SolverChoice::Auto, &detect_solver);
     let engines: Vec<SmtEngine> = plan
         .engines

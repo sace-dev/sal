@@ -4,6 +4,9 @@
 //! `rustc` is available, the unproved and the proved sources are compiled and run: their outputs
 //! must be bit-identical on valid inputs and an unproved overflow must still trap.
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
 use sal_core::ast::Module;
 use sal_core::{check_module, parse_module};
 use sal_emit::{EmitProofs, EmitTarget, RustProvedEmit, emit_module, emit_module_with_proofs, emit_rust_with_proofs};
@@ -167,10 +170,12 @@ fn dropped_requires_make_non_entry_functions_private() -> TestResult {
     Ok(())
 }
 
-/// The first runnable `rustc` (`$RUSTC`, else `rustc`), or `None` (the run checks are skipped).
+/// The first runnable `rustc` (`$RUSTC`, else `rustc`). A missing one fails closed (panics)
+/// unless `SAL_ALLOW_MISSING_TOOLS` allows skipping it, in which case `None` (no run checks).
 fn rustc() -> Option<PathBuf> {
     let bin = PathBuf::from(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
-    Command::new(&bin).arg("--version").output().is_ok_and(|o| o.status.success()).then_some(bin)
+    let found = Command::new(&bin).arg("--version").output().is_ok_and(|o| o.status.success()).then_some(bin);
+    missing_tools::require_found("rustc", "RUSTC", found)
 }
 
 /// Compiles `source` + `driver` in `dir` as `name` and returns the binary path.
@@ -207,7 +212,6 @@ const DRIVER: &str = "fn main() {
 #[test]
 fn emitted_rust_is_bit_identical_and_unproved_sites_still_trap() -> TestResult {
     let Some(rustc) = rustc() else {
-        eprintln!("rustc not found: skipping the run checks");
         return Ok(());
     };
     let combined = format!("{SRC}{ENTRY_SRC}");

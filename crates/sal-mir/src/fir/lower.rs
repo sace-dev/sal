@@ -95,7 +95,8 @@ pub(super) fn fir_u32(i: usize) -> u32 {
 pub(super) fn fir_lower_fn(spec: &SpecModule, name: &str) -> Result<FirFn, FirError> {
     let f = spec.mir.function(name).ok_or_else(|| FirError::UnknownFunction(name.to_string()))?;
     if !spec.fir_pure(f) {
-        return Err(unsupported(name, "an effectful function (FIR allows only `alloc`)"));
+        let fx = spec.declared_effects.get(&f.name).cloned().unwrap_or_default();
+        return Err(unsupported(name, format!("a function declaring `effects {fx}` (FIR allows only `alloc`; disallowed: {}): FIR verifies pure and `effects [alloc]` functions, so extract the pure / `effects [alloc]` core into a helper function and prove that", fx.effects.iter().filter(|e| *e != "alloc").map(|e| format!("`{e}`")).collect::<Vec<_>>().join(", "))));
     }
     super::seq::fir_old_snapshots(spec, f)?;
     let sites = fir_number_sites(spec, name)?;

@@ -1,12 +1,17 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod matiec;
+
+#[path = "../../../sal-prove/tests/common/missing_tools.rs"]
+pub mod missing_tools;
+
 pub mod toolchains;
 
-pub use matiec::{MatiecTool, find_matiec_c_fn, locate_matiec, matiec_preamble};
+pub use matiec::{MatiecTool, find_matiec_c_fn, locate_matiec, matiec_preamble, require_matiec};
 pub use toolchains::{
     HostToolchains, available_c_compilers, find_host_tool, find_kotlinc, find_rustc,
     find_swiftc, find_wgsl_runner, naga_validate_if_available, output_text, probe_tool, run_cases,
+    require_kotlinc, require_node, require_rustc, require_swiftc, require_tool_or_skip, require_wgsl_runner,
     run_checked, run_kotlinc_files, run_node_esm,
 };
 

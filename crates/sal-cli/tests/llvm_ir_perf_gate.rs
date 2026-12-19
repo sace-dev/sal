@@ -122,7 +122,7 @@ fn check_views(ir: &str, opt: &str) {
 
 #[test]
 fn optimized_trap_counts() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let Some(clang) = sal_codegen::llvm::find_clang() else { return };
     let dir = backend_parity::temp_dir("llvm-ir-gate");
     let sal = Path::new(env!("CARGO_BIN_EXE_sal"));
@@ -269,7 +269,7 @@ fn unsigned_window_past_end() {
 
 fn check_window(label: &str, source: &str, rejected: Option<usize>) {
     use std::os::unix::process::ExitStatusExt;
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let Some(clang) = sal_codegen::llvm::find_clang() else { return };
     let dir = backend_parity::temp_dir(label);
     std::fs::write(dir.join("window.sal"), source).expect("source");
@@ -370,7 +370,7 @@ end
 
 #[test]
 fn ptree_summary_branchless_wide_option() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let Some(clang) = sal_codegen::llvm::find_clang() else { return };
     let dir = backend_parity::temp_dir("ptree-summary-gate");
     std::fs::write(dir.join("ptree.sal"), PTREE_SUMMARY).expect("source");

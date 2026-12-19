@@ -35,6 +35,7 @@ pub mod smt_stage;
 pub mod target_overrides;
 pub mod tier0;
 pub mod tier0_iv;
+pub mod hints;
 
 pub use engine::{ProveInput, ProveOptions, Verdicts, prove_module, prove_module_cached, tier0_module};
 pub use obligation::{Obligation, ObligationVerdict, OwnerKind, TrustLevel, enumerate_obligations};

@@ -7,7 +7,7 @@ use sal_mir::fir::SiteKind;
 use sal_prove::smt::EncoderBugs;
 use sal_prove::smt::diffcheck::differential_check;
 use sal_prove::smt::encode_bv::BvDialect;
-use sal_prove::smt::pool::{SolverKind, detect_solver, process_spawner};
+use sal_prove::smt::pool::{SolverKind, process_spawner};
 use sal_prove::smt::vc::encode_owner;
 use sal_prove::smt::worker::{SolverAnswer, SolverWorker};
 use std::time::Duration;
@@ -64,8 +64,7 @@ fn bitvector_counts_agree_with_fir() {
 
 #[test]
 fn z3_checks_even_the_bounds_discharged_by_tier0() {
-    let Some(info) = detect_solver(SolverKind::Z3) else {
-        eprintln!("skipping live solver: no z3");
+    let Some(info) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
     let fir = common::fir_of(SRC);

@@ -117,7 +117,7 @@ fn native_widths() {
         let aot = compile_module_object(&module).expect("AOT");
         run_object("aot", &dir, &aot.object_bytes, &cases);
     }
-    if backend_parity::lean_available() {
+    if backend_parity::require_lean() {
         backend_parity::run_lean("lean128", &dir, &module, &cases);
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -141,14 +141,14 @@ fn wide_laws() {
     let dir = temp_dir("laws128");
     let path = dir.join("laws.sal");
     for solver in ["rust", "z3"] {
-        if solver == "z3" && std::env::var_os("SAL_Z3").is_none() && Command::new("z3").arg("-version").output().is_err() { continue; }
+        if solver == "z3" && !backend_parity::require_z3() { continue; }
         for valid in [true, false] {
             let op = if valid { "==" } else { "!=" };
             let src = format!("law wideIdentity(x: UInt128)\n ensures (x ^ 0) {op} x\nend\nlaw signedIdentity(x: Int128)\n ensures (x ^ 0) {op} x\nend\n");
             std::fs::write(&path, src).expect("write law");
             let mut command = Command::new(env!("CARGO_BIN_EXE_sal"));
             command.args(["prove", "--solver", solver, "--no-cache", "--json"]);
-            let lean = solver == "rust" && backend_parity::lean_available();
+            let lean = solver == "rust" && backend_parity::require_lean();
             if lean { command.arg("--lean"); }
             let output = command.arg(&path).output().expect("prove");
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -294,7 +294,7 @@ fn wide_traps() {
             }
         }
     }
-    if backend_parity::lean_available() {
+    if backend_parity::require_lean() {
         let opts = LeanEmitOptions { namespace: "Parity".into(), source: "fault.sal".into(), allow_unproved: true, ..LeanEmitOptions::default() };
         let mut lean = emit_lean_from_module(&module, None, &opts).expect("emit").source;
         lean.push_str("\ndef verdict (v : Except SalRt.SalFault Int64) : Bool := match v with | .error _ => true | .ok _ => false\n");
@@ -355,7 +355,7 @@ fn wide_cast_matrix() {
         let aot = compile_module_object(&module).expect("AOT");
         run_object("aot", &dir, &aot.object_bytes, &args);
     }
-    if backend_parity::lean_available() {
+    if backend_parity::require_lean() {
         backend_parity::run_lean("casts", &dir, &module, &args);
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -364,7 +364,7 @@ fn wide_cast_matrix() {
 #[test]
 fn refute_upper_half_with_z3() {
     use std::process::Command;
-    if std::env::var_os("SAL_Z3").is_none() && Command::new("z3").arg("-version").output().is_err() { return; }
+    if !backend_parity::require_z3() { return; }
     let dir = temp_dir("upper128");
     let path = dir.join("counterexample.sal");
     std::fs::write(&path, "law notAllOnes(x: UInt128)\n ensures (x ^ 0) != UInt128::MAX\nend\n").expect("law");

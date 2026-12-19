@@ -17,7 +17,7 @@ mod common;
 #[path = "stress_c_swift_ffi/v2_app4.rs"]
 mod v2_app4;
 
-use common::{TempDir, check_sal, find_host_tool, find_swiftc};
+use common::{TempDir, check_sal, find_host_tool, require_swiftc};
 use sal_emit::{CEmitOptions, EmitTarget, emit_c_with_options, emit_module};
 use std::fs;
 use std::path::Path;
@@ -316,7 +316,7 @@ fn p1_30b_slice_set_on_edit_slices_runs_in_c11_and_swift() {
 /// Compiles emitted Swift with a `main.swift` printing `useFill(3)` and runs it (when a Swift
 /// toolchain is installed): writes through `asEditSlice` / `subSliceEdit` views reach the array.
 fn swift_check(swift: &str) {
-    let Some(swiftc) = find_swiftc() else { return; };
+    let Some(swiftc) = require_swiftc() else { return; };
     let dir = TempDir::new("p130b_swift");
     fs::write(dir.path().join("sal.swift"), swift).expect("write sal.swift");
     fs::write(dir.path().join("main.swift"), "print(useFill(3))\n").expect("write main.swift");

@@ -5,8 +5,38 @@
 use sal_core::IntWidth;
 use sal_mir::fir::{FirModule, SiteKind, lower_module_to_fir};
 use sal_prove::interp::FirVal;
+use sal_prove::smt::pool::{SolverInfo, SolverKind, detect_solver};
 use sal_prove::tier0_module;
 use std::path::PathBuf;
+
+pub mod missing_tools;
+
+/// The override environment variable `sal-prove` reads for `kind`'s binary.
+pub const fn solver_env_var(kind: SolverKind) -> &'static str {
+    match kind {
+        SolverKind::Bitwuzla => "SAL_BITWUZLA",
+        SolverKind::Z3 => "SAL_Z3",
+    }
+}
+
+/// The detected `kind` solver; when it is missing, panics (fail closed) unless
+/// `SAL_ALLOW_MISSING_TOOLS` explicitly allows skipping it, in which case `None`.
+pub fn require_solver_or_skip(kind: SolverKind) -> Option<SolverInfo> {
+    missing_tools::require_found(kind.binary(), solver_env_var(kind), detect_solver(kind))
+}
+
+/// Every detected solver among `kinds` (at least one); when none is installed, panics (fail
+/// closed) unless `SAL_ALLOW_MISSING_TOOLS` allows skipping one of them, in which case `None`.
+pub fn require_any_solver_or_skip(kinds: &[SolverKind]) -> Option<Vec<SolverInfo>> {
+    let found: Vec<SolverInfo> = kinds.iter().copied().filter_map(detect_solver).collect();
+    if !found.is_empty() {
+        return Some(found);
+    }
+    let names: Vec<&str> = kinds.iter().map(|k| k.binary()).collect();
+    let hints: Vec<&str> = kinds.iter().map(|k| solver_env_var(*k)).collect();
+    let allowed = names.iter().any(|n| missing_tools::tool_skip_allowed(n));
+    missing_tools::missing_tool_policy(&names.join(" or "), &hints.join(" / "), allowed)
+}
 
 pub fn fir_of(src: &str) -> FirModule {
     let module = sal_core::parse_module(src).unwrap_or_else(|e| panic!("parse: {e}"));

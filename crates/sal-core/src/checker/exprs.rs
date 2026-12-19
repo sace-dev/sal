@@ -76,7 +76,8 @@ impl<'a> FnChecker<'a> {
                         "cannot copy or read linear `must` value `{name}: {}` without `take` or `return`",
                         b.ty
                     ),
-                    Some(format!("transfer `{name}` with `take {name}` or `return {name}`")),
+                    // @sace-calls linear_read_hint
+                    Some(super::hints::linear_read_hint(name, &b.ty)),
                 );
             }
             return Some(b.ty);
@@ -252,7 +253,8 @@ impl<'a> FnChecker<'a> {
                     if let Expr::Var(name, at) = base {
                         self.check_var(name, *at, false, None);
                     } else {
-                        self.push(span, format!("cannot copy linear field `{field}`; destructure with `take`"), None);
+                        // @sace-calls copy_field_hint
+                        self.push(span, format!("cannot copy linear field `{field}`; destructure with `take`"), Some(super::hints::copy_field_hint(&rec_name, field)));
                     }
                 }
                 return Some(f.ty.clone());
@@ -356,7 +358,8 @@ impl<'a> FnChecker<'a> {
             self.push(
                 expr.span(),
                 format!("linear `must` value of type `{ty}` cannot be discarded outside a consuming sink"),
-                Some("bind it with `let`, pass it with `take`, return it, or match on it".to_string()),
+                // @sace-calls discard_hint
+                Some(super::hints::discard_hint(ty)),
             );
             return None;
         }

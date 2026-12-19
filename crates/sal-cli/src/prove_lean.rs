@@ -33,6 +33,8 @@ pub(crate) struct LeanProveOutcome {
     pub bytes: BTreeSet<(String, SiteId)>,
     /// Functions and laws the Lean extraction rejects (left unproved).
     pub unsupported: Vec<String>,
+    /// Theorems Lean rejected (and no later round accepted), mapped to SAL (see [`crate::lean_diag`]).
+    pub failures: BTreeMap<String, crate::lean_diag::LeanFailure>,
     pub rounds: usize,
     pub ms: u128,
 }
@@ -154,6 +156,7 @@ fn lean_prove_split(fir: &FirModule, input: &str, timeout: Option<std::time::Dur
         out.sites.extend(o.sites);
         out.bytes.extend(o.bytes);
         out.unsupported.extend(o.unsupported);
+        out.failures.extend(o.failures);
         out.rounds += o.rounds;
         out.ms += o.ms;
     }
@@ -172,6 +175,7 @@ fn lean_prove_split(fir: &FirModule, input: &str, timeout: Option<std::time::Dur
 // @sace-calls lean_check_run
 // @sace-calls emit_lean_goals
 // @sace-calls lean_partial_skip
+// @sace-calls lean_diag_collect
 fn lean_prove_rounds(fir: &FirModule, input: &str, timeout: Option<std::time::Duration>) -> Result<LeanProveOutcome, String> {
     let ns = lean_namespace(input);
     let opts = LeanEmitOptions { namespace: ns.clone(), source: input.to_string(), ..LeanEmitOptions::default() };
@@ -194,6 +198,7 @@ fn lean_prove_rounds(fir: &FirModule, input: &str, timeout: Option<std::time::Du
             Err(e) if out.rounds == 0 => return Err(e),
             Err(_) => break,
         };
+        crate::lean_diag::lean_diag_collect(&emitted, &set, &fir, &run, &mut out.failures);
         let proved: BTreeSet<String> = run.accepted.into_keys().collect();
         targets.extend(emitted.targets.iter().filter(|(t, _)| proved.contains(*t)).map(|(t, x)| (t.clone(), x.clone())));
         out.rounds += 1;

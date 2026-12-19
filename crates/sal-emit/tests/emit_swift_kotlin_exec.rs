@@ -343,7 +343,7 @@ default: fatalError("unknown case")
     ] {
         assert!(kt.contains(needle), "Kotlin contract output missing `{needle}`:\n{kt}");
     }
-    if let Some(kotlinc) = common::find_kotlinc() {
+    if let Some(kotlinc) = common::require_kotlinc() {
         let dir = TempDir::new("emit_kt_contracts");
         let kt_src = format!(
             "{kt}\nfun main(args: Array<String>) {{\n    when (args[0]) {{\n        \"ok\" -> println(\"${{requirePos(5L)}},${{checkedReturn(0L, 4L)}},${{checkedReturn(1L, 15L)}},${{runTransfer(1L, 2L, 100L, 50L, 20L, false)}},${{runUnit(10L, 5L, true, false)}},${{runUnit(10L, 5L, false, false)}}\")\n        \"req_fail\" -> println(requirePos(0L))\n        \"ens_early\" -> println(checkedReturn(0L, -1L))\n        \"ens_normal\" -> println(checkedReturn(1L, 5L))\n        \"old_record_fail\" -> println(runTransfer(1L, 2L, 100L, 50L, 20L, true))\n        \"unit_early_fail\" -> println(runUnit(10L, 5L, true, true))\n        \"unit_end_fail\" -> println(runUnit(10L, 5L, false, true))\n        else -> error(\"unknown\")\n    }}\n}}\n"
@@ -413,7 +413,7 @@ function bypassParam(x: Int) returns Int\n  effects none\n  ensures result > x\n
     run_swift_bin("hygiene", sal, drv, ("ok", "7,11,0"), &["res", "old", "param"]);
     let kt = emit_module(&check_sal(sal), EmitTarget::Kotlin).expect("emit kt hygiene");
     assert!(kt.contains("val sal_res_1: Long") && kt.contains("val sal_old_1: Long"), "{kt}");
-    if let Some(kotlinc) = common::find_kotlinc() {
+    if let Some(kotlinc) = common::require_kotlinc() {
         let dir = TempDir::new("kt_hygiene");
         let (kp, jp) = (dir.path().join("H.kt"), dir.path().join("h.jar"));
         let src = format!("{kt}\nfun main(args: Array<String>) {{\n when(args[0]) {{ \"ok\" -> println(\"${{bypassRes(7L,false)}},${{runOld(false)}},${{bypassParam(-5L)}}\"); \"res\" -> bypassRes(7L,true); \"old\" -> runOld(true); \"param\" -> bypassParam(5L); else -> error(\"bad\") }}\n}}\n");

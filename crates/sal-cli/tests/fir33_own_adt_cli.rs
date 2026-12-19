@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{TempDir, lean_available, node_available};
+use common::{TempDir, require_lean_toolchain, require_node_on_path};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -277,8 +277,7 @@ fn ptree_extracts_proves_in_the_kernel_and_runs() {
     for (n, want) in [("3", "104"), ("5", "103"), ("7", "1104")] {
         assert_eq!(run_value(p, &[], "ptree.sal", "demo", n), want, "demo({n}) on the Cranelift JIT");
     }
-    if !lean_available() {
-        eprintln!("skipping the Lean stage: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !require_lean_toolchain() {
         return;
     }
     let out = lean_proves(p, "ptree.sal", &["--allow-unproved"], 3);
@@ -315,8 +314,7 @@ fn expr_const_fold_preserves_eval_in_the_kernel_and_smt_fails_closed() {
     assert!(verdict(&control, "inc#s2").starts_with("PROVED  smt1 "), "the liar is live (it 'proves' a false ensures):\n{control}");
     assert!(summary(&smt).contains("1 obligations: 0 proved (none), 0 refuted, 1 unknown"), "{smt}");
     assert_eq!(run_value(p, &[], "expr.sal", "sample", "10"), "-6006", "(-10 + (7 - 3)) * 1000 + fold");
-    if !lean_available() {
-        eprintln!("skipping the Lean stage: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !require_lean_toolchain() {
         return;
     }
     lean_proves(p, "expr.sal", &[], 2);
@@ -326,7 +324,7 @@ fn expr_const_fold_preserves_eval_in_the_kernel_and_smt_fails_closed() {
     assert!(summary(&report).contains("1 obligations: 1 proved (1 kernel), 0 refuted, 0 unknown"), "{report}");
     assert!(report.contains("note: lean kernel proved 2 theorem(s)"), "constFold.noFault + ensures:\n{report}");
     let (ok, json) = sal(p, &["prove", "--lean", "--no-cache", "--json", "expr.sal"]);
-    assert!(ok && json.contains(r#"{"obligation":"constFold#s0","owner":"constFold","site":0,"kind":"Ensures","status":"proved","trust":"kernel","cached":false}"#), "{json}");
+    assert!(ok && json.contains(r#"{"obligation":"constFold#s0","owner":"constFold","site":0,"kind":"Ensures","status":"proved","trust":"kernel","cached":false"#), "{json}");
 }
 
 #[test]
@@ -339,8 +337,7 @@ fn planted_bugs_are_never_certified() {
     assert!(!ok && out.contains("contract violated"), "the runtime check catches the dropped `Neg`:\n{out}");
     let (ok, out) = sal(p, &["run", "bad_size.sal", "demo", "3"]);
     assert!(!ok && out.contains("contract violated"), "`treeSize(Leaf) == 0` breaks `result >= 1`:\n{out}");
-    if !lean_available() {
-        eprintln!("skipping the Lean stage: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !require_lean_toolchain() {
         return;
     }
     let (ok, report) = sal(p, &["prove", "--lean", "--no-cache", "bad_fold.sal"]);
@@ -376,8 +373,7 @@ fn user_sal_eq_function_is_never_certified_as_structural_equality() {
     assert!(refused(ok, &smt), "not even a lying solver certifies `useEvil`:\n{smt}");
     let (ok, lean) = sal(p, &["emit", "lean", "-o", "evil.lean", "evil.sal"]);
     assert!(refused(ok, &lean), "no extraction trusts the name:\n{lean}");
-    if !lean_available() {
-        eprintln!("skipping the Lean stage: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !require_lean_toolchain() {
         return;
     }
     let (ok, report) = sal(p, &["prove", "--lean", "--no-cache", "evil.sal"]);
@@ -399,8 +395,7 @@ fn wasm_samples(dir: &Path, xs: &[&str]) -> Vec<String> {
 
 #[test]
 fn emitted_facts_drive_run_and_wasm_with_identical_results() {
-    if !lean_available() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !require_lean_toolchain() {
         return;
     }
     let dir = TempDir::new("fir33_facts");
@@ -422,7 +417,7 @@ fn emitted_facts_drive_run_and_wasm_with_identical_results() {
     assert!(elided.contains("proved contract checks elided: constFold ensures 0"), "{elided}");
     let (ok, built) = sal(p, &["build", "--target", "wasm", "--proofs", "expr.facts", "-o", "expr.wasm", "expr.sal"]);
     assert!(ok && built.contains("proved contract checks elided: constFold ensures 0"), "{built}");
-    if node_available() {
+    if require_node_on_path() {
         assert_eq!(wasm_samples(p, &xs), plain, "WASM `--proofs` build must match the JIT");
     }
     let (ok, stale) = sal(p, &["run", "--proofs", "expr.facts", "bad_fold.sal", "sample", "10"]);

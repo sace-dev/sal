@@ -10,6 +10,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
 /// A small provable module: every obligation is a theorem `sal_ok` closes.
 const PROVABLE: &str = "record Rights\n  builtin: UInt16\n  custom: UInt64\nend\n\
 function rightsUnion(a: Rights, b: Rights) returns Rights\n  return Rights(builtin: a.builtin | b.builtin, custom: a.custom | b.custom)\nend\n\
@@ -58,8 +61,7 @@ fn temp_dir(label: &str) -> PathBuf {
 
 #[test]
 fn cli_emit_lean_prove_kernel_mode_uses_std_axioms_only() {
-    if !lean_available() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !missing_tools::require_available("lean", "SAL_LEAN (or elan's ~/.elan/bin/lean)", lean_available()) {
         return;
     }
     let dir = temp_dir("prove");
@@ -97,8 +99,7 @@ const FALSE_ENSURES: &str = "function f(x: UInt8) returns UInt8\n  ensures resul
 /// `#exit` stopped Lean before the false theorem, so `--prove` "proved" a false `ensures`.
 #[test]
 fn cli_emit_lean_prove_rejects_path_newline_injection() {
-    if !lean_available() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !missing_tools::require_available("lean", "SAL_LEAN (or elan's ~/.elan/bin/lean)", lean_available()) {
         return;
     }
     let module = parse_module(FALSE_ENSURES).expect("parse");
@@ -171,8 +172,7 @@ fn lean_int64(v: i64) -> String {
 
 #[test]
 fn lean_eval_matches_native_jit_on_edge_inputs() {
-    if !lean_available() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
+    if !missing_tools::require_available("lean", "SAL_LEAN (or elan's ~/.elan/bin/lean)", lean_available()) {
         return;
     }
     let module = parse_module(PARITY).expect("parse");

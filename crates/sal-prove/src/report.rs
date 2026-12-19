@@ -25,6 +25,10 @@ pub struct ProveReport {
     /// Internal soundness errors (a proved site that a concrete run trapped): elision is off.
     pub soundness_errors: Vec<String>,
     pub notes: Vec<String>,
+    /// SAL location and `UNKNOWN` hint of obligations, by id (see [`crate::hints`]).
+    pub site_notes: BTreeMap<String, SiteNote>,
+    /// SAL-level diagnostics of failed Lean proofs (multi-line blocks).
+    pub diagnostics: Vec<String>,
     pub micros: u128,
 }
 
@@ -67,6 +71,8 @@ pub fn json_str(s: &str) -> String {
 }
 
 impl ProveReport {
+    
+
     #[must_use]
     pub fn counts(&self) -> ReportCounts {
         let mut c = ReportCounts::default();
@@ -108,10 +114,10 @@ impl ProveReport {
             c.cached,
             self.skipped.len()
         )
-    }
-
-    // @sace-calls summary_line
-    /// Human-readable report: one line per obligation, then notes and a summary line.
+    }// @sace-calls summary_line
+    // @sace-calls report_note_lines
+    
+/// Human-readable report: one line per obligation, then notes and a summary line.
     #[must_use]
     pub fn render_human(&self) -> String {
         let mut out = String::new();
@@ -126,6 +132,11 @@ impl ProveReport {
             };
             let cached = if r.cached { " [cached]" } else { "" };
             let _ = writeln!(out, "{tag} {}  {}{cached}{detail}", r.obligation.id(), r.obligation.describe());
+            if r.verdict.proved_at().is_none()
+                && let Some(note) = self.site_notes.get(&r.obligation.id())
+            {
+                report_note_lines(note, &mut out);
+            }
         }
         for (name, why) in &self.skipped {
             let _ = writeln!(out, "SKIPPED       {name}: {why}");
@@ -136,6 +147,9 @@ impl ProveReport {
         for e in &self.soundness_errors {
             let _ = writeln!(out, "SOUNDNESS ERROR: {e} (check elision disabled)");
         }
+        for d in &self.diagnostics {
+            let _ = writeln!(out, "{d}");
+        }
         for n in &self.notes {
             let _ = writeln!(out, "note: {n}");
         }
@@ -143,8 +157,8 @@ impl ProveReport {
         out.push('\n');
         out
     }
-
     // @sace-calls json_str
+    // @sace-calls report_note_json
     /// NDJSON report: one object per obligation, then a `summary` object.
     #[must_use]
     pub fn render_ndjson(&self) -> String {
@@ -160,19 +174,20 @@ impl ProveReport {
             };
             let _ = writeln!(
                 out,
-                "{{\"obligation\":{},\"owner\":{},\"site\":{},\"kind\":{},\"status\":\"{status}\"{extra},\"cached\":{}}}",
+                "{{\"obligation\":{},\"owner\":{},\"site\":{},\"kind\":{},\"status\":\"{status}\"{extra},\"cached\":{}{}}}",
                 json_str(&o.id()),
                 json_str(&o.owner),
                 o.site.id.0,
                 json_str(&format!("{:?}", o.site.kind)),
-                r.cached
+                r.cached,
+                report_note_json(self.site_notes.get(&o.id()), r.verdict.proved_at().is_none())
             );
         }
         let c = self.counts();
         let proved: Vec<String> = c.proved.iter().map(|(t, n)| format!("{}:{n}", json_str(t.as_str()))).collect();
         let _ = writeln!(
             out,
-            "{{\"summary\":true,\"obligations\":{},\"proved\":{{{}}},\"refuted\":{},\"unknown\":{},\"cached\":{},\"skipped\":{},\"failures\":{},\"soundness_errors\":{},\"micros\":{},\"ok\":{},\"notes\":[{}]}}",
+            "{{\"summary\":true,\"obligations\":{},\"proved\":{{{}}},\"refuted\":{},\"unknown\":{},\"cached\":{},\"skipped\":{},\"failures\":{},\"soundness_errors\":{},\"micros\":{},\"ok\":{},\"notes\":[{}]{}}}",
             self.results.len(),
             proved.join(","),
             c.refuted,
@@ -183,8 +198,68 @@ impl ProveReport {
             self.soundness_errors.len(),
             self.micros,
             self.is_ok(),
-            self.notes.iter().map(|n| json_str(n)).collect::<Vec<_>>().join(",")
+            self.notes.iter().map(|n| json_str(n)).collect::<Vec<_>>().join(","),
+            if self.diagnostics.is_empty() { String::new() } else { format!(",\"diagnostics\":[{}]", self.diagnostics.iter().map(|d| json_str(d)).collect::<Vec<_>>().join(",")) }
         );
         out
     }
+}
+
+// @sace-calls location
+/// The indented human lines of `note` (location, source line, hint).
+fn report_note_lines(note: &SiteNote, out: &mut String) {
+    if let Some(at) = note.location() {
+        let _ = writeln!(out, "    at {at}");
+        if let Some(text) = note.snippet.as_deref().map(str::trim_end).filter(|t| !t.trim().is_empty()) {
+            let _ = writeln!(out, "    {:>5} | {}", note.line, text.trim_start());
+        }
+    }
+    if let Some(hint) = &note.hint {
+        let _ = writeln!(out, "    hint: {hint}");
+    }
+}
+
+/// Where an obligation sits in the SAL source, and what to try when it stayed `UNKNOWN`
+/// (diagnostic only: never part of a verdict, a cache entry or a facts file).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteNote {
+    /// Source file of a multi-file module (`None`: the input module itself).
+    pub file: Option<String>,
+    /// 1-based line and column (`0`: unknown).
+    pub line: u32,
+    pub col: u32,
+    /// The source line, when the caller has the text.
+    pub snippet: Option<String>,
+    /// Actionable SAL hint of an `UNKNOWN` verdict (see [`crate::hints`]).
+    pub hint: Option<String>,
+}
+
+impl SiteNote {
+    /// `file:line:col` (`line:col` without a file; `None` without a line).
+    #[must_use]
+    pub fn location(&self) -> Option<String> {
+        (self.line > 0).then(|| match &self.file {
+            Some(f) => format!("{f}:{}:{}", self.line, self.col),
+            None => format!("{}:{}", self.line, self.col),
+        })
+    }
+}
+
+// @sace-calls json_str
+/// The optional NDJSON fields of `note` (`file`, `line`, `col`, `hint`), each with a leading comma.
+fn report_note_json(note: Option<&SiteNote>, include_hint: bool) -> String {
+    let Some(n) = note else { return String::new() };
+    let mut out = String::new();
+    if let Some(f) = &n.file {
+        let _ = write!(out, ",\"file\":{}", json_str(f));
+    }
+    if n.line > 0 {
+        let _ = write!(out, ",\"line\":{},\"col\":{}", n.line, n.col);
+    }
+    if include_hint
+        && let Some(h) = &n.hint
+    {
+        let _ = write!(out, ",\"hint\":{}", json_str(h));
+    }
+    out
 }

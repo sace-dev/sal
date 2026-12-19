@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{TempDir, check_sal, emit_checked, find_kotlinc, find_rustc, find_swiftc, find_wgsl_runner, locate_matiec, node_available, run_checked};
+use common::{TempDir, check_sal, emit_checked, find_rustc, require_kotlinc, require_matiec, require_node, require_swiftc, require_wgsl_runner, run_checked};
 use sal_emit::{ALL_EMIT_TARGETS, EmitTarget, emit_module};
 use sal_core::parse_module;
 use std::fmt::Write as _;
@@ -327,14 +327,14 @@ fn p111_rust_executes() {
 
 #[test]
 fn p111_swift_executes() {
-    let Some(swiftc) = find_swiftc() else { return };
+    let Some(swiftc) = require_swiftc() else { return };
     let main = "let k = Int32(CommandLine.arguments[1]) ?? 0\nprint(entry(k))\n";
     native("swift", |_| true, |_name, src, dir| compiled(dir, "main.swift", format!("{}\n{main}", emit_checked(src, EmitTarget::Swift)), &swiftc, &["-Onone"]), |b, k| run_with(b, None, k));
 }
 
 #[test]
 fn p111_js_executes() {
-    if !node_available() { return }
+    if !require_node() { return }
     native("js", |_| true, |_name, src, dir| {
         fs::write(dir.join("mod.mjs"), emit_checked(src, EmitTarget::Js)).expect("write JS");
         fs::write(dir.join("run.mjs"), "import { entry } from './mod.mjs';\nconsole.log(String(entry(BigInt(process.argv[2]))));\n").expect("write JS driver");
@@ -345,7 +345,7 @@ fn p111_js_executes() {
 /// Kotlin compiles slowly, so every case lands in one jar under its own package.
 #[test]
 fn p111_kotlin_executes() {
-    let Some(kotlinc) = find_kotlinc() else { return };
+    let Some(kotlinc) = require_kotlinc() else { return };
     let dir = TempDir::new("p111_kotlin");
     let (mut main, mut sources) = (String::from("fun main() {\n"), Vec::new());
     for (idx, (name, src, _, runs)) in CASES.iter().enumerate() {
@@ -373,7 +373,7 @@ fn p111_kotlin_executes() {
 
 #[test]
 fn p111_wgsl_executes() {
-    let Some(runner) = find_wgsl_runner() else { return };
+    let Some(runner) = require_wgsl_runner() else { return };
     native("wgsl", |c| c.2, |_name, src, dir| {
         fs::write(dir.join("shader.wgsl"), emit_checked(src, EmitTarget::Wgsl)).expect("write WGSL");
         dir.join("shader.wgsl")
@@ -390,8 +390,7 @@ fn p111_wgsl_executes() {
 /// ST has no payload choices, so `loop_match` / `namespaces` must be rejected, not miscompiled.
 #[test]
 fn p111_st_executes() {
-    let Some(matiec) = locate_matiec() else { return };
-    if matiec.c_inc.is_none() { return; }
+    let Some(matiec) = require_matiec() else { return };
     CASES.iter().filter(|c| matches!(c.0, "loop_match" | "namespaces")).for_each(|c| assert!(emit_module(&check_sal(c.1), EmitTarget::St).is_err_and(|e| e.to_string().contains("payload")), "{}", c.0));
     native("st", |c| !matches!(c.0, "loop_match" | "namespaces"), |name, src, dir| {
         matiec.compile_entry_i32_into(dir, name, &emit_checked(src, EmitTarget::St), false).expect("matiec c_inc checked")

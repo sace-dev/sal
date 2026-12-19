@@ -31,6 +31,9 @@ pub mod fuse;
 #[path = "opt/stack_promo.rs"]
 pub mod stack_promo;
 
+pub mod spec_spans;
+pub mod trap_site;
+
 pub use mir::{MirError, MirModule, lower_module_to_mir};
 pub use mono::{MonoError, monomorphize_module};
 pub use trap::TrapCode;

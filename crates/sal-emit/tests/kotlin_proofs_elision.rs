@@ -218,8 +218,7 @@ fn kotlin_proofs_stale_and_forged_facts_fail_closed() {
 
 #[test]
 fn kotlin_proofs_executes_with_parity_and_unproved_traps() {
-    let Some(kotlinc) = common::find_kotlinc() else {
-        eprintln!("kotlinc not found: skipping Kotlin --proofs execution");
+    let Some(kotlinc) = common::require_kotlinc() else {
         return;
     };
     let module = check_sal(MIX);

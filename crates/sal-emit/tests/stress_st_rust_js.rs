@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{TempDir, emit_checked, find_matiec_c_fn, locate_matiec, matiec_preamble, node_available, probe_tool};
+use common::{TempDir, emit_checked, find_matiec_c_fn, matiec_preamble, probe_tool, require_matiec, require_node, require_tool_or_skip};
 use sal_emit::EmitTarget;
 use std::fmt::Write as _;
 use std::fs;
@@ -118,7 +118,7 @@ fn tool_ok(bin: &Path, arg: &str) -> bool {
 /// `iec2c` must accept `st`; its C (via `cc`) must return `want` from each `(FUNCTION, args)`
 /// call without raising `SAL_FAULT`.
 fn st_exec(label: &str, st: &str, calls: &[(&str, &[i64], i64)]) {
-    let Some(matiec) = locate_matiec() else { return };
+    let Some(matiec) = require_matiec() else { return };
     let Some((_dir, exe)) = matiec.compile_st_driver(label, st, &["-O1", "-w"], |pous_c, pous_h, c_inc| {
         let mut main = matiec_preamble(c_inc, pous_c, pous_h);
         main.push_str("int main(void) {\n  BOOL eno = 0, fault = 0; DINT code = 0; long long v = 0;\n");
@@ -167,8 +167,11 @@ enum Host {
 fn host_exec(host: Host, label: &str, src: &str, calls: &[(&str, Option<i64>)]) {
     let (target, ok) = match host {
         Host::C => (EmitTarget::C, tool_ok(Path::new("cc"), "--version")),
-        Host::Rust => (EmitTarget::Rust, tool_ok(Path::new("rustc"), "--version")),
-        Host::Js => (EmitTarget::Js, node_available()),
+        Host::Rust => {
+            let found = tool_ok(Path::new("rustc"), "--version").then(|| "rustc".into());
+            (EmitTarget::Rust, require_tool_or_skip("rustc", "PATH (this harness runs `rustc` from PATH)", found).is_some())
+        }
+        Host::Js => (EmitTarget::Js, require_node()),
     };
     if !ok {
         return;

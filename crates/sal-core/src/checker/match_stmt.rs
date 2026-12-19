@@ -24,7 +24,7 @@ pub fn check_block_local_must_leaks(
                 "linear `must` value `{name}: {ty}` (bound at line {}) was not consumed before block exit",
                 bspan.line
             ),
-            Some(format!("consume `{name}` with `take {name}` or return it")),
+            Some(super::hints::consume_hint(&name, &ty)),
         );
     }
 }
@@ -66,7 +66,7 @@ fn bind_pattern_fields(
                     "pattern binding `{bname}` cannot shadow unconsumed linear `must` value (bound at line {})",
                     prev.span.line
                 ),
-                None,
+                Some(super::hints::shadow_hint(bname, &prev.ty)),
             );
         }
         let is_must = checker.table.is_must_type(fty);
@@ -408,7 +408,7 @@ pub fn check_match_stmt(
                 checker.push(
                     span,
                     format!("linear `must` value `{name}` is consumed on only some arms of `match`"),
-                    Some(format!("consume `{name}` in every arm or after the `match`")),
+                    Some(super::hints::one_branch_hint(name, "match")),
                 );
             }
             if any_moved {

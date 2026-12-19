@@ -14,7 +14,7 @@ use std::process::Command;
 
 mod common;
 
-use common::{TempDir, check_sal, node_available, output_text};
+use common::{TempDir, check_sal, output_text, require_node};
 
 const SRC: &str = "function mix(a: Int32, b: Int32) returns Int32
   effects none
@@ -231,8 +231,7 @@ console.log(`parity ok: ${n}`);
 
 #[test]
 fn node_runs_proved_and_plain_with_exact_parity() {
-    if !node_available() {
-        eprintln!("node not found: skipping proved/plain JS parity run");
+    if !require_node() {
         return;
     }
     let module = check_sal(SRC);

@@ -6,6 +6,8 @@
 //! the shared [`driver`] (also used by the AOT object backend). The float → int cast bounds in
 //! `checked_cast` are shared with the LLVM backend.
 
+use thiserror::Error;
+
 #[forbid(unsafe_code)]
 pub(crate) mod arrays;
 
@@ -66,19 +68,19 @@ mod trap_code_tests;
 pub use entry::{TestOutcomes, run_module_tests_native};
 pub use law_prop::{LawCallOutcome, LawHarnessModule, compile_law_harnesses_native};
 pub use proofs::{ClifProofReport, ClifProofs, compile_module_native_with_proofs, proved_report_native};
-use sal_mir::mir::{MirModule, MirType, lower_module_to_mir};
+pub use trap_sites::compile_module_native_located;
+use sal_mir::mir::{MirModule, MirType};
 use cranelift_codegen::ir::{Type, types};
 use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::FuncId;
-use driver::{ClifTargetMode, declare_mir, define_mir, mir_error, native_mir};
+use driver::{ClifTargetMode, declare_mir, define_mir};
 use sal_core::ast::{Module, ParamMode};
 use sal_core::numeric::IntWidth;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
-use thiserror::Error;
 
 /// Extra C symbols a host registered for every later JIT build: the trusted `sal_std_*`
 /// standard-library externs `sal-cli` links in (`sal-native` never depends on them). Addresses
@@ -150,10 +152,14 @@ pub struct CompiledModule {
     exports: BTreeMap<String, ExportedFn>,
     pub compile_micros: u128,
     pub target_triple: String,
+    /// Located trap sites (see [`CompiledModule::trap_sites`]).
+    trap_sites: Vec<sal_mir::trap_site::TrapSiteInfo>,
 }
 
+// @sace-calls take_trap_info
+// @sace-calls trap_message
 macro_rules! invoke_c_scalar {
-    ($name:expr, $ptr:expr, $args:expr, $t:ty) => {{
+    ($module:expr, $name:expr, $ptr:expr, $args:expr, $t:ty) => {{
         let top_mark = crate::runtime::sal_rt_dec_mark();
         let val = match $args.len() {
             0 => std::mem::transmute::<*const u8, extern "C" fn() -> $t>($ptr)(),
@@ -165,10 +171,9 @@ macro_rules! invoke_c_scalar {
             6 => std::mem::transmute::<*const u8, extern "C" fn($t, $t, $t, $t, $t, $t) -> $t>($ptr)($args[0], $args[1], $args[2], $args[3], $args[4], $args[5]),
             n => return Err(JitError::TooManyArgs(n)),
         };
-        if let Some(code) = crate::runtime::take_trap() {
+        if let Some((code, site)) = crate::runtime::take_trap_info() {
             let _ = crate::runtime::sal_rt_dec_release_from(top_mark, -1);
-            let message = sal_mir::trap::TrapCode::from_u8(code).map_or("trap", sal_mir::trap::TrapCode::short_name);
-            return Err(JitError::RuntimeTrap { name: $name.to_string(), message: message.to_string() });
+            return Err(JitError::RuntimeTrap { name: $name.to_string(), message: $module.trap_message(code, site) });
         }
         Ok(val)
     }};
@@ -211,43 +216,43 @@ impl CompiledModule {
     // @sace-calls resolve_callable
     pub fn call_i64(&self, name: &str, args: &[i64]) -> Result<i64, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I64)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, i64) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, i64) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_u64(&self, name: &str, args: &[u64]) -> Result<u64, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I64)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, u64) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, u64) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_i32(&self, name: &str, args: &[i32]) -> Result<i32, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I32)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, i32) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, i32) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_u32(&self, name: &str, args: &[u32]) -> Result<u32, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I32)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, u32) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, u32) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_i16(&self, name: &str, args: &[i16]) -> Result<i16, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I16)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, i16) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, i16) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_u16(&self, name: &str, args: &[u16]) -> Result<u16, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I16)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, u16) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, u16) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_i8(&self, name: &str, args: &[i8]) -> Result<i8, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I8)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, i8) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, i8) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_u8(&self, name: &str, args: &[u8]) -> Result<u8, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::I8)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, u8) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, u8) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_f32(&self, name: &str, args: &[f32]) -> Result<f32, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::F32)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, f32) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, f32) } // SAFETY: verified by resolve_callable.
     }
     pub fn call_f64(&self, name: &str, args: &[f64]) -> Result<f64, JitError> {
         let ptr = self.resolve_callable(name, args.len(), types::F64)?;
-        unsafe { invoke_c_scalar!(name, ptr, args, f64) } // SAFETY: verified by resolve_callable.
+        unsafe { invoke_c_scalar!(self, name, ptr, args, f64) } // SAFETY: verified by resolve_callable.
     }
     // @sace-calls take_trap
     /// Call `name(words: Array<Int, N>) returns Int` with `N == words.len()`, passing the words
@@ -289,6 +294,8 @@ struct JitBuildState {
     mir: MirModule,
     /// `--proofs` certified nodes of `mir` (empty without `--proofs`).
     proved: sal_mir::elide::ProvedNodes,
+    /// Located-trap spans and site table (`None`: unlocated traps).
+    sites: Option<trap_sites::JitSiteTable>,
 }
 
 impl JitBuildState {
@@ -296,6 +303,7 @@ impl JitBuildState {
     // @sace-calls new
     // @sace-calls __sal_rt_stack_guard
     // @sace-calls extra_jit_symbols
+    // @sace-calls sal_rt_set_trap_site
     /// Configure the host ISA (PIC on x86-64, non-colocated libcalls for long-range
     /// relocations) and register every `sal_rt_*` runtime symbol plus every registered extra
     /// `sal_std_*` symbol. `Secret<T>` arrives as `T` and is scrubbed at each `Drop` (SAL 1.1.4
@@ -322,22 +330,24 @@ impl JitBuildState {
         // @sace-calls law_step
         builder.symbol("$sal_law_step", law_prop::law_step as *const u8);
         builder.symbol("__sal_rt_stack_guard", stack_guard::__sal_rt_stack_guard as *const u8);
+        builder.symbol(trap_sites::SET_TRAP_SITE, crate::runtime::sal_rt_set_trap_site as *const u8);
         let mut registered_symbols = BTreeSet::new();
         let libm = float_math::libm_jit_symbols();
         for (name, ptr) in crate::runtime::runtime_symbols().into_iter().chain(libm).chain(extra_jit_symbols()) {
             builder.symbol(name, ptr);
             registered_symbols.insert(name);
         }
-        Ok(Self { jit_module: JITModule::new(builder), target_triple, ptr_ty, frontend_config, registered_symbols, mir, proved: sal_mir::elide::ProvedNodes::new() })
+        Ok(Self { jit_module: JITModule::new(builder), target_triple, ptr_ty, frontend_config, registered_symbols, mir, proved: sal_mir::elide::ProvedNodes::new(), sites: None })
     }
 
     // @sace-calls declare_mir
     // @sace-calls define_mir
+    // @sace-calls into_sites
     /// Declare, lower, define, and finalize every function of the `SAL-MIR` module.
     fn finish(mut self, start: Instant) -> Result<CompiledModule, JitError> {
         let registered = &self.registered_symbols;
         let declared = declare_mir(&mut self.jit_module, &self.mir, self.ptr_ty, |s| registered.contains(s))?;
-        define_mir(&mut self.jit_module, &self.mir, &self.proved, &declared, self.ptr_ty, self.frontend_config, ClifTargetMode::Jit)?;
+        define_mir(&mut self.jit_module, &self.mir, &self.proved, &declared, self.ptr_ty, self.frontend_config, ClifTargetMode::Jit, self.sites.as_ref())?;
         self.jit_module.finalize_definitions().map_err(|e| JitError::Module(e.to_string()))?;
         let mut exports = BTreeMap::new();
         for f in &self.mir.functions {
@@ -357,23 +367,16 @@ impl JitBuildState {
             exports,
             compile_micros: start.elapsed().as_micros(),
             target_triple: self.target_triple,
+            trap_sites: self.sites.map(trap_sites::JitSiteTable::into_sites).unwrap_or_default(),
         })
     }
 }
 
-// @sace-calls mir
-// @sace-calls prepare
-// @sace-calls start
-// @sace-calls lower_module_to_mir
-// @sace-calls mir_error
-// @sace-calls native_mir
+// @sace-calls compile_module_native_located
 /// Lower `sal_mod` to `SAL-MIR` (tree-shaken to `entries`), apply the native-only direct
-/// ownership pass, and JIT-compile it.
+/// ownership pass, and JIT-compile it with located runtime traps (bare `line L:C`).
 fn compile_mir_entries(sal_mod: &Module, entries: Option<&[&str]>) -> Result<CompiledModule, JitError> {
-    let start = Instant::now();
-    let sal_mod = sal_core::resolve_module_for_target_cow(sal_mod, sal_core::TargetId::Native);
-    let mir = lower_module_to_mir(&sal_mod, entries).and_then(native_mir).map_err(mir_error)?;
-    JitBuildState::prepare(mir)?.finish(start)
+    compile_module_native_located(sal_mod, entries, &sal_mir::debug_map::DebugSources::default())
 }
 
 // @sace-calls compile_mir_entries
@@ -400,3 +403,6 @@ mod wide;
 
 #[forbid(unsafe_code)]
 mod float_math;
+
+#[forbid(unsafe_code)]
+mod trap_sites;

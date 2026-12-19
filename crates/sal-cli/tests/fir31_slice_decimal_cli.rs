@@ -7,7 +7,7 @@
 
 mod backend_parity;
 
-use backend_parity::{lean_available, temp_dir};
+use backend_parity::{require_lean, require_z3, temp_dir};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -117,10 +117,6 @@ function writeBad(edit s: Slice<Int>, i: Int) returns Unit
 end
 ";
 
-fn z3_available() -> bool {
-    std::env::var_os("SAL_Z3").is_some() || Command::new("z3").arg("-version").output().is_ok_and(|o| o.status.success())
-}
-
 fn sal(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(dir).env("SAL_CACHE_KEY_FILE", dir.join("key")).args(args).output().expect("sal");
     (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
@@ -140,7 +136,7 @@ fn lean_proves(dir: &Path, file: &str, theorems: Option<usize>) {
 
 #[test]
 fn decimal_ledger_proves_in_smt_and_lean() {
-    if !z3_available() { return; }
+    if !require_z3() { return; }
     let dir = temp_dir("fir31_ledger");
     std::fs::write(dir.join("ledger.sal"), LEDGER).expect("source");
     let (ok, report) = sal(&dir, &["prove", "--no-cache", "ledger.sal"]);
@@ -149,7 +145,7 @@ fn decimal_ledger_proves_in_smt_and_lean() {
     for site in ["deposit#s0  AddOverflow", "withdraw#s0  SubOverflow", "feeFor#s0  MulOverflow", "negate#s0  NegOverflow"] {
         assert!(report.lines().any(|l| l.starts_with("PROVED") && l.contains(site)), "{site}\n{report}");
     }
-    if lean_available() {
+    if require_lean() {
         lean_proves(&dir, "ledger.sal", Some(11));
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -157,7 +153,7 @@ fn decimal_ledger_proves_in_smt_and_lean() {
 
 #[test]
 fn edit_slices_prove_in_smt_and_lean() {
-    if !lean_available() { return; }
+    if !require_lean() { return; }
     let dir = temp_dir("fir31_slices");
     std::fs::write(dir.join("slices.sal"), SLICES).expect("source");
     let (ok, report) = sal(&dir, &["prove", "--no-cache", "--lean", "slices.sal"]);
@@ -172,7 +168,7 @@ fn edit_slices_prove_in_smt_and_lean() {
 
 #[test]
 fn planted_overflow_and_bounds_bugs_are_refuted() {
-    if !z3_available() { return; }
+    if !require_z3() { return; }
     let dir = temp_dir("fir31_bugs");
     std::fs::write(dir.join("bugs.sal"), BUGS).expect("source");
     let (_, report) = sal(&dir, &["prove", "--no-cache", "bugs.sal"]);

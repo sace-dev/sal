@@ -11,6 +11,7 @@ mod worth_authz_spec;
 const EXPECTED: &[&str] = &[
     "holdsBuiltin.noFault",
     "holdsCustom.noFault",
+    "branchRowShare.noFault",
     "branchRowShare.ensures_0_holds",
     "fieldBits.noFault",
     "fieldBits.ensures_0_holds",

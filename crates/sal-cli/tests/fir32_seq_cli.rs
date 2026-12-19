@@ -9,7 +9,7 @@
 
 mod backend_parity;
 
-use backend_parity::{lean_available, temp_dir};
+use backend_parity::{require_lean, require_z3, temp_dir};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -183,10 +183,6 @@ function pushIfBad(edit xs: List<Int>, c: Bool, v: Int) returns Int effects [all
 end
 ";
 
-fn z3_available() -> bool {
-    std::env::var_os("SAL_Z3").is_some() || Command::new("z3").arg("-version").output().is_ok_and(|o| o.status.success())
-}
-
 fn sal(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_sal")).current_dir(dir).env("SAL_CACHE_KEY_FILE", dir.join("key")).args(args).output().expect("sal");
     (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
@@ -206,7 +202,7 @@ fn lean_proves(dir: &Path, file: &str, theorems: usize) {
 /// `sal prove` (Z3: every non-Tier-0 verdict `smt1`), `sal prove --lean` (every one `kernel`),
 /// and `sal emit lean --prove` (`theorems` kernel-checked theorems, standard axioms only).
 fn kernel_proves(tag: &str, src: &str, obligations: usize, theorems: usize) {
-    if !z3_available() {
+    if !require_z3() {
         return;
     }
     let dir = temp_dir(&format!("fir32_{tag}"));
@@ -216,7 +212,7 @@ fn kernel_proves(tag: &str, src: &str, obligations: usize, theorems: usize) {
     let all = format!("{obligations} obligations: {obligations} proved");
     assert!(ok && summary(&report).contains(&all) && summary(&report).contains("0 refuted, 0 unknown"), "{report}");
     assert!(summary(&report).contains(" smt1") && !summary(&report).contains("smt2"), "Z3 alone answers sequence goals:\n{report}");
-    if lean_available() {
+    if require_lean() {
         let (ok, report) = sal(&dir, &["prove", "--no-cache", "--lean", &file]);
         assert!(ok && summary(&report).contains(&format!("{all} ({obligations} kernel)")), "{report}");
         lean_proves(&dir, &file, theorems);
@@ -241,7 +237,7 @@ fn list_builder_proves_in_smt_and_lean() {
 
 #[test]
 fn planted_sequence_bugs_are_refuted_and_rejected() {
-    if !z3_available() {
+    if !require_z3() {
         return;
     }
     let dir = temp_dir("fir32_bugs");
@@ -260,7 +256,7 @@ fn planted_sequence_bugs_are_refuted_and_rejected() {
         assert!(next.contains("counterexample (replayed)") && next.contains(cex), "{site}: {next}\n{report}");
     }
     assert!(summary(&report).contains("4 refuted, 0 unknown"), "{report}");
-    if lean_available() {
+    if require_lean() {
         let (ok, out) = sal(&dir, &["emit", "lean", "--prove", "-o", "out.lean", "bugs.sal"]);
         assert!(!ok, "the kernel must reject every planted bug\n{out}");
         for theorem in ["lastBad.noFault", "headerBad.noFault", "pairBad.ensures_0_holds", "pushIfBad.ensures_0_holds"] {
@@ -345,7 +341,7 @@ fn neon_p0_sequence_repros_are_never_certified() {
     let dir = temp_dir("fir32_p0");
     std::fs::write(dir.join("p0.sal"), P0_REPROS).expect("source");
     let mut runs = vec![vec!["prove", "--no-cache", "p0.sal"]];
-    if lean_available() {
+    if require_lean() {
         runs.push(vec!["prove", "--no-cache", "--lean", "p0.sal"]);
     }
     for args in runs {

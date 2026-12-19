@@ -45,9 +45,12 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
     /// certified by `--proofs` is not emitted, see `super::proofs`).
     // @sace-calls jit_wrapping
     // @sace-calls clif_proved
+    // @sace-calls enter_expr
+    // @sace-calls leave_expr
     pub fn scalar(&mut self, e: &MirExpr) -> Result<Value, JitError> {
         let ty = scalar_type(&e.ty);
-        match &e.kind {
+        let site = self.sites.enter_expr(e);
+        let v = match &e.kind {
             MirExprKind::Int(n) if ty == types::I128 => Ok(self.wide_const(*n)),
             MirExprKind::Int(n) => Ok(self.b.ins().iconst(ty, int_imm(*n, ty))),
             #[allow(clippy::cast_possible_truncation)]
@@ -94,7 +97,9 @@ impl<M: ClifModule> FnLowerer<'_, '_, '_, M> {
             MirExprKind::Record { .. } | MirExprKind::Variant { .. } | MirExprKind::ArrayLit(_) => {
                 self.err("aggregate constructor used as a scalar")
             }
-        }
+        };
+        self.sites.leave_expr(site);
+        v
     }
 
     // @sace-calls widen_i64

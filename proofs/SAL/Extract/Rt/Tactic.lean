@@ -91,7 +91,7 @@ macro "sal_lit" : tactic => `(tactic| (
 
 macro "sal_ok" : tactic => `(tactic| (
   repeat' (first
-    | (simp_all only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.holds_ok, SalRt.holds_error, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq, SalRt.modLtU64_of_one_le])
+    | (simp_all (config := { contextual := false }) only [SalRt.bind_ok, SalRt.bind_error, SalRt.bind_ret, SalRt.bind_assoc, SalRt.holds_ok, SalRt.holds_error, Except.ok.injEq, reduceCtorEq, ite_true, ite_false, ↓reduceIte, decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, not_false_eq_true, ne_eq, SalRt.modLtU64_of_one_le, Bool.not_eq_true', Bool.not_eq_false', Bool.not_true, Bool.not_false, Bool.not_not, Bool.true_eq_false, Bool.false_eq_true, decide_true, decide_false, Bool.and_true, Bool.true_and, Bool.and_false, Bool.false_and, Bool.or_true, Bool.true_or, Bool.or_false, Bool.false_or, beq_self_eq_true, bne_self_eq_false, not_true_eq_false, and_true, true_and, and_false, false_and, or_true, true_or, or_false, false_or, imp_self, true_implies, false_implies, implies_true])
     | split)
   all_goals (first
     | (solve | sal_dec) | ((try simp_all) <;> sal_bits)

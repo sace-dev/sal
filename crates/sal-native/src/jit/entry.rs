@@ -43,6 +43,7 @@ mod tests {
     use super::super::driver::{ClifTargetMode, declare_mir, mir_signature};
     use super::super::lower::{LowerEnv, lower_function};
     use super::super::*;
+    use sal_mir::mir::lower_module_to_mir;
     use cranelift_codegen::binemit::Reloc;
     use cranelift_module::Module as ClifModule;
     use cranelift_frontend::FunctionBuilderContext;
@@ -66,7 +67,7 @@ mod tests {
         let env = LowerEnv {
             mir: &state.mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty: state.ptr_ty,
             frontend_config: state.frontend_config, mode: ClifTargetMode::Jit,
-            recursive: &std::collections::BTreeSet::new(), proved: &sal_mir::elide::ProvedNodes::new(),
+            recursive: &std::collections::BTreeSet::new(), proved: &sal_mir::elide::ProvedNodes::new(), sites: None,
         };
         let mut cache = BuiltinCache::new(ClifTargetMode::Jit.data_linkage());
         let mut ctx = state.jit_module.make_context();

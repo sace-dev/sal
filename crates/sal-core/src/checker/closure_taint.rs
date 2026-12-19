@@ -351,7 +351,7 @@ impl FnChecker<'_> {
         for (span, message) in taint.leaks {
             let reported = self.diags.iter().any(|d| d.line == span.line && d.col == span.col && d.message == message);
             if !reported {
-                self.push(span, message, Some("keep the value inside `Secret<T>`, or redact it before any sink".to_string()));
+                self.push(span, message, Some(super::hints::secret_sink_hint()));
             }
         }
     }

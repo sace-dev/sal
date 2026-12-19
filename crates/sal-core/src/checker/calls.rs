@@ -26,21 +26,16 @@ impl<'a> FnChecker<'a> {
             self.push(span, "specification expressions must be pure (no effects or edit)".to_string(), None);
         }
         if !sig.effects.is_subset_of(&self.sig.effects) {
-            let missing: Vec<&String> = sig
-                .effects
-                .effects
-                .difference(&self.sig.effects.effects)
-                .collect();
+            // @sace-calls missing_effects
+            let missing = super::hints::missing_effects(&self.sig.effects, &sig.effects);
             self.push(
                 span,
                 format!(
-                    "effect violation: `{}` (effects {}) cannot call `{}` (effects {}); missing {:?}",
-                    self.sig.name, self.sig.effects, sig.name, sig.effects, missing
+                    "effect violation: `{}` (effects {}) cannot call `{}` (effects {}); missing effects {missing}",
+                    self.sig.name, self.sig.effects, sig.name, sig.effects
                 ),
-                Some(format!(
-                    "add missing effect(s) to `{}` or refactor to a pure helper",
-                    self.sig.name
-                )),
+                // @sace-calls effects_hint
+                Some(super::hints::effects_hint(&self.sig.name, &self.sig.effects, &missing)),
             );
         }
     }
@@ -129,7 +124,8 @@ impl<'a> FnChecker<'a> {
                 self.push(
                     arg.span,
                     format!("information-flow violation: cannot pass `{actual}` into `{}` with effects {}", sig.name, sig.effects),
-                    Some("redact or authorize the secret before passing to an I/O sink".to_string()),
+                    // @sace-calls secret_sink_hint
+                    Some(super::hints::secret_sink_hint()),
                 );
             }
         }

@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{TempDir, check_sal, emit_checked, find_kotlinc, find_rustc, find_swiftc, find_wgsl_runner, locate_matiec, node_available, run_checked};
+use common::{TempDir, check_sal, emit_checked, find_rustc, require_kotlinc, require_matiec, require_node, require_swiftc, require_wgsl_runner, run_checked};
 use sal_emit::{EmitTarget, emit_module};
 use std::fmt::Write as _;
 use std::fs;
@@ -84,14 +84,14 @@ fn popcount_c11_and_rust_execute() {
 
 #[test]
 fn popcount_swift_executes() {
-    let Some(swiftc) = find_swiftc() else { return };
+    let Some(swiftc) = require_swiftc() else { return };
     let main = "let k = Int32(CommandLine.arguments[1]) ?? 0\nprint(entry(k))\n";
     compile_and_check("swift", "main.swift", &format!("{}\n{main}", emit_checked(POP_ALL, EmitTarget::Swift)), &swiftc, &["-Onone"]);
 }
 
 #[test]
 fn popcount_js_executes() {
-    if !node_available() { return }
+    if !require_node() { return }
     let dir = TempDir::new("popcount_js");
     fs::write(dir.path().join("mod.mjs"), emit_checked(POP_ALL, EmitTarget::Js)).expect("write JS");
     fs::write(dir.path().join("run.mjs"), "import { entry } from './mod.mjs';\nconsole.log(String(entry(BigInt(process.argv[2]))));\n").expect("write driver");
@@ -103,7 +103,7 @@ fn popcount_js_executes() {
 
 #[test]
 fn popcount_kotlin_executes() {
-    let Some(kotlinc) = find_kotlinc() else { return };
+    let Some(kotlinc) = require_kotlinc() else { return };
     let dir = TempDir::new("popcount_kotlin");
     let mut main = String::from("fun main() {\n");
     for k in KS {
@@ -125,7 +125,7 @@ fn popcount_wgsl_subset() {
     let wide = "function entry(k: Int32) returns Int32\n  let x: Int = (k as Int) - 1\n  return popCount(x) as Int32\nend\n";
     let err = emit_module(&check_sal(wide), EmitTarget::Wgsl).expect_err("a 64-bit popCount must not narrow");
     assert!(err.to_string().contains("64") || err.to_string().contains("WGSL"), "{err}");
-    let Some(runner) = find_wgsl_runner() else { return };
+    let Some(runner) = require_wgsl_runner() else { return };
     let dir = TempDir::new("popcount_wgsl");
     for k in KS {
         let path = dir.path().join(format!("case_{k}.wgsl"));
@@ -142,7 +142,7 @@ fn popcount_st_executes() {
     let st = emit_checked(POP_ALL, EmitTarget::St);
     assert!(st.contains("FUNCTION SAL_POPCNT_SINT : LINT") && st.contains("FUNCTION SAL_POPCNT_ULINT : LINT"), "{st}");
     let dir = TempDir::new("popcount_st");
-    let Some(matiec) = locate_matiec() else { return };
+    let Some(matiec) = require_matiec() else { return };
     let Some(bin) = matiec.compile_entry_i32_into(dir.path(), "popcount_st", &st, false) else { return };
     for k in KS {
         assert_eq!(run_checked(Command::new(&bin).arg(k.to_string()), "st").trim(), want_all(k).to_string(), "st k={k}");

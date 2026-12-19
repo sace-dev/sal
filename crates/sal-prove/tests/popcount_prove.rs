@@ -10,7 +10,7 @@ use sal_mir::fir::SiteKind;
 use sal_prove::smt::EncoderBugs;
 use sal_prove::smt::diffcheck::differential_check;
 use sal_prove::smt::encode_bv::BvDialect;
-use sal_prove::smt::pool::{SolverKind, detect_solver, process_spawner};
+use sal_prove::smt::pool::{SolverKind, process_spawner};
 use sal_prove::{ObligationVerdict, ProveInput, ProveOptions, SmtConfig, SmtEngine, TrustLevel, prove_module};
 use std::time::Duration;
 
@@ -43,11 +43,9 @@ fn bitvector_encoding_agrees_with_the_interpreter() {
 
 #[test]
 fn live_solvers_prove_bounds_and_refute_off_by_one() {
-    let found: Vec<_> = [SolverKind::Bitwuzla, SolverKind::Z3].into_iter().filter_map(detect_solver).collect();
-    if found.is_empty() {
-        eprintln!("skipping: neither bitwuzla nor z3 is installed");
+    let Some(found) = common::require_any_solver_or_skip(&[SolverKind::Bitwuzla, SolverKind::Z3]) else {
         return;
-    }
+    };
     let fir = common::fir_of(SRC);
     for info in found {
         let engine = SmtEngine { kind: info.kind, spawner: process_spawner(&info), preamble: info.kind.preamble() };

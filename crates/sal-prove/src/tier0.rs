@@ -20,7 +20,7 @@ pub const TIER0_UNROLL: i128 = 64;
 
 /// Version of the Tier 0 prover: part of every proof-cache key (bump it with any change to
 /// what Tier 0 proves, so stale proofs are never reused).
-pub const TIER0_VERSION: &str = "sal-tier0/2";
+pub const TIER0_VERSION: &str = "sal-tier0/3";
 
 /// Abstract steps per owner before Tier 0 gives up (every site stays unknown).
 const TIER0_FUEL: u64 = 400_000;
@@ -49,6 +49,8 @@ struct Tier0<'a> {
     failed: BTreeSet<SiteId>,
     recording: bool,
     fuel: u64,
+    /// Nested call-site `requires` clauses being evaluated.
+    req_depth: u8,
 }
 
 // @sace-calls walk
@@ -61,7 +63,7 @@ struct Tier0<'a> {
 /// The sites of `f` Tier 0 proves.
 #[must_use]
 pub fn tier0_fn(fir: &FirModule, f: &FirFn) -> BTreeSet<SiteId> {
-    let mut t = Tier0 { fir, seen: BTreeSet::new(), failed: BTreeSet::new(), recording: true, fuel: TIER0_FUEL };
+    let mut t = Tier0 { fir, seen: BTreeSet::new(), failed: BTreeSet::new(), recording: true, fuel: TIER0_FUEL, req_depth: 0 };
     let mut env = Env::default();
     for p in &f.params {
         let value = match &p.bind.ty {
@@ -110,7 +112,7 @@ pub fn tier0_fn(fir: &FirModule, f: &FirFn) -> BTreeSet<SiteId> {
 /// The obligation sites of `law` Tier 0 proves.
 #[must_use]
 pub fn tier0_law(fir: &FirModule, law: &FirLaw) -> BTreeSet<SiteId> {
-    let mut t = Tier0 { fir, seen: BTreeSet::new(), failed: BTreeSet::new(), recording: false, fuel: TIER0_FUEL };
+    let mut t = Tier0 { fir, seen: BTreeSet::new(), failed: BTreeSet::new(), recording: false, fuel: TIER0_FUEL, req_depth: 0 };
     let mut env = Env::default();
     for b in &law.params {
         env.vals.insert(b.var, Abs::top_of(&b.ty));

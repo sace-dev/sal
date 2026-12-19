@@ -98,3 +98,31 @@ fn prefilter_refutes_broken_law_with_shrunk_counterexample() {
     assert_eq!(report.verdict("holdsBuiltin#s0"), Some(&ObligationVerdict::Proved(TrustLevel::Tier0)));
     assert!(report.render_ndjson().lines().all(|l| l.starts_with('{') && l.ends_with('}')));
 }
+
+const REQ_SRC: &str = "function reqBounded(a: Int32) returns Int32\n  requires a >= 0 and a <= 1000\n  return a\nend\n\
+function reqPair(a: Int32, b: Int32) returns Int32\n  requires a >= 0 and a <= 1000\n  requires b >= 1 and b <= 1000\n  return a\nend\n\
+function reqCallerOk(x: Int32) returns Int32\n  requires x >= 0 and x <= 500\n  return reqBounded(x + 1) + reqPair(x, x + 1)\nend\n\
+function reqCallerOob(x: Int32) returns Int32\n  requires x >= 0 and x <= 1000\n  return reqBounded(x + 1)\nend\n\
+function reqCallerPartial(x: Int32) returns Int32\n  requires x >= 0\n  return reqBounded(x)\nend\n\
+function reqCallerFree(x: Int32) returns Int32\n  return reqBounded(x)\nend\n\
+function reqDown(n: Int32) returns Int32\n  requires n >= 0 and n <= 100\n  return reqDown(n - 1)\nend\n";
+
+#[test]
+fn tier0_proves_call_site_requires_from_caller_bounds() {
+    let fir = common::fir_of(REQ_SRC);
+    assert_eq!(common::tier0_proved(&fir, "reqCallerOk", SiteKind::Requires), vec![true, true, true], "x + 1 <= 501 and x <= 500");
+    let id = common::site_id(&fir, "reqCallerOk", SiteKind::Requires);
+    let input = ProveInput { fir: &fir, skipped: &[], laws: &[] };
+    let report = prove_module(input, None, &ProveOptions::default());
+    assert_eq!(report.verdict(&id), Some(&ObligationVerdict::Proved(TrustLevel::Tier0)), "{}", report.render_human());
+}
+
+#[test]
+fn tier0_never_proves_an_unbounded_call_site_requires() {
+    let fir = common::fir_of(REQ_SRC);
+    assert_eq!(common::tier0_proved(&fir, "reqCallerOob", SiteKind::Requires), vec![false], "x + 1 may be 1001");
+    assert_eq!(common::tier0_proved(&fir, "reqCallerPartial", SiteKind::Requires), vec![false], "only a lower bound");
+    assert_eq!(common::tier0_proved(&fir, "reqCallerFree", SiteKind::Requires), vec![false], "no bound at all");
+    assert_eq!(common::tier0_proved(&fir, "reqDown", SiteKind::Requires), vec![false], "recursive n - 1 may be -1");
+    assert_eq!(common::tier0_proved(&fir, "reqDown", SiteKind::SubOverflow), vec![true], "the caller's own sites still prove");
+}

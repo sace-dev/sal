@@ -7,6 +7,9 @@
 //! planted off-by-one `size` and a `constFold` that drops `Neg` are rejected by Lean. Mutual
 //! groups extract as `mutual` blocks, and unsupported recursion fails closed.
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
 use sal_core::numeric::IntWidth;
 use sal_emit::{LeanEmitOptions, LeanEmitted, emit_lean};
 use sal_mir::fir::{FaultKind, FirArm, FirBind, FirChoice, FirClause, FirCmp, FirExpr, FirFn, FirLit, FirModule, FirParam, FirPattern, FirPrim, FirType, FirVar, FirVariant};
@@ -103,9 +106,9 @@ fn joined(ret: &FirType, tmp: u32, value: FirExpr) -> FirExpr {
 
 /// A function whose `ensures` clause 0 (if any) is `ensures` over `params ++ [result]`.
 fn func(name: &str, params: Vec<FirBind>, ret: FirType, body: FirExpr, adds: &[u32], ensures: Option<(Vec<FirBind>, FirExpr)>) -> FirFn {
-    let mut sites: Vec<ObligationSite> = adds.iter().map(|&s| ObligationSite { id: SiteId(s), kind: SiteKind::AddOverflow, part: SitePart::Body, callee: None }).collect();
+    let mut sites: Vec<ObligationSite> = adds.iter().map(|&s| ObligationSite { id: SiteId(s), kind: SiteKind::AddOverflow, part: SitePart::Body, callee: None, span: None }).collect();
     let ensures: Vec<FirClause> = ensures.into_iter().map(|(cp, cb)| {
-        sites.push(ObligationSite { id: SiteId(90), kind: SiteKind::Ensures, part: SitePart::Ensures(0), callee: None });
+        sites.push(ObligationSite { id: SiteId(90), kind: SiteKind::Ensures, part: SitePart::Ensures(0), callee: None, span: None });
         FirClause { index: 0, site: Some(SiteId(90)), params: cp, body: cb }
     }).collect();
     let params = params.into_iter().map(|bind| FirParam { bind, edit: false }).collect();
@@ -207,9 +210,10 @@ fn lean_command() -> Option<Command> {
     Some(cmd)
 }
 
-/// Runs Lean on `out`: `(accepted, output)`, or `None` without a toolchain.
+/// Runs Lean on `out`: `(accepted, output)`. A missing toolchain fails closed (panics) unless
+/// `SAL_ALLOW_MISSING_TOOLS` allows skipping `lean`, in which case `None`.
 fn lean_run(name: &str, out: &LeanEmitted) -> Option<(bool, String)> {
-    let mut cmd = lean_command()?;
+    let mut cmd = missing_tools::require_found("lean", "SAL_LEAN", lean_command())?;
     let dir = std::env::temp_dir().join(format!("sal_fir33_{}_{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let file = dir.join(format!("{name}.lean"));
@@ -225,7 +229,6 @@ fn assert_proved(name: &str, out: &LeanEmitted, wanted: &[&str]) {
         assert!(out.theorems.iter().any(|t| t == &format!("«$SalProof».{w}")), "no theorem {w}: {:?}", out.theorems);
     }
     let Some((ok, text)) = lean_run(name, out) else {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     };
     assert!(ok && !text.contains("error"), "lean rejected {name}:\n{text}");

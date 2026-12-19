@@ -141,7 +141,7 @@ fn wide_literal_ranges() {
 
 #[test]
 fn leading_width_kernel() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let dir = temp_dir("leading128");
     let src = dir.join("clz.sal");
     std::fs::write(&src, "law clzBound(x: UInt128)\n ensures leadingZeros(x) <= 128\nend\n").expect("law");

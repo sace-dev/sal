@@ -34,7 +34,7 @@ fn prove(label: &str, src: &str, flags: &[&str]) -> String {
 
 #[test]
 fn failed_steps() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let at_len = LOOP.replace("j, -1", "sliceLength(spine), 0");
     for (label, src) in [("poison_neg", LOOP), ("poison_at_len", at_len.as_str())] {
         let report = prove(label, src, &[]);
@@ -48,14 +48,14 @@ fn failed_steps() {
 
 #[test]
 fn deadline_discards_verdicts() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let report = prove("deadline", &LOOP.replace("j, -1", "j, 0"), &["--timeout-ms", "1"]);
     assert!(report.contains("Lean timed out after 1 ms") && !report.contains("PROVED  kernel"), "{report}");
 }
 
 #[test]
 fn valid_store() {
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     let report = prove("valid_store", &LOOP.replace("j, -1", "j, 0"), &[]);
     for kind in ["SliceBounds in body", "AddOverflow in body"] {
         assert!(report.lines().any(|l| l.starts_with("PROVED  kernel") && l.contains(kind)), "{report}");
@@ -66,7 +66,7 @@ fn valid_store() {
 #[test]
 fn only_inductive_clauses_elide() {
     use std::os::unix::process::ExitStatusExt;
-    if !backend_parity::lean_available() { return; }
+    if !backend_parity::require_lean() { return; }
     sal_codegen::llvm::find_clang().expect("clang");
     let source = r"
 function settleStamps(x: Int) returns Int

@@ -2,6 +2,8 @@
 //! bounded integers (`UInt24`, `Int24`, `UInt48`, `Port`) AND real parsed `default` /
 //! `target(X)` multi-body override functions.
 
+mod common;
+
 use sal_core::TargetId;
 use sal_prove::smt::EncoderBugs;
 use sal_prove::smt::pool::{SolverChoice, SolverKind, detect_solver, plan_solvers, process_spawner};
@@ -72,7 +74,7 @@ end
         assert!(specs.contains_key(name), "missing alias `{name}`");
     }
 
-    let Some(_) = detect_solver(SolverKind::Z3) else {
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
     let report = prove_module_with_refinements(&module, None, &z3_opts()).expect("prove");
@@ -133,7 +135,7 @@ end
         panic!("check buggy failed: {:?}", e.diagnostics);
     }
 
-    let Some(_) = detect_solver(SolverKind::Z3) else {
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else {
         return;
     };
 

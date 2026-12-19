@@ -7,7 +7,7 @@
 
 mod backend_parity;
 
-use backend_parity::{lean_available, temp_dir};
+use backend_parity::{require_lean, temp_dir};
 use std::path::Path;
 use std::process::Command;
 
@@ -177,7 +177,7 @@ fn neon_recheck_alias_repros_are_never_certified() {
     let dir = temp_dir("fir32_alias_p0");
     std::fs::write(dir.join("p0.sal"), [STALE_REPROS, ALIAS_REPROS].concat()).expect("source");
     let mut runs = vec![vec!["prove", "--no-cache", "p0.sal"]];
-    if lean_available() {
+    if require_lean() {
         runs.push(vec!["prove", "--no-cache", "--lean", "p0.sal"]);
     }
     let stale = "earlier operand";
@@ -199,7 +199,7 @@ fn neon_recheck_alias_repros_are_never_certified() {
 
 #[test]
 fn read_only_pair_helper_still_kernel_proves() {
-    if !lean_available() {
+    if !require_lean() {
         return;
     }
     let dir = temp_dir("fir32_alias_keep");

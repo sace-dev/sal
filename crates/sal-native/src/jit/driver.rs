@@ -241,7 +241,9 @@ pub(crate) fn compile_and_define_functions<M: ClifModule>(
 // @sace-calls mir_recursive_fns
 // @sace-calls compile_and_define_functions
 /// Lower and define every function of `mir` (declared by [`declare_mir`]) in `module`, with
-/// no runtime check at the `proved` nodes of `mir` (`--proofs`, see `super::proofs`).
+/// no runtime check at the `proved` nodes of `mir` (`--proofs`, see `super::proofs`) and, for
+/// the JIT with `sites`, located traps (see `super::trap_sites`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn define_mir<M: ClifModule>(
     module: &mut M,
     mir: &MirModule,
@@ -250,10 +252,11 @@ pub(crate) fn define_mir<M: ClifModule>(
     ptr_ty: Type,
     frontend_config: TargetFrontendConfig,
     mode: ClifTargetMode,
+    sites: Option<&super::trap_sites::JitSiteTable>,
 ) -> Result<(), JitError> {
     let callables = crate::plan::linkage::CallableIndex::new(mir);
     let recursive = crate::plan::linkage::mir_recursive_fns(mir);
-    let env = LowerEnv { mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive, proved };
+    let env = LowerEnv { mir, callables: &callables, func_ids: &declared.func_ids, ptr_ty, frontend_config, mode, recursive: &recursive, proved, sites };
     if mode == ClifTargetMode::Aot
         && parallel::define_mir_aot_parallel(module, mir, declared, &env, ptr_ty)?
     {

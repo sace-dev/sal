@@ -1,3 +1,5 @@
+mod common;
+
 use sal_core::ast::{BinOp, ContractClause, Expr, Item, Span};
 use sal_core::numeric::IntWidth;
 use sal_core::numeric::wide::WideInt;
@@ -60,7 +62,7 @@ end
         assert!(has_req && has_ens, "`{name}` must have BOTH requires and ensures for `edit p: Port`");
     }
 
-    let Some(_) = detect_solver(SolverKind::Z3) else { return };
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else { return };
     let report = prove_module_with_refinements(&m, None, &z3_opts()).expect("prove");
     let valid_obs: Vec<_> = report.results.iter().filter(|r| r.obligation.owner == "validEdit").collect();
     assert!(!valid_obs.is_empty());
@@ -95,7 +97,7 @@ end
     let pred_str = sal_core::parser::format_expr(&specs["MyEvenPort"].predicate);
     assert!(pred_str.contains("self >= 1") && pred_str.contains("self % 2 == 0"), "missing ancestor pred: {pred_str}");
 
-    let Some(_) = detect_solver(SolverKind::Z3) else { return };
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else { return };
     let report = prove_module_with_refinements(&m, None, &z3_opts()).expect("prove");
     assert!(
         report.results.iter().any(|r| r.obligation.owner == "badZero" && r.verdict.is_refuted()),
@@ -134,7 +136,7 @@ function badRes(raw: UInt32) returns Result<UInt24, Int> do
 end
 ",
     );
-    let Some(_) = detect_solver(SolverKind::Z3) else { return };
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else { return };
     let report = prove_module_with_refinements(&m, None, &z3_opts()).expect("prove");
     for ok_fn in ["validOpt", "validRes"] {
         let obs: Vec<_> = report.results.iter().filter(|r| r.obligation.owner == ok_fn).collect();
@@ -175,7 +177,7 @@ end
     assert!(specs.contains_key("b::Num"));
     assert!(!specs.contains_key("Num"), "bare colliding key `Num` must NEVER be inserted");
 
-    let Some(_) = detect_solver(SolverKind::Z3) else { return };
+    let Some(_) = common::require_solver_or_skip(SolverKind::Z3) else { return };
     let report = prove_module_with_refinements(&m, None, &z3_opts()).expect("prove");
     for ok_fn in ["a::okA", "b::okB"] {
         let obs: Vec<_> = report.results.iter().filter(|r| r.obligation.owner == ok_fn).collect();

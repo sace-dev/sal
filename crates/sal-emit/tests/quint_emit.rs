@@ -15,6 +15,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
 mod quint_audit;
 
 /// A bounded ring buffer state machine: `init` / `step` / `inv` plus a `requires` / `ensures`
@@ -281,14 +284,12 @@ fn quint_emit_fails_closed_with_clear_diagnostics() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The `quint` binary (`SAL_QUINT` overrides), or `None` (test skipped) when not installed.
+/// The `quint` binary (`SAL_QUINT` overrides). A missing one fails closed (panics) unless
+/// `SAL_ALLOW_MISSING_TOOLS` allows skipping `quint`, in which case `None` (test skipped).
 fn quint() -> Option<String> {
     let bin = std::env::var("SAL_QUINT").unwrap_or_else(|_| "quint".to_string());
     let ok = Command::new(&bin).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if !ok {
-        eprintln!("SKIP: `quint` missing");
-    }
-    ok.then_some(bin)
+    missing_tools::require_found("quint", "SAL_QUINT", ok.then_some(bin))
 }
 
 fn scratch(tag: &str) -> PathBuf {

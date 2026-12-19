@@ -20,7 +20,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                     "linear `must` value `{name}: {ty}` (bound at line {}) was not consumed before scope exit",
                     bspan.line
                 ),
-                Some(format!("consume `{name}` with `take {name}` or return it")),
+                // @sace-calls consume_hint
+                Some(super::hints::consume_hint(&name, &ty)),
             );
         }
     }
@@ -55,7 +56,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                             format!(
                                 "type mismatch in `let {name}`: declared `{declared}`, got `{actual}`"
                             ),
-                            None,
+                            // @sace-calls secret_downgrade_hint
+                            super::hints::secret_downgrade_hint(self.table, &actual, declared),
                         );
                     } else {
                         // @sace-calls check_refined_const_expr
@@ -87,7 +89,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                     "cannot shadow unconsumed linear `must` value `{name}: {}` (bound at line {})",
                     prev.ty, prev.span.line
                 ),
-                Some(format!("consume `{name}` with `take {name}` before rebinding")),
+                // @sace-calls shadow_hint
+                Some(super::hints::shadow_hint(name, &prev.ty)),
             );
         }
         let is_must = self.table.is_must_type(&final_ty);
@@ -180,7 +183,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
         if let Some(cty) = self.check_expr(cond)
             && cty != TypeExpr::named("Bool")
         {
-            self.push(span, format!("`if` condition must be `Bool`, got `{cty}`"), None);
+            // @sace-calls secret_cond_hint
+            self.push(span, format!("`if` condition must be `Bool`, got `{cty}`"), super::hints::secret_cond_hint(&cty));
         }
         // Only the (unconditional) condition may mark the whole `if` as diverging.
         let cond_diverged = std::mem::take(&mut self.diverged_expr);
@@ -210,9 +214,8 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                             format!(
                                 "linear `must` value `{name}` is consumed on only one branch of `if`"
                             ),
-                            Some(format!(
-                                "consume `{name}` in both branches or after the `if`"
-                            )),
+                            // @sace-calls one_branch_hint
+                            Some(super::hints::one_branch_hint(name, "if")),
                         );
                     }
                     if m_then || m_else {
@@ -232,7 +235,7 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
         if let Some(cty) = self.check_expr(cond)
             && cty != TypeExpr::named("Bool")
         {
-            self.push(span, format!("`while` condition must be `Bool`, got `{cty}`"), None);
+            self.push(span, format!("`while` condition must be `Bool`, got `{cty}`"), super::hints::secret_cond_hint(&cty));
         }
         let cond_diverged = std::mem::take(&mut self.diverged_expr);
         push_loop_frame(self);
@@ -273,7 +276,7 @@ pub fn check_no_unconsumed_must(&mut self, span: Span) {
                         "return type mismatch in `{}`: expected `{expected_ret}`, got `{actual}`",
                         self.sig.name
                     ),
-                    None,
+                    super::hints::secret_downgrade_hint(self.table, &actual, &expected_ret),
                 );
             } else if let Some(expr) = value {
                 // @sace-calls check_refined_const_expr
@@ -323,7 +326,8 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 self.push(span, "duplicate field or binding in record pattern", None);
             }
             if name.starts_with("$ignore") && fields.iter().any(|f| f.name == *field && self.table.is_must_type(&f.ty)) {
-                self.push(span, format!("cannot ignore linear field `{field}`"), None);
+                // @sace-calls ignore_field_hint
+                self.push(span, format!("cannot ignore linear field `{field}`"), Some(super::hints::ignore_field_hint(field)));
             }
         }
         for field in fields {

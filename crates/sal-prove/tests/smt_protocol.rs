@@ -5,6 +5,8 @@
 //! tripwire, and red-team encoders (Euclidean division, modulo-width shift counts, eager `and`)
 //! that the differential check catches. A live Z3 / Bitwuzla test runs when one is installed.
 
+mod common;
+
 use sal_core::IntWidth;
 use sal_mir::fir::{FirModule, SiteKind, lower_module_to_fir};
 use sal_prop::{CaseExecutor, ExecOutcome, PropShape};
@@ -13,7 +15,7 @@ use sal_prove::replay::{replay_fir, replay_jit};
 use sal_prove::smt::diffcheck::differential_check;
 use sal_prove::smt::encode_bv::BvDialect;
 use sal_prove::smt::encode_lia::LiaDialect;
-use sal_prove::smt::pool::{SolverKind, detect_solver, process_spawner};
+use sal_prove::smt::pool::{SolverKind, process_spawner};
 use sal_prove::smt::vc::encode_owner;
 use sal_prove::smt::worker::{ScriptedTransport, SolverAnswer, SolverWorker, Spawner, Transport};
 use sal_prove::smt::EncoderBugs;
@@ -258,11 +260,9 @@ fn red_team_encoders_are_caught() {
 
 #[test]
 fn live_solvers_when_installed() {
-    let found: Vec<_> = [SolverKind::Bitwuzla, SolverKind::Z3].into_iter().filter_map(detect_solver).collect();
-    if found.is_empty() {
-        eprintln!("skipping: neither bitwuzla nor z3 is installed");
+    let Some(found) = common::require_any_solver_or_skip(&[SolverKind::Bitwuzla, SolverKind::Z3]) else {
         return;
-    }
+    };
     let fir = fir_of(SRC);
     for info in found {
         let opts = config(vec![SmtEngine { kind: info.kind, spawner: process_spawner(&info), preamble: info.kind.preamble() }], EncoderBugs::default());

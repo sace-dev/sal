@@ -127,7 +127,8 @@ pub(super) fn check_binary_expr(
                 checker.push(
                     span,
                     format!("information-flow violation: cannot compare secret-containing values `{lt}` and `{rt}` with `{op}`"),
-                    Some("declassify or verify secrets via a constant-time boundary helper".to_string()),
+                    // @sace-calls secret_compare_hint
+                    Some(super::hints::secret_compare_hint()),
                 );
                 return None;
             }

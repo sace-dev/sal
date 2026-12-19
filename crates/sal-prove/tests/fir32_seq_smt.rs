@@ -11,7 +11,7 @@ use sal_prove::interp::{FirVal, Interp, Stop};
 use sal_prove::smt::diffcheck::differential_check;
 use sal_prove::smt::encode_bv::BvDialect;
 use sal_prove::smt::encode_lia::LiaDialect;
-use sal_prove::smt::pool::{SolverKind, detect_solver, process_spawner};
+use sal_prove::smt::pool::{SolverKind, process_spawner};
 use sal_prove::smt::vc::encode_owner;
 use sal_prove::smt::{EncoderBugs, SEQ_NEEDS_LIA};
 use sal_prove::{ObligationVerdict, ProveInput, ProveOptions, SmtConfig, SmtEngine, TrustLevel, prove_module};
@@ -132,7 +132,7 @@ fn interpreter_carries_updates_through_branches_and_loops() {
 }
 
 fn z3_options() -> Option<ProveOptions> {
-    let info = detect_solver(SolverKind::Z3)?;
+    let info = common::require_solver_or_skip(SolverKind::Z3)?;
     let engine = SmtEngine { kind: info.kind, spawner: process_spawner(&info), preamble: info.kind.preamble() };
     let smt = SmtConfig { engines: vec![engine], jobs: 2, timeout: Duration::from_secs(20), bugs: EncoderBugs::default() };
     Some(ProveOptions { smt: Some(smt), ..ProveOptions::default() })
@@ -141,7 +141,6 @@ fn z3_options() -> Option<ProveOptions> {
 #[test]
 fn z3_proves_the_kernel_and_refutes_planted_bugs() {
     let Some(opts) = z3_options() else {
-        eprintln!("skipping live solver: no z3");
         return;
     };
     let fir = common::fir_of(SRC);

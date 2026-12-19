@@ -72,7 +72,7 @@ fn build_and_run(dir: &Path, tag: &str, flags: &[&str]) -> (Vec<u8>, String) {
 /// Every build prints the same 169 lines, all distinct.
 #[test]
 fn proofs_total_release_drops_abort_and_shrinks() {
-    if find_clang().is_none() || !super::common::cc_available() || !super::common::lean_available() {
+    if !super::common::require_lean_toolchain() || find_clang().is_none() || !super::common::cc_available() {
         println!("[budget] proofs_total: SKIP: needs clang, cc and a Lean 4 toolchain (set SAL_CLANG / SAL_LEAN)");
         return;
     }

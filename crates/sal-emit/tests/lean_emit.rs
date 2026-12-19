@@ -3,6 +3,9 @@
 //! 4.36 toolchain is installed — that the extracted file checks and every theorem is proved
 //! with the standard axioms only.
 
+#[path = "../../sal-prove/tests/common/missing_tools.rs"]
+mod missing_tools;
+
 use sal_core::ast::Module;
 use sal_core::{check_module, parse_module};
 use sal_core::numeric::IntWidth;
@@ -143,7 +146,7 @@ fn lean_check(name: &str, out: &LeanEmitted) -> Option<String> {
     if let Ok(dump) = std::env::var("SAL_LEAN_EMIT_DUMP") {
         let _ = std::fs::write(PathBuf::from(dump).join(format!("{name}.lean")), &out.source);
     }
-    let mut cmd = lean_command()?;
+    let mut cmd = missing_tools::require_found("lean", "SAL_LEAN", lean_command())?;
     let dir = std::env::temp_dir().join(format!("sal_lean_emit_{}_{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let file = dir.join(format!("{name}.lean"));
@@ -159,7 +162,6 @@ fn lean_check(name: &str, out: &LeanEmitted) -> Option<String> {
 fn lean_emit_kernel_checks_and_proves_with_std_axioms() {
     let out = emit(KERNEL, false);
     let Some(text) = lean_check("kernel", &out) else {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
         return;
     };
     assert!(!text.contains("error"), "{text}");
@@ -176,9 +178,7 @@ fn lean_emit_kernel_checks_and_proves_with_std_axioms() {
 #[test]
 fn lean_emit_features_type_check() {
     let out = emit(FEATURES, true);
-    if lean_check("features", &out).is_none() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
-    }
+    let _ = lean_check("features", &out);
 }
 
 /// RT1 P2: prefix-operator operands of applications (`cvt (-x)`, `cvt (~~~a)`, `R.mk (!c) (-x)`)
@@ -197,9 +197,7 @@ fn lean_emit_prefix_ops_and_narrow_indices_type_check() {
     for needle in ["SalRt.cvtI8I64 (-x)", "SalRt.cvtU8I64 (~~~a)", "_root_.T.R.mk (!c) (-x)", "SalRt.arrayGetD «$v1» (SalRt.cvtU32I64 «$v2»)", "SalRt.arrayGetD «$v1» (SalRt.cvtI32I64 «$v2»)"] {
         assert!(g.contains(needle), "missing `{needle}` in:\n{g}");
     }
-    if lean_check("prefix_ops", &out).is_none() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
-    }
+    let _ = lean_check("prefix_ops", &out);
 }
 
 /// Track 3 P2: `as Decimal` of compound integer operands. Source `if` / `match` / call operands
@@ -223,7 +221,5 @@ fn lean_emit_decimal_casts_of_compound_operands_type_check() {
     for needle in ["SalRt.decOfInt (SalRt.valI32 «$v", "SalRt.decOfInt (SalRt.valU16 «$v", "SalRt.decOfInt (SalRt.valI32 (if "] {
         assert!(g.contains(needle), "missing `{needle}` in:\n{g}");
     }
-    if lean_check("dec_casts", &out).is_none() {
-        eprintln!("skipping: no Lean 4.36 toolchain (set SAL_LEAN)");
-    }
+    let _ = lean_check("dec_casts", &out);
 }

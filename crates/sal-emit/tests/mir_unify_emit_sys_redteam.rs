@@ -1,11 +1,11 @@
 //! SAL-MIR unification red-team regressions for the systems emitters (`mir_common`, C11, Rust
 //! 2024, WGSL, PLC Structured Text). Every emitted program is checked by the real toolchain
 //! (`cc -std=c11 -Werror`, `rustc -D warnings`, Naga via `sal-wgsl-runner`, MatIEC `iec2c`);
-//! a missing optional tool skips only its own assertions.
+//! a missing tool fails closed unless `SAL_ALLOW_MISSING_TOOLS` lets it skip its own assertions.
 
 mod common;
 
-use common::{TempDir, emit_checked, find_rustc, find_wgsl_runner, locate_matiec};
+use common::{TempDir, emit_checked, find_rustc, require_matiec, require_wgsl_runner};
 use sal_emit::{EmitTarget, emit_module};
 use sal_core::parse_module;
 use std::fs;
@@ -67,7 +67,7 @@ fn p1_1_gate_mir_rejects_unit_bases_outside_the_target() {
 /// Naga (`sal-wgsl-runner`): `Some(Ok(result))`, `Some(Err(()))` on a fault, `None` without the
 /// runner. A hung shader fails the test.
 fn wgsl_run(src: &str, label: &str, call: &str) -> Option<Result<i64, ()>> {
-    let runner = find_wgsl_runner()?;
+    let runner = require_wgsl_runner()?;
     let dir = TempDir::new(&format!("mir_sys_wgsl_{label}"));
     let path = dir.path().join("shader.wgsl");
     fs::write(&path, format!("{}\nfn sys_case() -> i32 {{\n    return {call};\n}}\n", emit(src, EmitTarget::Wgsl, label))).expect("write WGSL");
@@ -217,7 +217,7 @@ fn st_run(src: &str, label: &str, ks: &[i32]) -> Option<Vec<Result<i64, i64>>> {
 /// runs it per `k`: `Ok(result)` or `Err(fault_code)`. `None` without MatIEC.
 fn st_exec(st: &str, label: &str, ks: &[i32]) -> Option<Vec<Result<i64, i64>>> {
     let dir = TempDir::new(&format!("mir_sys_st_{label}"));
-    let exe = locate_matiec()?.compile_entry_i32_into(dir.path(), label, st, true)?;
+    let exe = require_matiec()?.compile_entry_i32_into(dir.path(), label, st, true)?;
     let mut out = Vec::with_capacity(ks.len());
     for &k in ks {
         let run = Command::new(&exe).arg(k.to_string()).output().expect("run ST");

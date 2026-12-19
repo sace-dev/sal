@@ -257,7 +257,7 @@ fn mir_object_for_isa(
         .map_err(|e| AotError::Module(e.to_string()))?;
     let mut obj_mod = ObjectModule::new(builder);
     let (declared, guards) = entry::declare_aot(&mut obj_mod, mir, ptr_ty, entries).map_err(aot_error)?;
-    define_mir(&mut obj_mod, mir, proved, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot).map_err(aot_error)?;
+    define_mir(&mut obj_mod, mir, proved, &declared, ptr_ty, frontend_config, ClifTargetMode::Aot, None).map_err(aot_error)?;
     entry::define_aot_guards(&mut obj_mod, mir, &declared, &guards, ptr_ty, frontend_config).map_err(aot_error)?;
     crate::jit::stack_guard::define_aot_stack_floor(&mut obj_mod).map_err(aot_error)?;
     let product = obj_mod.finish();
