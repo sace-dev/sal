@@ -8,7 +8,8 @@
 //! state gets an `Int64` probe function (`itfReplayP<n>`) that only runs the transition (so a
 //! trap is caught even without other probes), one per scalar leaf of every trace variable that
 //! reads it back from the JIT-compiled state, and one per invariant
-//! `inv<Name>(s: State) returns Bool`. Generated code lives in the root namespace, so it spells
+//! `inv<Name>(s: State) returns Bool` or `invariant<Name>(s: State) returns Bool`.
+//! Generated code lives in the root namespace, so it spells
 //! records, variants and functions of a `namespace` qualified (`Bank::Open`).
 
 use super::parse::{ItfState, ItfTrace, ItfValue};
@@ -249,10 +250,13 @@ fn find_fn<'m>(fns: &[&'m FnDecl], name: &str) -> Option<&'m FnDecl> {
 }
 
 // @sace-calls plain_name
-/// `true` for invariant names: `inv` then an uppercase letter or `_` (`invNoOverdraft`).
+/// `true` for invariant names: `inv` or `invariant` then an uppercase letter or `_`
+/// (`invNoOverdraft`, `invariantAll`).
 fn is_invariant_name(name: &str) -> bool {
-    let next = plain_name(name).strip_prefix("inv").and_then(|rest| rest.chars().next());
-    next.is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+    let plain = plain_name(name);
+    ["invariant", "inv"].iter().any(|prefix| {
+        plain.strip_prefix(prefix).and_then(|rest| rest.chars().next()).is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+    })
 }
 
 /// A resolved trace action: harness body, display text and the effects it needs.
@@ -399,4 +403,20 @@ pub(crate) fn build(module: &Module, trace: &ItfTrace) -> Result<Plan, String> {
     }
     let invariants = invariants.iter().map(|f| qualify_idempotent(&f.sig.namespace, &f.sig.name)).collect();
     Ok(Plan { state, invariants, source, probes: g.probes, steps })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_invariant_name;
+
+    // @sace-calls is_invariant_name
+    #[test]
+    fn invariant_name_matches_inv_and_invariant_prefixes_only() {
+        for good in ["invAll", "inv_bounds", "invariantAll", "invariantBounds", "invariant_bounds", "Bank::invAll", "Bank::invariantAll"] {
+            assert!(is_invariant_name(good), "expected `{good}` to be an invariant name");
+        }
+        for bad in ["inv", "invariant", "invert", "invalid", "invariants", "inv1", "invariant1", "Bank::invert", "Bank::invariants"] {
+            assert!(!is_invariant_name(bad), "expected `{bad}` not to be an invariant name");
+        }
+    }
 }

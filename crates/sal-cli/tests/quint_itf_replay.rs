@@ -341,3 +341,22 @@ fn live_quint_counterexamples_replay() {
 fn assert_trap_line(text: &str, head: &str, tail: &str) {
     assert!(text.lines().any(|l| l.starts_with(head) && l.ends_with(&format!("/{tail}"))), "missing line `{head}…/{tail}` in:\n{text}");
 }
+
+#[test]
+fn invariant_prefix_discovery_accepts_inv_and_invariant_only() {
+    let extra = concat!(
+        "\nfunction invariantAll(s: Vault) returns Bool do\n  return s.total >= 0\nend\n",
+        "function invert(s: Vault) returns Bool do\n  return false\nend\n",
+        "function invalid(s: Vault) returns Bool do\n  return false\nend\n",
+        "function invariants(s: Vault) returns Bool do\n  return false\nend\n",
+    );
+    let src = format!("{VAULT}{extra}");
+    let (ok, text) = replay(&src, &fixture("vault_valid.itf.json"));
+    assert!(ok, "{text}");
+    assert!(text.contains("invariants: invTotalMatchesSlots, invSlotsNonNegative, invariantAll)"), "{text}");
+    assert_lines(&text, &["replay: 8 passed, 0 failed (3 invariant check(s) per state)"]);
+    let violated = src.replace("return s.total >= 0", "return s.total < 0");
+    let (ok, text) = replay(&violated, &fixture("vault_valid.itf.json"));
+    assert!(!ok, "{text}");
+    assert!(text.contains("invariant `invariantAll` is violated"), "{text}");
+}

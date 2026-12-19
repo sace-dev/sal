@@ -7,7 +7,8 @@
 //! The trace variables must be exactly the fields of the state record that `init` returns.
 //! After each step the replay checks, in order, that the transition did not trap (failed `requires` /
 //! `ensures`, overflow, bounds, ..), that every trace variable equals the JIT-computed field,
-//! and that every invariant `inv<Name>(s: State) returns Bool` holds. The first failing state
+//! and that every invariant `inv<Name>(s: State) returns Bool` or
+//! `invariant<Name>(s: State) returns Bool` holds. The first failing state
 //! is reported with its index, action and the trap, the expected-vs-actual diff or the
 //! violated invariant, and `sal test` exits non-zero. A trap names its SAL source location and
 //! the failing clause or expression (see `sal_mir::trap_site`); a trap while reading a trace
