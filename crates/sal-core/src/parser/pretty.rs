@@ -111,7 +111,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         }
         Expr::FieldAccess { base, field, .. } => format!("{}.{field}", postfix_base(base)),
         Expr::Call { callee, args, type_args, .. } => {
-            const RECORD_WRAP_COL: usize = 90;
+            const RECORD_WRAP_COL: usize = 120;
             let type_args: Vec<String> = type_args.iter().map(|t| render_type(t, false)).collect();
             let tlist = type_list(&type_args);
             let items = format_call_arg_items(args);
@@ -215,8 +215,8 @@ pub fn render_signature(sig: &FnSig) -> String {
 
 // @sace-calls type_list
 fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
-    const SIG_EFFECTS_WRAP_COL: usize = 90;
-    const SIG_PARAMS_WRAP_COL: usize = 100;
+    const SIG_EFFECTS_WRAP_COL: usize = 120;
+    const SIG_PARAMS_WRAP_COL: usize = 120;
 
     let head = format!("function {}{}", sig.name, type_list(&sig.type_params));
     let param_items: Vec<String> = sig
@@ -249,7 +249,7 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
         return single_line;
     }
 
-    // Move `effects` onto its own indented line when contracts follow or the header exceeds 90
+    // Move `effects` onto its own indented line when contracts follow or the header exceeds 120
     // columns; across a newline `parse_fn_type` stops before `effects`, so `effects_follows` is false.
     let ret_standalone = if omit_ret {
         String::new()
