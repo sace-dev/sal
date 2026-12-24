@@ -77,9 +77,9 @@ fn comments_around_nested_namespaces_survive() {
 }
 
 #[test]
-fn code_without_comments_is_still_printed_canonically() {
-    let tidy = stored("function f( ) returns Int\n      return 1\nend\n").expect("import");
-    assert!(tidy.contains("function f() returns Int") && tidy.contains("\n  return 1\n"), "{tidy}");
+fn code_without_comments_is_kept_as_written_too() {
+    let src = "function f( ) returns Int\n      return 1\nend\n";
+    assert_eq!(stored(src).as_deref(), Ok(src));
 }
 
 /// A reprint in another layout would make SACE refuse later edits: it splices an edited symbol into

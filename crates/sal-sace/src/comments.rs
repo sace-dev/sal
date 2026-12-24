@@ -1,11 +1,11 @@
-//! Keeping the written text of a `.sal` file, comments included, when it is imported as symbols.
+//! Keeping the comments of a `.sal` file when it is imported as symbols.
 //!
-//! SACE stores a file as its symbols, so a comment survives only inside a symbol body. A symbol is
-//! stored as its canonical print, but keeps its written text when it has comments inside, or when
-//! only its signature is laid out differently: SACE refuses later edits of a symbol whose stored
-//! text differs from the file. Comments between symbols go to the next one (or to the last one, at
-//! the end of a namespace or file). [`check_nothing_lost`] then refuses an import whose projection
-//! would lose a comment or change the program.
+//! SACE stores a file as its symbols, so a comment survives only inside a symbol body. A file is
+//! normally stored as written (see [`crate::layout`]). One that cannot be taken apart by whole
+//! lines is stored here as canonical prints, except where a symbol has comments inside, or only
+//! its signature is laid out differently. Comments between symbols go to the next one (or to the
+//! last one, at the end of a namespace or file). [`check_nothing_lost`] then refuses an import
+//! whose projection would lose a comment or change the program.
 
 use sal_core::lexer::{Comment, Token, TokenKind, split_lines, strip_bom, tokenize_with_comments};
 use sal_core::{Item, Module, parse_module};
@@ -26,15 +26,15 @@ pub(crate) struct ItemComments {
 }
 
 /// One item's tokens (`start..=end`) and the last token that only closes namespaces after it.
-struct Extent {
-    start: usize,
-    end: usize,
+pub(crate) struct Extent {
+    pub start: usize,
+    pub end: usize,
     closed: usize,
 }
 
-struct Source<'a> {
-    lines: Vec<&'a str>,
-    tokens: Vec<Token>,
+pub(crate) struct Source<'a> {
+    pub lines: Vec<&'a str>,
+    pub tokens: Vec<Token>,
     comments: Vec<Comment>,
 }
 
@@ -50,7 +50,35 @@ fn is_word(token: &Token, words: &[&str]) -> bool {
     matches!(&token.kind, TokenKind::Ident(word) if words.contains(&word.as_str()))
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    /// `None` when `src` has no tokens the lexer accepts.
+    pub(crate) fn read(src: &'a str) -> Option<Self> {
+        let src = strip_bom(src);
+        let (mut tokens, comments) = tokenize_with_comments(src).ok()?;
+        tokens.retain(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
+        Some(Self { lines: split_lines(src), tokens, comments })
+    }
+
+    /// First token of every item of `module`, in order.
+    // @sace-calls start_of
+    fn starts(&self, module: &Module) -> Option<Vec<usize>> {
+        let mut starts = Vec::with_capacity(module.items.len());
+        for item in &module.items {
+            let floor = starts.last().map_or(0, |&s: &usize| s + 1);
+            starts.push(self.start_of(item, floor)?);
+        }
+        Some(starts)
+    }
+
+    /// The tokens of every item of `module`.
+    // @sace-calls starts
+    // @sace-calls extent
+    pub(crate) fn extents(&self, module: &Module) -> Option<Vec<Option<Extent>>> {
+        let starts = self.starts(module)?;
+        let limit = |i: usize| starts.get(i + 1).copied().unwrap_or(self.tokens.len());
+        Some(starts.iter().enumerate().map(|(i, &s)| self.extent(s, limit(i))).collect())
+    }
+
     /// First token of `item`: its span's token, or what precedes it on that line, or a
     /// `public`/`private` on a line of its own above.
     // @sace-calls is_word
@@ -125,24 +153,16 @@ impl Source<'_> {
 /// The text and comments each item of `module` (parsed from `src`) has to carry. An item whose
 /// place in the text is unclear is reprinted; [`check_nothing_lost`] then reports what that costs.
 // @sace-calls at
-// @sace-calls start_of
-// @sace-calls extent
+// @sace-calls read
+// @sace-calls starts
+// @sace-calls extents
 // @sace-calls text
 // @sace-calls own_lines
 pub(crate) fn item_comments(src: &str, module: &Module) -> Vec<ItemComments> {
     let nothing = || module.items.iter().map(|_| ItemComments::default()).collect();
-    let src = strip_bom(src);
-    let Ok((mut tokens, comments)) = tokenize_with_comments(src) else { return nothing() };
-    tokens.retain(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
-    let source = Source { lines: split_lines(src), tokens, comments };
-    let mut starts = Vec::with_capacity(module.items.len());
-    for item in &module.items {
-        let floor = starts.last().map_or(0, |&s: &usize| s + 1);
-        let Some(start) = source.start_of(item, floor) else { return nothing() };
-        starts.push(start);
-    }
-    let limit = |i: usize| starts.get(i + 1).copied().unwrap_or(source.tokens.len());
-    let extents: Vec<Option<Extent>> = starts.iter().enumerate().map(|(i, &s)| source.extent(s, limit(i))).collect();
+    let Some(source) = Source::read(src) else { return nothing() };
+    let Some(starts) = source.starts(module) else { return nothing() };
+    let Some(extents) = source.extents(module) else { return nothing() };
     let mut out = Vec::with_capacity(extents.len());
     let mut from = 0;
     for (i, extent) in extents.iter().enumerate() {

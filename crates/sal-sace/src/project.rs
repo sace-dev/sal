@@ -1,168 +1,145 @@
-//! Projecting SACE containers back to `.sal` source text, coalescing consecutive symbols that share
-//! an identical outer `namespace <path> ... end` wrapper into a single block.
+//! Projecting SACE containers back to `.sal` source text. Neighbouring symbols that share their
+//! outer `namespace <path> ... end` lines are printed inside one such block.
 
+use crate::record::{FileLayout, Spot};
+use crate::wrapper::{Level, Unwrapped, is_shifted, push_lines, split_blank_lines, unwrap};
 use sace_model::{ContainerId, ProjectedContainer, Snapshot, SymbolMapEntry};
-use sal_core::lexer::{TokenKind, count_lines, split_lines, tokenize_with_comments};
-use sal_core::parse_module;
+use sal_core::lexer::count_lines;
 use std::collections::BTreeMap;
 
-const fn is_line_break(c: char) -> bool {
-    matches!(
-        c,
-        '\n' | '\r'
-            | '\u{0b}'
-            | '\u{0c}'
-            | '\u{1c}'
-            | '\u{1d}'
-            | '\u{1e}'
-            | '\u{85}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
+/// A namespace block the text is inside of, closed by the last symbol in it.
+struct Open {
+    path: Vec<String>,
+    footer: String,
+    after: String,
+    /// Whether a comment stands at this `end` or at one around it, so that the last symbol owns
+    /// all lines from here to there.
+    noted: bool,
 }
 
-// @sace-calls is_line_break
-fn split_namespace_wrapper(body: &str) -> Option<(&str, &str)> {
-    let mut chars = body.char_indices().peekable();
-    let (header_end, after_header_start) = loop {
-        let (at, c) = chars.next()?;
-        if is_line_break(c) {
-            if c == '\r' {
-                chars.next_if(|&(_, next)| next == '\n');
+impl Open {
+    /// The blocks of `levels` that are inside `outer`.
+    // @sace-calls closes_with_note
+    fn all(outer: &[Self], levels: &[Level<'_>]) -> Vec<Self> {
+        let mut noted = outer.last().is_some_and(|block| block.noted);
+        let block = |level: &Level<'_>| {
+            noted |= level.closes_with_note();
+            Self {
+                path: level.path.clone(),
+                footer: level.footer.to_owned(),
+                after: level.after.to_owned(),
+                noted,
             }
-            let next = chars.peek().map_or(body.len(), |&(i, _)| i);
-            break (at, next);
-        }
-    };
-    let header_line = body.get(..header_end)?;
-    let rest = body.get(after_header_start..)?;
-    let trimmed = rest.trim_end_matches(|c: char| c == ' ' || c == '\t' || is_line_break(c));
-    let last_line_start = trimmed
-        .char_indices()
-        .rev()
-        .find(|&(_, c)| is_line_break(c))
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let closing_line = trimmed.get(last_line_start..)?;
-    if closing_line.trim_matches([' ', '\t']) != "end" {
-        return None;
+        };
+        levels.iter().map(block).collect()
     }
-    let inner = rest.get(..last_line_start)?;
-    Some((header_line, inner))
 }
 
-// @sace-calls tokenize_with_comments
-fn parse_namespace_header(line: &str) -> Option<Vec<String>> {
-    if !line.trim_start_matches([' ', '\t']).starts_with("namespace") {
-        return None;
+/// The text so far, the lines in it, and the blocks around its end.
+#[derive(Default)]
+struct Printer {
+    text: String,
+    lines: usize,
+    counted: usize,
+    open: Vec<Open>,
+    entries: Vec<SymbolMapEntry>,
+}
+
+impl Printer {
+    /// How many lines stand before byte `at`, counted exactly as the lexer counts them
+    /// (`str::lines` misses a lone `\r`).
+    fn lines_before(&mut self, at: usize) -> Result<u32, String> {
+        self.lines += count_lines(self.text.get(self.counted..at).unwrap_or_default());
+        self.counted = at;
+        u32::try_from(self.lines).map_err(|_| "too many lines".to_owned())
     }
-    let (tokens, comments) = tokenize_with_comments(line).ok()?;
-    if !comments.is_empty() {
-        return None;
-    }
-    let meaningful: Vec<&TokenKind> = tokens
-        .iter()
-        .map(|t| &t.kind)
-        .filter(|k| !matches!(k, TokenKind::Eof))
-        .collect();
-    if meaningful.len() < 2 || !meaningful.len().is_multiple_of(2) {
-        return None;
-    }
-    match meaningful.first()? {
-        TokenKind::Ident(word) if word == "namespace" => {}
-        _ => return None,
-    }
-    let mut segments = Vec::with_capacity(meaningful.len() / 2);
-    for (idx, kind) in meaningful.iter().skip(1).enumerate() {
-        if idx.is_multiple_of(2) {
-            match kind {
-                TokenKind::Ident(seg) => segments.push(seg.clone()),
-                _ => return None,
+
+    /// Closes the blocks inside the outer `keep`. Comments at an `end` belong to the last symbol.
+    // @sace-calls push_lines
+    fn close(&mut self, keep: usize) {
+        while self.open.len() > keep {
+            let Some(block) = self.open.pop() else { break };
+            push_lines(&mut self.text, &block.footer, false);
+            if block.noted || !self.open.is_empty() {
+                push_lines(&mut self.text, &block.after, false);
             }
-        } else if !matches!(kind, TokenKind::Dot) {
-            return None;
+            if block.noted
+                && let Some(entry) = self.entries.last_mut()
+            {
+                entry.end_byte = self.text.len();
+            }
         }
     }
-    Some(segments)
-}
 
-/// If `body` opens with `namespace <path>` and closes with its matching outer `end`, returns the
-/// canonical dotted `<path>` and the inner text between them. Verified via [`parse_module`] so an
-/// inner `end`, multiple top-level blocks, or comments outside the wrapper are never stripped.
-// @sace-calls split_namespace_wrapper
-// @sace-calls parse_namespace_header
-// @sace-calls parse_module
-fn unwrap_outer_namespace(body: &str) -> Option<(String, &str)> {
-    let (header_line, inner) = split_namespace_wrapper(body)?;
-    let segments = parse_namespace_header(header_line)?;
-    let outer_mod = parse_module(body).ok()?;
-    if outer_mod.items.is_empty() {
-        return None;
-    }
-    let inner_mod = parse_module(inner).ok()?;
-    if inner_mod.items.len() != outer_mod.items.len() {
-        return None;
-    }
-    for (outer_item, inner_item) in outer_mod.items.iter().zip(&inner_mod.items) {
-        let outer_ns = outer_item.namespace_path();
-        let inner_ns = inner_item.namespace_path();
-        if outer_item.kind_name() != inner_item.kind_name()
-            || outer_item.name() != inner_item.name()
-            || outer_item.visibility() != inner_item.visibility()
-            || outer_ns.len() != segments.len() + inner_ns.len()
-            || outer_ns.get(..segments.len()) != Some(segments.as_slice())
-            || outer_ns.get(segments.len()..) != Some(inner_ns)
-        {
-            return None;
+    /// Prints the lines that open `levels`, and returns where the first one with a comment starts.
+    // @sace-calls all
+    // @sace-calls opens_with_note
+    // @sace-calls push_lines
+    fn open(&mut self, levels: &[Level<'_>]) -> Option<usize> {
+        let mut noted = None;
+        self.open.extend(Open::all(&self.open, levels));
+        for level in levels {
+            if level.opens_with_note() {
+                noted.get_or_insert(self.text.len());
+            }
+            push_lines(&mut self.text, level.before, false);
+            push_lines(&mut self.text, level.header, false);
         }
+        noted
     }
-    Some((segments.join("."), inner))
-}
 
-// @sace-calls split_lines
-// @sace-calls is_line_break
-fn push_inner_body(out: &mut String, inner: &str) {
-    let already_indented = split_lines(inner)
-        .into_iter()
-        .filter(|line| !line.trim().is_empty())
-        .all(|line| line.starts_with(' ') || line.starts_with('\t'));
-    if already_indented {
-        out.push_str(inner);
-        return;
-    }
-    let mut pos = 0;
-    let mut chars = inner.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        if !is_line_break(c) {
-            continue;
-        }
-        let line = inner.get(pos..at).unwrap_or_default();
-        if c == '\r' {
-            chars.next_if(|&(_, next)| next == '\n');
-        }
-        let next_pos = chars.peek().map_or(inner.len(), |&(next, _)| next);
-        let brk = inner.get(at..next_pos).unwrap_or_default();
-        if !line.trim().is_empty() {
-            out.push_str("  ");
-        }
-        out.push_str(line);
-        out.push_str(brk);
-        pos = next_pos;
-    }
-    if pos < inner.len() {
-        let line = inner.get(pos..).unwrap_or_default();
-        if !line.trim().is_empty() {
-            out.push_str("  ");
-        }
-        out.push_str(line);
+    // @sace-calls all
+    // @sace-calls opens_with_note
+    // @sace-calls push_lines
+    // @sace-calls split_blank_lines
+    // @sace-calls lines_before
+    fn symbol(
+        &mut self,
+        id: &str,
+        symbol: &Unwrapped<'_>,
+        spot: &Spot,
+        usual_gap: &str,
+        shifted: bool,
+    ) -> Result<(), String> {
+        let shared = self
+            .open
+            .iter()
+            .zip(&symbol.levels)
+            .take_while(|(open, level)| {
+                !open.noted && !level.opens_with_note() && open.path == level.path
+            })
+            .take(spot.shares.unwrap_or(usize::MAX))
+            .count();
+        self.close(shared);
+        self.open = Open::all(&[], symbol.levels.get(..shared).unwrap_or_default());
+        let usual_gap = if self.text.is_empty() { "" } else { usual_gap };
+        self.text
+            .push_str(spot.above.as_deref().unwrap_or(usual_gap));
+        let noted = self.open(symbol.levels.get(shared..).unwrap_or_default());
+        let (above, lines, below) = split_blank_lines(symbol.inner);
+        push_lines(&mut self.text, above, false);
+        let start_byte = noted.unwrap_or(self.text.len());
+        let line_offset = self.lines_before(start_byte)?;
+        push_lines(&mut self.text, lines, shifted);
+        let end_byte = self.text.len();
+        push_lines(&mut self.text, below, false);
+        self.entries.push(SymbolMapEntry {
+            start_byte,
+            end_byte,
+            symbol_id: Some(id.to_owned()),
+            line_offset,
+        });
+        Ok(())
     }
 }
 
 /// Project one container to `.sal` text and exact per-symbol byte/line map entries.
-/// Consecutive live symbols sharing the exact same outer `namespace <path> ... end` wrapper are
-/// coalesced into a single `namespace <path> ... end` block.
-// @sace-calls count_lines
-// @sace-calls unwrap_outer_namespace
-// @sace-calls push_inner_body
+// @sace-calls of
+// @sace-calls spots
+// @sace-calls unwrap
+// @sace-calls is_shifted
+// @sace-calls symbol
+// @sace-calls close
 pub fn render_container_projection(
     snapshot: &Snapshot,
     container_id: &ContainerId,
@@ -171,72 +148,49 @@ pub fn render_container_projection(
         .containers
         .get(container_id)
         .ok_or_else(|| format!("unknown container `{container_id}`"))?;
-    let mut text = String::new();
-    let mut entries = Vec::new();
-    let mut line_offset: u32 = 0;
-    let mut open_ns: Option<String> = None;
+    let layout = FileLayout::of(ctr)?;
+    let members: Vec<_> = ctr
+        .members
+        .iter()
+        .filter_map(|id| snapshot.symbols.get(id).filter(|sv| sv.alive))
+        .collect();
+    let mut printer = Printer::default();
     let mut prev_top_use = false;
-
-    for sym_id in &ctr.members {
-        let Some(sv) = snapshot.symbols.get(sym_id) else {
-            continue;
-        };
-        if !sv.alive {
-            continue;
-        }
-        let unwrapped = unwrap_outer_namespace(&sv.body);
-        let same_ns = matches!(
-            (&open_ns, &unwrapped),
-            (Some(cur), Some((next, _))) if cur == next
-        );
-        if !same_ns && open_ns.take().is_some() {
-            text.push_str("end\n");
-            line_offset = line_offset.saturating_add(1);
-        }
-        let is_top_use = sv.kind == "use" && unwrapped.is_none();
-        if !(text.is_empty() || (prev_top_use && is_top_use)) {
-            text.push('\n');
-            line_offset = line_offset.saturating_add(1);
-        }
-        prev_top_use = is_top_use;
-        if !same_ns
-            && let Some((ns, _)) = &unwrapped
-        {
-            text.push_str("namespace ");
-            text.push_str(ns);
-            text.push('\n');
-            line_offset = line_offset.saturating_add(1);
-            open_ns = Some(ns.clone());
-        }
-        let start_byte = text.len();
-        if let Some((_, inner)) = unwrapped {
-            push_inner_body(&mut text, inner);
+    for (sv, spot) in members.iter().zip(layout.spots(&members)) {
+        let symbol = unwrap(&sv.body);
+        let is_top_use = sv.kind == "use" && symbol.levels.is_empty();
+        let usual_gap = if prev_top_use && is_top_use {
+            ""
         } else {
-            text.push_str(&sv.body);
-        }
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        let end_byte = text.len();
-        // Lines counted exactly as the lexer counts them (`str::lines` misses a lone `\r`).
-        let sym_lines = count_lines(text.get(start_byte..).unwrap_or_default());
-        let sym_lines = u32::try_from(sym_lines).map_err(|_| "too many lines".to_owned())?;
-        entries.push(SymbolMapEntry {
-            start_byte,
-            end_byte,
-            symbol_id: Some(sym_id.clone()),
-            line_offset,
-        });
-        line_offset = line_offset.saturating_add(sym_lines);
+            layout.gap.as_deref().unwrap_or("\n")
+        };
+        let shifted = !layout.as_written && is_shifted(&symbol);
+        printer.symbol(&sv.symbol_id, &symbol, &spot, usual_gap, shifted)?;
+        prev_top_use = is_top_use;
     }
-
-    if open_ns.is_some() {
-        text.push_str("end\n");
+    printer.close(0);
+    if let Some(end) = layout.end.filter(|_| printer.text.ends_with('\n')) {
+        printer.text.pop();
+        if let Some(entry) = printer.entries.last_mut() {
+            let kept = printer.text.len() + usize::from(end.starts_with('\n'));
+            entry.end_byte = entry.end_byte.min(kept);
+        }
+        printer.text.push_str(&end);
     }
-
-    let mut files = BTreeMap::new();
-    files.insert(ctr.path_meta.clone(), text);
-    let mut maps = BTreeMap::new();
-    maps.insert(ctr.path_meta.clone(), entries);
+    let files = BTreeMap::from([(ctr.path_meta.clone(), printer.text)]);
+    let maps = BTreeMap::from([(ctr.path_meta.clone(), printer.entries)]);
     Ok(ProjectedContainer { files, maps })
+}
+
+/// How many lines of the stored `body` stand above the ones its map entry starts with.
+// @sace-calls unwrap
+// @sace-calls split_blank_lines
+pub(crate) fn lines_above_entry(body: &str) -> usize {
+    let symbol = unwrap(body);
+    let noted = symbol.levels.iter().find(|level| level.opens_with_note());
+    let start = noted.map_or_else(
+        || symbol.inner_start + split_blank_lines(symbol.inner).0.len(),
+        |level| level.start,
+    );
+    count_lines(body.get(..start).unwrap_or_default())
 }

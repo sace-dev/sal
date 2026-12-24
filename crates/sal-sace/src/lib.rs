@@ -13,12 +13,15 @@
 pub mod cache;
 mod derived;
 mod import;
+mod layout;
 pub mod manifest;
+mod record;
 mod project;
 mod refs;
 mod rename;
 pub mod store;
 mod validate;
+mod wrapper;
 
 pub use cache::{
     CacheStats, ContentKey, SalValidationCache, ScopedValidationReport, plan_work_set,
@@ -167,6 +170,16 @@ impl LanguageAdapter for SalAdapter {
 
     fn language_for_path(&self, path: &str) -> Option<String> {
         Self::is_sal_path(path).then(|| LANGUAGE.to_string())
+    }
+
+    /// Calls and types `symbol` names that no stored edge leads to yet (see [`derived`]).
+    // @sace-calls analysis_seed_patterns
+    fn analysis_seed_patterns(&self, symbol: &SymbolVersion) -> Vec<String> {
+        if symbol.language == LANGUAGE {
+            derived::analysis_seed_patterns(symbol)
+        } else {
+            Vec::new()
+        }
     }
 
     fn rename_symbol_body(
