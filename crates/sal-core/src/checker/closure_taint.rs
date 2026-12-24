@@ -155,6 +155,7 @@ impl Taint<'_> {
                         self.leaks.push((*span, format!("closure exposes secret `{name}` through its `{ret}` result; it must stay wrapped in `Secret<T>`")));
                     }
                 }
+                Stmt::Fiber(fiber) => fiber.arms.iter().for_each(|arm| self.block(ret, arm.binding.as_slice(), false, &arm.body)),
                 _ => stmt.visit_children(|child| {
                     if let AstChild::Block(b) = child {
                         self.block(ret, &[], false, b);

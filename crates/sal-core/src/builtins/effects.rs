@@ -10,9 +10,9 @@ pub struct EffectSpec {
     pub is_secret_sink: bool,
     /// May block or suspend the caller (`ResourceFacts::may_suspend`).
     pub may_suspend: bool,
-    /// Needs a hosted target (`TargetProfile::hosted_effects`: `alloc`, `io`, `log`, `net`, `ffi`).
+    /// Needs a hosted target (`TargetProfile::hosted_effects`: every effect but `hw`).
     pub is_hosted: bool,
-    /// Raises the symbol's capability tier to `CapabilityTier::Alloc` (`alloc`, `io`, `log`, `net`).
+    /// Raises the symbol's capability tier to `CapabilityTier::Alloc` (`alloc`, `io`, `log`, `net`, `concurrent`).
     pub needs_alloc_tier: bool,
 }
 
@@ -34,6 +34,9 @@ pub const EFFECT_SPECS: &[EffectSpec] = &[
     e("net", true, true, true, true),
     e("hw", true, false, false, false),
     e("ffi", true, false, true, false),
+    // Starts, joins or talks to fibers. What a value reaches stays inside the program, so this is
+    // no sink (`kernels/effects.sal` of `sal-selfhost` proves the same row).
+    e("concurrent", false, true, true, true),
 ];
 
 /// Which [`EffectSpec`] flag a derived name list selects.
@@ -114,7 +117,7 @@ mod tests {
             assert!(EffectSet::is_valid_effect(name) && is_known_effect(name), "{name}");
         }
         assert!(!is_known_effect("async") && !EffectSet::is_valid_effect("async"));
-        assert_eq!((SECRET_SINK_EFFECTS.len(), SUSPEND_EFFECTS), (5, ["io", "net"]));
+        assert_eq!((SECRET_SINK_EFFECTS.len(), SUSPEND_EFFECTS), (5, ["io", "net", "concurrent"]));
         assert!(effect_spec("alloc").is_some_and(|s| s.is_hosted && s.needs_alloc_tier));
         assert!(effect_spec("ffi").is_some_and(|s| s.is_hosted && !s.needs_alloc_tier));
         assert!(effect_spec("hw").is_some_and(|s| !s.is_hosted && !s.needs_alloc_tier));

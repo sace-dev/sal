@@ -266,6 +266,12 @@ fn erase_nested_in_stmts(stmts: &mut [Stmt], widths: &BTreeMap<String, IntWidth>
                 erase_nested_in_stmts(body, widths);
             }
             Stmt::Defer { body, .. } => erase_nested_in_stmts(body, widths),
+            Stmt::Fiber(fiber) => {
+                for arm in &mut fiber.arms {
+                    arm.args.iter_mut().for_each(|arg| erase_nested_in_expr(&mut arg.expr, widths));
+                    erase_nested_in_stmts(&mut arm.body, widths);
+                }
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 erase_nested_in_expr(scrutinee, widths);
                 arms.iter_mut().for_each(|a| erase_nested_in_stmts(&mut a.body, widths));

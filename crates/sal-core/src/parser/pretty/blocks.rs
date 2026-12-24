@@ -8,6 +8,7 @@
 //! Anywhere else an `if` / `match` expression statement is parenthesised, since bare it would
 //! re-parse as an `if` / `match` statement.
 
+use super::fibers::{fiber_end_line, format_fiber};
 use super::{format_params, render_expr, render_type};
 use crate::ast::{Expr, MatchArm, Pattern, Stmt, TypeExpr};
 use std::fmt::Write as _;
@@ -122,7 +123,7 @@ fn expr_if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt
     then_body.last().map_or(header_line, stmt_end_line)
 }
 
-fn expr_end_line(expr: &Expr) -> u32 {
+pub(super) fn expr_end_line(expr: &Expr) -> u32 {
     let start = expr.span().line;
     if start == 0 {
         return 0;
@@ -159,7 +160,7 @@ fn expr_end_line(expr: &Expr) -> u32 {
     }
 }
 
-fn stmt_end_line(stmt: &Stmt) -> u32 {
+pub(super) fn stmt_end_line(stmt: &Stmt) -> u32 {
     let start = stmt.span().line;
     if start == 0 {
         return 0;
@@ -181,6 +182,8 @@ fn stmt_end_line(stmt: &Stmt) -> u32 {
             arms.last().map_or(start.max(expr_end_line(scrutinee)), |a| a.body.last().map_or(a.span.line, stmt_end_line)) + 1
         }
         Stmt::Defer { body, .. } => body.last().map_or(start, stmt_end_line),
+        // @sace-calls fiber_end_line
+        Stmt::Fiber(fiber) => fiber_end_line(fiber),
         Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => start,
     }
 }
@@ -282,6 +285,8 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
                 for inner in body { format_stmt(out, inner, indent); }
             }
         }
+        // @sace-calls format_fiber
+        Stmt::Fiber(fiber) => format_fiber(out, fiber, indent),
         Stmt::Break(_) => { let _ = writeln!(out, "{pad}break"); }
         Stmt::Continue(_) => { let _ = writeln!(out, "{pad}continue"); }
         Stmt::Match { scrutinee, arms, .. } => {

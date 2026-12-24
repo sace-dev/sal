@@ -93,7 +93,8 @@ impl Parser {
                         line: esp.line,
                         col: esp.col,
                         message: format!(
-                            "unknown effect `{eff}` (allowed effects: alloc, io, log, net, hw, ffi)"
+                            "unknown effect `{eff}` (allowed effects: {})",
+                            crate::builtins::effects::effect_list()
                         ),
                     });
                 }

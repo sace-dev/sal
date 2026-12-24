@@ -278,6 +278,11 @@ impl Parser {
         if self.at_var_decl() {
             return self.parse_let();
         }
+        // @sace-calls fiber_ahead
+        // @sace-calls parse_fiber
+        if let Some(kind) = self.fiber_ahead() {
+            return self.parse_fiber(kind);
+        }
         match self.peek_kind() {
             TokenKind::Let => self.parse_let(),
             TokenKind::If => self.parse_if(),

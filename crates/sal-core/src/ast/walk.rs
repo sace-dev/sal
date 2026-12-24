@@ -51,6 +51,14 @@ impl Stmt {
                 }
             }
             Self::Defer { body, .. } => visit(AstChild::Block(body)),
+            Self::Fiber(fiber) => {
+                for arm in &fiber.arms {
+                    for arg in &arm.args {
+                        visit(AstChild::Expr(&arg.expr));
+                    }
+                    visit(AstChild::Block(&arm.body));
+                }
+            }
             Self::Return { value: None, .. } | Self::Break(_) | Self::Continue(_) => {}
         }
     }

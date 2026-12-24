@@ -338,6 +338,7 @@ impl<'a> Interpreter<'a> {
             Stmt::Return { value, .. } => Ok(Some(match value { Some(e) => self.expr(frame, e, Some(ret))?, None => Value::Unit })),
             Stmt::Expr { expr, .. } => { self.expr(frame, expr, None)?; Ok(None) }
             Stmt::Defer { .. } => Ok(None),
+            Stmt::Fiber(fiber) => Err(runtime(format!("`{}` needs the fiber runtime", fiber.kind.word())).into()),
         }
     }
     fn unwind_defers(&mut self, frame: &mut Frame, defers: &[&[Stmt]], ret: &TypeExpr) -> Flow<()> {

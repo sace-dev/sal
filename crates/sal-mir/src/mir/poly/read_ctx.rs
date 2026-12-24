@@ -77,6 +77,9 @@ fn in_stmt<'a>(s: &'a Stmt, args: &[CallArg], value_block: bool) -> Option<ReadS
         }
         Stmt::ForEach { iter, body, .. } => in_root(iter, Root::Other, args).or_else(|| in_stmts(body, args, false)),
         Stmt::Defer { body, .. } => in_stmts(body, args, false),
+        Stmt::Fiber(fiber) => fiber.arms.iter().find_map(|a| {
+            a.args.iter().find_map(|arg| in_root(&arg.expr, Root::Other, args)).or_else(|| in_stmts(&a.body, args, false))
+        }),
         Stmt::Match { scrutinee, arms, .. } => {
             in_root(scrutinee, Root::Scrutinee(arms), args).or_else(|| arms.iter().find_map(|a| in_stmts(&a.body, args, false)))
         }
@@ -167,6 +170,8 @@ fn reads_only_stmts(stmts: &[Stmt], names: &[String]) -> bool {
         Stmt::ForRange { start, end, body, .. } => reads_only(start, names, true) && reads_only(end, names, true) && reads_only_stmts(body, names),
         Stmt::ForEach { iter, body, .. } => reads_only(iter, names, true) && reads_only_stmts(body, names),
         Stmt::Defer { body, .. } => reads_only_stmts(body, names),
+        // Another fiber may keep the binding.
+        Stmt::Fiber(_) => false,
         Stmt::Match { scrutinee, arms, .. } => reads_only(scrutinee, names, false) && arms.iter().all(|a| reads_only_stmts(&a.body, names)),
         Stmt::Break(_) | Stmt::Continue(_) => true,
     })
@@ -241,6 +246,7 @@ pub(super) fn any_in_stmts(stmts: &[Stmt], pred: &mut dyn FnMut(&Expr) -> bool) 
         Stmt::ForRange { start, end, body, .. } => any_in_expr(start, pred) || any_in_expr(end, pred) || any_in_stmts(body, pred),
         Stmt::ForEach { iter, body, .. } => any_in_expr(iter, pred) || any_in_stmts(body, pred),
         Stmt::Defer { body, .. } => any_in_stmts(body, pred),
+        Stmt::Fiber(fiber) => fiber.arms.iter().any(|a| a.args.iter().any(|arg| any_in_expr(&arg.expr, pred)) || any_in_stmts(&a.body, pred)),
         Stmt::Match { scrutinee, arms, .. } => any_in_expr(scrutinee, pred) || arms.iter().any(|a| any_in_stmts(&a.body, pred)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| any_in_expr(v, pred)),
         Stmt::Expr { expr, .. } => any_in_expr(expr, pred),

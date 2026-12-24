@@ -211,6 +211,7 @@ fn stmts_have_old(stmts: &[Stmt]) -> bool {
         Stmt::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_old),
         Stmt::Defer { body, .. } => stmts_have_old(body),
+        Stmt::Fiber(fiber) => fiber.arms.iter().any(|a| a.args.iter().any(|arg| expr_has_old(&arg.expr)) || stmts_have_old(&a.body)),
         Stmt::Break(_) | Stmt::Continue(_) => false,
     })
 }

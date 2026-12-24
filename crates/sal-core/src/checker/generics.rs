@@ -62,6 +62,7 @@ impl SymbolTable {
             TypeExpr::Named(n) if is_type_param_name(n) => scope.contains(n),
             TypeExpr::Named(n) => {
                 types::has_flag(n, types::SCALAR)
+                    || n == super::fibers::SCOPE_TYPE
                     || self.units.contains_key(n)
                     || self.type_aliases.contains_key(n)
                     || self.interfaces.contains_key(n)

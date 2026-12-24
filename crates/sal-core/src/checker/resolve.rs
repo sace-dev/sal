@@ -171,7 +171,7 @@ impl Resolver<'_> {
         sig.name = own_name(&self.namespace, &sig.name);
     }
 
-    fn expr(&mut self, expr: &mut Expr) {
+    pub(super) fn expr(&mut self, expr: &mut Expr) {
         match expr {
             Expr::Var(name, span) if !self.locals.contains(name.as_str()) => self.name(name, *span, Lookup::Value),
             Expr::Call { callee, args, span, type_args } => {
@@ -286,6 +286,8 @@ impl Resolver<'_> {
                 }
                 Stmt::Return { value: Some(value), .. } | Stmt::Expr { expr: value, .. } => self.expr(value),
                 Stmt::Defer { body, .. } => self.block(body),
+                // @sace-calls fiber
+                Stmt::Fiber(fiber) => self.fiber(fiber),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }

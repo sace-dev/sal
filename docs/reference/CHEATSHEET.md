@@ -26,7 +26,7 @@ Quick lookup for SAL syntax, types, intrinsics, contracts, and CLI commands. See
 | `edit` | Exclusive mutable access to a writable place; pass `edit place`. |
 | `take` | Transfers ownership of a whole variable; pass `take varName`. |
 | `effects none` (default) | Pure function (clause may be omitted). |
-| `effects [...]` | Declared effect budget from `alloc`, `io`, `log`, `net`, `hw`, `ffi`. |
+| `effects [...]` | Declared effect budget from `alloc`, `io`, `log`, `net`, `hw`, `ffi`, `concurrent`. |
 
 ```sal
 namespace bank
@@ -82,6 +82,7 @@ end
 | Range / Collection loop | `for i in lo..hi ... end` (half-open `lo <= i < hi`) · `for x in xs ... end` (borrows `xs` immutably) |
 | Condition loop / Jump | `while cond ... end` · `break` · `continue` (cannot drop unconsumed `must`) |
 | Scope cleanup | `defer <stmt>` (runs in LIFO order on every exit from the enclosing block) |
+| Fibers (`effects [concurrent]`) | `scope s do ... end` · `spawn(edit s, take x) do ... end` · `select case recv(edit rx) => value ... case send(edit tx, take value) ... case after(ms) ... case cancelled ... case closed ... end` (Stage 0 checks these, only `sal3` compiles them) |
 | Return / Propagate | `return [expr]` · `try expr` (unwraps `Result::Ok` or early-returns `Err`) |
 | Postfix / Nested index | `xs[i]` (`= arrayGet(xs, i)`) · `arraySet(edit xs, i, v)` · `arraySet(edit a[i], j, v)` |
 | Closure literal | `function(mode x: T) returns R effects [...] do ... end` (`do` is mandatory) |

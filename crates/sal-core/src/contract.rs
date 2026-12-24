@@ -300,6 +300,12 @@ fn collect_stmt_refs(stmt: &Stmt, refs: &mut Refs) {
             collect_expr_refs(scrutinee, refs);
             arms.iter().for_each(|arm| collect_arm_refs(arm, refs));
         }
+        Stmt::Fiber(fiber) => {
+            for arm in &fiber.arms {
+                arm.args.iter().for_each(|arg| collect_expr_refs(&arg.expr, refs));
+                collect_scoped(refs, arm.binding.as_slice(), |refs| collect_block(&arm.body, refs));
+            }
+        }
         _ => stmt.visit_children(|child| match child {
             AstChild::Expr(e) => collect_expr_refs(e, refs),
             AstChild::Block(b) => collect_block(b, refs),

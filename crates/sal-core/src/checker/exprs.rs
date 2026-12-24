@@ -235,7 +235,37 @@ impl<'a> FnChecker<'a> {
         Some(ty)
     }
 
+    /// The type of the place that an `edit` argument lends out. That neither copies nor moves it,
+    /// so the place may be a linear `must` field: its record keeps the obligation.
     // @sace-calls borrow_local
+    // @sace-calls field_type
+    pub(super) fn borrow_place(&mut self, place: &Expr) -> Option<TypeExpr> {
+        match place {
+            Expr::Var(name, at) if self.locals.contains_key(name) => self.borrow_local(name, *at),
+            Expr::FieldAccess { base, field, span } if place.root_var().is_some_and(|root| self.locals.contains_key(root)) => {
+                let base_ty = self.borrow_place(base)?;
+                self.field_type(&base_ty, field, *span).map(|(_, ty)| ty)
+            }
+            _ => self.check_expr(place),
+        }
+    }
+
+    /// The record that `base_ty` is and the type of its field.
+    // @sace-calls record_instance
+    fn field_type(&mut self, base_ty: &TypeExpr, field: &str, span: Span) -> Option<(String, TypeExpr)> {
+        let Some((rec_name, fields)) = self.table.record_instance(base_ty) else {
+            self.push(span, format!("cannot access field `{field}` on non-record type `{base_ty}`"), None);
+            return None;
+        };
+        let Some(found) = fields.iter().find(|f| f.name == field) else {
+            self.push(span, format!("record `{rec_name}` has no field `{field}`"), None);
+            return None;
+        };
+        Some((rec_name.to_string(), found.ty.clone()))
+    }
+
+    // @sace-calls borrow_local
+    // @sace-calls field_type
     fn check_field_access(&mut self, base: &Expr, field: &str, span: Span) -> Option<TypeExpr> {
         // A projection borrows its local base. Only a destructuring move may
         // extract a field that carries a linear obligation of its own.
@@ -244,26 +274,16 @@ impl<'a> FnChecker<'a> {
         } else {
             self.check_expr(base)?
         };
-        // @sace-calls record_instance
-        if let Some((rec_name, fields)) = self.table.record_instance(&base_ty) {
-            if let Some(f) = fields.iter().find(|f| f.name == field) {
-                if self.table.is_must_type(&f.ty)
-                    && !matches!(base, Expr::Var(name, _) if name.starts_with("$take"))
-                {
-                    if let Expr::Var(name, at) = base {
-                        self.check_var(name, *at, false, None);
-                    } else {
-                        // @sace-calls copy_field_hint
-                        self.push(span, format!("cannot copy linear field `{field}`; destructure with `take`"), Some(super::hints::copy_field_hint(&rec_name, field)));
-                    }
-                }
-                return Some(f.ty.clone());
+        let (rec_name, ty) = self.field_type(&base_ty, field, span)?;
+        if self.table.is_must_type(&ty) && !matches!(base, Expr::Var(name, _) if name.starts_with("$take")) {
+            if let Expr::Var(name, at) = base {
+                self.check_var(name, *at, false, None);
+            } else {
+                // @sace-calls copy_field_hint
+                self.push(span, format!("cannot copy linear field `{field}`; destructure with `take`"), Some(super::hints::copy_field_hint(&rec_name, field)));
             }
-            self.push(span, format!("record `{rec_name}` has no field `{field}`"), None);
-            return None;
         }
-        self.push(span, format!("cannot access field `{field}` on non-record type `{base_ty}`"), None);
-        None
+        Some(ty)
     }
 
     pub fn check_expr(&mut self, expr: &Expr) -> Option<TypeExpr> {

@@ -230,7 +230,7 @@ fn check_sig(owner: &str, sig: &FnSig, table: &SymbolTable, diags: &mut Vec<Diag
             diags.push(diag(
                 owner,
                 sig.span,
-                format!("unknown effect `{eff}` (allowed effects: alloc, io, log, net, hw, ffi)"),
+                format!("unknown effect `{eff}` (allowed effects: {})", crate::builtins::effects::effect_list()),
                 None,
             ));
         }
@@ -440,6 +440,7 @@ fn check_law(law: &LawDecl, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
 }
 
 mod defer;
+mod fibers;
 mod refined;
 pub(crate) mod target_overrides;
 mod float_math;

@@ -5,7 +5,7 @@
 //! node or `Span` field fails to compile until it is visited here too.
 
 use super::{
-    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, Field, FnDecl, FnSig, InterfaceDecl,
+    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, InterfaceDecl,
     Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
     UseDecl,
 };
@@ -192,6 +192,14 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
         Stmt::Defer { body, span } => {
             f(span);
             map_body_spans(body, f);
+        }
+        Stmt::Fiber(FiberStmt { kind: _, arms, span }) => {
+            f(span);
+            for FiberArm { wait: _, args, binding: _, body, span } in arms {
+                f(span);
+                map_args_spans(args, f);
+                map_body_spans(body, f);
+            }
         }
         Stmt::Break(span) | Stmt::Continue(span) => f(span),
         Stmt::Match { scrutinee, arms, span } => {

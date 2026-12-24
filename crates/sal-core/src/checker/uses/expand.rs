@@ -1,5 +1,6 @@
 //! AST rewriter for `Item::Use` prefix aliases (`use a::b as c`) and opened namespaces (`use a::b`).
 
+mod fiber;
 use super::{OpenIndex, UseScope};
 use crate::ast::{
     ContractClause, Expr, FnSig, Item, MatchArm, Pattern, Span, Stmt, TypeExpr, Visibility,
@@ -358,6 +359,7 @@ impl UseExpander<'_> {
                     self.locals = saved;
                 }
                 Stmt::Defer { body, .. } => self.block(body),
+                Stmt::Fiber(fiber) => self.fiber(fiber),
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);

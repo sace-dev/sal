@@ -142,6 +142,7 @@ impl FnLower<'_, '_> {
             }
             Stmt::Defer { .. } => {}
             Stmt::While { .. } | Stmt::ForRange { .. } => self.lower_loop(stmt, out)?,
+            Stmt::Fiber(_) => return self.err("`scope`, `spawn` and `select` need `sal3`"),
             Stmt::ForEach { .. } => return self.err("`for ... in` collection loops must be lowered before MIR"),
             Stmt::Break(_) | Stmt::Continue(_) => {
                 if let Some(&base) = self.loop_depths.last() {

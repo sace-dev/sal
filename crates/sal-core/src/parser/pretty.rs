@@ -5,6 +5,7 @@ use blocks::{format_block, render_branch_expr};
 use std::fmt::Write as _;
 
 mod blocks;
+mod fibers;
 
 fn format_call_arg_items(args: &[CallArg]) -> Vec<String> {
     args.iter().map(|a| {

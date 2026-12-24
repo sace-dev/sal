@@ -80,6 +80,12 @@ impl CaptureScan {
                     self.expr(scrutinee);
                     self.arms(arms);
                 }
+                Stmt::Fiber(fiber) => {
+                    for arm in &fiber.arms {
+                        arm.args.iter().for_each(|a| self.arg(a));
+                        self.scoped(arm.binding.clone(), &arm.body);
+                    }
+                }
                 _ => stmt.visit_children(|child| match child {
                     AstChild::Expr(e) => self.expr(e),
                     AstChild::Block(b) => self.scoped([], b),

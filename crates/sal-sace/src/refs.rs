@@ -236,6 +236,12 @@ impl ScopedWalker<'_> {
             }
             Stmt::Expr { expr, .. } => self.expr(expr),
             Stmt::Defer { body, .. } => self.scoped(Vec::new(), body),
+            Stmt::Fiber(fiber) => {
+                for arm in &fiber.arms {
+                    arm.args.iter().for_each(|arg| self.expr(&arg.expr));
+                    self.scoped(arm.binding.iter().map(|name| (name.clone(), false)).collect(), &arm.body);
+                }
+            }
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

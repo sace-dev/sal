@@ -129,6 +129,8 @@ impl SubstCtx {
                 Stmt::Defer { body, span } => Stmt::Defer { body: self.stmts(body, &env), span: *span },
                 Stmt::Return { value, span } => Stmt::Return { value: value.as_ref().map(|v| self.expr(v, &env)), span: *span },
                 Stmt::Expr { expr, span } => Stmt::Expr { expr: self.expr(expr, &env), span: *span },
+                // Monomorphization rejects these, so no copy of one is ever lowered.
+                Stmt::Fiber(_) => stmt.clone(),
                 Stmt::Break(s) => Stmt::Break(*s),
                 Stmt::Continue(s) => Stmt::Continue(*s),
             });
@@ -247,6 +249,13 @@ fn collect_stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 collect_arm_names(arms, out);
             }
             Stmt::Defer { body, .. } => collect_stmt_names(body, out),
+            Stmt::Fiber(fiber) => {
+                for arm in &fiber.arms {
+                    out.extend(arm.binding.iter().cloned());
+                    arm.args.iter().for_each(|arg| collect_expr_names(&arg.expr, out));
+                    collect_stmt_names(&arm.body, out);
+                }
+            }
             Stmt::Return { value: Some(v), .. } => collect_expr_names(v, out),
             Stmt::Expr { expr, .. } => collect_expr_names(expr, out),
             Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}

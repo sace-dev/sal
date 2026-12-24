@@ -222,6 +222,7 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
                 let lowered = self.block(body)?;
                 self.push_defer(lowered);
             }
+            Stmt::Fiber(fiber) => return Err(self.err(format!("Stage 0 cannot compile `{}`; build it with `sal3`", fiber.kind.word()))),
             Stmt::Break(_) | Stmt::Continue(_) => {
                 if self.has_loop_defer() { out.extend(self.unwind_loop()); }
                 out.push(s.clone());

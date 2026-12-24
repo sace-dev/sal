@@ -1,4 +1,5 @@
 use super::expr::Expr;
+use super::fiber::FiberStmt;
 use super::types::{Span, TypeExpr};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,8 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `scope`, `spawn` or `select`.
+    Fiber(FiberStmt),
     Break(Span),
     Continue(Span),
     Match {
@@ -86,6 +89,7 @@ impl Stmt {
             | Self::Expr { span, .. }
             | Self::Break(span)
             | Self::Continue(span) => *span,
+            Self::Fiber(fiber) => fiber.span,
         }
     }
 }

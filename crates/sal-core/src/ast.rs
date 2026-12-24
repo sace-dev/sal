@@ -1,10 +1,12 @@
 mod expr;
+mod fiber;
 mod spans;
 mod stmt;
 mod types;
 mod walk;
 
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
+pub use fiber::{FiberArm, FiberKind, FiberStmt, FiberWait};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
 pub use types::{EffectSet, FnParamType, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
 pub use walk::AstChild;

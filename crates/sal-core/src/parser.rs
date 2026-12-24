@@ -1,5 +1,6 @@
 mod destructure;
 mod exprs;
+mod fibers;
 mod generics;
 mod interp;
 mod items;

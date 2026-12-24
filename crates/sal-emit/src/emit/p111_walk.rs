@@ -104,6 +104,12 @@ pub(super) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(Node<'_>)) {
                 walk_arms(arms, f);
             }
             Stmt::Defer { body, .. } => walk_stmts(body, f),
+            Stmt::Fiber(fiber) => {
+                for arm in &fiber.arms {
+                    arm.args.iter().for_each(|arg| walk_expr(&arg.expr, f));
+                    walk_stmts(&arm.body, f);
+                }
+            }
             Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }

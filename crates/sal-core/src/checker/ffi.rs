@@ -2,7 +2,8 @@
 //! not start with `sal_rt_` (the runtime keeps its own word ABI).
 //!
 //! * **FFI-0**: `sal_rt_*` names are reserved for the SAL runtime. User code may declare only
-//!   [`RT_DECLARABLE`] (exact signatures, nothing a `Secret<T>` could flow into); anything else
+//!   [`RT_DECLARABLE`] and the fiber calls of [`fiber_externs`] (exact signatures, nothing a
+//!   `Secret<T>` could flow into); anything else
 //!   would skip FFI-1, the C-ABI table and the `ffi` taint sink. A foreign name must not be a
 //!   C keyword either: the `--header` would escape it and no longer match the object symbol.
 //! * **FFI-1**: it must declare `effects [ffi]`. Callers then need `ffi` in their own budget
@@ -34,6 +35,7 @@ use crate::builtins::types::{self, FLOAT};
 use crate::numeric::IntWidth;
 use crate::symbols::{STD_EXTERN_PREFIX, STD_NAMESPACE};
 
+mod fiber_externs;
 mod std_policy;
 
 /// Nesting bound for record / array / unit resolution (declarations are acyclic by value).
@@ -88,7 +90,8 @@ fn rt_declarable(sig: &FnSig, symbol: &str) -> bool {
 pub(super) fn check_extern_ffi(sig: &FnSig, table: &SymbolTable, diags: &mut Vec<Diagnostic>) {
     let symbol = sig.name.rsplit("::").next().unwrap_or(&sig.name);
     if symbol.starts_with("sal_rt_") {
-        if !rt_declarable(sig, symbol) {
+        // @sace-calls is_fiber_extern
+        if !rt_declarable(sig, symbol) && !fiber_externs::is_fiber_extern(sig, symbol) {
             diags.push(diag(
                 &sig.name,
                 sig.span,

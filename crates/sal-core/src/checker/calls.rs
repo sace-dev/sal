@@ -104,8 +104,9 @@ impl<'a> FnChecker<'a> {
         // @sace-calls check_expr_for_sink
         // @sace-calls type_assignable
         let arg_ty = match (&arg.mode, &arg.expr) {
-            (ParamMode::Edit, Expr::Var(name, at)) if self.locals.contains_key(name) =>
-                self.borrow_local(name, *at),
+            // @sace-calls borrow_place
+            (ParamMode::Edit, Expr::Var(..) | Expr::FieldAccess { .. })
+                if arg.expr.root_var().is_some_and(|root| self.locals.contains_key(root)) => self.borrow_place(&arg.expr),
             // @sace-calls check_take_var
             (ParamMode::Take, Expr::Var(vname, vspan)) => self.check_take_var(vname, *vspan, arg.span, expected),
             _ if param.mode == ParamMode::Take || rvalue_sink => self.check_expr_for_sink(&arg.expr, expected),

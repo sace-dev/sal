@@ -192,6 +192,12 @@ impl Node {
                     });
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
+                Stmt::Fiber(fiber) => {
+                    for arm in &fiber.arms {
+                        arm.args.iter().for_each(|arg| self.use_expr(&arg.expr, table));
+                        self.in_scope(arm.binding.as_slice(), |node| node.use_stmts(&arm.body, table));
+                    }
+                }
                 _ => stmt.visit_children(|child| match child {
                     AstChild::Expr(e) => self.use_expr(e, table),
                     AstChild::Block(b) => self.use_stmts(b, table),

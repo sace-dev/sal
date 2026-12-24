@@ -409,6 +409,10 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 }
                 // @sace-calls check_defer_stmt
                 Stmt::Defer { body, span } => self.check_defer_stmt(body, *span),
+                Stmt::Fiber(fiber) => {
+                    // @sace-calls check_fiber_stmt
+                    if self.check_fiber_stmt(fiber) { returned = true; break; }
+                }
                 Stmt::Break(span) | Stmt::Continue(span) => {
                     let keyword = if matches!(stmt, Stmt::Break(_)) { "break" } else { "continue" };
                     check_loop_exit(self, keyword, *span);

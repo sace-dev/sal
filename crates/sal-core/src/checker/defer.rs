@@ -110,6 +110,12 @@ fn collect_used_block(
                     collect_used_block(&arm.body, binds, outer, shadowed, out);
                 }
             }
+            Stmt::Fiber(fiber) => {
+                for arm in &fiber.arms {
+                    arm.args.iter().for_each(|arg| collect_used_expr(&arg.expr, outer, shadowed, out));
+                    collect_used_block(&arm.body, arm.binding.as_slice(), outer, shadowed, out);
+                }
+            }
             _ => stmt.visit_children(|child| match child {
                 AstChild::Expr(e) => collect_used_expr(e, outer, shadowed, out),
                 AstChild::Block(b) => collect_used_block(b, &[], outer, shadowed, out),
