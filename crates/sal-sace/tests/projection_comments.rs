@@ -77,13 +77,13 @@ fn assert_round_trip_exact(adapter: SalAdapter, path: &str, snap1: &Snapshot, te
 #[test]
 fn top_level_items_with_leading_doc_comments_round_trip_identically() {
     let src = "\
--- Detached module banner (must not attach across blank line)
+-- Detached module banner (kept, but not part of the doc)
 
 -- Represents a 2D point in integer coordinates.
 record Point
   x: Int
   y: Int
-end -- trailing comment on end must not attach to next item
+end -- trailing comment on end stays with its item
 -- Cardinal direction for movement.
 -- Used by `step`.
 choice Direction
@@ -114,8 +114,10 @@ end
     let snap = SalAdapter::import_source("geometry.sal", src).expect("import");
 
     let point = &snap.symbols["sal:type:Point"];
-    assert!(!point.body.contains("Detached module banner"), "detached banner leaked:\n{}", point.body);
-    assert!(point.body.starts_with("-- Represents a 2D point in integer coordinates.\nrecord Point\n"));
+    assert_eq!(
+        point.body.trim_end(),
+        "-- Detached module banner (kept, but not part of the doc)\n\n-- Represents a 2D point in integer coordinates.\nrecord Point\n  x: Int\n  y: Int\nend -- trailing comment on end stays with its item"
+    );
     assert_eq!(point.doc, "-- Represents a 2D point in integer coordinates.");
 
     let dir = &snap.symbols["sal:type:Direction"];
@@ -194,15 +196,15 @@ end
         "private function comment must be indented by 2 spaces inside namespace:\n{text}"
     );
     assert!(
-        text.contains("\n\n  -- Adds one to `x`.\n  -- Safe for all small integers.\n  function inc("),
+        text.contains("\n\n  -- Adds one to `x`.\n  -- Safe for all small integers.\n  public function inc("),
         "multi-line comment must be indented by 2 spaces above inc:\n{text}"
     );
     assert!(
-        text.contains("\n\n  -- Adds two to `x` using `inc`.\n  function incTwo("),
+        text.contains("\n\n  -- Adds two to `x` using `inc`.\n  public function incTwo("),
         "comment must be indented by 2 spaces above incTwo:\n{text}"
     );
     assert!(
-        text.contains("\n\n  function plain("),
+        text.contains("\n\n  public function plain("),
         "undocumented function remains coalesced:\n{text}"
     );
 
@@ -346,7 +348,7 @@ end
     assert_eq!(text1.matches("namespace app.runner\n").count(), 1, "{text1}");
     assert!(
         text1.contains(
-            "namespace app.runner\n  -- Local alias inside a namespace.\n  use stdlib::math as math\n\n  -- Runs the square calculation on 3.\n  function run("
+            "namespace app.runner\n  -- Local alias inside a namespace.\n  use stdlib::math as math\n\n  -- Runs the square calculation on 3.\n  public function run("
         ),
         "namespaced use + function comments must coalesce cleanly:\n{text1}"
     );

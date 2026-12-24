@@ -30,7 +30,7 @@ pub use manifest::{
     render_manifest_symbol, resolve_manifest_deps,
 };
 pub use refs::symbol_refs;
-pub use validate::check_scoped_snapshot_with_lib_dirs;
+pub use validate::{check_scoped_snapshot_with_compiler, check_scoped_snapshot_with_lib_dirs};
 pub use store::{
     ARCHIVE_FORMAT, ArtifactKind, CompiledBlob, EditBatch, PROTOCOL_VERSION, PackageCertificate,
     SalStore, StoreError, SymbolEdit, SymbolRecord,
@@ -180,3 +180,46 @@ impl LanguageAdapter for SalAdapter {
         rename::rename_sal_body(body, old_name, new_name, is_definition)
     }
 }
+
+/// [`SalAdapter`], except that code the embedded checker refuses is checked again by the compiler
+/// `SAL_SACE_CHECKER` names. `[adapters.sal] checker = "project"` in a repository's `sace.toml`
+/// selects it for that repository only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompilerCheckedSalAdapter;
+
+sace_engine::delegate_language_adapter! {
+    impl LanguageAdapter for CompilerCheckedSalAdapter => |_this| SalAdapter;
+
+    // @sace-calls check_scoped_snapshot_with_configured_compiler
+    fn validate_scoped(
+        &self,
+        overlay_snapshot: &Snapshot,
+        to_check: &BTreeSet<SymbolId>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        validate::check_scoped_snapshot_with_configured_compiler(overlay_snapshot, to_check)
+    }
+
+    // What a server calls. `SalAdapter` would answer it with the embedded checker alone.
+    // @sace-calls check_scoped_snapshot_with_configured_compiler
+    fn validate_scoped_with_hints(
+        &self,
+        overlay_snapshot: &Snapshot,
+        to_check: &BTreeSet<SymbolId>,
+        _hints: sace_engine::ValidationHints,
+    ) -> Result<(), Vec<Diagnostic>> {
+        validate::check_scoped_snapshot_with_configured_compiler(overlay_snapshot, to_check)
+    }
+}
+
+/// The adapter for `[adapters.sal] checker = "<checker>"` (`None` when it is not set), or `None`
+/// for an unknown value. A server registers it as `Wiring::RouterWithChecker`.
+#[must_use]
+pub fn adapter_with_checker(checker: Option<&str>) -> Option<Box<dyn LanguageAdapter>> {
+    match checker {
+        None | Some("embedded") => Some(Box::new(SalAdapter)),
+        Some("project") => Some(Box::new(CompilerCheckedSalAdapter)),
+        Some(_) => None,
+    }
+}
+
+mod comments;

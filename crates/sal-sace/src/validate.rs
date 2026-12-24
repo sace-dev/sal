@@ -249,6 +249,19 @@ pub fn check_scoped_snapshot(
     check_scoped_snapshot_with_pool(overlay_snapshot, to_check, ext_libs::env_pool())
 }
 
+/// [`check_scoped_snapshot_with_compiler`] with the compiler the server's operator configured, or
+/// [`check_scoped_snapshot`] when there is none.
+// @sace-calls configured
+pub(crate) fn check_scoped_snapshot_with_configured_compiler(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+) -> Result<(), Vec<Diagnostic>> {
+    match project_compiler::configured() {
+        Some(compiler) => check_scoped_snapshot_with_compiler(overlay_snapshot, to_check, compiler),
+        None => check_scoped_snapshot(overlay_snapshot, to_check),
+    }
+}
+
 /// Validates `to_check` using an explicit list of external `.sal` library directories.
 // @sace-calls load_external_pool
 // @sace-calls check_scoped_snapshot_with_pool
@@ -414,4 +427,23 @@ pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
             ..ParsedSymbol::default()
         }),
     }
+}
+
+mod project_compiler;
+
+/// Validates `to_check` with the embedded checker and, when it refuses, with the `sal` executable
+/// `compiler`, whose verdict is final. Without a usable verdict the refusal stands.
+///
+/// # Errors
+/// The diagnostics of the compiler, or of the embedded checker when the compiler gave no verdict.
+pub fn check_scoped_snapshot_with_compiler(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+    compiler: &std::path::Path,
+) -> Result<(), Vec<Diagnostic>> {
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, ext_libs::env_pool()).or_else(
+        |refused| {
+            project_compiler::recheck(overlay_snapshot, to_check, compiler).unwrap_or(Err(refused))
+        },
+    )
 }
