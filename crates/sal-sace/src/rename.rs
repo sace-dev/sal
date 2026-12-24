@@ -301,10 +301,10 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
     ) || matches!(kind, TokenKind::Ident(w) if w == "type")
 }
 
-/// `namespace a.b` header line: remembers the namespace for unqualified references.
+/// `namespace a.b` header line: remembers the namespace, inside those around it, for
+/// unqualified references.
 fn scan_namespace_header(cur: &mut RenameCursor<'_>) {
     bump_tok(cur); // `namespace`
-    cur.namespace.clear();
     while let TokenKind::Ident(segment) = cur_kind(cur) {
         cur.namespace.push(segment.clone());
         bump_tok(cur);
@@ -319,12 +319,19 @@ fn scan_namespace_header(cur: &mut RenameCursor<'_>) {
 // @sace-calls scan_namespace_header
 fn scan_sal_items(cur: &mut RenameCursor<'_>) {
     skip_line_breaks(cur);
+    // How long the namespace was around each block that is open.
+    let mut around = Vec::new();
     while *cur_kind(cur) != TokenKind::Eof {
         let start = cur.idx;
         match cur_kind(cur).clone() {
             TokenKind::Ident(word) if word == "namespace" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => {
                 // @sace-calls scan_namespace_header
+                around.push(cur.namespace.len());
                 scan_namespace_header(cur);
+            }
+            TokenKind::End if !around.is_empty() => {
+                cur.namespace.truncate(around.pop().unwrap_or_default());
+                bump_tok(cur);
             }
             TokenKind::Ident(word) if word == "use" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => {
                 while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::Eof) { bump_tok(cur); }

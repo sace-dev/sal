@@ -1,6 +1,8 @@
 //! Importing `.sal` sources/repositories into SACE snapshots.
 
 use crate::comments::{body_with_comments, check_nothing_lost, item_comments};
+use crate::layout::written_bodies;
+use crate::record::FileLayout;
 use crate::project::render_container_projection;
 use crate::refs::returns_fn_value;
 use crate::validate::{resolve_ref_edges, visibility_label};
@@ -87,11 +89,24 @@ pub(crate) fn leading_comments_for(comments: &SourceComments, item: &Item) -> Ve
     lines
 }
 
+/// The text to store for each item of `module`, as written in `src` where that is possible, and
+/// what it does not say about the file.
+// @sace-calls written_bodies
+// @sace-calls item_comments
+// @sace-calls body_with_comments
+fn item_bodies(src: &str, module: &Module) -> (Vec<String>, FileLayout) {
+    written_bodies(src, module).unwrap_or_else(|| {
+        let own = item_comments(src, module);
+        let print = |(item, own)| body_with_comments(item, &pretty_print_item(item), own);
+        (module.items.iter().zip(&own).map(print).collect(), FileLayout::default())
+    })
+}
+
 /// Import multiple `(rel_path -> source)` `.sal` files into one linked SACE `Snapshot`.
 // @sace-calls index_source_comments
 // @sace-calls leading_comments_for
-// @sace-calls item_comments
-// @sace-calls body_with_comments
+// @sace-calls item_bodies
+// @sace-calls header
 // @sace-calls check_nothing_lost
 // @sace-calls render_container_projection
 pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
@@ -107,11 +122,12 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
     for (path_meta, src) in files {
         let module = parse_module(src).map_err(|e| format!("{path_meta}: {e}"))?;
         let source_comments = index_source_comments(src);
-        let own_comments = item_comments(src, &module);
+        let (bodies, layout) = item_bodies(src, &module);
         let container_id = format!("ctr:{path_meta}");
         let mut container = Container::new(&container_id, LANGUAGE, "module", path_meta, false);
+        container.external_imports = layout.header()?;
 
-        for (idx, (item, own)) in module.items.iter().cloned().zip(own_comments).enumerate() {
+        for (idx, (item, body)) in module.items.iter().cloned().zip(bodies).enumerate() {
             // Namespaced symbols are identified by their qualified `a::b::name`.
             // `use` declarations are file-local, so their symbol id is scoped by container path.
             let qualified = item.qualified_name();
@@ -143,7 +159,6 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
 
             let sc = extract_contract(&item);
             let doc = leading_comments_for(&source_comments, &item).join("\n");
-            let body = body_with_comments(&item, &pretty_print_item(&item), &own);
             let mut sv = SymbolVersion {
                 symbol_id: sym_id.clone(),
                 alive: true,
@@ -357,7 +372,7 @@ mod tests {
 
     #[test]
     fn projection_line_offsets_count_lone_carriage_returns() -> Result<(), String> {
-        let two = "function a() returns Int\n  return 1\nend\nfunction b() returns Int\n  return 2\nend\n";
+        let two = "function a() returns Int\n  return 1\nend\n\nfunction b() returns Int\n  return 2\nend\n";
         let mut snap = load_source_snapshot("m.sal", two)?;
         let a = snap.symbols.get_mut("sal:value:a").ok_or("symbol `a`")?;
         "function a() returns Int\r  return 1\rend".clone_into(&mut a.body);

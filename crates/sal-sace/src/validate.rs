@@ -357,13 +357,14 @@ fn check_scoped_snapshot_with_pool(
 
 // @sace-calls container_uses_for
 // @sace-calls resolve_ref_edges
+// @sace-calls check_namespace
 pub fn inspect_symbol_edges(
     overlay_snapshot: &Snapshot,
     symbol: &SymbolVersion,
 ) -> Result<(BTreeSet<DependencyEdge>, Contract), String> {
     let item = parse_item(&symbol.body).map_err(|e| e.to_string())?;
-    let sc = extract_contract(&item);
-    let contract = Contract::new(LANGUAGE, sc.surface);
+    crate::wrapper::check_namespace(&symbol.display_name, &item)?;
+    let contract = Contract::new(LANGUAGE, extract_contract(&item).surface);
     let container_uses = uses::container_uses_for(overlay_snapshot, &symbol.container_id);
 
     let mut name_to_id: BTreeMap<String, SymbolId> = BTreeMap::new();

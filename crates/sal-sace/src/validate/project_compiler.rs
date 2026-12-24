@@ -7,7 +7,7 @@
 //! `sal` compiler that the server's operator names in `SAL_SACE_CHECKER`.
 
 use crate::LANGUAGE;
-use crate::project::render_container_projection;
+use crate::project::{lines_above_entry, render_container_projection};
 use sace_model::{Diagnostic, Snapshot, SymbolId, SymbolMapEntry};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +173,7 @@ fn run<'a>(
 /// - every error is one in a function whose symbol its location gives (after any other error the
 ///   compiler checks no function bodies).
 // @sace-calls locate
+// @sace-calls lines_above_entry
 fn verdict(
     status: i32,
     report: &str,
@@ -204,13 +205,10 @@ fn verdict(
         let (id, first_line) = locate(&item, maps)?;
         if to_check.contains(id) {
             let line = u32::try_from(item["line"].as_u64()?).ok()?;
-            let wrapped = snapshot
-                .symbols
-                .get(id)
-                .is_some_and(|symbol| symbol.body.trim_start().starts_with("namespace "));
+            let above = snapshot.symbols.get(id).map_or(0, |symbol| lines_above_entry(&symbol.body));
             refusals.push(Diagnostic {
                 symbol_id: id.clone(),
-                line: line.saturating_sub(first_line) + u32::from(wrapped),
+                line: line.saturating_sub(first_line) + u32::try_from(above).ok()?,
                 message: item["message"].as_str()?.to_owned(),
                 suggestion: item["suggestion"]
                     .as_str()
