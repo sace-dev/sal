@@ -1,5 +1,7 @@
 //! Importing `.sal` sources/repositories into SACE snapshots.
 
+use crate::comments::{body_with_comments, check_nothing_lost, item_comments};
+use crate::project::render_container_projection;
 use crate::refs::returns_fn_value;
 use crate::validate::{resolve_ref_edges, visibility_label};
 use crate::{LANGUAGE, SalAdapter};
@@ -85,28 +87,13 @@ pub(crate) fn leading_comments_for(comments: &SourceComments, item: &Item) -> Ve
     lines
 }
 
-fn attach_leading_comments(item: &Item, rendered: String, comments: &[String]) -> String {
-    if comments.is_empty() {
-        return rendered;
-    }
-    let mut prefix = String::new();
-    for line in comments {
-        prefix.push_str(line);
-        prefix.push('\n');
-    }
-    if item.namespace_path().is_empty() {
-        format!("{prefix}{rendered}")
-    } else if let Some((header, rest)) = rendered.split_once('\n') {
-        format!("{header}\n{prefix}{rest}")
-    } else {
-        format!("{prefix}{rendered}")
-    }
-}
-
 /// Import multiple `(rel_path -> source)` `.sal` files into one linked SACE `Snapshot`.
 // @sace-calls index_source_comments
 // @sace-calls leading_comments_for
-// @sace-calls attach_leading_comments
+// @sace-calls item_comments
+// @sace-calls body_with_comments
+// @sace-calls check_nothing_lost
+// @sace-calls render_container_projection
 pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
     let mut symbols: BTreeMap<SymbolId, SymbolVersion> = BTreeMap::new();
     let mut containers: BTreeMap<ContainerId, Container> = BTreeMap::new();
@@ -115,14 +102,16 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
     let mut name_to_id: BTreeMap<String, SymbolId> = BTreeMap::new();
     // Choice variants resolve to their choice, so `ns::Red` / `case Red` pull it in.
     let mut variant_owners: Vec<(String, SymbolId)> = Vec::new();
+    let mut modules: Vec<(&String, &String, Module)> = Vec::new();
 
     for (path_meta, src) in files {
         let module = parse_module(src).map_err(|e| format!("{path_meta}: {e}"))?;
         let source_comments = index_source_comments(src);
+        let own_comments = item_comments(src, &module);
         let container_id = format!("ctr:{path_meta}");
         let mut container = Container::new(&container_id, LANGUAGE, "module", path_meta, false);
 
-        for (idx, item) in module.items.into_iter().enumerate() {
+        for (idx, (item, own)) in module.items.iter().cloned().zip(own_comments).enumerate() {
             // Namespaced symbols are identified by their qualified `a::b::name`.
             // `use` declarations are file-local, so their symbol id is scoped by container path.
             let qualified = item.qualified_name();
@@ -153,9 +142,8 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             container.members.push(sym_id.clone());
 
             let sc = extract_contract(&item);
-            let leading = leading_comments_for(&source_comments, &item);
-            let doc = leading.join("\n");
-            let body = attach_leading_comments(&item, pretty_print_item(&item), &leading);
+            let doc = leading_comments_for(&source_comments, &item).join("\n");
+            let body = body_with_comments(&item, &pretty_print_item(&item), &own);
             let mut sv = SymbolVersion {
                 symbol_id: sym_id.clone(),
                 alive: true,
@@ -187,6 +175,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
 
         container.rehash();
         containers.insert(container_id, container);
+        modules.push((path_meta, src, module));
     }
 
     for (variant, owner) in variant_owners {
@@ -203,14 +192,26 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
         }
     }
 
-    Ok(Snapshot::from_maps(symbols, containers))
+    let snapshot = Snapshot::from_maps(symbols, containers);
+    // A file of comments only has no symbol to hold them; importing a repository skips its check.
+    for (path_meta, src, module) in modules.into_iter().filter(|(_, _, module)| !module.items.is_empty()) {
+        let projected = render_container_projection(&snapshot, &format!("ctr:{path_meta}"))?;
+        let text = projected.files.get(path_meta).map_or("", String::as_str);
+        check_nothing_lost(path_meta, src, &module, text)?;
+    }
+    Ok(snapshot)
 }
 
 /// Import a single `.sal` source string into a SACE `Snapshot` (zero disk I/O).
 pub fn load_source_snapshot(path_meta: &str, src: &str) -> Result<Snapshot, String> {
     let mut files = BTreeMap::new();
     files.insert(path_meta.to_string(), src.to_string());
-    load_map_snapshot(&files)
+    let snapshot = load_map_snapshot(&files)?;
+    if snapshot.symbols.is_empty() {
+        // Writing one file of comments only would store nothing.
+        check_nothing_lost(path_meta, src, &Module { items: Vec::new() }, "")?;
+    }
+    Ok(snapshot)
 }
 
 /// Contracts for every live SAL symbol, with facts derived over the whole snapshot.
