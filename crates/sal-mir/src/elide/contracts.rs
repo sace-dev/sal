@@ -132,6 +132,7 @@ pub fn elide_proved_for_target(module: &Module, target: TargetId, facts: &Proved
             let (is_req, i) = match c {
                 ContractClause::Requires(..) => (true, &mut req),
                 ContractClause::Ensures(..) => (false, &mut ens),
+                ContractClause::Decreases(..) => return true,
             };
             let drop = plan.contains(&(name.clone(), is_req, *i));
             if drop {
@@ -174,7 +175,7 @@ fn proved_variant(module: &Module, decl: &FnDecl, name: &str, plan: &BTreeSet<(S
     }
     let ensures = decl.contracts.iter().filter_map(|c| match c {
         ContractClause::Ensures(e, _) => Some(e),
-        ContractClause::Requires(..) => None,
+        ContractClause::Requires(..) | ContractClause::Decreases(..) => None,
     });
     let mut proved = ensures.zip(0u32..).filter(|(_, i)| strict.contains(&(name.to_string(), false, *i)));
     proved.find_map(|(e, _)| crate::opt::ensures_variant(e, module, decl))
@@ -210,7 +211,7 @@ fn stmts_have_old(stmts: &[Stmt]) -> bool {
         Stmt::ForEach { iter, body, .. } => expr_has_old(iter) || stmts_have_old(body),
         Stmt::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_old),
-        Stmt::Defer { body, .. } => stmts_have_old(body),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => stmts_have_old(body),
         Stmt::Fiber(fiber) => fiber.arms.iter().any(|a| a.args.iter().any(|arg| expr_has_old(&arg.expr)) || stmts_have_old(&a.body)),
         Stmt::Break(_) | Stmt::Continue(_) => false,
     })

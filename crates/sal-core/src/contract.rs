@@ -76,11 +76,21 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             let fields: Vec<String> = r
                 .fields
                 .iter()
-                .map(|f| format!("{}:{}", f.name, f.ty))
+                .map(|f| {
+                    let p = if f.is_private { "private " } else { "" };
+                    let g = if f.is_ghost { "ghost " } else { "" };
+                    format!("{p}{g}{}:{}", f.name, f.ty)
+                })
                 .collect();
-            format!("{k} {}{}({})", r.name, type_param_list(&r.type_params), fields.join(","))
+            let mut s = format!("{k} {}{}({})", r.name, type_param_list(&r.type_params), fields.join(","));
+            for (inv, _) in &r.invariants {
+                s.push_str(" invariant ");
+                s.push_str(&format_expr(inv));
+            }
+            s
         }
         Item::Choice(c) => {
+            let k = if c.is_ghost { "ghost choice" } else { "choice" };
             let variants: Vec<String> = c
                 .variants
                 .iter()
@@ -93,7 +103,7 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
                     format!("{}({})", v.name, fs.join(","))
                 })
                 .collect();
-            format!("choice {}{}[{}]", c.name, type_param_list(&c.type_params), variants.join("|"))
+            format!("{k} {}{}[{}]", c.name, type_param_list(&c.type_params), variants.join("|"))
         }
         Item::Interface(i) => {
             let ms: Vec<String> = i.methods.iter().map(format_fn_sig).collect();
@@ -109,6 +119,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
                     }
                     ContractClause::Ensures(e, _) => {
                         s.push_str(" ensures ");
+                        s.push_str(&format_expr(e));
+                    }
+                    ContractClause::Decreases(e, _) => {
+                        s.push_str(" decreases ");
                         s.push_str(&format_expr(e));
                     }
                 }
@@ -181,7 +195,9 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
             }
             for c in &f.contracts {
                 match c {
-                    ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) => {
+                    ContractClause::Requires(e, _)
+                    | ContractClause::Ensures(e, _)
+                    | ContractClause::Decreases(e, _) => {
                         collect_expr_refs(e, &mut refs);
                     }
                 }
@@ -198,7 +214,12 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
                 collect_expr_refs(pred, &mut refs);
             }
         }
-        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {}
+        Item::Record(r) => {
+            for (inv, _) in &r.invariants {
+                collect_expr_refs(inv, &mut refs);
+            }
+        }
+        Item::Unit(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {}
     }
     let mut out = refs.out;
     out.retain(|r| r.name != item.name());

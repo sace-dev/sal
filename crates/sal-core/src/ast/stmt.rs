@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum ContractClause {
     Requires(Expr, Span),
     Ensures(Expr, Span),
+    Decreases(Expr, Span),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +55,11 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `unsafe do ... end`: unchecked block.
+    Unsafe {
+        body: Vec<Stmt>,
+        span: Span,
+    },
     /// `scope`, `spawn` or `select`.
     Fiber(FiberStmt),
     Break(Span),
@@ -84,6 +90,7 @@ impl Stmt {
             | Self::ForRange { span, .. }
             | Self::ForEach { span, .. }
             | Self::Defer { span, .. }
+            | Self::Unsafe { span, .. }
             | Self::Match { span, .. }
             | Self::Return { span, .. }
             | Self::Expr { span, .. }

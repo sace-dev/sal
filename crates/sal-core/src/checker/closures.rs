@@ -268,6 +268,8 @@ impl FnChecker<'_> {
             .collect();
         let sig = FnSig {
             name: format!("closure in {}", self.sig.name),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             params: params.to_vec(),
             ret: ret.clone(),

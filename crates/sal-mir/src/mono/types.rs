@@ -202,7 +202,7 @@ impl Mono {
     pub(crate) fn type_item(&mut self, name: &str, shape: Shape) -> MonoResult<Item> {
         let span = Span::default();
         let lower = |m: &mut Self, fields: Vec<(String, TypeExpr)>| -> MonoResult<Vec<Field>> {
-            fields.into_iter().map(|(name, ty)| Ok(Field { name, ty: m.lower_ty(&ty)?, span })).collect()
+            fields.into_iter().map(|(name, ty)| Ok(Field { name, ty: m.lower_ty(&ty)?, is_private: false, is_ghost: false, span })).collect()
         };
         Ok(match shape {
             Shape::Record { fields, is_must } => Item::Record(RecordDecl {
@@ -210,6 +210,7 @@ impl Mono {
                 is_must,
                 type_params: Vec::new(),
                 fields: lower(self, fields)?,
+                invariants: Vec::new(),
                 namespace: Vec::new(),
                 visibility: Visibility::Public,
                 span,
@@ -221,6 +222,7 @@ impl Mono {
                 }
                 Item::Choice(ChoiceDecl {
                     name: name.to_string(),
+                    is_ghost: false,
                     type_params: Vec::new(),
                     variants: out,
                     namespace: Vec::new(),

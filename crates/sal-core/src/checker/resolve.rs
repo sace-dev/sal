@@ -217,6 +217,7 @@ impl Resolver<'_> {
                 self.arms(arms);
             }
             Expr::ArrayLit { elements, .. } => elements.iter_mut().for_each(|e| self.expr(e)),
+            Expr::Unsafe { body, .. } => self.block(body),
             // @sace-calls closure_expr
             Expr::Closure { params, ret_type, body, .. } => self.closure_expr(params, ret_type, body),
             Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
@@ -285,7 +286,7 @@ impl Resolver<'_> {
                     self.arms(arms);
                 }
                 Stmt::Return { value: Some(value), .. } | Stmt::Expr { expr: value, .. } => self.expr(value),
-                Stmt::Defer { body, .. } => self.block(body),
+                Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => self.block(body),
                 // @sace-calls fiber
                 Stmt::Fiber(fiber) => self.fiber(fiber),
                 Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
@@ -300,10 +301,7 @@ impl Resolver<'_> {
     fn item(&mut self, item: &mut Item) {
         let ns = self.namespace.clone();
         match item {
-            Item::Unit(unit) => {
-                self.ty(&mut unit.base);
-                unit.name = own_name(&ns, &unit.name);
-            }
+            Item::Unit(unit) => { self.ty(&mut unit.base); unit.name = own_name(&ns, &unit.name); }
             Item::TypeAlias(alias) => {
                 self.ty(&mut alias.base);
                 if let Some(pred) = &mut alias.predicate {
@@ -316,6 +314,7 @@ impl Resolver<'_> {
             }
             Item::Record(record) => {
                 record.fields.iter_mut().for_each(|field| self.ty(&mut field.ty));
+                if !record.invariants.is_empty() { let saved = self.locals.clone(); self.locals.insert("self".to_string()); record.invariants.iter_mut().for_each(|(inv, _)| self.expr(inv)); self.locals = saved; }
                 record.name = own_name(&ns, &record.name);
             }
             Item::Choice(choice) => {
@@ -336,7 +335,7 @@ impl Resolver<'_> {
                 self.sig(&mut function.sig);
                 for clause in &mut function.contracts {
                     match clause {
-                        ContractClause::Requires(expr, _) => self.expr(expr),
+                        ContractClause::Requires(expr, _) | ContractClause::Decreases(expr, _) => self.expr(expr),
                         // `result` names the return value only in `ensures`; a parameter
                         // called `result` stays bound afterwards.
                         ContractClause::Ensures(expr, _) => {

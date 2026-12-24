@@ -76,7 +76,7 @@ fn in_stmt<'a>(s: &'a Stmt, args: &[CallArg], value_block: bool) -> Option<ReadS
             in_root(start, Root::Other, args).or_else(|| in_root(end, Root::Other, args)).or_else(|| in_stmts(body, args, false))
         }
         Stmt::ForEach { iter, body, .. } => in_root(iter, Root::Other, args).or_else(|| in_stmts(body, args, false)),
-        Stmt::Defer { body, .. } => in_stmts(body, args, false),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => in_stmts(body, args, false),
         Stmt::Fiber(fiber) => fiber.arms.iter().find_map(|a| {
             a.args.iter().find_map(|arg| in_root(&arg.expr, Root::Other, args)).or_else(|| in_stmts(&a.body, args, false))
         }),
@@ -113,6 +113,7 @@ fn in_expr<'a>(e: &'a Expr, args: &[CallArg], path: &mut Vec<&'a Expr>) -> Hit<'
             in_expr(expr, args, path)
         }
         Expr::FieldAccess { base, .. } => in_expr(base, args, path),
+        Expr::Unsafe { body, .. } => nested(in_stmts(body, args, false)),
         Expr::Binary { lhs, rhs, .. } => first_hit([&**lhs, &**rhs], args, path),
         Expr::Call { args: a, .. } => first_hit(a.iter().map(|c| &c.expr), args, path),
         Expr::CallExpr { callee, args: a, .. } => first_hit(std::iter::once(&**callee).chain(a.iter().map(|c| &c.expr)), args, path),
@@ -169,7 +170,7 @@ fn reads_only_stmts(stmts: &[Stmt], names: &[String]) -> bool {
         Stmt::While { cond, body, .. } => reads_only(cond, names, true) && reads_only_stmts(body, names),
         Stmt::ForRange { start, end, body, .. } => reads_only(start, names, true) && reads_only(end, names, true) && reads_only_stmts(body, names),
         Stmt::ForEach { iter, body, .. } => reads_only(iter, names, true) && reads_only_stmts(body, names),
-        Stmt::Defer { body, .. } => reads_only_stmts(body, names),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => reads_only_stmts(body, names),
         // Another fiber may keep the binding.
         Stmt::Fiber(_) => false,
         Stmt::Match { scrutinee, arms, .. } => reads_only(scrutinee, names, false) && arms.iter().all(|a| reads_only_stmts(&a.body, names)),
@@ -198,6 +199,7 @@ fn reads_only(e: &Expr, names: &[String], query: bool) -> bool {
         }
         Expr::Binary { lhs, rhs, .. } => reads_only(lhs, names, true) && reads_only(rhs, names, true),
         Expr::Unary { expr, .. } => reads_only(expr, names, true),
+        Expr::Unsafe { body, .. } => reads_only_stmts(body, names),
         Expr::UnitWrap { expr, .. } | Expr::Cast { expr, .. } | Expr::Old { expr, .. } | Expr::Try { expr, .. } | Expr::FieldAccess { base: expr, .. } => {
             reads_only(expr, names, false)
         }
@@ -223,6 +225,7 @@ pub(super) fn any_in_expr(e: &Expr, pred: &mut dyn FnMut(&Expr) -> bool) -> bool
             any_in_expr(expr, pred)
         }
         Expr::FieldAccess { base, .. } => any_in_expr(base, pred),
+        Expr::Unsafe { body, .. } => any_in_stmts(body, pred),
         Expr::Binary { lhs, rhs, .. } => any_in_expr(lhs, pred) || any_in_expr(rhs, pred),
         Expr::Call { args, .. } => args.iter().any(|a| any_in_expr(&a.expr, pred)),
         Expr::CallExpr { callee, args, .. } => any_in_expr(callee, pred) || args.iter().any(|a| any_in_expr(&a.expr, pred)),
@@ -245,7 +248,7 @@ pub(super) fn any_in_stmts(stmts: &[Stmt], pred: &mut dyn FnMut(&Expr) -> bool) 
         Stmt::While { cond, body, .. } => any_in_expr(cond, pred) || any_in_stmts(body, pred),
         Stmt::ForRange { start, end, body, .. } => any_in_expr(start, pred) || any_in_expr(end, pred) || any_in_stmts(body, pred),
         Stmt::ForEach { iter, body, .. } => any_in_expr(iter, pred) || any_in_stmts(body, pred),
-        Stmt::Defer { body, .. } => any_in_stmts(body, pred),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => any_in_stmts(body, pred),
         Stmt::Fiber(fiber) => fiber.arms.iter().any(|a| a.args.iter().any(|arg| any_in_expr(&arg.expr, pred)) || any_in_stmts(&a.body, pred)),
         Stmt::Match { scrutinee, arms, .. } => any_in_expr(scrutinee, pred) || arms.iter().any(|a| any_in_stmts(&a.body, pred)),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| any_in_expr(v, pred)),

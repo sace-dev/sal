@@ -62,6 +62,7 @@ pub(super) fn var_uses(e: &Expr, name: &str) -> usize {
         | Expr::If { .. }
         | Expr::Match { .. }
         | Expr::Closure { .. }
+        | Expr::Unsafe { .. }
         | Expr::CallExpr { .. } => 2,
     }
 }

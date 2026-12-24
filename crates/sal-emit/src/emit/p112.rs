@@ -28,7 +28,7 @@ pub(super) struct HashUse {
 pub(super) fn walk_fn(f: &FnDecl, visit: &mut dyn FnMut(Node<'_>)) {
     walk_stmts(&f.body, visit);
     for clause in &f.contracts {
-        let (ContractClause::Requires(expr, _) | ContractClause::Ensures(expr, _)) = clause;
+        let (ContractClause::Requires(expr, _) | ContractClause::Ensures(expr, _) | ContractClause::Decreases(expr, _)) = clause;
         walk_expr(expr, visit);
     }
 }

@@ -229,6 +229,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
                 let name = format!("{SPEC_REQUIRES_PREFIX}{function}#{}", contract.requires.len());
                 (spec_predicate_fn(sig, name, &sig.params, e.clone(), *at), &mut contract.requires)
             }
+            ContractClause::Decreases(..) => continue,
             ContractClause::Ensures(e, at) => {
                 let mut e = e.clone();
                 spec_strip_old(&mut e, &renames, &mut contract.old_opaque).map_err(|m| spec_err(&function, m))?;
@@ -247,7 +248,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
 fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr, span: sal_core::ast::Span) -> FnDecl {
     let params = params.iter().map(|p| Param { mode: ParamMode::Read, ..p.clone() }).collect();
     let sig = FnSig {
-        name, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
+        name, is_unsafe: false, is_ghost: false, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
         effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
     };
     FnDecl { sig, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }
@@ -356,6 +357,7 @@ fn spec_walk_children(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> Result<(), S
         Expr::UnitWrap { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { expr, .. } | Expr::FieldAccess { base: expr, .. }
         | Expr::Try { expr, .. } | Expr::Old { expr, .. } => f(expr),
         Expr::Binary { lhs, rhs, .. } => f(lhs).and_then(|()| f(rhs)),
+        Expr::Unsafe { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Expr::Call { args, .. } => args.iter_mut().try_for_each(|a| f(&mut a.expr)),
         Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => f(receiver).and_then(|()| args.iter_mut().try_for_each(|a| f(&mut a.expr))),
         Expr::If { cond, then_body, else_body, .. } => f(cond).and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
@@ -380,7 +382,7 @@ fn spec_walk_stmt(stmt: &mut Stmt, f: &mut dyn FnMut(&mut Expr) -> Result<(), St
         Stmt::Match { scrutinee, arms, .. } => f(scrutinee)
             .and_then(|()| arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => f(e),
-        Stmt::Defer { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
+        Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Stmt::Fiber(fiber) => fiber.arms.iter_mut().try_for_each(|a| {
             a.args.iter_mut().try_for_each(|arg| f(&mut arg.expr)).and_then(|()| a.body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)))
         }),

@@ -52,7 +52,8 @@ fn holder() -> Item {
         name: "Holder".to_string(),
         is_must: false,
         type_params: Vec::new(),
-        fields: vec![Field { name: "cb".to_string(), ty: thunk(), span: ast::SP }],
+        fields: vec![Field { name: "cb".to_string(), ty: thunk(), is_private: false, is_ghost: false, span: ast::SP }],
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: ast::SP,
@@ -268,7 +269,8 @@ fn generic_inference_unifies_function_types() {
         name: "Box".to_string(),
         is_must: false,
         type_params: vec!["a".to_string()],
-        fields: vec![Field { name: "cb".to_string(), ty: fn_ty(Vec::new(), ast::ty("a"), &[], false), span: ast::SP }],
+        fields: vec![Field { name: "cb".to_string(), ty: fn_ty(Vec::new(), ast::ty("a"), &[], false), is_private: false, is_ghost: false, span: ast::SP }],
+        invariants: Vec::new(),
         namespace: Vec::new(), visibility: Visibility::Public, span: ast::SP,
     });
     let make = |name: &str, effs: &'static [&'static str]| {

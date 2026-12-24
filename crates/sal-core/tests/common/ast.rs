@@ -56,6 +56,8 @@ pub fn run(expr: Expr) -> Stmt {
 pub fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effs: &[&str]) -> FnSig {
     FnSig {
         name: name.to_string(),
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         params,
         ret,

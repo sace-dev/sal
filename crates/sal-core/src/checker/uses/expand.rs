@@ -1,6 +1,7 @@
 //! AST rewriter for `Item::Use` prefix aliases (`use a::b as c`) and opened namespaces (`use a::b`).
 
 mod fiber;
+
 use super::{OpenIndex, UseScope};
 use crate::ast::{
     ContractClause, Expr, FnSig, Item, MatchArm, Pattern, Span, Stmt, TypeExpr, Visibility,
@@ -272,11 +273,8 @@ impl UseExpander<'_> {
                 self.expr(scrutinee);
                 self.arms(arms);
             }
-            Expr::ArrayLit { elements, .. } => {
-                for e in elements {
-                    self.expr(e);
-                }
-            }
+            Expr::ArrayLit { elements, .. } => elements.iter_mut().for_each(|e| self.expr(e)),
+            Expr::Unsafe { body, .. } => self.block(body),
             Expr::Closure { params, ret_type, body, span, .. } => {
                 for p in params.iter_mut() {
                     self.ty(&mut p.ty, p.span);
@@ -358,7 +356,7 @@ impl UseExpander<'_> {
                     self.stmts(body);
                     self.locals = saved;
                 }
-                Stmt::Defer { body, .. } => self.block(body),
+                Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => self.block(body),
                 Stmt::Fiber(fiber) => self.fiber(fiber),
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
@@ -388,9 +386,8 @@ impl UseExpander<'_> {
                 }
             }
             Item::Record(r) => {
-                for f in &mut r.fields {
-                    self.ty(&mut f.ty, f.span);
-                }
+                for f in &mut r.fields { self.ty(&mut f.ty, f.span); }
+                if !r.invariants.is_empty() { let saved = self.locals.clone(); self.locals.insert("self".to_string()); r.invariants.iter_mut().for_each(|(inv, _)| self.expr(inv)); self.locals = saved; }
             }
             Item::Choice(c) => {
                 for v in &mut c.variants {
@@ -411,7 +408,7 @@ impl UseExpander<'_> {
                 self.sig(&mut function.sig);
                 for clause in &mut function.contracts {
                     match clause {
-                        ContractClause::Requires(e, _) => self.expr(e),
+                        ContractClause::Requires(e, _) | ContractClause::Decreases(e, _) => self.expr(e),
                         ContractClause::Ensures(e, _) => {
                             let saved = self.locals.clone();
                             self.locals.insert("result".to_string());

@@ -73,6 +73,8 @@ fn func(name: &str, type_params: &[&str], params: Vec<Param>, ret: TypeExpr, bod
     Item::Fn(FnDecl {
         sig: FnSig {
             name: name.to_string(),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: type_params.iter().map(|t| (*t).to_string()).collect(),
             params,
             ret,
@@ -185,7 +187,7 @@ fn returned_closures_defunctionalize_into_a_choice_and_apply() {
     let Some(Item::Choice(choice)) = out.items.iter().find(|i| i.name() == family) else { panic!("no `{family}` in {:?}", names(&out)) };
     assert_eq!(choice.variants.len(), 1);
     assert_eq!(choice.variants[0].name, format!("{family}__C0"));
-    assert_eq!(choice.variants[0].fields, vec![Field { name: "k".into(), ty: ty("Int"), span: SP }]);
+    assert_eq!(choice.variants[0].fields, vec![Field { name: "k".into(), ty: ty("Int"), is_private: false, is_ghost: false, span: SP }]);
     assert_eq!(find_fn(&out, "makeAdder").sig.ret, ty(family));
     let apply = find_fn(&out, "__sal_apply_F0_PrInt_TInt_R");
     assert!(matches!(apply.body.as_slice(), [Stmt::Match { arms, .. }] if arms.len() == 1), "{:#?}", apply.body);
@@ -200,7 +202,8 @@ fn selected_stored_and_function_values_share_one_family() {
         name: "Handler".into(),
         is_must: false,
         type_params: Vec::new(),
-        fields: vec![Field { name: "cb".into(), ty: cb, span: SP }],
+        fields: vec![Field { name: "cb".into(), ty: cb, is_private: false, is_ghost: false, span: SP }],
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: SP,
@@ -263,7 +266,8 @@ fn unused_fn_types_and_self_referential_payloads() {
         name: "Holder".into(),
         is_must: false,
         type_params: Vec::new(),
-        fields: vec![Field { name: "cb".into(), ty: f.clone(), span: SP }],
+        fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: SP,
@@ -302,7 +306,8 @@ fn aliased_edit_captures_and_indirect_recursion_fail_cleanly() {
         name: "Holder".into(),
         is_must: false,
         type_params: Vec::new(),
-        fields: vec![Field { name: "cb".into(), ty: f.clone(), span: SP }],
+        fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: SP,

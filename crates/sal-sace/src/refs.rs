@@ -50,7 +50,9 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
             walker.scopes.push(decl.sig.params.iter().map(|p| binder(&p.name, &p.ty)).collect());
             for clause in &decl.contracts {
                 match clause {
-                    ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) => walker.expr(e),
+                    ContractClause::Requires(e, _)
+                    | ContractClause::Ensures(e, _)
+                    | ContractClause::Decreases(e, _) => walker.expr(e),
                 }
             }
             walker.scoped(Vec::new(), &decl.body);
@@ -77,7 +79,17 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
             }
             extract_refs(item)
         }
-        Item::Unit(_) | Item::Record(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {
+        Item::Record(rec) => {
+            if !rec.invariants.is_empty() {
+                walker.scopes.push(vec![("self".to_string(), false)]);
+                for (inv, _) in &rec.invariants {
+                    walker.expr(inv);
+                }
+                walker.scopes.pop();
+            }
+            extract_refs(item)
+        }
+        Item::Unit(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {
             extract_refs(item)
         }
     };
@@ -235,7 +247,7 @@ impl ScopedWalker<'_> {
                 }
             }
             Stmt::Expr { expr, .. } => self.expr(expr),
-            Stmt::Defer { body, .. } => self.scoped(Vec::new(), body),
+            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => self.scoped(Vec::new(), body),
             Stmt::Fiber(fiber) => {
                 for arm in &fiber.arms {
                     arm.args.iter().for_each(|arg| self.expr(&arg.expr));
@@ -297,6 +309,7 @@ impl ScopedWalker<'_> {
             }
             Expr::ArrayLit { elements, .. } => elements.iter().for_each(|e| self.expr(e)),
             Expr::Closure { params, ret_type, body, .. } => self.closure(params, ret_type, body),
+            Expr::Unsafe { body, .. } => self.scoped(Vec::new(), body),
         }
     }
 }

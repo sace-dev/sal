@@ -26,6 +26,7 @@ pub(super) fn check_contracts(checker: &mut FnChecker<'_>, f: &FnDecl) {
         let (expr, span, keyword) = match clause {
             ContractClause::Requires(expr, span) => (expr, *span, "requires"),
             ContractClause::Ensures(expr, span) => (expr, *span, "ensures"),
+            ContractClause::Decreases(expr, span) => (expr, *span, "decreases"),
         };
         checker.in_ensures = keyword == "ensures";
         if checker.in_ensures {
@@ -35,6 +36,7 @@ pub(super) fn check_contracts(checker: &mut FnChecker<'_>, f: &FnDecl) {
             checker.locals.insert("result".to_string(), result);
         }
         if let Some(ty) = checker.check_expr(expr)
+            && keyword != "decreases"
             && ty != TypeExpr::named("Bool")
         {
             checker.push(span, format!("`{keyword}` clause must evaluate to `Bool`, got `{ty}`"), None);

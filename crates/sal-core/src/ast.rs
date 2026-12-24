@@ -188,22 +188,22 @@ pub struct UnitDecl {
 pub struct Field {
     pub name: String,
     pub ty: TypeExpr,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_private: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ghost: bool,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordDecl {
     pub name: String,
     pub is_must: bool,
-    /// Gleam-style lowercase opaque type parameters (`record Box<a>`).
-    #[serde(default)]
-    pub type_params: Vec<String>,
+    #[serde(default)] pub type_params: Vec<String>,
     pub fields: Vec<Field>,
-    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
-    #[serde(default)]
-    pub namespace: Vec<String>,
-    #[serde(default)]
-    pub visibility: Visibility,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub invariants: Vec<(Expr, Span)>,
+    #[serde(default)] pub namespace: Vec<String>,
+    #[serde(default)] pub visibility: Visibility,
     pub span: Span,
 }
 
@@ -217,15 +217,11 @@ pub struct ChoiceVariant {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceDecl {
     pub name: String,
-    /// Lowercase opaque type parameters (`choice Pair<a, b>`).
-    #[serde(default)]
-    pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_ghost: bool,
+    #[serde(default)] pub type_params: Vec<String>,
     pub variants: Vec<ChoiceVariant>,
-    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
-    #[serde(default)]
-    pub namespace: Vec<String>,
-    #[serde(default)]
-    pub visibility: Visibility,
+    #[serde(default)] pub namespace: Vec<String>,
+    #[serde(default)] pub visibility: Visibility,
     pub span: Span,
 }
 
@@ -244,18 +240,14 @@ pub struct InterfaceDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FnSig {
     pub name: String,
-    /// Lowercase opaque type parameters, explicit (`function f<a>`) or inferred in order of
-    /// first appearance in the parameter and return types.
-    #[serde(default)]
-    pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_unsafe: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_ghost: bool,
+    #[serde(default)] pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: TypeExpr,
     pub effects: EffectSet,
-    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
-    #[serde(default)]
-    pub namespace: Vec<String>,
-    #[serde(default)]
-    pub visibility: Visibility,
+    #[serde(default)] pub namespace: Vec<String>,
+    #[serde(default)] pub visibility: Visibility,
     pub span: Span,
 }
 
@@ -311,6 +303,8 @@ impl TestDecl {
                 ret: TypeExpr::unit(),
                 effects: self.effects.clone(),
                 namespace: self.namespace.clone(),
+                is_unsafe: false,
+                is_ghost: false,
                 visibility: Visibility::Public,
                 span: self.span,
             },
@@ -390,6 +384,8 @@ impl LawDecl {
                 ret: bool_ty,
                 effects: EffectSet::none(),
                 namespace: self.namespace.clone(),
+                is_unsafe: false,
+                is_ghost: false,
                 visibility: Visibility::Public,
                 span: self.span,
             },

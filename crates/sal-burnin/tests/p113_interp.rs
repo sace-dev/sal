@@ -94,6 +94,8 @@ fn for_range(var: &str, end: Expr, body: Vec<Stmt>) -> Stmt {
 fn function(name: &str, params: Vec<Param>, ret: TypeExpr, body: Vec<Stmt>) -> Item {
     let sig = FnSig {
         name: name.into(),
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         params,
         ret,
@@ -359,8 +361,8 @@ fn stale_copies_of_uncalled_closures_never_overwrite_fresh_values() {
 #[test]
 fn record_fn_field_method_calls_evaluate_like_field_indirect_calls() {
     let record = |name: &str, field: &str, ty: TypeExpr| {
-        let fields = vec![Field { name: field.into(), ty, span: S }];
-        Item::Record(RecordDecl { name: name.into(), is_must: false, type_params: Vec::new(), fields, namespace: Vec::new(), visibility: Visibility::Public, span: S })
+        let fields = vec![Field { name: field.into(), ty, is_private: false, is_ghost: false, span: S }];
+        Item::Record(RecordDecl { name: name.into(), is_must: false, type_params: Vec::new(), fields, invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: S })
     };
     let named = |name: &str, expr: Expr| CallArg { mode: ParamMode::Read, name: Some(name.into()), expr, span: S };
     let adder = closure(vec![param("x", int())], int(), vec![ret(bin(BinOp::Add, var("x"), var("k")))]);

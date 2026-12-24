@@ -55,8 +55,15 @@ fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
     match item {
         Item::Fn(f) => {
             for clause in &f.contracts {
-                let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+                let (ContractClause::Requires(e, _)
+                | ContractClause::Ensures(e, _)
+                | ContractClause::Decreases(e, _)) = clause;
                 expr_types(e, &mut types);
+            }
+        }
+        Item::Record(r) => {
+            for (inv, _) in &r.invariants {
+                expr_types(inv, &mut types);
             }
         }
         Item::TypeAlias(t) => {

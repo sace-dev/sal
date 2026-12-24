@@ -155,6 +155,8 @@ impl FnChecker<'_> {
         }
         let sig = FnSig {
             name: format!("spawn in {}", self.sig.name),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             params: Vec::new(),
             ret: TypeExpr::unit(),

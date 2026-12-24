@@ -127,6 +127,7 @@ impl SubstCtx {
                     span: *span,
                 },
                 Stmt::Defer { body, span } => Stmt::Defer { body: self.stmts(body, &env), span: *span },
+                Stmt::Unsafe { body, span } => Stmt::Unsafe { body: self.stmts(body, &env), span: *span },
                 Stmt::Return { value, span } => Stmt::Return { value: value.as_ref().map(|v| self.expr(v, &env)), span: *span },
                 Stmt::Expr { expr, span } => Stmt::Expr { expr: self.expr(expr, &env), span: *span },
                 // Monomorphization rejects these, so no copy of one is ever lowered.
@@ -179,6 +180,7 @@ impl SubstCtx {
             },
             Expr::Old { expr: e, span } => Expr::Old { expr: Box::new(self.expr(e, env)), span: *span },
             Expr::Try { expr: e, span } => Expr::Try { expr: Box::new(self.expr(e, env)), span: *span },
+            Expr::Unsafe { body, span } => Expr::Unsafe { body: self.stmts(body, env), span: *span },
             Expr::If { cond, then_body, else_body, span } => Expr::If {
                 cond: Box::new(self.expr(cond, env)),
                 then_body: self.stmts(then_body, env),
@@ -248,7 +250,7 @@ fn collect_stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 collect_expr_names(scrutinee, out);
                 collect_arm_names(arms, out);
             }
-            Stmt::Defer { body, .. } => collect_stmt_names(body, out),
+            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => collect_stmt_names(body, out),
             Stmt::Fiber(fiber) => {
                 for arm in &fiber.arms {
                     out.extend(arm.binding.iter().cloned());
@@ -284,6 +286,7 @@ fn collect_expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
         | Expr::FieldAccess { base: e, .. }
         | Expr::Old { expr: e, .. }
         | Expr::Try { expr: e, .. } => collect_expr_names(e, out),
+        Expr::Unsafe { body, .. } => collect_stmt_names(body, out),
         Expr::Binary { lhs, rhs, .. } => {
             collect_expr_names(lhs, out);
             collect_expr_names(rhs, out);

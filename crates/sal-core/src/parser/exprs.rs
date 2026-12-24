@@ -127,6 +127,7 @@ impl Parser {
                     span: sp,
                 })
             }
+            TokenKind::Ident(_) if self.at_unsafe_block() => self.parse_unsafe_expr(),
             TokenKind::Ident(name) => {
                 let sp = self.advance().span;
                 if matches!(name.as_str(), "forall" | "exists") && matches!(self.peek_kind(), TokenKind::Ident(_)) {

@@ -352,6 +352,8 @@ fn constructor_duplicates_const_folding_try_return_and_checker_depth() {
     let deep_mod = Module {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
+                is_unsafe: false,
+                is_ghost: false,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,

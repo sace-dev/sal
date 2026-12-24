@@ -50,7 +50,7 @@ impl Stmt {
                     visit(AstChild::Block(&arm.body));
                 }
             }
-            Self::Defer { body, .. } => visit(AstChild::Block(body)),
+            Self::Defer { body, .. } | Self::Unsafe { body, .. } => visit(AstChild::Block(body)),
             Self::Fiber(fiber) => {
                 for arm in &fiber.arms {
                     for arg in &arm.args {
@@ -106,6 +106,7 @@ impl Expr {
                     visit(AstChild::Expr(e));
                 }
             }
+            Self::Unsafe { body, .. } => visit(AstChild::Block(body)),
             Self::IntLit(..)
             | Self::FloatLit(..)
             | Self::BoolLit(..)

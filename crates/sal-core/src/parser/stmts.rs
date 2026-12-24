@@ -278,6 +278,9 @@ impl Parser {
         if self.at_var_decl() {
             return self.parse_let();
         }
+        if self.at_unsafe_block() {
+            return self.parse_unsafe_stmt();
+        }
         // @sace-calls fiber_ahead
         // @sace-calls parse_fiber
         if let Some(kind) = self.fiber_ahead() {
@@ -367,7 +370,7 @@ impl Parser {
 /// Converts a parsed `if`/`match` statement into its expression form, turning the
 /// trailing `if`/`match` statement of every branch into a value expression too.
 // @sace-calls value_branch
-fn branch_stmt_to_expr(stmt: Stmt) -> Result<Expr, Box<Stmt>> {
+pub(super) fn branch_stmt_to_expr(stmt: Stmt) -> Result<Expr, Box<Stmt>> {
     match stmt {
         Stmt::If {
             cond,
@@ -393,6 +396,10 @@ fn branch_stmt_to_expr(stmt: Stmt) -> Result<Expr, Box<Stmt>> {
                     ..arm
                 })
                 .collect(),
+            span,
+        }),
+        Stmt::Unsafe { body, span } => Ok(Expr::Unsafe {
+            body: value_branch(body),
             span,
         }),
         other => Err(Box::new(other)),

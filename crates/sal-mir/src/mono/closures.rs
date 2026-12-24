@@ -161,6 +161,8 @@ impl FnCx<'_> {
         let decl = FnDecl {
             sig: FnSig {
                 name: target.clone(),
+                is_unsafe: false,
+                is_ghost: false,
                 type_params: Vec::new(),
                 params: lifted_params,
                 ret: ret.clone(),

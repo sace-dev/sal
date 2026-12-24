@@ -57,6 +57,7 @@ impl<'m> FnCx<'m> {
     pub(crate) fn contract(&mut self, clause: &ContractClause) -> MonoResult<ContractClause> {
         Ok(match clause {
             ContractClause::Requires(e, span) => ContractClause::Requires(self.expr(e, None)?.0, *span),
+            ContractClause::Decreases(e, span) => ContractClause::Decreases(self.expr(e, None)?.0, *span),
             ContractClause::Ensures(e, span) => {
                 self.push_scope();
                 let ret = self.ret.clone();
@@ -146,6 +147,7 @@ impl<'m> FnCx<'m> {
             Expr::If { .. } | Expr::Match { .. } => self.branch_expr(e, exp),
             Expr::ArrayLit { elements, span, repeat } => self.array_lit(elements, *span, *repeat, exp),
             Expr::Closure { .. } | Expr::CallExpr { .. } => self.closure_expr(e, exp),
+            Expr::Unsafe { .. } => Err(self.err("`unsafe do` expression is not lowered in monomorphization")),
         }
     }
 

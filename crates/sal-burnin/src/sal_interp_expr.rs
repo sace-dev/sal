@@ -116,18 +116,10 @@ impl<'a> Interpreter<'a> {
                     return val.clone().map_err(Exit::from);
                 }
                 let id = self.alloc_frame_id();
-                return self.expr(
-                    &mut Frame {
-                        id,
-                        scopes: vec![frame.old.clone()],
-                        subst: frame.subst.clone(),
-                        ..Frame::default()
-                    },
-                    inner,
-                    hint,
-                );
+                return self.expr(&mut Frame { id, scopes: vec![frame.old.clone()], subst: frame.subst.clone(), ..Frame::default() }, inner, hint);
             }
             Expr::Try { expr, .. } => return try_value(self.expr(frame, expr, None)?),
+            Expr::Unsafe { body, .. } => return self.branch_value(frame, body, Bindings::new(), hint),
             Expr::If { cond, then_body, else_body, .. } => {
                 let branch = if boolean(self.expr(frame, cond, None)?)? { then_body } else { else_body };
                 let width = sibling_width(frame, [then_body, else_body].into_iter().map(Vec::as_slice));

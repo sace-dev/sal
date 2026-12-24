@@ -44,7 +44,8 @@ fn sub_exprs(expr: &Expr) -> Vec<&Expr> {
         | Expr::BoolLit(..)
         | Expr::StrLit(..)
         | Expr::Var(..)
-        | Expr::Closure { .. } => Vec::new(),
+        | Expr::Closure { .. }
+        | Expr::Unsafe { .. } => Vec::new(),
     }
 }
 
@@ -103,7 +104,7 @@ pub(super) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(Node<'_>)) {
                 walk_expr(scrutinee, f);
                 walk_arms(arms, f);
             }
-            Stmt::Defer { body, .. } => walk_stmts(body, f),
+            Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } => walk_stmts(body, f),
             Stmt::Fiber(fiber) => {
                 for arm in &fiber.arms {
                     arm.args.iter().for_each(|arg| walk_expr(&arg.expr, f));

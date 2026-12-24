@@ -52,6 +52,10 @@ pub(super) fn render_branch_expr(expr: &Expr) -> String {
             let _ = writeln!(out, "function({}) returns {ret}{effects} do", format_params(params));
             format_block(&mut out, body, 2);
         }
+        Expr::Unsafe { body, .. } => {
+            out.push_str("unsafe do\n");
+            format_value_block(&mut out, body, 2);
+        }
         _ => return render_expr(expr),
     }
     out.push_str("end");
@@ -156,7 +160,7 @@ pub(super) fn expr_end_line(expr: &Expr) -> u32 {
         Expr::Match { scrutinee, arms, .. } => {
             arms.last().map_or(start.max(expr_end_line(scrutinee)), |a| a.body.last().map_or(a.span.line, stmt_end_line)) + 1
         }
-        Expr::Closure { body, .. } => body.last().map_or(start, stmt_end_line) + 1,
+        Expr::Closure { body, .. } | Expr::Unsafe { body, .. } => body.last().map_or(start, stmt_end_line) + 1,
     }
 }
 
@@ -182,6 +186,7 @@ pub(super) fn stmt_end_line(stmt: &Stmt) -> u32 {
             arms.last().map_or(start.max(expr_end_line(scrutinee)), |a| a.body.last().map_or(a.span.line, stmt_end_line)) + 1
         }
         Stmt::Defer { body, .. } => body.last().map_or(start, stmt_end_line),
+        Stmt::Unsafe { body, .. } => body.last().map_or(start, stmt_end_line) + 1,
         // @sace-calls fiber_end_line
         Stmt::Fiber(fiber) => fiber_end_line(fiber),
         Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => start,
@@ -296,8 +301,13 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
         }
         Stmt::Return { value: Some(e), .. } => { let _ = writeln!(out, "{pad}return {}", render_expr(e)); }
         Stmt::Return { value: None, .. } => { let _ = writeln!(out, "{pad}return"); }
-        // Bare, an `if` / `match` expression statement would re-parse as a statement.
-        Stmt::Expr { expr: e @ (Expr::If { .. } | Expr::Match { .. }), .. } => { let _ = writeln!(out, "{pad}({})", render_expr(e)); }
+        Stmt::Unsafe { body, .. } => {
+            let _ = writeln!(out, "{pad}unsafe do");
+            format_block(out, body, indent + 2);
+            let _ = writeln!(out, "{pad}end");
+        }
+        // Bare, an `if` / `match` / `unsafe do` expression statement would re-parse as a statement.
+        Stmt::Expr { expr: e @ (Expr::If { .. } | Expr::Match { .. } | Expr::Unsafe { .. }), .. } => { let _ = writeln!(out, "{pad}({})", render_expr(e)); }
         Stmt::Expr { expr, .. } => { let _ = writeln!(out, "{pad}{}", render_expr(expr)); }
     }
 }

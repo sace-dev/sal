@@ -56,6 +56,8 @@ fn inc_closure() -> Expr {
 fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effects: EffectSet) -> FnSig {
     FnSig {
         name: name.to_string(),
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         params,
         ret,
@@ -184,13 +186,14 @@ fn fn_types_print_in_params_returns_records_and_nesting() {
 
     let fields = [("on_event", pred), ("finish", once), ("compose", higher)]
         .into_iter()
-        .map(|(name, ty)| Field { name: name.to_string(), ty, span: ast::SP })
+        .map(|(name, ty)| Field { name: name.to_string(), ty, is_private: false, is_ghost: false, span: ast::SP })
         .collect();
     let record = RecordDecl {
         name: "Handlers".to_string(),
         is_must: true,
         type_params: Vec::new(),
         fields,
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: ast::SP,
