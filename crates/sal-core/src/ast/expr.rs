@@ -168,6 +168,11 @@ pub enum Expr {
         args: Vec<CallArg>,
         span: Span,
     },
+    /// Expression-valued `unsafe do ... end`.
+    Unsafe {
+        body: Vec<Stmt>,
+        span: Span,
+    },
 }
 
 /// One step of an indexed arraySet destination, in source order.
@@ -222,7 +227,8 @@ impl Expr {
             | Self::Match { span: s, .. }
             | Self::ArrayLit { span: s, .. }
             | Self::Closure { span: s, .. }
-            | Self::CallExpr { span: s, .. } => *s,
+            | Self::CallExpr { span: s, .. }
+            | Self::Unsafe { span: s, .. } => *s,
         }
     }
 

@@ -78,7 +78,7 @@ fn sig(params: Vec<FnParamType>, ret: TypeExpr, fx: &[&str], once: bool, outer_f
     let ty = TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(set(fx)), once };
     let param = sal_core::Param { mode: ParamMode::Read, name: "cb".into(), ty, span: Span::default() };
     Item::ExternFn(FnSig {
-        name: "pay".into(), type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
+        name: "pay".into(), is_unsafe: false, is_ghost: false, type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
         effects: set(outer_fx), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default(),
     })
 }
@@ -120,8 +120,8 @@ fn every_fn_signature_change_is_breaking() {
     // The same holds for a record field, whose surface is not rendered as a signature.
     let record = |item: Item| {
         let Item::ExternFn(sig) = item else { panic!("extern fn") };
-        let field = sal_core::Field { name: "cb".into(), ty: sig.params[0].ty.clone(), span: Span::default() };
-        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, type_params: Vec::new(), fields: vec![field], namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
+        let field = sal_core::Field { name: "cb".into(), ty: sig.params[0].ty.clone(), is_private: false, is_ghost: false, span: Span::default() };
+        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, type_params: Vec::new(), fields: vec![field], invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
         contract(&Item::Record(decl))
     };
     let curried = |inner: &[&str], outer: &[&str]| {

@@ -64,7 +64,7 @@ impl PlaceUses {
                     self.collect_arg(arg);
                 }
             }
-            Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => {
+            Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } | Expr::Unsafe { .. } => {
                 let mut targets = Vec::new();
                 let mut nested = Self::default();
                 walk_branch_expr(

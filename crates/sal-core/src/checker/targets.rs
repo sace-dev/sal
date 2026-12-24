@@ -411,7 +411,7 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             // Generic functions and records lower everywhere through monomorphization.
             node.use_sig(&f.sig, table);
             for clause in &f.contracts {
-                let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+                let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = clause;
                 node.use_expr(e, table);
             }
             node.use_stmts(&f.body, table);

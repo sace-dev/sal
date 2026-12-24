@@ -367,6 +367,15 @@ impl<'a> FnChecker<'a> {
             }
             // @sace-calls check_call_expr
             Expr::CallExpr { callee, args, span } => self.check_call_expr(callee, args, *span),
+            Expr::Unsafe { body, .. } => {
+                if let Some((crate::ast::Stmt::Expr { expr, .. }, prefix)) = body.split_last() {
+                    let _ = self.check_stmts(prefix);
+                    self.check_expr_with_sink(expr, expected, sink)
+                } else {
+                    let _ = self.check_stmts(body);
+                    Some(TypeExpr::unit())
+                }
+            }
         };
         self.depth = self.depth.saturating_sub(1);
         let is_local_place = expr.root_var().is_some_and(|root| self.locals.contains_key(root));

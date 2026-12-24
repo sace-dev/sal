@@ -106,7 +106,7 @@ pub(crate) fn reserved_body(params: &[Param], body: &[Stmt]) -> BTreeSet<String>
 pub(crate) fn reserved_locals(decl: &FnDecl) -> BTreeSet<String> {
     let mut out = reserved_body(&decl.sig.params, &decl.body);
     for clause in &decl.contracts {
-        let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+        let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = clause;
         expr_names(e, &mut out);
     }
     stmt_names(&decl.body, &mut out);
@@ -218,6 +218,7 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
             Stmt::ForRange { var, start, end, body, span } => out.push(self.for_range(var, start, end, body, *span)?),
             // @sace-calls for_each
             Stmt::ForEach { var, iter, body, span } => self.for_each(var, iter, body, *span, out)?,
+            Stmt::Unsafe { body, span } => out.push(Stmt::Unsafe { body: self.block(body)?, span: *span }),
             Stmt::Defer { body, .. } => {
                 let lowered = self.block(body)?;
                 self.push_defer(lowered);

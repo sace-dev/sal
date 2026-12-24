@@ -62,11 +62,15 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_expr_spans(pred, f);
             }
         }
-        Item::Record(RecordDecl { name: _, is_must: _, type_params: _, fields, namespace: _, visibility: _, span }) => {
+        Item::Record(RecordDecl { name: _, is_must: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
             f(span);
             map_fields_spans(fields, f);
+            for (expr, sp) in invariants {
+                f(sp);
+                map_expr_spans(expr, f);
+            }
         }
-        Item::Choice(ChoiceDecl { name: _, type_params: _, variants, namespace: _, visibility: _, span }) => {
+        Item::Choice(ChoiceDecl { name: _, is_ghost: _, type_params: _, variants, namespace: _, visibility: _, span }) => {
             f(span);
             for ChoiceVariant { name: _, fields, span } in variants {
                 f(span);
@@ -81,7 +85,9 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
         }
         Item::Fn(FnDecl { sig, contracts, body, target_overrides }) => {
             map_sig_spans(sig, f);
-            for ContractClause::Requires(expr, span) | ContractClause::Ensures(expr, span) in contracts {
+            for ContractClause::Requires(expr, span)
+                | ContractClause::Ensures(expr, span)
+                | ContractClause::Decreases(expr, span) in contracts {
                 f(span);
                 map_expr_spans(expr, f);
             }
@@ -113,7 +119,7 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
 
 // @sace-calls map_params_spans
 fn map_sig_spans(sig: &mut FnSig, f: &mut impl FnMut(&mut Span)) {
-    let FnSig { name: _, type_params: _, params, ret: _, effects: _, namespace: _, visibility: _, span } = sig;
+    let FnSig { name: _, is_unsafe: _, is_ghost: _, type_params: _, params, ret: _, effects: _, namespace: _, visibility: _, span } = sig;
     f(span);
     map_params_spans(params, f);
 }
@@ -125,7 +131,7 @@ fn map_params_spans(params: &mut [Param], f: &mut impl FnMut(&mut Span)) {
 }
 
 fn map_fields_spans(fields: &mut [Field], f: &mut impl FnMut(&mut Span)) {
-    for Field { name: _, ty: _, span } in fields {
+    for Field { name: _, ty: _, is_private: _, is_ghost: _, span } in fields {
         f(span);
     }
 }
@@ -189,7 +195,7 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(iter, f);
             map_body_spans(body, f);
         }
-        Stmt::Defer { body, span } => {
+        Stmt::Defer { body, span } | Stmt::Unsafe { body, span } => {
             f(span);
             map_body_spans(body, f);
         }
@@ -273,6 +279,10 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
         Expr::Closure { params, ret_type: _, effects: _, body, span } => {
             f(span);
             map_params_spans(params, f);
+            map_body_spans(body, f);
+        }
+        Expr::Unsafe { body, span } => {
+            f(span);
             map_body_spans(body, f);
         }
     }

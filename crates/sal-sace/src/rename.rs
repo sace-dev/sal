@@ -259,21 +259,14 @@ fn scan_type_decl_block(cur: &mut RenameCursor<'_>, kind: &TokenKind) {
     while !matches!(cur_kind(cur), TokenKind::End | TokenKind::Eof) {
         let start = cur.idx;
         match kind {
-            TokenKind::Record => {
-                consume_ident(cur, false);
-                if *cur_kind(cur) == TokenKind::Colon {
-                    bump_tok(cur);
-                    scan_type_expr(cur, 0);
-                }
-            }
+            TokenKind::Record => body::scan_record_member(cur),
             TokenKind::Choice => {
                 consume_ident(cur, false);
-                if *cur_kind(cur) == TokenKind::LParen {
-                    scan_typed_field_list(cur);
-                }
+                if *cur_kind(cur) == TokenKind::LParen { scan_typed_field_list(cur); }
             }
-            TokenKind::Interface if *cur_kind(cur) == TokenKind::Function => {
-                scan_fn_header(cur, false);
+            TokenKind::Interface => {
+                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe" || w == "ghost") && *ahead_kind(cur, 1) == TokenKind::Function { bump_tok(cur); }
+                if *cur_kind(cur) == TokenKind::Function { scan_fn_header(cur, false); }
             }
             _ => {}
         }
@@ -298,7 +291,7 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Interface
             | TokenKind::Extern
             | TokenKind::Function
-    ) || matches!(kind, TokenKind::Ident(w) if w == "type")
+    ) || matches!(kind, TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost"))
 }
 
 /// `namespace a.b` header line: remembers the namespace, inside those around it, for
@@ -375,11 +368,12 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             kind @ (TokenKind::Record | TokenKind::Choice | TokenKind::Interface) => {
                 scan_type_decl_block(cur, &kind);
             }
+            TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
+                || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice)) => bump_tok(cur),
             TokenKind::Extern => {
                 bump_tok(cur);
-                if *cur_kind(cur) == TokenKind::Function {
-                    scan_fn_header(cur, true);
-                }
+                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe") { bump_tok(cur); }
+                if *cur_kind(cur) == TokenKind::Function { scan_fn_header(cur, true); }
             }
             // @sace-calls scan_body_tokens
             TokenKind::Function => {

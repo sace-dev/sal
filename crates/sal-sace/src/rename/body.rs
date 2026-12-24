@@ -326,6 +326,8 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
                     bump_tok(cur);
                 }
             }
+            TokenKind::Ident(w) if w == "unsafe" && *ahead_kind(cur, 1) == TokenKind::Do => { bump_tok(cur); bump_tok(cur); block_depth += 1; }
+            TokenKind::Ident(w) if (w == "decreases" || w == "invariant") && !matches!(ahead_kind(cur, 1), TokenKind::LParen | TokenKind::Dot | TokenKind::Eq | TokenKind::Colon) => bump_tok(cur),
             TokenKind::Ident(_) => next_expr_end = scan_body_ident(cur, prev_expr_end),
             TokenKind::Int(_) | TokenKind::Float(_, _) | TokenKind::RParen => {
                 bump_tok(cur);
@@ -335,5 +337,38 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
         }
         prev_was_else = next_else;
         prev_expr_end = next_expr_end;
+    }
+}
+
+/// Scans one line inside a `record ... end`: either a contextual `invariant <expr>` clause
+/// or a field with optional contextual `private`/`ghost` modifiers in either order.
+// @sace-calls scan_body_ident
+// @sace-calls scan_closure
+// @sace-calls at_closure
+pub(super) fn scan_record_member(cur: &mut RenameCursor<'_>) {
+    if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "invariant") && *ahead_kind(cur, 1) != TokenKind::Colon {
+        bump_tok(cur);
+        let mut prev_expr_end = false;
+        while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::End | TokenKind::Eof) {
+            prev_expr_end = match cur_kind(cur) {
+                TokenKind::As => { bump_tok(cur); scan_type_expr(cur, 0); true }
+                TokenKind::Dot => { bump_tok(cur); consume_ident(cur, false); true }
+                TokenKind::Function if at_closure(cur) => { scan_closure(cur); true }
+                TokenKind::Ident(_) => scan_body_ident(cur, prev_expr_end),
+                TokenKind::Int(_) | TokenKind::Float(_, _) | TokenKind::RParen => { bump_tok(cur); true }
+                _ => { bump_tok(cur); false }
+            };
+        }
+        return;
+    }
+    while matches!(cur_kind(cur), TokenKind::Ident(w) if w == "private" || w == "ghost")
+        && matches!(ahead_kind(cur, 1), TokenKind::Ident(_))
+    {
+        bump_tok(cur);
+    }
+    consume_ident(cur, false);
+    if *cur_kind(cur) == TokenKind::Colon {
+        bump_tok(cur);
+        scan_type_expr(cur, 0);
     }
 }

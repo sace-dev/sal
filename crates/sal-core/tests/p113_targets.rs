@@ -45,6 +45,8 @@ fn closure(params: Vec<Param>, ret_type: TypeExpr, fx: &[&str], body: Vec<Stmt>,
 fn func(name: &str, params: Vec<Param>, ret_ty: TypeExpr, contracts: Vec<ContractClause>, body: Vec<Stmt>) -> Item {
     let sig = FnSig {
         name: name.to_string(),
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         params,
         ret: ret_ty,
@@ -150,7 +152,8 @@ fn escaping_function_values_are_payload_choices_device_targets_reject() {
         name: "Handler".to_string(),
         is_must: false,
         type_params: Vec::new(),
-        fields: vec![Field { name: "cb".to_string(), ty: adder, span: S }],
+        fields: vec![Field { name: "cb".to_string(), ty: adder, is_private: false, is_ghost: false, span: S }],
+        invariants: Vec::new(),
         namespace: Vec::new(),
         visibility: Visibility::Public,
         span: S,

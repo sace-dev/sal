@@ -191,7 +191,7 @@ pub(super) fn implied_builtins(decl: &FnDecl, table: &SymbolTable) -> BTreeSet<&
     let locals = decl.sig.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
     let mut scan = Scan { table, locals, implied: BTreeSet::new() };
     for clause in &decl.contracts {
-        let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _)) = clause;
+        let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = clause;
         scan.expr(e);
     }
     scan.stmts(&decl.body);

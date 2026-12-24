@@ -146,7 +146,7 @@ impl Parser {
     }
 
     // @sace-calls parse_params
-    fn parse_signature(&mut self) -> Result<FnSig, ParseError> {
+    pub(super) fn parse_signature(&mut self, is_unsafe: bool, is_ghost: bool) -> Result<FnSig, ParseError> {
         if matches!(self.peek_kind(), TokenKind::Ident(w) if w == "fn") {
             return self.err(
                 "SAL uses `function name(...) returns Type do ... end` — use `function` instead of `fn`",
@@ -177,6 +177,8 @@ impl Parser {
         let mut sig = FnSig {
             namespace: Vec::new(),
             visibility: Visibility::Public,
+            is_unsafe,
+            is_ghost,
             name,
             type_params,
             params,
@@ -210,18 +212,7 @@ impl Parser {
         let name = self.expect_ident("record name")?.0;
         let type_params = self.parse_type_params()?;
         self.skip_newlines();
-        let mut fields = Vec::new();
-        while !matches!(self.peek_kind(), TokenKind::End | TokenKind::Eof) {
-            let (fname, fspan) = self.expect_ident("field name")?;
-            self.consume(&TokenKind::Colon, "`:`")?;
-            let ty = self.parse_type()?;
-            fields.push(Field {
-                name: fname,
-                ty,
-                span: fspan,
-            });
-            self.skip_newlines();
-        }
+        let (fields, invariants) = self.parse_record_body()?;
         self.consume(&TokenKind::End, "`end`")?;
         Ok(RecordDecl {
             namespace: Vec::new(),
@@ -230,11 +221,12 @@ impl Parser {
             is_must,
             type_params,
             fields,
+            invariants,
             span: start_span,
         })
     }
 
-    fn parse_choice(&mut self) -> Result<ChoiceDecl, ParseError> {
+    pub(super) fn parse_choice(&mut self, is_ghost: bool) -> Result<ChoiceDecl, ParseError> {
         let span = self.consume(&TokenKind::Choice, "`choice`")?;
         let name = self.expect_ident("choice name")?.0;
         let type_params = self.parse_type_params()?;
@@ -253,6 +245,8 @@ impl Parser {
                         fields.push(Field {
                             name: fname,
                             ty,
+                            is_private: false,
+                            is_ghost: false,
                             span: fspan,
                         });
                         if matches!(self.peek_kind(), TokenKind::Comma) {
@@ -276,6 +270,7 @@ impl Parser {
             namespace: Vec::new(),
             visibility: Visibility::Public,
             name,
+            is_ghost,
             type_params,
             variants,
             span,
@@ -288,7 +283,12 @@ impl Parser {
         self.skip_newlines();
         let mut methods = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::End | TokenKind::Eof) {
-            methods.push(self.parse_signature()?);
+            let (is_unsafe, is_ghost) = match self.peek_kind() {
+                TokenKind::Ident(w) if w == "unsafe" => { self.advance(); (true, false) }
+                TokenKind::Ident(w) if w == "ghost" => { self.advance(); (false, true) }
+                _ => (false, false),
+            };
+            methods.push(self.parse_signature(is_unsafe, is_ghost)?);
             self.skip_newlines();
         }
         self.consume(&TokenKind::End, "`end`")?;
@@ -301,21 +301,23 @@ impl Parser {
         })
     }
 
-    fn parse_fn(&mut self) -> Result<FnDecl, ParseError> {
-        let sig = self.parse_signature()?;
+    pub(super) fn parse_fn(&mut self, is_unsafe: bool, is_ghost: bool) -> Result<FnDecl, ParseError> {
+        let sig = self.parse_signature(is_unsafe, is_ghost)?;
         let mut contracts = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek_kind() {
                 TokenKind::Requires => {
                     let sp = self.advance().span;
-                    let expr = self.parse_expr()?;
-                    contracts.push(ContractClause::Requires(expr, sp));
+                    contracts.push(ContractClause::Requires(self.parse_expr()?, sp));
                 }
                 TokenKind::Ensures => {
                     let sp = self.advance().span;
-                    let expr = self.parse_expr()?;
-                    contracts.push(ContractClause::Ensures(expr, sp));
+                    contracts.push(ContractClause::Ensures(self.parse_expr()?, sp));
+                }
+                _ if self.at_fn_decreases() => {
+                    let sp = self.advance().span;
+                    contracts.push(ContractClause::Decreases(self.parse_expr()?, sp));
                 }
                 _ => break,
             }
@@ -381,16 +383,22 @@ impl Parser {
                 let span = self.peek().span;
                 Ok(Item::Record(self.parse_record(false, span)?))
             }
-            TokenKind::Choice => Ok(Item::Choice(self.parse_choice()?)),
+            TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
             TokenKind::Interface => Ok(Item::Interface(self.parse_interface()?)),
-            TokenKind::Function => Ok(Item::Fn(self.parse_fn()?)),
+            TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
+            TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {
+                let w = w.clone();
+                self.parse_modified_decl(&w)
+            }
             // @sace-calls parse_test
             TokenKind::Ident(word) if word == "test" => Ok(Item::Test(self.parse_test()?)),
             // @sace-calls parse_law
             TokenKind::Ident(word) if word == "law" => Ok(Item::Law(self.parse_law()?)),
             TokenKind::Extern => {
                 let span = self.advance().span;
-                let mut sig = self.parse_signature()?;
+                let is_unsafe = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "unsafe");
+                if is_unsafe { self.advance(); }
+                let mut sig = self.parse_signature(is_unsafe, false)?;
                 sig.span = span;
                 Ok(Item::ExternFn(sig))
             }

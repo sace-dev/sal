@@ -28,6 +28,8 @@ pub(super) fn fn_value_sig(name: &str, ty: &TypeExpr, span: Span) -> Option<FnSi
     let TypeExpr::Fn { params, ret, effects, .. } = ty else { return None };
     Some(FnSig {
         name: name.to_string(),
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         params: params
             .iter()

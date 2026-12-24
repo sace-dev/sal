@@ -226,6 +226,8 @@ fn lexes_extern_and_try_keywords_and_preserves_hints() {
 fn extern_fn_item_metadata_contract_and_typecheck() {
     let sp = Span::new(1, 1);
     let sig = FnSig {
+        is_unsafe: false,
+        is_ghost: false,
         type_params: Vec::new(),
         namespace: Vec::new(),
         visibility: sal_core::Visibility::Public,
@@ -245,6 +247,8 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
 
     let caller = Item::Fn(FnDecl {
         sig: FnSig {
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             namespace: Vec::new(),
             visibility: sal_core::Visibility::Public,
@@ -275,6 +279,8 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
     let make_fn = |param_ty: TypeExpr, ret_ty: TypeExpr| {
         Item::Fn(FnDecl {
             sig: FnSig {
+                is_unsafe: false,
+                is_ghost: false,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -305,7 +311,7 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
     assert!(has_diag(&err_ret, "requires enclosing function"), "{:?}", err_ret.diagnostics);
     let err = check_module(&Module { items: vec![make_fn(TypeExpr::named("Int"), TypeExpr::named("Int"))] }).expect_err("must reject try Int");
     assert!(has_diag(&err, "`try` requires"), "{:?}", err.diagnostics);
-    let ext_with_ref = Item::ExternFn(FnSig { type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "custom".to_string(), params: vec![], ret: TypeExpr::named("Cents"), effects: EffectSet::none(), span: sp });
+    let ext_with_ref = Item::ExternFn(FnSig { is_unsafe: false, is_ghost: false, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "custom".to_string(), params: vec![], ret: TypeExpr::named("Cents"), effects: EffectSet::none(), span: sp });
     assert!(extract_refs(&ext_with_ref).contains(&SymbolRef { name: "Cents".to_string(), kind: SymbolRefKind::TypeRef }));
 }
 

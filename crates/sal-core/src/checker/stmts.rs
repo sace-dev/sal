@@ -409,6 +409,7 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 }
                 // @sace-calls check_defer_stmt
                 Stmt::Defer { body, span } => self.check_defer_stmt(body, *span),
+                Stmt::Unsafe { body, .. } => if self.check_stmts(body) { returned = true; break; },
                 Stmt::Fiber(fiber) => {
                     // @sace-calls check_fiber_stmt
                     if self.check_fiber_stmt(fiber) { returned = true; break; }

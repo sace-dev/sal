@@ -198,7 +198,7 @@ fn variants_of(src: &str) -> Result<Vec<Option<ProvedVariant>>, String> {
         if let Item::Fn(decl) = item {
             got.extend(decl.contracts.iter().filter_map(|c| match c {
                 ContractClause::Ensures(e, _) => Some(ensures_variant(e, &module, decl)),
-                ContractClause::Requires(..) => None,
+                ContractClause::Requires(..) | ContractClause::Decreases(..) => None,
             }));
         }
     }

@@ -93,7 +93,7 @@ impl FnLower<'_, '_> {
                     self.err("`old(...)` is only valid inside `ensures` contracts")
                 }
             }
-            Expr::MethodCall { .. } | Expr::Try { .. } => {
+            Expr::MethodCall { .. } | Expr::Try { .. } | Expr::Unsafe { .. } => {
                 self.err("method calls and `?` are unsupported in SAL-MIR lowering")
             }
             Expr::If { .. } | Expr::Match { .. } => self.lower_branch_expr(e, hint),

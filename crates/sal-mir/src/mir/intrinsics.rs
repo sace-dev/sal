@@ -61,6 +61,7 @@ pub(super) fn trivially_pure(e: &Expr) -> bool {
         | Expr::If { .. }
         | Expr::Match { .. }
         | Expr::Closure { .. }
+        | Expr::Unsafe { .. }
         | Expr::CallExpr { .. } => false,
     }
 }

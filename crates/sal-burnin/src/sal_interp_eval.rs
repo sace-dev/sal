@@ -226,7 +226,8 @@ impl<'a> Interpreter<'a> {
                         | Expr::BoolLit(..)
                         | Expr::StrLit(..)
                         | Expr::Var(..)
-                        | Expr::Closure { .. } => {}
+                        | Expr::Closure { .. }
+                        | Expr::Unsafe { .. } => {}
                         // Contract branches are single value expressions.
                         Expr::If { cond, then_body, else_body, .. } => {
                             old_stack.push(cond);
@@ -338,6 +339,7 @@ impl<'a> Interpreter<'a> {
             Stmt::Return { value, .. } => Ok(Some(match value { Some(e) => self.expr(frame, e, Some(ret))?, None => Value::Unit })),
             Stmt::Expr { expr, .. } => { self.expr(frame, expr, None)?; Ok(None) }
             Stmt::Defer { .. } => Ok(None),
+            Stmt::Unsafe { body, .. } => self.block(frame, body, ret, Bindings::new()),
             Stmt::Fiber(fiber) => Err(runtime(format!("`{}` needs the fiber runtime", fiber.kind.word())).into()),
         }
     }

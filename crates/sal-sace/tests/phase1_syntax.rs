@@ -1,0 +1,190 @@
+use sace_engine::{CompatClass, LanguageAdapter};
+use sal_core::{SymbolRef, SymbolRefKind, parse_item};
+use sal_sace::{SalAdapter, symbol_refs};
+
+const FIXTURE: &str = "\
+record RawBuffer
+  private base: Int
+  private len: Int
+  invariant self.base >= 0
+  invariant valid_len(self.len)
+end
+
+ghost choice FreeChain
+  Empty
+  Link(head: Int, buf: RawBuffer)
+end
+
+record Slab
+  private buf: RawBuffer
+  private ghost free_count: Int
+  ghost private chain: FreeChain
+  invariant self.free_count >= 0
+  invariant valid_len(self.free_count)
+end
+
+unsafe extern function sys_mmap(len: Int) returns Int effects [ffi]
+
+extern unsafe function sys_munmap(addr: Int, len: Int) returns Int effects [ffi]
+
+ghost function chain_len(n: Int) returns Int
+  requires n >= 0
+  decreases measure(n)
+do
+  if n == 0
+    return 0
+  end
+  return 1 + chain_len(n - 1)
+end
+
+unsafe function mmap(len: Int) returns RawBuffer effects [ffi]
+  requires len > 0
+  decreases measure(len)
+do
+  let addr = unsafe do
+    sys_mmap(len)
+  end
+  unsafe do
+    let _ = sys_munmap(addr, len)
+  end
+  return RawBuffer(base: addr, len: len)
+end
+";
+
+#[test]
+fn adapter_parses_contracts_and_refs_for_phase1_syntax() {
+    let adapter = SalAdapter::new();
+    let module = sal_core::parse_module(FIXTURE).expect("parse combined fixture");
+    assert_eq!(module.items.len(), 7);
+
+    // Every item parses via SalAdapter::parse_symbol with a contract.
+    for item in &module.items {
+        let src = sal_core::pretty_print_item(item);
+        let parsed = adapter
+            .parse_symbol(&src)
+            .unwrap_or_else(|e| panic!("adapter parse failed for {}: {e}\n{src}", item.name()));
+        assert!(parsed.contract.is_some(), "missing contract for {}", item.name());
+    }
+
+    // Refs inside record invariants, ghost/private fields, decreases, and unsafe do blocks.
+    let raw_refs = symbol_refs(&module.items[0]);
+    assert!(raw_refs.contains(&SymbolRef { name: "valid_len".into(), kind: SymbolRefKind::Calls }));
+
+    let slab_refs = symbol_refs(&module.items[2]);
+    assert!(slab_refs.contains(&SymbolRef { name: "RawBuffer".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(slab_refs.contains(&SymbolRef { name: "FreeChain".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(slab_refs.contains(&SymbolRef { name: "valid_len".into(), kind: SymbolRefKind::Calls }));
+
+    let chain_refs = symbol_refs(&module.items[5]);
+    assert!(chain_refs.contains(&SymbolRef { name: "measure".into(), kind: SymbolRefKind::Calls }));
+
+    let mmap_refs = symbol_refs(&module.items[6]);
+    assert!(mmap_refs.contains(&SymbolRef { name: "RawBuffer".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(mmap_refs.contains(&SymbolRef { name: "measure".into(), kind: SymbolRefKind::Calls }));
+    assert!(mmap_refs.contains(&SymbolRef { name: "sys_mmap".into(), kind: SymbolRefKind::Calls }));
+    assert!(mmap_refs.contains(&SymbolRef { name: "sys_munmap".into(), kind: SymbolRefKind::Calls }));
+}
+
+#[test]
+fn contract_compat_detects_modifier_invariant_and_decreases_changes() {
+    let adapter = SalAdapter::new();
+    let contract = |src: &str| {
+        adapter
+            .parse_symbol(src)
+            .unwrap_or_else(|e| panic!("parse {src}: {e}"))
+            .contract
+            .expect("contract")
+    };
+
+    // Body-only change inside `unsafe do ... end` is Identical.
+    let f1 = contract("unsafe function mmap(n: Int) returns Int do\n  let p = unsafe do\n    raw_a(n)\n  end\n  return p\nend\n");
+    let f2 = contract("unsafe function mmap(n: Int) returns Int do\n  let p = unsafe do\n    raw_b(n)\n  end\n  return p\nend\n");
+    assert_eq!(adapter.classify_compat(&f1, &f2), CompatClass::Identical);
+
+    // Toggling `unsafe` or changing `decreases` is Breaking.
+    let f_safe = contract("function mmap(n: Int) returns Int do\n  return n\nend\n");
+    assert_eq!(adapter.classify_compat(&f1, &f_safe), CompatClass::Breaking);
+
+    let d1 = contract("function cd(n: Int) returns Int\n  decreases n\ndo\n  return n\nend\n");
+    let d2 = contract("function cd(n: Int) returns Int\n  decreases n + 1\ndo\n  return n\nend\n");
+    assert_eq!(adapter.classify_compat(&d1, &d2), CompatClass::Breaking);
+
+    // Toggling field `private`/`ghost` or changing record `invariant` is Breaking.
+    let r1 = contract("record Buf\n  private len: Int\n  invariant self.len >= 0\nend\n");
+    let r2 = contract("record Buf\n  len: Int\n  invariant self.len >= 0\nend\n");
+    let r3 = contract("record Buf\n  private len: Int\n  invariant self.len > 0\nend\n");
+    assert_eq!(adapter.classify_compat(&r1, &r2), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&r1, &r3), CompatClass::Breaking);
+
+    // Toggling `ghost choice` is Breaking.
+    let c1 = contract("choice FreeChain\n  Empty\nend\n");
+    let c2 = contract("ghost choice FreeChain\n  Empty\nend\n");
+    assert_eq!(adapter.classify_compat(&c1, &c2), CompatClass::Breaking);
+}
+
+#[test]
+fn rename_handles_phase1_modifiers_invariants_decreases_and_unsafe_do() {
+    let adapter = SalAdapter::new();
+
+    // Rename `RawBuffer` -> `PageBuffer` across record decl, ghost choice field, Slab field,
+    // unsafe function return type, and constructor call.
+    let (renamed, count) = adapter.rename_symbol_body("sal", FIXTURE, "RawBuffer", "PageBuffer", true).expect("rename RawBuffer");
+    assert_eq!(count, 5, "renamed:\n{renamed}");
+    assert!(renamed.contains("record PageBuffer\n"));
+    assert!(renamed.contains("Link(head: Int, buf: PageBuffer)"));
+    assert!(renamed.contains("private buf: PageBuffer"));
+    assert!(renamed.contains("unsafe function mmap(len: Int) returns PageBuffer"));
+    assert!(renamed.contains("return PageBuffer(base: addr, len: len)"));
+
+    // Rename `FreeChain` -> `FreeList` across `ghost choice` decl and `ghost private` field.
+    let (renamed_fc, count_fc) = adapter.rename_symbol_body("sal", FIXTURE, "FreeChain", "FreeList", true).expect("rename FreeChain");
+    assert_eq!(count_fc, 2, "renamed:\n{renamed_fc}");
+    assert!(renamed_fc.contains("ghost choice FreeList\n"));
+    assert!(renamed_fc.contains("ghost private chain: FreeList"));
+
+    // Rename `valid_len` -> `is_valid_len` inside record `invariant` clauses.
+    let (renamed_inv, count_inv) = adapter.rename_symbol_body("sal", FIXTURE, "valid_len", "is_valid_len", false).expect("rename valid_len");
+    assert_eq!(count_inv, 2, "renamed:\n{renamed_inv}");
+    assert!(renamed_inv.contains("invariant is_valid_len(self.len)"));
+    assert!(renamed_inv.contains("invariant is_valid_len(self.free_count)"));
+
+    // Rename `sys_mmap` -> `os_mmap` across `unsafe extern function` decl and `unsafe do` expr.
+    let (renamed_mm, count_mm) = adapter.rename_symbol_body("sal", FIXTURE, "sys_mmap", "os_mmap", true).expect("rename sys_mmap");
+    assert_eq!(count_mm, 2, "renamed:\n{renamed_mm}");
+    assert!(renamed_mm.contains("unsafe extern function os_mmap("));
+    assert!(renamed_mm.contains("os_mmap(len)"));
+
+    // Rename `sys_munmap` -> `os_munmap` across `extern unsafe function` decl and `unsafe do` stmt.
+    let (renamed_un, count_un) = adapter.rename_symbol_body("sal", FIXTURE, "sys_munmap", "os_munmap", true).expect("rename sys_munmap");
+    assert_eq!(count_un, 2, "renamed:\n{renamed_un}");
+    assert!(renamed_un.contains("extern unsafe function os_munmap("));
+    assert!(renamed_un.contains("os_munmap(addr, len)"));
+
+    // Rename `measure` -> `rank` inside function `decreases` clauses.
+    let (renamed_dec, count_dec) = adapter.rename_symbol_body("sal", FIXTURE, "measure", "rank", false).expect("rename measure");
+    assert_eq!(count_dec, 2, "renamed:\n{renamed_dec}");
+    assert!(renamed_dec.contains("decreases rank(n)"));
+    assert!(renamed_dec.contains("decreases rank(len)"));
+
+    // Local Fn shadowing inside `unsafe do ... end` does not leak past its `end`.
+    let scoped = "\
+unsafe function run(x: Int) returns Int
+do
+  unsafe do
+    let helper = function(v: Int) returns Int do
+      return v
+    end
+    let _ = helper(x)
+  end
+  return helper(x)
+end
+";
+    let (renamed_sc, count_sc) = adapter.rename_symbol_body("sal", scoped, "helper", "global_helper", false).expect("scoped rename");
+    assert_eq!(count_sc, 1, "renamed:\n{renamed_sc}");
+    assert!(renamed_sc.contains("let _ = helper(x)"));
+    assert!(renamed_sc.contains("return global_helper(x)"));
+
+    // Ensure the parsed item has `helper` as a call ref (from the outer call after `unsafe do ... end`).
+    let item = parse_item(scoped).expect("parse scoped");
+    assert!(symbol_refs(&item).contains(&SymbolRef { name: "helper".into(), kind: SymbolRefKind::Calls }));
+}

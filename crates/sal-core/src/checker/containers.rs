@@ -83,6 +83,8 @@ impl<'a> FnChecker<'a> {
         let spec = lookup_builtin(callee)?;
         let sig = FnSig {
             name: callee.to_string(),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             params: roles
                 .iter()

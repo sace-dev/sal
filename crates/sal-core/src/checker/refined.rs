@@ -126,6 +126,8 @@ pub(super) fn check_type_alias_decl(
     let synth = FnDecl {
         sig: FnSig {
             name: alias.name.clone(),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             params: vec![Param {
                 mode: ParamMode::Read,

@@ -204,14 +204,14 @@ impl Mono {
         for v in &family.variants {
             let mut fields = Vec::with_capacity(v.captures.len());
             for c in &v.captures {
-                fields.push(Field { name: c.name.clone(), ty: self.lower_ty(&c.ty)?, span });
+                fields.push(Field { name: c.name.clone(), ty: self.lower_ty(&c.ty)?, is_private: false, is_ghost: false, span });
             }
             variants.push(ChoiceVariant { name: v.name.clone(), fields, span });
         }
         if variants.is_empty() {
             variants.push(ChoiceVariant { name: variant_name(name, "Empty"), fields: Vec::new(), span });
         }
-        Ok(ChoiceDecl { name: name.to_string(), type_params: Vec::new(), variants, namespace: Vec::new(), visibility: Visibility::Public, span })
+        Ok(ChoiceDecl { name: name.to_string(), is_ghost: false, type_params: Vec::new(), variants, namespace: Vec::new(), visibility: Visibility::Public, span })
     }
 
     /// `function __sal_apply_<S>(__sal_fn: __sal_fn_<S>, <params...>) returns <ret>` (with
@@ -259,6 +259,8 @@ impl Mono {
         }
         let sig = FnSig {
             name: apply.to_string(),
+            is_unsafe: false,
+            is_ghost: false,
             type_params: Vec::new(),
             params: sig_params,
             ret: ret_ty,

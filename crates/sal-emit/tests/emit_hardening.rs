@@ -214,6 +214,8 @@ fn try_and_old_expressions_fail_closed() {
     let single_int_fn = |name: &str, expr: Expr| Module {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
+                is_unsafe: false,
+                is_ghost: false,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -268,6 +270,8 @@ fn aliased_and_scalar_edit_params_fail_closed() {
         items: vec![
             Item::Fn(FnDecl {
                 sig: FnSig {
+                    is_unsafe: false,
+                    is_ghost: false,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,
@@ -283,6 +287,8 @@ fn aliased_and_scalar_edit_params_fail_closed() {
             }),
             Item::Fn(FnDecl {
                 sig: FnSig {
+                    is_unsafe: false,
+                    is_ghost: false,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,

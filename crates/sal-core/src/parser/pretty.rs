@@ -76,7 +76,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::Binary { op, .. } => binary_precedence(*op),
         Expr::Unary { .. } | Expr::Try { .. } => UNARY_PRECEDENCE,
         // Block-shaped expressions bind loosest: any operand or callee position groups them.
-        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } => 0,
+        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => 0,
         _ => POSTFIX_PRECEDENCE,
     };
     // After a bare type name in a cast, the parser reads '<' as a
@@ -135,7 +135,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::CallExpr { callee, args, .. } => format!("{}({})", render_callee(callee), format_call_args(args)),
         Expr::Old { expr, .. } => format!("old({})", render_expr(expr)),
         Expr::Try { expr, .. } => format!("try {}", unary_operand(expr)),
-        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } => render_branch_expr(expr),
+        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => render_branch_expr(expr),
         Expr::ArrayLit { elements, repeat, .. } => {
             let items = elements.iter().map(render_expr).collect::<Vec<_>>().join(", ");
             repeat.map_or_else(|| format!("[{items}]"), |count| format!("[{items}; {count}]"))
@@ -219,7 +219,8 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
     const SIG_EFFECTS_WRAP_COL: usize = 120;
     const SIG_PARAMS_WRAP_COL: usize = 120;
 
-    let head = format!("function {}{}", sig.name, type_list(&sig.type_params));
+    let prefix = if sig.is_unsafe { "unsafe function" } else if sig.is_ghost { "ghost function" } else { "function" };
+    let head = format!("{prefix} {}{}", sig.name, type_list(&sig.type_params));
     let param_items: Vec<String> = sig
         .params
         .iter()
@@ -304,12 +305,18 @@ fn render_item_body(item: &Item) -> String {
             let prefix = if r.is_must { "must record" } else { "record" };
             let _ = writeln!(out, "{prefix} {}{}", r.name, type_list(&r.type_params));
             for f in &r.fields {
-                let _ = writeln!(out, "  {}: {}", f.name, render_type(&f.ty, false));
+                let p = if f.is_private { "private " } else { "" };
+                let g = if f.is_ghost { "ghost " } else { "" };
+                let _ = writeln!(out, "  {p}{g}{}: {}", f.name, render_type(&f.ty, false));
+            }
+            for (inv, _) in &r.invariants {
+                let _ = writeln!(out, "  invariant {}", render_expr(inv).replace('\n', "\n  "));
             }
             out.push_str("end\n");
         }
         Item::Choice(c) => {
-            let _ = writeln!(out, "choice {}{}", c.name, type_list(&c.type_params));
+            let prefix = if c.is_ghost { "ghost choice" } else { "choice" };
+            let _ = writeln!(out, "{prefix} {}{}", c.name, type_list(&c.type_params));
             for v in &c.variants {
                 if v.fields.is_empty() {
                     let _ = writeln!(out, "  {}", v.name);
@@ -341,6 +348,9 @@ fn render_item_body(item: &Item) -> String {
                     }
                     ContractClause::Ensures(e, _) => {
                         let _ = writeln!(out, "  ensures {}", render_expr(e).replace('\n', "\n  "));
+                    }
+                    ContractClause::Decreases(e, _) => {
+                        let _ = writeln!(out, "  decreases {}", render_expr(e).replace('\n', "\n  "));
                     }
                 }
             }

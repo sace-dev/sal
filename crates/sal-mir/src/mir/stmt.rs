@@ -141,6 +141,7 @@ impl FnLower<'_, '_> {
                 out.push(MirStmt::If { cond, then_body, else_body });
             }
             Stmt::Defer { .. } => {}
+            Stmt::Unsafe { body, .. } => { let lowered = self.lower_block(body)?; out.extend(lowered); }
             Stmt::While { .. } | Stmt::ForRange { .. } => self.lower_loop(stmt, out)?,
             Stmt::Fiber(_) => return self.err("`scope`, `spawn` and `select` need `sal3`"),
             Stmt::ForEach { .. } => return self.err("`for ... in` collection loops must be lowered before MIR"),
