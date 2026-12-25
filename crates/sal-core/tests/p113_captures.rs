@@ -25,7 +25,7 @@ fn prelude() -> Vec<Item> {
     vec![
         Item::Record(RecordDecl {
             name: "Token".to_string(),
-            is_must: true,
+            is_must: true, is_compact: false,
             type_params: Vec::new(),
             fields: vec![Field { name: "id".to_string(), ty: ast::ty("Int"), is_private: false, is_ghost: false, span: ast::SP }],
             invariants: Vec::new(),
@@ -258,7 +258,7 @@ fn namespaced_closure_bodies_resolve_with_shadowed_params() {
 fn private_types_cannot_leak_through_fn_signatures() {
     let key = Item::Record(RecordDecl {
         name: "Key".to_string(),
-        is_must: false,
+        is_must: false, is_compact: false,
         type_params: Vec::new(),
         fields: vec![Field { name: "id".to_string(), ty: ast::ty("Int"), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),

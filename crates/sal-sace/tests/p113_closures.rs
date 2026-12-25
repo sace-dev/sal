@@ -121,7 +121,7 @@ fn every_fn_signature_change_is_breaking() {
     let record = |item: Item| {
         let Item::ExternFn(sig) = item else { panic!("extern fn") };
         let field = sal_core::Field { name: "cb".into(), ty: sig.params[0].ty.clone(), is_private: false, is_ghost: false, span: Span::default() };
-        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, type_params: Vec::new(), fields: vec![field], invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
+        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, is_compact: false, type_params: Vec::new(), fields: vec![field], invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
         contract(&Item::Record(decl))
     };
     let curried = |inner: &[&str], outer: &[&str]| {

@@ -302,7 +302,12 @@ fn render_item_body(item: &Item) -> String {
             out.push('\n');
         }
         Item::Record(r) => {
-            let prefix = if r.is_must { "must record" } else { "record" };
+            let prefix = match (r.is_must, r.is_compact) {
+                (true, true) => "must compact record",
+                (true, false) => "must record",
+                (false, true) => "compact record",
+                (false, false) => "record",
+            };
             let _ = writeln!(out, "{prefix} {}{}", r.name, type_list(&r.type_params));
             for f in &r.fields {
                 let p = if f.is_private { "private " } else { "" };

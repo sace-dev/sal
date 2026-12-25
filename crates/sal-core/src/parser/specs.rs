@@ -174,7 +174,13 @@ impl Parser {
                 c.span = span;
                 Ok(Item::Choice(c))
             }
+            ("compact", TokenKind::Record) => Ok(Item::Record(self.parse_record(false, true, span)?)),
+            ("compact", TokenKind::Must) => {
+                self.advance();
+                Ok(Item::Record(self.parse_record(true, true, span)?))
+            }
             ("unsafe", other) => self.err(format!("expected `function` or `extern` after `unsafe`, found {other}")),
+            ("compact", other) => self.err(format!("expected `record` or `must record` after `compact`, found {other}")),
             (_, other) => self.err(format!("expected `function` or `choice` after `ghost`, found {other}")),
         }
     }

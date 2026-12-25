@@ -291,7 +291,7 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Interface
             | TokenKind::Extern
             | TokenKind::Function
-    ) || matches!(kind, TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost"))
+    ) || matches!(kind, TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact"))
 }
 
 /// `namespace a.b` header line: remembers the namespace, inside those around it, for
@@ -361,6 +361,9 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             }
             TokenKind::Must => {
                 bump_tok(cur);
+                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "compact") {
+                    bump_tok(cur);
+                }
                 if *cur_kind(cur) == TokenKind::Record {
                     scan_type_decl_block(cur, &TokenKind::Record);
                 }
@@ -369,7 +372,8 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                 scan_type_decl_block(cur, &kind);
             }
             TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
-                || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice)) => bump_tok(cur),
+                || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice))
+                || (w == "compact" && matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)) => bump_tok(cur),
             TokenKind::Extern => {
                 bump_tok(cur);
                 if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe") { bump_tok(cur); }

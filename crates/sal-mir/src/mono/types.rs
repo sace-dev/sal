@@ -208,6 +208,7 @@ impl Mono {
             Shape::Record { fields, is_must } => Item::Record(RecordDecl {
                 name: name.to_string(),
                 is_must,
+                is_compact: false,
                 type_params: Vec::new(),
                 fields: lower(self, fields)?,
                 invariants: Vec::new(),
