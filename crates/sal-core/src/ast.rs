@@ -199,6 +199,7 @@ pub struct Field {
 pub struct RecordDecl {
     pub name: String,
     pub is_must: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_compact: bool,
     #[serde(default)] pub type_params: Vec<String>,
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub invariants: Vec<(Expr, Span)>,

@@ -72,7 +72,12 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             None => format!("type {}={}", t.name, t.base),
         },
         Item::Record(r) => {
-            let k = if r.is_must { "must record" } else { "record" };
+            let k = match (r.is_must, r.is_compact) {
+                (true, true) => "must compact record",
+                (true, false) => "must record",
+                (false, true) => "compact record",
+                (false, false) => "record",
+            };
             let fields: Vec<String> = r
                 .fields
                 .iter()

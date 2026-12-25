@@ -207,7 +207,7 @@ impl Parser {
         })
     }
 
-    fn parse_record(&mut self, is_must: bool, start_span: Span) -> Result<RecordDecl, ParseError> {
+    pub(super) fn parse_record(&mut self, is_must: bool, is_compact: bool, start_span: Span) -> Result<RecordDecl, ParseError> {
         self.consume(&TokenKind::Record, "`record`")?;
         let name = self.expect_ident("record name")?.0;
         let type_params = self.parse_type_params()?;
@@ -219,6 +219,7 @@ impl Parser {
             visibility: Visibility::Public,
             name,
             is_must,
+            is_compact,
             type_params,
             fields,
             invariants,
@@ -377,16 +378,18 @@ impl Parser {
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
             TokenKind::Must => {
                 let span = self.advance().span;
-                Ok(Item::Record(self.parse_record(true, span)?))
+                let is_compact = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "compact");
+                if is_compact { self.advance(); }
+                Ok(Item::Record(self.parse_record(true, is_compact, span)?))
             }
             TokenKind::Record => {
                 let span = self.peek().span;
-                Ok(Item::Record(self.parse_record(false, span)?))
+                Ok(Item::Record(self.parse_record(false, false, span)?))
             }
             TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
             TokenKind::Interface => Ok(Item::Interface(self.parse_interface()?)),
             TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
-            TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {
+            TokenKind::Ident(w) if w == "unsafe" || w == "ghost" || w == "compact" => {
                 let w = w.clone();
                 self.parse_modified_decl(&w)
             }

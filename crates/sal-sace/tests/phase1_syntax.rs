@@ -188,3 +188,61 @@ end
     let item = parse_item(scoped).expect("parse scoped");
     assert!(symbol_refs(&item).contains(&SymbolRef { name: "helper".into(), kind: SymbolRefKind::Calls }));
 }
+
+#[test]
+fn adapter_compact_record_compat_and_rename() {
+    let adapter = SalAdapter::new();
+    let contract = |src: &str| {
+        adapter
+            .parse_symbol(src)
+            .unwrap_or_else(|e| panic!("parse {src}: {e}"))
+            .contract
+            .expect("contract")
+    };
+
+    let r_plain = contract("record Vec2\n  x: Int\n  y: Int\nend\n");
+    let r_compact = contract("compact record Vec2\n  x: Int\n  y: Int\nend\n");
+    let r_must = contract("must record Vec2\n  x: Int\n  y: Int\nend\n");
+    let r_must_compact = contract("must compact record Vec2\n  x: Int\n  y: Int\nend\n");
+    let r_compact_must = contract("compact must record Vec2\n  x: Int\n  y: Int\nend\n");
+    assert_eq!(adapter.classify_compat(&r_plain, &r_compact), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&r_must, &r_must_compact), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&r_must_compact, &r_compact_must), CompatClass::Identical);
+
+    let src = "\
+public compact record Vec2
+  x: Int
+  y: Int
+end
+
+private compact record Boxed
+  v: Vec2
+end
+
+must compact record OwnVec
+  v: Vec2
+end
+
+compact must record OwnVec2
+  v: Vec2
+end
+";
+    let (renamed, count) = adapter
+        .rename_symbol_body("sal", src, "Vec2", "Point2", true)
+        .expect("rename Vec2");
+    assert_eq!(count, 4, "renamed:\n{renamed}");
+    assert!(renamed.contains("public compact record Point2\n"));
+    assert!(renamed.contains("v: Point2\n"));
+
+    let (renamed_own, count_own) = adapter
+        .rename_symbol_body("sal", src, "OwnVec", "OwnedVec", true)
+        .expect("rename OwnVec");
+    assert_eq!(count_own, 1, "renamed:\n{renamed_own}");
+    assert!(renamed_own.contains("must compact record OwnedVec\n"));
+
+    let (renamed_own2, count_own2) = adapter
+        .rename_symbol_body("sal", src, "OwnVec2", "OwnedVec2", true)
+        .expect("rename OwnVec2");
+    assert_eq!(count_own2, 1, "renamed:\n{renamed_own2}");
+    assert!(renamed_own2.contains("compact must record OwnedVec2\n"));
+}

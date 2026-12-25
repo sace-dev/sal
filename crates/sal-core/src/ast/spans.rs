@@ -62,7 +62,7 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_expr_spans(pred, f);
             }
         }
-        Item::Record(RecordDecl { name: _, is_must: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
+        Item::Record(RecordDecl { name: _, is_must: _, is_compact: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
             f(span);
             map_fields_spans(fields, f);
             for (expr, sp) in invariants {

@@ -190,7 +190,7 @@ fn fn_types_print_in_params_returns_records_and_nesting() {
         .collect();
     let record = RecordDecl {
         name: "Handlers".to_string(),
-        is_must: true,
+        is_must: true, is_compact: false,
         type_params: Vec::new(),
         fields,
         invariants: Vec::new(),

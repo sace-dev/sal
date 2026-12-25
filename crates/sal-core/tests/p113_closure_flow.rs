@@ -168,7 +168,7 @@ fn fn_subtyping_reaches_constructor_fields_and_array_literals() {
     let io = || ast::closure(Vec::new(), ast::ty("Int"), &["io"], vec![ast::run(call("emit", vec![ast::int(1)])), ast::ret(Some(ast::int(1)))]);
     let holder = Item::Record(RecordDecl {
         name: "IoHolder".to_string(),
-        is_must: false,
+        is_must: false, is_compact: false,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".to_string(), ty: io_thunk.clone(), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),
@@ -196,7 +196,7 @@ fn generic_sig(name: &str, params: Vec<Param>, ret_ty: TypeExpr, effects: &[&str
 fn record(name: &str, type_params: &[&str], fields: Vec<(&str, TypeExpr)>) -> Item {
     Item::Record(RecordDecl {
         name: name.to_string(),
-        is_must: false,
+        is_must: false, is_compact: false,
         type_params: type_params.iter().map(|p| (*p).to_string()).collect(),
         fields: fields.into_iter().map(|(name, ty)| Field { name: name.to_string(), ty, is_private: false, is_ghost: false, span: ast::SP }).collect(),
         invariants: Vec::new(),
