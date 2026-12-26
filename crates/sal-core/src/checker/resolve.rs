@@ -358,6 +358,11 @@ impl Resolver<'_> {
                 self.stmts(&mut test.body);
                 test.name = own_name(&ns, &test.name);
             }
+            Item::Global(g) => {
+                self.ty(&mut g.ty);
+                self.expr(&mut g.value);
+                g.name = own_name(&ns, &g.name);
+            }
             Item::Law(_) | Item::Use(_) => {}
         }
     }

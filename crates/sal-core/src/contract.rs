@@ -72,12 +72,7 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             None => format!("type {}={}", t.name, t.base),
         },
         Item::Record(r) => {
-            let k = match (r.is_must, r.is_compact) {
-                (true, true) => "must compact record",
-                (true, false) => "must record",
-                (false, true) => "compact record",
-                (false, false) => "record",
-            };
+            let k = r.keyword_prefix();
             let fields: Vec<String> = r
                 .fields
                 .iter()
@@ -115,7 +110,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             format!("interface {}[{}]", i.name, ms.join(";"))
         }
         Item::Fn(f) => {
-            let mut s = format_fn_sig(&f.sig);
+            let mut s = match &f.export_name {
+                Some(c_name) => format!("export {c_name:?} {}", format_fn_sig(&f.sig)),
+                None => format_fn_sig(&f.sig),
+            };
             for clause in &f.contracts {
                 match clause {
                     ContractClause::Requires(e, _) => {
@@ -137,6 +135,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
         Item::ExternFn(sig) => format!("extern {}", format_fn_sig(sig)),
         Item::Test(t) => format!("test {:?} effects {}", t.name, t.effects),
         Item::Law(_) | Item::Use(_) => crate::parser::pretty_print_item(item),
+        Item::Global(g) => {
+            let kw = if g.is_thread_local { "thread_local" } else { "global" };
+            format!("{kw} var {}:{}", g.name, g.ty)
+        }
     };
     // Function types again, fully delimited: `Display` leaves curried effects ambiguous.
     let surface = surface + &canonical::fn_type_suffix(item);
@@ -224,6 +226,7 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
                 collect_expr_refs(inv, &mut refs);
             }
         }
+        Item::Global(g) => collect_expr_refs(&g.value, &mut refs),
         Item::Unit(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {}
     }
     let mut out = refs.out;

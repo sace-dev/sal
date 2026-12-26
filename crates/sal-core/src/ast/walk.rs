@@ -148,6 +148,7 @@ impl Item {
             }
             Self::Fn(f) => visit_sig_types(&f.sig, &mut visit),
             Self::ExternFn(sig) => visit_sig_types(sig, &mut visit),
+            Self::Global(g) => visit(&g.ty),
             Self::Test(_) | Self::Law(_) | Self::Use(_) => {}
         }
     }

@@ -149,7 +149,7 @@ fn reserved_names(items: &[Item]) -> BTreeSet<String> {
             Item::Interface(i) => check(&i.name),
             Item::Unit(u) => check(&u.name),
             Item::TypeAlias(t) => check(&t.name),
-            Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
+            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
         }
     }
     out
@@ -293,7 +293,7 @@ impl Mono {
             Item::Choice(c) if !c.type_params.is_empty() => return Ok(None),
             Item::Fn(f) if !f.sig.type_params.is_empty() || closures::is_template(f) => return Ok(None),
             // Laws are specifications; `spec` lowers them to predicate functions beforehand.
-            Item::Law(_) | Item::Use(_) => return Ok(None),
+            Item::Law(_) | Item::Use(_) | Item::Global(_) => return Ok(None),
             Item::Record(r) => {
                 let mut out = r.clone();
                 for field in &mut out.fields {
@@ -385,7 +385,7 @@ impl Mono {
         let ret = self.lower_ty(&ret)?;
         Ok(FnDecl {
             sig: FnSig { params, ret, type_params: Vec::new(), ..decl.sig.clone() },
-            contracts,
+            export_name: None, contracts,
             body,
             target_overrides: Vec::new(),
         })

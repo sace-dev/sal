@@ -302,12 +302,7 @@ fn render_item_body(item: &Item) -> String {
             out.push('\n');
         }
         Item::Record(r) => {
-            let prefix = match (r.is_must, r.is_compact) {
-                (true, true) => "must compact record",
-                (true, false) => "must record",
-                (false, true) => "compact record",
-                (false, false) => "record",
-            };
+            let prefix = r.keyword_prefix();
             let _ = writeln!(out, "{prefix} {}{}", r.name, type_list(&r.type_params));
             for f in &r.fields {
                 let p = if f.is_private { "private " } else { "" };
@@ -344,6 +339,9 @@ fn render_item_body(item: &Item) -> String {
             out.push_str("end\n");
         }
         Item::Fn(f) => {
+            if let Some(c_name) = &f.export_name {
+                let _ = write!(out, "export {} ", format_sal_string(c_name));
+            }
             let _ = writeln!(out, "{}", render_signature_with_contracts(&f.sig, !f.contracts.is_empty()));
             for c in &f.contracts {
                 match c {
@@ -388,6 +386,10 @@ fn render_item_body(item: &Item) -> String {
             out.push_str("do\n");
             format_block(&mut out, &t.body, 2);
             out.push_str("end\n");
+        }
+        Item::Global(g) => {
+            let kw = if g.is_thread_local { "thread_local" } else { "global" };
+            let _ = writeln!(out, "{kw} var {}: {} = {}", g.name, render_type(&g.ty, false), render_expr(&g.value));
         }
     }
     out

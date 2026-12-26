@@ -230,7 +230,7 @@ fn rejects_gpu_illegal_types_and_items() {
                 effects: Default::default(),
                 span: Span::default(),
             },
-            contracts: Vec::new(),
+            export_name: None, contracts: Vec::new(),
             body: Vec::new(),
             target_overrides: Vec::new(),
         })],
@@ -291,7 +291,7 @@ fn rejects_aliased_edit_arguments() {
                     effects: Default::default(),
                     span,
                 },
-                contracts: Vec::new(),
+                export_name: None, contracts: Vec::new(),
                 body: vec![Stmt::Return { value: None, span }],
                 target_overrides: Vec::new(),
             }),
@@ -308,7 +308,7 @@ fn rejects_aliased_edit_arguments() {
                     effects: Default::default(),
                     span,
                 },
-                contracts: Vec::new(),
+                export_name: None, contracts: Vec::new(),
                 body: vec![
                     Stmt::Let {
                         mutable: true,

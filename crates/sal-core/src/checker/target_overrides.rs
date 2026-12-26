@@ -88,6 +88,7 @@ pub fn expand_module_target_overrides_for_spec(module: &Module) -> Module {
                     sig.span = ov.span;
                     items.push(Item::Fn(FnDecl {
                         sig,
+                        export_name: f.export_name.clone(),
                         contracts: f.contracts.clone(),
                         body: ov.body.clone(),
                         target_overrides: Vec::new(),

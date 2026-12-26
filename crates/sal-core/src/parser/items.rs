@@ -1,8 +1,8 @@
 use super::generics::infer_fn_type_params;
 use super::{ParseError, Parser};
 use crate::ast::{
-    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FnDecl, FnSig, InterfaceDecl,
-    Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
+    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FnDecl, FnSig, GlobalDecl,
+    InterfaceDecl, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
 };
 use crate::lexer::TokenKind;
 use crate::ast::TypeAliasDecl;
@@ -207,7 +207,14 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_record(&mut self, is_must: bool, is_compact: bool, start_span: Span) -> Result<RecordDecl, ParseError> {
+    pub(super) fn parse_record(
+        &mut self,
+        is_must: bool,
+        is_compact: bool,
+        is_c_layout: bool,
+        align: Option<u32>,
+        start_span: Span,
+    ) -> Result<RecordDecl, ParseError> {
         self.consume(&TokenKind::Record, "`record`")?;
         let name = self.expect_ident("record name")?.0;
         let type_params = self.parse_type_params()?;
@@ -220,11 +227,99 @@ impl Parser {
             name,
             is_must,
             is_compact,
+            is_c_layout,
+            align,
             type_params,
             fields,
             invariants,
             span: start_span,
         })
+    }
+
+    fn parse_record_with_mods(&mut self) -> Result<RecordDecl, ParseError> {
+        let start_span = self.peek().span;
+        let (mut is_must, mut is_compact, mut is_c_layout, mut align) = (false, false, false, None);
+        loop {
+            match self.peek_kind() {
+                TokenKind::Must if !is_must => {
+                    is_must = true;
+                    self.advance();
+                }
+                TokenKind::Ident(w) if w == "compact" && !is_compact => {
+                    is_compact = true;
+                    self.advance();
+                }
+                TokenKind::Ident(w) if w == "c_layout" && !is_c_layout => {
+                    is_c_layout = true;
+                    self.advance();
+                }
+                TokenKind::Ident(w) if w == "align" && align.is_none() => {
+                    self.advance();
+                    self.consume(&TokenKind::LParen, "`(` after `align`")?;
+                    let n = match self.peek_kind().clone() {
+                        TokenKind::Int(v) if v > 0 => {
+                            let sp = self.advance().span;
+                            u32::try_from(v).map_err(|_| ParseError {
+                                line: sp.line,
+                                col: sp.col,
+                                message: format!("invalid `align` value `{v}`"),
+                            })?
+                        }
+                        TokenKind::Int(v) => {
+                            return self.err(format!("`align` value must be a positive integer (> 0), got `{v}`"));
+                        }
+                        other => {
+                            return self.err(format!("expected positive integer inside `align(...)`, found {other}"));
+                        }
+                    };
+                    self.consume(&TokenKind::RParen, "`)` after alignment")?;
+                    align = Some(n);
+                }
+                _ => break,
+            }
+        }
+        self.parse_record(is_must, is_compact, is_c_layout, align, start_span)
+    }
+
+    fn parse_global_var(&mut self, is_thread_local: bool) -> Result<GlobalDecl, ParseError> {
+        let span = self.advance().span;
+        let kw = if is_thread_local { "thread_local" } else { "global" };
+        match self.peek_kind() {
+            TokenKind::Ident(w) if w == "var" => {
+                self.advance();
+            }
+            other => return self.err(format!("expected `var` after `{kw}`, found {other}")),
+        }
+        let (name, _) = self.expect_ident("global variable name")?;
+        self.consume(&TokenKind::Colon, "`:`")?;
+        let ty = self.parse_type()?;
+        self.consume(&TokenKind::Eq, "`=`")?;
+        let value = self.parse_expr()?;
+        Ok(GlobalDecl {
+            name,
+            is_thread_local,
+            ty,
+            value,
+            namespace: Vec::new(),
+            visibility: Visibility::Public,
+            span,
+        })
+    }
+
+    fn parse_export_fn(&mut self) -> Result<FnDecl, ParseError> {
+        let span = self.advance().span;
+        let TokenKind::Str(c_name) = self.peek_kind().clone() else {
+            return self.err("expected C symbol name string after `export`, e.g. `export \"c_name\" function ...`");
+        };
+        self.advance();
+        let is_unsafe = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "unsafe");
+        if is_unsafe {
+            self.advance();
+        }
+        let mut f = self.parse_fn(is_unsafe, false)?;
+        f.export_name = Some(c_name);
+        f.sig.span = span;
+        Ok(f)
     }
 
     pub(super) fn parse_choice(&mut self, is_ghost: bool) -> Result<ChoiceDecl, ParseError> {
@@ -335,6 +430,7 @@ impl Parser {
         self.consume(&TokenKind::End, "`end`")?;
         Ok(FnDecl {
             sig,
+            export_name: None,
             contracts,
             body,
             target_overrides,
@@ -376,20 +472,17 @@ impl Parser {
             TokenKind::Unit => Ok(Item::Unit(self.parse_unit()?)),
             // @sace-calls parse_type_alias
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
-            TokenKind::Must => {
-                let span = self.advance().span;
-                let is_compact = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "compact");
-                if is_compact { self.advance(); }
-                Ok(Item::Record(self.parse_record(true, is_compact, span)?))
+            TokenKind::Must | TokenKind::Record => Ok(Item::Record(self.parse_record_with_mods()?)),
+            TokenKind::Ident(w) if w == "compact" || w == "c_layout" || w == "align" => {
+                Ok(Item::Record(self.parse_record_with_mods()?))
             }
-            TokenKind::Record => {
-                let span = self.peek().span;
-                Ok(Item::Record(self.parse_record(false, false, span)?))
-            }
+            TokenKind::Ident(w) if w == "global" => Ok(Item::Global(self.parse_global_var(false)?)),
+            TokenKind::Ident(w) if w == "thread_local" => Ok(Item::Global(self.parse_global_var(true)?)),
+            TokenKind::Ident(w) if w == "export" => Ok(Item::Fn(self.parse_export_fn()?)),
             TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
             TokenKind::Interface => Ok(Item::Interface(self.parse_interface()?)),
             TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
-            TokenKind::Ident(w) if w == "unsafe" || w == "ghost" || w == "compact" => {
+            TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {
                 let w = w.clone();
                 self.parse_modified_decl(&w)
             }

@@ -363,7 +363,7 @@ fn constructor_duplicates_const_folding_try_return_and_checker_depth() {
                 effects: EffectSet::none(),
                 span: sp,
             },
-            contracts: vec![],
+            export_name: None, contracts: vec![],
             body: vec![Stmt::Return { value: Some(deep), span: sp }],
             target_overrides: Vec::new(),
         })],

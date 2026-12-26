@@ -5,8 +5,8 @@
 //! node or `Span` field fails to compile until it is visited here too.
 
 use super::{
-    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, InterfaceDecl,
-    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
+    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, GlobalDecl,
+    InterfaceDecl, Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
     UseDecl,
 };
 
@@ -62,7 +62,7 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_expr_spans(pred, f);
             }
         }
-        Item::Record(RecordDecl { name: _, is_must: _, is_compact: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
+        Item::Record(RecordDecl { name: _, is_must: _, is_compact: _, is_c_layout: _, align: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
             f(span);
             map_fields_spans(fields, f);
             for (expr, sp) in invariants {
@@ -83,7 +83,7 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_sig_spans(sig, f);
             }
         }
-        Item::Fn(FnDecl { sig, contracts, body, target_overrides }) => {
+        Item::Fn(FnDecl { sig, export_name: _, contracts, body, target_overrides }) => {
             map_sig_spans(sig, f);
             for ContractClause::Requires(expr, span)
                 | ContractClause::Ensures(expr, span)
@@ -114,6 +114,10 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
             }
         }
         Item::Use(UseDecl { namespace: _, path: _, alias: _, name: _, span }) => f(span),
+        Item::Global(GlobalDecl { name: _, is_thread_local: _, ty: _, value, namespace: _, visibility: _, span }) => {
+            f(span);
+            map_expr_spans(value, f);
+        }
     }
 }
 

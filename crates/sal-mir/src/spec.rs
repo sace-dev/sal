@@ -251,7 +251,7 @@ fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr, spa
         name, is_unsafe: false, is_ghost: false, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
         effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
     };
-    FnDecl { sig, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }
+    FnDecl { sig, export_name: None, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }
 }
 
 // @sace-calls spec_rename_vars

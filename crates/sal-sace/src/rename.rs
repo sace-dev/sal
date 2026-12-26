@@ -291,7 +291,10 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Interface
             | TokenKind::Extern
             | TokenKind::Function
-    ) || matches!(kind, TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact"))
+    ) || matches!(
+        kind,
+        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "align" | "global" | "thread_local" | "export")
+    )
 }
 
 /// `namespace a.b` header line: remembers the namespace, inside those around it, for
@@ -359,21 +362,57 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                     scan_type_expr(cur, 0);
                 }
             }
+            TokenKind::Ident(word)
+                if (word == "global" || word == "thread_local")
+                    && matches!(ahead_kind(cur, 1), TokenKind::Ident(v) if v == "var") =>
+            {
+                bump_tok(cur); // `global` or `thread_local`
+                bump_tok(cur); // `var`
+                consume_ident(cur, cur.is_definition);
+                if *cur_kind(cur) == TokenKind::Colon {
+                    bump_tok(cur);
+                    scan_type_expr(cur, 0);
+                }
+                if *cur_kind(cur) == TokenKind::Eq {
+                    bump_tok(cur);
+                    while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::Eof) {
+                        if matches!(cur_kind(cur), TokenKind::Ident(_)) {
+                            let end = path_end(cur);
+                            let after = cur.tokens.get(end).map_or(&TokenKind::Eof, |t| &t.kind);
+                            if *after == TokenKind::LParen {
+                                consume_ident(cur, true);
+                                continue;
+                            }
+                        }
+                        bump_tok(cur);
+                    }
+                }
+            }
+            TokenKind::Ident(word) if word == "export" && matches!(ahead_kind(cur, 1), TokenKind::Str(_)) => {
+                bump_tok(cur); // `export`
+                bump_tok(cur); // C symbol string literal: never a SAL symbol reference
+            }
             TokenKind::Must => {
                 bump_tok(cur);
-                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "compact") {
-                    bump_tok(cur);
-                }
-                if *cur_kind(cur) == TokenKind::Record {
-                    scan_type_decl_block(cur, &TokenKind::Record);
-                }
             }
             kind @ (TokenKind::Record | TokenKind::Choice | TokenKind::Interface) => {
                 scan_type_decl_block(cur, &kind);
             }
             TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
                 || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice))
-                || (w == "compact" && matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)) => bump_tok(cur),
+                || ((w == "compact" || w == "c_layout")
+                    && (matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)
+                        || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "compact" | "c_layout" | "align")))) => bump_tok(cur),
+            TokenKind::Ident(w) if w == "align" && *ahead_kind(cur, 1) == TokenKind::LParen => {
+                bump_tok(cur); // `align`
+                bump_tok(cur); // `(`
+                while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
+                    bump_tok(cur);
+                }
+                if *cur_kind(cur) == TokenKind::RParen {
+                    bump_tok(cur);
+                }
+            }
             TokenKind::Extern => {
                 bump_tok(cur);
                 if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe") { bump_tok(cur); }
