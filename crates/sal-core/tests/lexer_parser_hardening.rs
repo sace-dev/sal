@@ -160,7 +160,7 @@ fn rejects_unknown_effect_names_and_non_finite_float_literals() {
                 effects: EffectSet { effects: bad_effs },
                 span: sp,
             },
-            contracts: vec![],
+            export_name: None, contracts: vec![],
             body: vec![Stmt::Return { value: None, span: sp }],
             target_overrides: Vec::new(),
         })],

@@ -243,7 +243,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
                 effects: Default::default(),
                 span,
             },
-            contracts: Vec::new(),
+            export_name: None, contracts: Vec::new(),
             body: vec![Stmt::Return { value: Some(expr), span }],
             target_overrides: Vec::new(),
         })],
@@ -260,7 +260,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
     let mut rec_alias = parse_module("record A\n  v: Int\nend\nfunction two(edit x: A, edit y: A) returns Int\n  effects none\ndo\n  return x.v + y.v\nend\n").expect("parse");
     rec_alias.items.push(Item::Fn(FnDecl {
         sig: FnSig { is_unsafe: false, is_ghost: false, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "bad".to_string(), params: Vec::new(), ret: TypeExpr::named("Int"), effects: Default::default(), span },
-        contracts: Vec::new(),
+        export_name: None, contracts: Vec::new(),
         body: vec![
             Stmt::Let {
                 mutable: true, name: "a".to_string(), ty: Some(TypeExpr::named("A")),

@@ -167,6 +167,13 @@ fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagn
         Item::Test(t) => check_fn(false, &t.as_fn(), table, diags),
         // @sace-calls check_law
         Item::Law(l) => check_law(l, table, diags),
+        Item::Global(g) => {
+            if !table.is_valid_type(&g.ty) {
+                diags.push(table::unknown_type_diag(
+                    &g.name, g.span, format!("unknown type `{}` for global `{}`", g.ty, g.name), &g.ty,
+                ));
+            }
+        }
         Item::Use(_) => {},
     }
 }

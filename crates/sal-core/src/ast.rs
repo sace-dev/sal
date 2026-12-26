@@ -53,6 +53,8 @@ pub enum Item {
     Law(LawDecl),
     /// `use stdlib::crypto` (open) or `use stdlib::json as json` (prefix alias).
     Use(UseDecl),
+    /// `[public|private] (global|thread_local) var name: Type = expr`.
+    Global(GlobalDecl),
 }
 
 impl Item {
@@ -68,6 +70,7 @@ impl Item {
             Self::Test(t) => &t.name,
             Self::Law(l) => &l.name,
             Self::Use(u) => &u.name,
+            Self::Global(g) => &g.name,
         }
     }
 
@@ -84,13 +87,15 @@ impl Item {
             Self::Test(_) => "test",
             Self::Law(_) => "law",
             Self::Use(_) => "use",
+            Self::Global(g) if g.is_thread_local => "thread_local_var",
+            Self::Global(_) => "global_var",
         }
     }
 
     pub fn namespace(&self) -> &'static str {
         match self {
             Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) | Self::Interface(_) => "type",
-            Self::Fn(_) | Self::ExternFn(_) => "value",
+            Self::Fn(_) | Self::ExternFn(_) | Self::Global(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
             Self::Use(_) => "use",
@@ -110,6 +115,7 @@ impl Item {
             Self::ExternFn(sig) => sig.visibility,
             Self::Test(_) | Self::Law(_) => Visibility::Public,
             Self::Use(_) => Visibility::Private,
+            Self::Global(g) => g.visibility,
         }
     }
 
@@ -127,6 +133,7 @@ impl Item {
             Self::Test(t) => &t.namespace,
             Self::Law(l) => &l.namespace,
             Self::Use(u) => &u.namespace,
+            Self::Global(g) => &g.namespace,
         }
     }
 
@@ -149,6 +156,7 @@ impl Item {
             Self::Test(t) => (&mut t.namespace, None),
             Self::Law(l) => (&mut l.namespace, None),
             Self::Use(u) => (&mut u.namespace, None),
+            Self::Global(g) => (&mut g.namespace, Some(&mut g.visibility)),
         };
         namespace.clone_into(ns);
         if let Some(vis) = vis {
@@ -168,6 +176,7 @@ impl Item {
             Self::Test(t) => t.span,
             Self::Law(l) => l.span,
             Self::Use(u) => u.span,
+            Self::Global(g) => g.span,
         }
     }
 }
@@ -200,12 +209,28 @@ pub struct RecordDecl {
     pub name: String,
     pub is_must: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_compact: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_c_layout: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub align: Option<u32>,
     #[serde(default)] pub type_params: Vec<String>,
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub invariants: Vec<(Expr, Span)>,
     #[serde(default)] pub namespace: Vec<String>,
     #[serde(default)] pub visibility: Visibility,
     pub span: Span,
+}
+
+impl RecordDecl {
+    /// Canonical modifier prefix before the record name (e.g. `"must c_layout align(16) record"`).
+    #[must_use]
+    pub fn keyword_prefix(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.is_must { parts.push("must".to_string()); }
+        if self.is_compact { parts.push("compact".to_string()); }
+        if self.is_c_layout { parts.push("c_layout".to_string()); }
+        if let Some(n) = self.align { parts.push(format!("align({n})")); }
+        parts.push("record".to_string());
+        parts.join(" ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +280,8 @@ pub struct FnSig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FnDecl {
     pub sig: FnSig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_name: Option<String>,
     pub contracts: Vec<ContractClause>,
     pub body: Vec<Stmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -310,6 +337,7 @@ impl TestDecl {
                 span: self.span,
             },
             contracts: Vec::new(),
+            export_name: None,
             body: self.body.clone(),
             target_overrides: Vec::new(),
         }
@@ -391,6 +419,7 @@ impl LawDecl {
                 span: self.span,
             },
             contracts: Vec::new(),
+            export_name: None,
             body,
             target_overrides: Vec::new(),
         }
@@ -448,5 +477,20 @@ pub struct TypeAliasDecl {
 pub struct TargetOverride {
     pub target: crate::targets::TargetId,
     pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+/// `[public|private] (global|thread_local) var name: Type = expr`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GlobalDecl {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_thread_local: bool,
+    pub ty: TypeExpr,
+    pub value: Expr,
+    #[serde(default)]
+    pub namespace: Vec<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
     pub span: Span,
 }

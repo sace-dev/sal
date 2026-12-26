@@ -55,7 +55,7 @@ fn func(name: &str, params: Vec<Param>, ret_ty: TypeExpr, contracts: Vec<Contrac
         visibility: Visibility::Public,
         span: Span::default(),
     };
-    Item::Fn(FnDecl { sig, contracts, body, target_overrides: Vec::new() })
+    Item::Fn(FnDecl { sig, export_name: None, contracts, body, target_overrides: Vec::new() })
 }
 
 const S: Span = Span::new(1, 1);
@@ -150,7 +150,7 @@ fn escaping_function_values_are_payload_choices_device_targets_reject() {
     let make = func("makeAdder", vec![param(ParamMode::Read, "n", ast::ty("Int32"), S)], adder.clone(), vec![], vec![ret(lambda, S)]);
     let handler = Item::Record(RecordDecl {
         name: "Handler".to_string(),
-        is_must: false, is_compact: false,
+        is_must: false, is_compact: false, is_c_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".to_string(), ty: adder, is_private: false, is_ghost: false, span: S }],
         invariants: Vec::new(),

@@ -438,6 +438,10 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             node.reject_unless(|p| p.ffi, &TargetIncompatibilityReason::UsesExternFn);
             node.use_sig(sig, table);
         }
+        Item::Global(g) => {
+            node.use_type(&g.ty);
+            node.use_expr(&g.value, table);
+        }
     }
     node.check_stack_secrets(table);
     node

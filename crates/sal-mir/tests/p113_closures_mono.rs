@@ -83,7 +83,7 @@ fn func(name: &str, type_params: &[&str], params: Vec<Param>, ret: TypeExpr, bod
             visibility: Visibility::Public,
             span: SP,
         },
-        contracts: Vec::new(),
+        export_name: None, contracts: Vec::new(),
         body,
         target_overrides: Vec::new(),
     })
@@ -200,7 +200,7 @@ fn selected_stored_and_function_values_share_one_family() {
     let cb = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let handler = Item::Record(RecordDecl {
         name: "Handler".into(),
-        is_must: false, is_compact: false,
+        is_must: false, is_compact: false, is_c_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: cb, is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),
@@ -264,7 +264,7 @@ fn unused_fn_types_and_self_referential_payloads() {
     let f = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let holder = Item::Record(RecordDecl {
         name: "Holder".into(),
-        is_must: false, is_compact: false,
+        is_must: false, is_compact: false, is_c_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),
@@ -304,7 +304,7 @@ fn aliased_edit_captures_and_indirect_recursion_fail_cleanly() {
     let f = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let holder = Item::Record(RecordDecl {
         name: "Holder".into(),
-        is_must: false, is_compact: false,
+        is_must: false, is_compact: false, is_c_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),

@@ -278,3 +278,114 @@ end
     assert_ne!(extract_contract(&must_plain).hash, extract_contract(&must_compact).hash);
     assert_roundtrip(src);
 }
+
+#[test]
+fn phase6_c_abi_syntax_parse_pretty_contract_and_contextual_idents() {
+    let src = "\
+global var counter: Int = 0
+
+private global var secret_flag: Bool = false
+
+thread_local var scratch: Int = 42
+
+private thread_local var local_id: Int = 1
+
+export \"sal_add\" function add(a: Int, b: Int) returns Int
+do
+  return a + b
+end
+
+private export \"sal_raw\" unsafe function raw_op(x: Int) returns Int effects [ffi]
+do
+  return x
+end
+
+c_layout record CHeader
+  magic: Int
+  len: Int
+end
+
+align(64) record CacheLine
+  value: Int
+end
+
+c_layout align(16) record SimdVec
+  x: Int
+  y: Int
+end
+
+align(16) c_layout record SimdVecRev
+  x: Int
+  y: Int
+end
+
+must c_layout align(32) record OwnedAligned
+  handle: Int
+end
+
+function align(global: Int, thread_local: Int, export: Int, c_layout: Int) returns Int
+do
+  let align = global + thread_local + export + c_layout
+  return align
+end
+";
+    let m = parse_module(src).expect("parse phase6 module");
+    assert_eq!(m.items.len(), 12);
+
+    assert!(matches!(&m.items[0], Item::Global(g) if g.name == "counter" && !g.is_thread_local && g.visibility == Visibility::Public));
+    assert!(matches!(&m.items[1], Item::Global(g) if g.name == "secret_flag" && !g.is_thread_local && g.visibility == Visibility::Private));
+    assert!(matches!(&m.items[2], Item::Global(g) if g.name == "scratch" && g.is_thread_local && g.visibility == Visibility::Public));
+    assert!(matches!(&m.items[3], Item::Global(g) if g.name == "local_id" && g.is_thread_local && g.visibility == Visibility::Private));
+    assert!(matches!(&m.items[4], Item::Fn(f) if f.export_name.as_deref() == Some("sal_add") && !f.sig.is_unsafe));
+    assert!(matches!(&m.items[5], Item::Fn(f) if f.export_name.as_deref() == Some("sal_raw") && f.sig.is_unsafe && f.sig.visibility == Visibility::Private));
+    assert!(matches!(&m.items[6], Item::Record(r) if r.is_c_layout && r.align.is_none()));
+    assert!(matches!(&m.items[7], Item::Record(r) if !r.is_c_layout && r.align == Some(64)));
+    assert!(matches!(&m.items[8], Item::Record(r) if r.is_c_layout && r.align == Some(16)));
+    assert!(matches!(&m.items[9], Item::Record(r) if r.is_c_layout && r.align == Some(16)));
+    assert!(matches!(&m.items[10], Item::Record(r) if r.is_must && r.is_c_layout && r.align == Some(32)));
+    assert!(matches!(&m.items[11], Item::Fn(f) if f.sig.name == "align"));
+
+    assert_eq!(pretty_print_item(&m.items[0]), "global var counter: Int = 0\n");
+    assert_eq!(pretty_print_item(&m.items[1]), "private global var secret_flag: Bool = false\n");
+    assert_eq!(pretty_print_item(&m.items[2]), "thread_local var scratch: Int = 42\n");
+    assert_eq!(pretty_print_item(&m.items[3]), "private thread_local var local_id: Int = 1\n");
+    assert!(pretty_print_item(&m.items[4]).starts_with("export \"sal_add\" function add(a: Int, b: Int) returns Int\n"));
+    assert!(pretty_print_item(&m.items[5]).starts_with("private export \"sal_raw\" unsafe function raw_op(x: Int) returns Int effects [ffi]\n"));
+    assert!(pretty_print_item(&m.items[6]).starts_with("c_layout record CHeader\n"));
+    assert!(pretty_print_item(&m.items[7]).starts_with("align(64) record CacheLine\n"));
+    assert!(pretty_print_item(&m.items[8]).starts_with("c_layout align(16) record SimdVec\n"));
+    assert!(pretty_print_item(&m.items[9]).starts_with("c_layout align(16) record SimdVecRev\n"));
+    assert!(pretty_print_item(&m.items[10]).starts_with("must c_layout align(32) record OwnedAligned\n"));
+
+    // Contract surfaces & hashes
+    let g_plain = parse_item("global var x: Int = 1").expect("global");
+    let g_tls = parse_item("thread_local var x: Int = 1").expect("tls");
+    assert_eq!(extract_contract(&g_plain).surface, "global var x:Int");
+    assert_eq!(extract_contract(&g_tls).surface, "thread_local var x:Int");
+    assert_ne!(extract_contract(&g_plain).hash, extract_contract(&g_tls).hash);
+
+    let f_plain = parse_item("function add(a: Int) returns Int do\n  return a\nend").expect("plain fn");
+    let f_exp = parse_item("export \"c_add\" function add(a: Int) returns Int do\n  return a\nend").expect("export fn");
+    let f_exp2 = parse_item("export \"c_add2\" function add(a: Int) returns Int do\n  return a\nend").expect("export fn 2");
+    assert_ne!(extract_contract(&f_plain).hash, extract_contract(&f_exp).hash);
+    assert_ne!(extract_contract(&f_exp).hash, extract_contract(&f_exp2).hash);
+
+    let r_plain = parse_item("record V\n  x: Int\nend").expect("plain rec");
+    let r_cl = parse_item("c_layout record V\n  x: Int\nend").expect("c_layout rec");
+    let r_al = parse_item("align(16) record V\n  x: Int\nend").expect("align rec");
+    let r_both1 = parse_item("c_layout align(16) record V\n  x: Int\nend").expect("both1");
+    let r_both2 = parse_item("align(16) c_layout record V\n  x: Int\nend").expect("both2");
+    assert_eq!(extract_contract(&r_cl).surface, "c_layout record V(x:Int)");
+    assert_eq!(extract_contract(&r_al).surface, "align(16) record V(x:Int)");
+    assert_eq!(extract_contract(&r_both1).surface, "c_layout align(16) record V(x:Int)");
+    assert_eq!(extract_contract(&r_both1).hash, extract_contract(&r_both2).hash);
+    assert_ne!(extract_contract(&r_plain).hash, extract_contract(&r_cl).hash);
+    assert_ne!(extract_contract(&r_plain).hash, extract_contract(&r_al).hash);
+
+    // Invalid forms are rejected
+    assert!(parse_item("align(0) record Bad\n  x: Int\nend").is_err());
+    assert!(parse_item("global let x: Int = 0").is_err());
+    assert!(parse_item("export function bad() returns Int do\n  return 0\nend").is_err());
+
+    assert_roundtrip(src);
+}

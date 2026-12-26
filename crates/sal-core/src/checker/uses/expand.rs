@@ -443,6 +443,10 @@ impl UseExpander<'_> {
                     }
                 }
             }
+            Item::Global(g) => {
+                self.ty(&mut g.ty, span);
+                self.expr(&mut g.value);
+            }
             Item::Use(_) => {}
         }
     }

@@ -59,6 +59,7 @@ impl OpenIndex {
                 }
                 Item::Fn(f) => idx.add_value(&ns_key, &f.sig.name, vis),
                 Item::ExternFn(sig) => idx.add_value(&ns_key, &sig.name, vis),
+                Item::Global(g) => idx.add_value(&ns_key, &g.name, vis),
                 Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
             }
         }

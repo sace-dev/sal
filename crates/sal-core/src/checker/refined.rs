@@ -142,6 +142,7 @@ pub(super) fn check_type_alias_decl(
             span: alias.span,
         },
         contracts: vec![ContractClause::Requires(pred.clone(), pred.span())],
+        export_name: None,
         body: Vec::new(),
         target_overrides: Vec::new(),
     };

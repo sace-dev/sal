@@ -246,3 +246,99 @@ end
     assert_eq!(count_own2, 1, "renamed:\n{renamed_own2}");
     assert!(renamed_own2.contains("compact must record OwnedVec2\n"));
 }
+
+#[test]
+fn adapter_phase6_c_abi_parse_compat_refs_and_rename() {
+    let adapter = SalAdapter::new();
+    let contract = |src: &str| {
+        adapter
+            .parse_symbol(src)
+            .unwrap_or_else(|e| panic!("parse {src}: {e}"))
+            .contract
+            .expect("contract")
+    };
+
+    // Global / thread_local compat
+    let g_pub = contract("global var state: Int = 0\n");
+    let g_tls = contract("thread_local var state: Int = 0\n");
+    let g_priv = contract("private global var state: Int = 0\n");
+    assert_eq!(adapter.classify_compat(&g_pub, &g_tls), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&g_pub, &g_priv), CompatClass::Breaking);
+
+    // Export compat
+    let f_plain = contract("function add(a: Int) returns Int\ndo\n  return a\nend\n");
+    let f_export = contract("export \"c_add\" function add(a: Int) returns Int\ndo\n  return a\nend\n");
+    assert_eq!(adapter.classify_compat(&f_plain, &f_export), CompatClass::Breaking);
+
+    // Record layout / alignment compat
+    let r_plain = contract("record Vec4\n  x: Int\nend\n");
+    let r_c = contract("c_layout record Vec4\n  x: Int\nend\n");
+    let r_a16 = contract("align(16) record Vec4\n  x: Int\nend\n");
+    let r_ca1 = contract("c_layout align(16) record Vec4\n  x: Int\nend\n");
+    let r_ca2 = contract("align(16) c_layout record Vec4\n  x: Int\nend\n");
+    assert_eq!(adapter.classify_compat(&r_plain, &r_c), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&r_plain, &r_a16), CompatClass::Breaking);
+    assert_eq!(adapter.classify_compat(&r_ca1, &r_ca2), CompatClass::Identical);
+
+    // Symbol refs on global var
+    let g_item = parse_item("global var origin: Vec4 = make_vec()").expect("parse global");
+    let refs = symbol_refs(&g_item);
+    assert!(refs.contains(&SymbolRef { name: "Vec4".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(refs.contains(&SymbolRef { name: "make_vec".into(), kind: SymbolRefKind::Calls }));
+
+    // Snapshot import & symbol indexing
+    let src = "\
+c_layout align(16) record Vec4
+  x: Int
+end
+
+align(64) record CacheLine
+  v: Vec4
+end
+
+global var origin: Vec4 = Vec4(x: 0)
+
+private thread_local var scratch: Vec4 = Vec4(x: 1)
+
+export \"Vec4\" function Vec4_id(v: Vec4) returns Vec4
+do
+  return v
+end
+";
+    let snap = SalAdapter::import_source("abi.sal", src).expect("import phase6 source");
+    let names: Vec<String> = snap.live_symbols().map(|(_, sv)| sv.display_name.clone()).collect();
+    assert!(names.contains(&"Vec4".to_string()));
+    assert!(names.contains(&"CacheLine".to_string()));
+    assert!(names.contains(&"origin".to_string()));
+    assert!(names.contains(&"scratch".to_string()));
+    assert!(names.contains(&"Vec4_id".to_string()));
+
+    // Rename Vec4 -> Simd4: updates record decl, field type, global/tls type & ctor, fn params/ret,
+    // and MUST NOT touch the export string literal `"Vec4"`.
+    let (renamed, count) = adapter
+        .rename_symbol_body("sal", src, "Vec4", "Simd4", true)
+        .expect("rename Vec4");
+    assert_eq!(count, 8, "renamed:\n{renamed}");
+    assert!(renamed.contains("c_layout align(16) record Simd4\n"));
+    assert!(renamed.contains("v: Simd4\n"));
+    assert!(renamed.contains("global var origin: Simd4 = Simd4(x: 0)\n"));
+    assert!(renamed.contains("private thread_local var scratch: Simd4 = Simd4(x: 1)\n"));
+    assert!(renamed.contains("export \"Vec4\" function Vec4_id(v: Simd4) returns Simd4\n"));
+
+    // Rename global var name, thread_local var name, exported function name, align record name
+    let (r_g, c_g) = adapter.rename_symbol_body("sal", src, "origin", "zero_vec", true).expect("rename origin");
+    assert_eq!(c_g, 1);
+    assert!(r_g.contains("global var zero_vec: Vec4 = Vec4(x: 0)\n"));
+
+    let (r_t, c_t) = adapter.rename_symbol_body("sal", src, "scratch", "tls_buf", true).expect("rename scratch");
+    assert_eq!(c_t, 1);
+    assert!(r_t.contains("private thread_local var tls_buf: Vec4 = Vec4(x: 1)\n"));
+
+    let (r_f, c_f) = adapter.rename_symbol_body("sal", src, "Vec4_id", "identity_vec", true).expect("rename Vec4_id");
+    assert_eq!(c_f, 1);
+    assert!(r_f.contains("export \"Vec4\" function identity_vec(v: Vec4) returns Vec4\n"));
+
+    let (r_a, c_a) = adapter.rename_symbol_body("sal", src, "CacheLine", "PaddedLine", true).expect("rename CacheLine");
+    assert_eq!(c_a, 1);
+    assert!(r_a.contains("align(64) record PaddedLine\n"));
+}

@@ -258,7 +258,7 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
             effects: EffectSet { effects: ["ffi".to_string()].into_iter().collect() },
             span: sp,
         },
-        contracts: vec![],
+        export_name: None, contracts: vec![],
         body: vec![Stmt::Return {
             value: Some(Expr::Call {
                 callee: "c_abs".to_string(),
@@ -290,7 +290,7 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
                 effects: EffectSet::none(),
                 span: sp,
             },
-            contracts: vec![],
+            export_name: None, contracts: vec![],
             body: vec![
                 Stmt::Let {
                     mutable: false, name: "unwrapped".to_string(), ty: Some(TypeExpr::named("Int")),

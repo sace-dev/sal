@@ -171,7 +171,7 @@ impl FnCx<'_> {
                 visibility: Visibility::Public,
                 span,
             },
-            contracts: Vec::new(),
+            export_name: None, contracts: Vec::new(),
             body: body.to_vec(),
             target_overrides: Vec::new(),
         };
