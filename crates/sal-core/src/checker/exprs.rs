@@ -23,7 +23,7 @@ pub(super) fn expr_contains_try(expr: &Expr) -> bool {
     match expr {
         Expr::Try { .. } => true,
         // @sace-calls branch_expr_may_exit
-        Expr::If { .. } | Expr::Match { .. } => branch_expr_may_exit(expr),
+        Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } => branch_expr_may_exit(expr),
         _ => {
             let mut found = false;
             expr.visit_children(|child| {
@@ -42,7 +42,7 @@ pub(super) fn collect_expr_root_vars(expr: &Expr, out: &mut BTreeSet<String>) {
             out.insert(name.clone());
         }
         // @sace-calls collect_branch_root_vars
-        Expr::If { .. } | Expr::Match { .. } => collect_branch_root_vars(expr, out),
+        Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } => collect_branch_root_vars(expr, out),
         // A closure mentions every outer place it captures.
         // @sace-calls syntactic_captures
         Expr::Closure { params, body, .. } => out.extend(syntactic_captures(params, body).into_keys()),
@@ -358,7 +358,7 @@ impl<'a> FnChecker<'a> {
                 ty
             }
             // @sace-calls check_branch_expr
-            Expr::If { .. } | Expr::Match { .. } => check_branch_expr(self, expr, expected),
+            Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } => check_branch_expr(self, expr, expected),
             // @sace-calls check_array_lit
             Expr::ArrayLit { elements, span, repeat } => check_array_lit(self, elements, *span, *repeat, expected),
             // @sace-calls check_closure

@@ -18,8 +18,8 @@ fn ints4() -> TypeExpr {
 }
 
 fn fn_ty(params: Vec<TypeExpr>, ret: TypeExpr, once: bool) -> TypeExpr {
-    let params = params.into_iter().map(|ty| FnParamType { mode: ParamMode::Read, ty }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(EffectSet::none()), once }
+    let params = params.into_iter().map(|ty| FnParamType { mode: ParamMode::Read, name: None, ty }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(EffectSet::none()), once, contracts: Box::default() }
 }
 
 fn var(name: &str) -> Expr {
@@ -52,7 +52,7 @@ fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
 }
 
 fn param_as(mode: ParamMode, name: &str, ty: TypeExpr) -> Param {
-    Param { mode, name: name.into(), ty, span: S }
+    Param { mode, name: name.into(), ty, default: None, span: S }
 }
 
 fn param(name: &str, ty: TypeExpr) -> Param {
@@ -95,7 +95,7 @@ fn function(name: &str, params: Vec<Param>, ret: TypeExpr, body: Vec<Stmt>) -> I
     let sig = FnSig {
         name: name.into(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params,
         ret,
@@ -362,7 +362,7 @@ fn stale_copies_of_uncalled_closures_never_overwrite_fresh_values() {
 fn record_fn_field_method_calls_evaluate_like_field_indirect_calls() {
     let record = |name: &str, field: &str, ty: TypeExpr| {
         let fields = vec![Field { name: field.into(), ty, is_private: false, is_ghost: false, span: S }];
-        Item::Record(RecordDecl { name: name.into(), is_must: false, is_compact: false, is_c_layout: false, align: None, type_params: Vec::new(), fields, invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: S })
+        Item::Record(RecordDecl { name: name.into(), is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None, type_params: Vec::new(), fields, invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: S })
     };
     let named = |name: &str, expr: Expr| CallArg { mode: ParamMode::Read, name: Some(name.into()), expr, span: S };
     let adder = closure(vec![param("x", int())], int(), vec![ret(bin(BinOp::Add, var("x"), var("k")))]);

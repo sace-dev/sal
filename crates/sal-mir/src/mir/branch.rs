@@ -131,6 +131,7 @@ impl FnLower<'_, '_> {
                 self.pre.push(MirStmt::If { cond, then_body, else_body });
                 Ok(value)
             }
+            Expr::IfLet { .. } => return self.err("`if let` expression must be lowered before MIR"),
             Expr::Match { scrutinee, arms, .. } => {
                 let scrutinee = self.lower_expr(scrutinee, None)?;
                 let scrutinee = self.read_value(scrutinee);

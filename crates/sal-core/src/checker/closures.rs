@@ -14,7 +14,7 @@ use super::slices::SliceBorrow;
 use super::{FnChecker, LocalBinding, check_sig};
 use crate::ast::AstChild;
 use crate::ast::{
-    CallArg, EffectSet, Expr, FnParamType, FnSig, MatchArm, Param, ParamMode, Pattern, Span, Stmt, TypeExpr,
+    CallArg, EffectSet, Expr, FnParamType, FnSig, MatchArm, Param, ParamMode, Span, Stmt, TypeExpr,
     Visibility, qualify,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,10 +76,10 @@ impl CaptureScan {
                     self.expr(iter);
                     self.scoped([var.clone()], body);
                 }
-                Stmt::Match { scrutinee, arms, .. } => {
-                    self.expr(scrutinee);
-                    self.arms(arms);
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                    self.expr(scrutinee); self.scoped(pattern.bound_names(), then_body); self.scoped([], else_body);
                 }
+                Stmt::Match { scrutinee, arms, .. } => { self.expr(scrutinee); self.arms(arms); }
                 Stmt::Fiber(fiber) => {
                     for arm in &fiber.arms {
                         arm.args.iter().for_each(|a| self.arg(a));
@@ -97,10 +97,7 @@ impl CaptureScan {
     // @sace-calls scoped
     fn arms(&mut self, arms: &[MatchArm]) {
         for arm in arms {
-            let bindings = match &arm.pattern {
-                Pattern::Variant { bindings, .. } => bindings.clone(),
-                Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => Vec::new(),
-            };
+            let bindings = arm.pattern.bound_names();
             self.scoped(bindings, &arm.body);
         }
     }
@@ -139,10 +136,10 @@ impl CaptureScan {
                 args.iter().for_each(|a| self.arg(a));
             }
             Expr::Closure { params, body, .. } => self.scoped(params.iter().map(|p| p.name.clone()), body),
-            Expr::Match { scrutinee, arms, .. } => {
-                self.expr(scrutinee);
-                self.arms(arms);
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                self.expr(scrutinee); self.scoped(pattern.bound_names(), then_body); self.scoped([], else_body);
             }
+            Expr::Match { scrutinee, arms, .. } => { self.expr(scrutinee); self.arms(arms); }
             _ => expr.visit_children(|child| match child {
                 AstChild::Expr(e) => self.expr(e),
                 AstChild::Block(b) => self.scoped([], b),
@@ -269,7 +266,7 @@ impl FnChecker<'_> {
         let sig = FnSig {
             name: format!("closure in {}", self.sig.name),
             is_unsafe: false,
-            is_ghost: false,
+            is_ghost: false, gpu_stage: None,
             type_params: Vec::new(),
             params: params.to_vec(),
             ret: ret.clone(),
@@ -340,9 +337,9 @@ impl FnChecker<'_> {
             }
         }
         self.next_binding_id = child.next_binding_id;
-        let fn_params = params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect();
+        let fn_params = params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect();
         let once = captures.iter().any(|c| c.mode == ParamMode::Take);
-        Some(TypeExpr::Fn { params: fn_params, ret: Box::new(ret.clone()), effects: Box::new(effects.clone()), once })
+        Some(TypeExpr::Fn { params: fn_params, ret: Box::new(ret.clone()), effects: Box::new(effects.clone()), once, contracts: Box::default() })
     }
 
     /// Calls the function-typed local `name`; a single-use `FnOnce` is consumed.

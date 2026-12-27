@@ -29,12 +29,12 @@ pub(super) fn fn_value_sig(name: &str, ty: &TypeExpr, span: Span) -> Option<FnSi
     Some(FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params: params
             .iter()
             .enumerate()
-            .map(|(i, p)| Param { mode: p.mode, name: format!("arg{}", i + 1), ty: p.ty.clone(), span })
+            .map(|(i, p)| Param { mode: p.mode, name: format!("arg{}", i + 1), ty: p.ty.clone(), default: None, span })
             .collect(),
         ret: ret.as_ref().clone(),
         effects: effects.as_ref().clone(),
@@ -111,11 +111,12 @@ pub(super) fn is_ho_param(param: &Param) -> bool {
 /// parameters by shape alone; the effects are then charged by `check_arg_assignable`.
 pub(super) fn clamp_effects(actual: &TypeExpr, pattern: &TypeExpr) -> TypeExpr {
     match (actual, pattern) {
-        (TypeExpr::Fn { params, ret, effects, once }, TypeExpr::Fn { effects: allowed, .. }) => TypeExpr::Fn {
+        (TypeExpr::Fn { params, ret, effects, once, contracts }, TypeExpr::Fn { effects: allowed, .. }) => TypeExpr::Fn {
             params: params.clone(),
             ret: ret.clone(),
             effects: Box::new(EffectSet { effects: effects.effects.intersection(&allowed.effects).cloned().collect() }),
             once: *once,
+            contracts: contracts.clone(),
         },
         _ => actual.clone(),
     }
@@ -198,10 +199,11 @@ impl FnChecker<'_> {
 pub(super) fn erase_fn(ty: &TypeExpr) -> TypeExpr {
     match ty {
         TypeExpr::Fn { params, ret, .. } => TypeExpr::Fn {
-            params: params.iter().map(|p| FnParamType { mode: p.mode, ty: erase_fn(&p.ty) }).collect(),
+            params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: erase_fn(&p.ty) }).collect(),
             ret: Box::new(erase_fn(ret)),
             effects: Box::new(EffectSet::none()),
             once: false,
+            contracts: Box::default(),
         },
         TypeExpr::Generic { name, args } => TypeExpr::Generic { name: name.clone(), args: args.iter().map(erase_fn).collect() },
         TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(erase_fn(elem)), size: *size },
@@ -212,8 +214,8 @@ pub(super) fn erase_fn(ty: &TypeExpr) -> TypeExpr {
 /// The erased family of a closure literal with `params` returning `ret`.
 // @sace-calls erase_fn
 pub(super) fn erased_closure_type(params: &[Param], ret: &TypeExpr) -> TypeExpr {
-    let params = params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect();
-    erase_fn(&TypeExpr::Fn { params, ret: Box::new(ret.clone()), effects: Box::new(EffectSet::none()), once: false })
+    let params = params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect();
+    erase_fn(&TypeExpr::Fn { params, ret: Box::new(ret.clone()), effects: Box::new(EffectSet::none()), once: false, contracts: Box::default() })
 }
 
 /// `ty` holds a function of erased family `own` outside any `Own` box (through containers,

@@ -4,7 +4,7 @@ mod fiber;
 
 use super::{OpenIndex, UseScope};
 use crate::ast::{
-    ContractClause, Expr, FnSig, Item, MatchArm, Pattern, Span, Stmt, TypeExpr, Visibility,
+    ContractClause, Expr, FnSig, Item, MatchArm, Span, Stmt, TypeExpr, Visibility,
     is_type_param_name,
 };
 use crate::builtins::lookup_builtin;
@@ -184,19 +184,20 @@ impl UseExpander<'_> {
             TypeExpr::Named(name) if is_type_param_name(name) => {}
             TypeExpr::Named(name) => self.rewrite_name(name, span, OpenKind::Type),
             TypeExpr::Generic { name, args } => {
-                if !is_builtin_generic(name) {
-                    self.rewrite_name(name, span, OpenKind::Type);
-                }
-                for arg in args {
-                    self.ty(arg, span);
-                }
+                if !is_builtin_generic(name) { self.rewrite_name(name, span, OpenKind::Type); }
+                for arg in args { self.ty(arg, span); }
             }
             TypeExpr::Array { elem, .. } => self.ty(elem, span),
-            TypeExpr::Fn { params, ret, .. } => {
-                for p in params {
-                    self.ty(&mut p.ty, span);
-                }
+            TypeExpr::Fn { params, ret, contracts, .. } => {
+                for p in params.iter_mut() { self.ty(&mut p.ty, span); }
                 self.ty(ret, span);
+                if !contracts.is_empty() {
+                    let saved = self.locals.clone();
+                    params.iter().filter_map(|p| p.name.as_ref()).for_each(|n| { self.locals.insert(n.clone()); });
+                    self.locals.insert("result".to_string());
+                    contracts.0.iter_mut().for_each(|c| { let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = c; self.expr(e); });
+                    self.locals = saved;
+                }
             }
         }
     }
@@ -205,6 +206,9 @@ impl UseExpander<'_> {
     fn sig(&mut self, sig: &mut FnSig) {
         for p in &mut sig.params {
             self.ty(&mut p.ty, p.span);
+            if let Some(default) = &mut p.default {
+                self.expr(default);
+            }
             self.locals.insert(p.name.clone());
         }
         self.ty(&mut sig.ret, sig.span);
@@ -235,12 +239,8 @@ impl UseExpander<'_> {
                 if !self.locals.contains(callee.as_str()) {
                     self.rewrite_name(callee, *span, OpenKind::Callee);
                 }
-                for t in type_args {
-                    self.ty(t, *span);
-                }
-                for a in args {
-                    self.expr(&mut a.expr);
-                }
+                for t in type_args { self.ty(t, *span); }
+                for a in args { self.expr(&mut a.expr); }
             }
             Expr::UnitWrap { expr, unit, span } => {
                 self.rewrite_name(unit, *span, OpenKind::Type);
@@ -264,10 +264,11 @@ impl UseExpander<'_> {
                     self.expr(&mut a.expr);
                 }
             }
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.block(then_body);
-                self.block(else_body);
+            Expr::If { cond, then_body, else_body, .. } => { self.expr(cond); self.block(then_body); self.block(else_body); }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                self.expr(scrutinee); pattern.visit_variants_mut(&mut |n| self.rewrite_name(n, *span, OpenKind::Value));
+                let saved = self.locals.clone(); self.locals.extend(pattern.bound_names());
+                self.stmts(then_body); self.locals = saved; self.block(else_body);
             }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
@@ -276,14 +277,10 @@ impl UseExpander<'_> {
             Expr::ArrayLit { elements, .. } => elements.iter_mut().for_each(|e| self.expr(e)),
             Expr::Unsafe { body, .. } => self.block(body),
             Expr::Closure { params, ret_type, body, span, .. } => {
-                for p in params.iter_mut() {
-                    self.ty(&mut p.ty, p.span);
-                }
+                for p in params.iter_mut() { self.ty(&mut p.ty, p.span); }
                 self.ty(ret_type, *span);
                 let saved = self.locals.clone();
-                for p in params {
-                    self.locals.insert(p.name.clone());
-                }
+                for p in params { self.locals.insert(p.name.clone()); }
                 self.stmts(body);
                 self.locals = saved;
             }
@@ -296,12 +293,9 @@ impl UseExpander<'_> {
     fn arms(&mut self, arms: &mut [MatchArm]) {
         for arm in arms {
             let saved = self.locals.clone();
-            if let Pattern::Variant { name, bindings } = &mut arm.pattern {
-                self.rewrite_name(name, arm.span, OpenKind::Value);
-                for b in bindings.iter() {
-                    self.locals.insert(b.clone());
-                }
-            }
+            arm.pattern.visit_variants_mut(&mut |name| self.rewrite_name(name, arm.span, OpenKind::Value));
+            self.locals.extend(arm.pattern.bound_names());
+            if let Some(guard) = &mut arm.guard { self.expr(guard); }
             self.stmts(&mut arm.body);
             self.locals = saved;
         }
@@ -332,10 +326,11 @@ impl UseExpander<'_> {
                     self.expr(target);
                     self.expr(value);
                 }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.block(then_body);
-                    self.block(else_body);
+                Stmt::If { cond, then_body, else_body, .. } => { self.expr(cond); self.block(then_body); self.block(else_body); }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                    self.expr(scrutinee); pattern.visit_variants_mut(&mut |n| self.rewrite_name(n, *span, OpenKind::Value));
+                    let saved = self.locals.clone(); self.locals.extend(pattern.bound_names());
+                    self.stmts(then_body); self.locals = saved; self.block(else_body);
                 }
                 Stmt::While { cond, body, .. } => {
                     self.expr(cond);
@@ -389,13 +384,7 @@ impl UseExpander<'_> {
                 for f in &mut r.fields { self.ty(&mut f.ty, f.span); }
                 if !r.invariants.is_empty() { let saved = self.locals.clone(); self.locals.insert("self".to_string()); r.invariants.iter_mut().for_each(|(inv, _)| self.expr(inv)); self.locals = saved; }
             }
-            Item::Choice(c) => {
-                for v in &mut c.variants {
-                    for f in &mut v.fields {
-                        self.ty(&mut f.ty, f.span);
-                    }
-                }
-            }
+            Item::Choice(c) => for v in &mut c.variants { for f in &mut v.fields { self.ty(&mut f.ty, f.span); } },
             Item::Fn(function) => {
                 self.sig(&mut function.sig);
                 for clause in &mut function.contracts {
@@ -438,6 +427,10 @@ impl UseExpander<'_> {
             Item::Global(g) => {
                 self.ty(&mut g.ty, span);
                 self.expr(&mut g.value);
+            }
+            Item::Const(c) => {
+                if let Some(ty) = &mut c.ty { self.ty(ty, span); }
+                self.expr(&mut c.value);
             }
             Item::Use(_) => {}
         }

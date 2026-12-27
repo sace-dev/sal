@@ -42,7 +42,7 @@ fn call_type_args_close(cur: &RenameCursor<'_>, start: usize) -> Option<usize> {
                 parens -= 1;
                 (0, 0)
             }
-            TokenKind::Read | TokenKind::Edit | TokenKind::Take if parens > 0 => (0, 0),
+            TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon if parens > 0 => (0, 0),
             TokenKind::LBracket if matches!(prev(idx), Some(TokenKind::Effects)) => (0, 0),
             TokenKind::Returns | TokenKind::Effects | TokenKind::NoneKw | TokenKind::RBracket => (0, 0),
             _ => return None,
@@ -76,34 +76,63 @@ fn scan_call_with_type_args(cur: &mut RenameCursor<'_>, end: usize) -> bool {
 
 use sal_core::{Token, TokenKind};
 
-/// A `case` pattern; its bindings are binders at block `depth` (scoped inside closures).
+/// Scans a single pattern atom (wildcard, binding, nested/qualified variant, string, range,
+/// int, or bool), binding lowercase pattern variables at block `depth`.
 // @sace-calls bind_local
+fn scan_pattern_atom(cur: &mut RenameCursor<'_>, depth: usize) {
+    match cur_kind(cur).clone() {
+        TokenKind::Ident(s) if s == "_" => bump_tok(cur),
+        TokenKind::Ident(first) => {
+            let end = path_end(cur);
+            let qualified = end > cur.idx + 1;
+            let after = cur.tokens.get(end).map_or(&TokenKind::Eof, |t| &t.kind).clone();
+            if qualified || after == TokenKind::LParen || first.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                while cur.idx < end { bump_tok(cur); }
+                if *cur_kind(cur) == TokenKind::LParen {
+                    bump_tok(cur);
+                    while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
+                        let start = cur.idx;
+                        scan_pattern_tokens(cur, depth);
+                        if *cur_kind(cur) == TokenKind::Comma || cur.idx == start { bump_tok(cur); }
+                    }
+                    if *cur_kind(cur) == TokenKind::RParen { bump_tok(cur); }
+                }
+            } else {
+                bind_local(cur, &first, depth, false);
+                bump_tok(cur);
+            }
+        }
+        TokenKind::Minus | TokenKind::Int(_) => {
+            if *cur_kind(cur) == TokenKind::Minus { bump_tok(cur); }
+            if matches!(cur_kind(cur), TokenKind::Int(_)) { bump_tok(cur); }
+            if matches!(cur_kind(cur), TokenKind::DotDot | TokenKind::DotDotEq) {
+                bump_tok(cur);
+                if *cur_kind(cur) == TokenKind::Minus { bump_tok(cur); }
+                if matches!(cur_kind(cur), TokenKind::Int(_)) { bump_tok(cur); }
+            }
+        }
+        TokenKind::True | TokenKind::False | TokenKind::Str(_) => bump_tok(cur),
+        _ => {}
+    }
+}
+
+/// Scans an or-pattern `p1 | p2 | ...` and binds its variables at block `depth`.
+// @sace-calls scan_pattern_atom
+pub(super) fn scan_pattern_tokens(cur: &mut RenameCursor<'_>, depth: usize) {
+    scan_pattern_atom(cur, depth);
+    while *cur_kind(cur) == TokenKind::Pipe {
+        bump_tok(cur);
+        scan_pattern_atom(cur, depth);
+    }
+}
+
+/// A `case` pattern (plus optional same-line `if <guard>` consumed without bumping `block_depth`).
+// @sace-calls scan_pattern_tokens
 fn scan_case_pattern(cur: &mut RenameCursor<'_>, depth: usize) {
     bump_tok(cur); // `case`
-    match cur_kind(cur) {
-        TokenKind::Ident(_) => {
-            bump_tok(cur); // wildcard `_` or variant name
-            if *cur_kind(cur) == TokenKind::LParen {
-                bump_tok(cur);
-                while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
-                    if let TokenKind::Ident(name) = cur_kind(cur).clone() {
-                        bind_local(cur, &name, depth, false); // untyped: never a function value
-                    }
-                    bump_tok(cur); // pattern bindings: never rename
-                }
-                if *cur_kind(cur) == TokenKind::RParen {
-                    bump_tok(cur);
-                }
-            }
-        }
-        TokenKind::Minus => {
-            bump_tok(cur);
-            if matches!(cur_kind(cur), TokenKind::Int(_)) {
-                bump_tok(cur);
-            }
-        }
-        TokenKind::Int(_) | TokenKind::True | TokenKind::False => bump_tok(cur),
-        _ => {}
+    scan_pattern_tokens(cur, depth);
+    if *cur_kind(cur) == TokenKind::If {
+        bump_tok(cur);
     }
 }
 
@@ -111,7 +140,7 @@ fn scan_case_pattern(cur: &mut RenameCursor<'_>, depth: usize) {
 /// argument label, a postfix unit wrap (renamed) or a bare name. True when it ends an
 /// expression, so a following uppercase name is a unit wrap.
 // @sace-calls scan_call_with_type_args
-fn scan_body_ident(cur: &mut RenameCursor<'_>, prev_expr_end: bool) -> bool {
+pub(super) fn scan_body_ident(cur: &mut RenameCursor<'_>, prev_expr_end: bool) -> bool {
     let end = path_end(cur);
     let last_upper = matches!(
         cur.tokens.get(end.saturating_sub(1)).map(|t| &t.kind),
@@ -260,10 +289,9 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
                 bump_tok(cur);
             }
             TokenKind::If => {
-                if !prev_was_else {
-                    block_depth += 1;
-                }
+                if !prev_was_else { block_depth += 1; }
                 bump_tok(cur);
+                if *cur_kind(cur) == TokenKind::Let { bump_tok(cur); scan_pattern_tokens(cur, block_depth); }
             }
             TokenKind::While | TokenKind::For | TokenKind::Match => {
                 let is_for = *cur_kind(cur) == TokenKind::For;

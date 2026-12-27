@@ -1,3 +1,6 @@
+use super::expr::Expr;
+use super::stmt::ContractClause;
+use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -32,11 +35,13 @@ impl fmt::Display for ParamMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub mode: ParamMode,
     pub name: String,
     pub ty: TypeExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -92,15 +97,18 @@ pub enum TypeExpr {
     Named(String),
     Generic { name: String, args: Vec<TypeExpr> },
     Array { elem: Box<TypeExpr>, size: usize },
-    /// Checked closure / function-value type: `Fn(Int, edit Bool) returns String`.
+    /// Checked closure / function-value type: `Fn([mode] [name:] T, ...) returns R [effects ...] [requires ...] [ensures ...]`.
     Fn {
         params: Vec<FnParamType>,
         ret: Box<TypeExpr>,
-        /// Boxed so `TypeExpr` stays 48 bytes (deep parser recursion is stack-bound).
+        /// Boxed so `TypeExpr` stays compact (deep parser recursion is stack-bound).
         effects: Box<EffectSet>,
         /// True for a single-use linear closure (captures a `must` value by `take`).
         #[serde(default)]
         once: bool,
+        /// Optional `requires` / `ensures` contract clauses attached to the function type.
+        #[serde(default, skip_serializing_if = "FnTypeContracts::is_empty")]
+        contracts: Box<FnTypeContracts>,
     },
 }
 
@@ -133,11 +141,12 @@ impl TypeExpr {
                 args: args.iter().map(|arg| arg.substitute(subst)).collect(),
             },
             Self::Array { elem, size } => Self::Array { elem: Box::new(elem.substitute(subst)), size: *size },
-            Self::Fn { params, ret, effects, once } => Self::Fn {
-                params: params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.substitute(subst) }).collect(),
+            Self::Fn { params, ret, effects, once, contracts } => Self::Fn {
+                params: params.iter().map(|p| FnParamType { mode: p.mode, name: p.name.clone(), ty: p.ty.substitute(subst) }).collect(),
                 ret: Box::new(ret.substitute(subst)),
                 effects: effects.clone(),
                 once: *once,
+                contracts: contracts.clone(),
             },
         }
     }
@@ -193,7 +202,7 @@ impl fmt::Display for TypeExpr {
                 write!(f, ">")
             }
             Self::Array { elem, size } => write!(f, "Array<{elem}, {size}>"),
-            Self::Fn { params, ret, effects, once } => {
+            Self::Fn { params, ret, effects, once, contracts } => {
                 write!(f, "{}(", if *once { "FnOnce" } else { "Fn" })?;
                 for (i, p) in params.iter().enumerate() {
                     if i != 0 {
@@ -202,11 +211,21 @@ impl fmt::Display for TypeExpr {
                     if p.mode != ParamMode::Read {
                         write!(f, "{} ", p.mode)?;
                     }
+                    if let Some(name) = &p.name {
+                        write!(f, "{name}: ")?;
+                    }
                     write!(f, "{}", p.ty)?;
                 }
                 write!(f, ") returns {ret}")?;
                 if !effects.is_pure() {
                     write!(f, " effects {effects}")?;
+                }
+                for clause in &contracts.0 {
+                    match clause {
+                        ContractClause::Requires(e, _) => write!(f, " requires {}", crate::parser::format_expr(e))?,
+                        ContractClause::Ensures(e, _) => write!(f, " ensures {}", crate::parser::format_expr(e))?,
+                        ContractClause::Decreases(e, _) => write!(f, " decreases {}", crate::parser::format_expr(e))?,
+                    }
                 }
                 Ok(())
             }
@@ -214,9 +233,41 @@ impl fmt::Display for TypeExpr {
     }
 }
 
-/// One parameter slot of a function type: its passing mode and type.
+/// One parameter slot of a function type: passing mode, optional name, and type.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FnParamType {
     pub mode: ParamMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub ty: TypeExpr,
+}
+
+/// Contract clauses (`requires` / `ensures`) attached to a `Fn` type.
+/// Thin wrapper so [`TypeExpr`] preserves `Eq` and `Ord` for `BTreeSet<TypeExpr>`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FnTypeContracts(pub Vec<ContractClause>);
+
+impl FnTypeContracts {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Eq for FnTypeContracts {}
+
+impl PartialOrd for FnTypeContracts {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FnTypeContracts {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self.0.is_empty() && other.0.is_empty() {
+            return Ordering::Equal;
+        }
+        format!("{:?}", self.0).cmp(&format!("{:?}", other.0))
+    }
 }

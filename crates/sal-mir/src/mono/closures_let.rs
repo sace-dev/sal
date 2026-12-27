@@ -22,7 +22,7 @@
 use super::MonoResult;
 use super::captures::captures;
 use super::expr::FnCx;
-use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt, TypeExpr};
+use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
 /// What the statements after a `let f = <closure>` do, nested closures included.
@@ -70,11 +70,8 @@ impl Touched<'_> {
     // @sace-calls block
     fn arms(&mut self, arms: &[MatchArm]) {
         for arm in arms {
-            let binds = match &arm.pattern {
-                Pattern::Variant { bindings, .. } => bindings.as_slice(),
-                Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => &[],
-            };
-            self.block(binds, &arm.body);
+            let binds = arm.pattern.bound_names();
+            self.block(&binds, &arm.body);
         }
     }
 
@@ -119,6 +116,11 @@ impl Touched<'_> {
                     self.expr(iter);
                     self.block(std::slice::from_ref(var), body);
                 }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                    self.expr(scrutinee);
+                    self.block(&pattern.bound_names(), then_body);
+                    self.block(&[], else_body);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);
@@ -150,6 +152,11 @@ impl Touched<'_> {
             Expr::MethodCall { receiver: callee, args, .. } | Expr::CallExpr { callee, args, .. } => {
                 self.expr(callee);
                 self.args(args);
+            }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                self.expr(scrutinee);
+                self.block(&pattern.bound_names(), then_body);
+                self.block(&[], else_body);
             }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);

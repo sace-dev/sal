@@ -168,6 +168,13 @@ fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagn
                 ));
             }
         }
+        Item::Const(c) => {
+            if let Some(ty) = &c.ty && !table.is_valid_type(ty) {
+                diags.push(table::unknown_type_diag(
+                    &c.name, c.span, format!("unknown type `{ty}` for const `{}`", c.name), ty,
+                ));
+            }
+        }
         Item::Use(_) => {},
     }
 }

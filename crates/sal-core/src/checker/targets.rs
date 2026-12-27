@@ -43,6 +43,7 @@ pub enum TargetId {
     Kotlin,
     Js,
     Wgsl,
+    Glsl,
     St,
 }
 
@@ -75,6 +76,7 @@ impl TargetId {
             Self::Kotlin => "kotlin",
             Self::Js => "js",
             Self::Wgsl => "wgsl",
+            Self::Glsl => "glsl",
             Self::St => "st",
         }
     }
@@ -90,6 +92,7 @@ impl TargetId {
             "kotlin" => Some(Self::Kotlin),
             "js" => Some(Self::Js),
             "wgsl" => Some(Self::Wgsl),
+            "glsl" => Some(Self::Glsl),
             "st" => Some(Self::St),
             _ => None,
         }
@@ -433,6 +436,10 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
         Item::Global(g) => {
             node.use_type(&g.ty);
             node.use_expr(&g.value, table);
+        }
+        Item::Const(c) => {
+            if let Some(ty) = &c.ty { node.use_type(ty); }
+            node.use_expr(&c.value, table);
         }
     }
     node.check_stack_secrets(table);

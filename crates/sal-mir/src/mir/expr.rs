@@ -96,7 +96,7 @@ impl FnLower<'_, '_> {
             Expr::MethodCall { .. } | Expr::Try { .. } | Expr::Unsafe { .. } => {
                 self.err("method calls and `?` are unsupported in SAL-MIR lowering")
             }
-            Expr::If { .. } | Expr::Match { .. } => self.lower_branch_expr(e, hint),
+            Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } => self.lower_branch_expr(e, hint),
             // @sace-calls lower_array_repeat
             Expr::ArrayLit { elements, repeat: Some(count), .. } => match elements.as_slice() {
                 [value] => self.lower_array_repeat(value, *count, hint),

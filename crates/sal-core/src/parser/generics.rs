@@ -4,7 +4,7 @@
 //! call argument lists, and function-value types (`Fn(Int, edit Bool) returns Int`).
 
 use super::{ParseError, Parser};
-use crate::ast::{CallArg, EffectSet, Expr, FnParamType, FnSig, TypeExpr, is_lowercase_ident};
+use crate::ast::{CallArg, ContractClause, EffectSet, Expr, FnParamType, FnSig, FnTypeContracts, TypeExpr, is_lowercase_ident};
 use crate::lexer::{Token, TokenKind};
 
 impl Parser {
@@ -22,8 +22,17 @@ impl Parser {
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
             let mode = self.take_mode();
+            let name = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                && self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == TokenKind::Colon)
+            {
+                let (n, _) = self.expect_ident("parameter name")?;
+                self.advance();
+                Some(n)
+            } else {
+                None
+            };
             let ty = self.parse_type()?;
-            params.push(FnParamType { mode, ty });
+            params.push(FnParamType { mode, name, ty });
             self.skip_newlines();
             if !matches!(self.peek_kind(), TokenKind::Comma) {
                 break;
@@ -45,11 +54,26 @@ impl Parser {
         } else {
             EffectSet::none()
         };
+        let mut clauses = Vec::new();
+        loop {
+            match self.peek_kind() {
+                TokenKind::Requires => {
+                    let sp = self.advance().span;
+                    clauses.push(ContractClause::Requires(self.parse_expr()?, sp));
+                }
+                TokenKind::Ensures => {
+                    let sp = self.advance().span;
+                    clauses.push(ContractClause::Ensures(self.parse_expr()?, sp));
+                }
+                _ => break,
+            }
+        }
         Ok(TypeExpr::Fn {
             params,
             ret: Box::new(ret),
             effects: Box::new(effects),
             once,
+            contracts: Box::new(FnTypeContracts(clauses)),
         })
     }
 
@@ -147,7 +171,7 @@ impl Parser {
                     parens -= 1;
                     0
                 }
-                TokenKind::Read | TokenKind::Edit | TokenKind::Take if parens > 0 => 0,
+                TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon if parens > 0 => 0,
                 _ if type_arg_token_ok(&tok.kind, prev(idx)) => 0,
                 _ => return false,
             };
@@ -186,31 +210,35 @@ impl Parser {
                 );
                 let mut mode = self.take_mode();
 
-                // Named arg: `field: expr` or `field: take expr`
-                let name = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                // Named arg: `field: expr`, `field: take expr`, or punning `field:` before `,`/`)`
+                let (name, expr) = if matches!(self.peek_kind(), TokenKind::Ident(_))
                     && self
                         .tokens
                         .get(self.pos + 1)
                         .is_some_and(|t| t.kind == TokenKind::Colon)
                 {
-                    let (n, _) = self.expect_ident("argument name")?;
+                    let (n, nspan) = self.expect_ident("argument name")?;
                     self.advance(); // `:`
                     self.skip_newlines();
-                    if matches!(
-                        self.peek_kind(),
-                        TokenKind::Read | TokenKind::Edit | TokenKind::Take
-                    ) {
-                        if has_prefix_mode {
-                            return self.err("duplicate parameter mode qualifier in named argument");
+                    if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+                        self.last_expr_height = 1;
+                        (Some(n.clone()), Expr::Var(n, nspan))
+                    } else {
+                        if matches!(
+                            self.peek_kind(),
+                            TokenKind::Read | TokenKind::Edit | TokenKind::Take
+                        ) {
+                            if has_prefix_mode {
+                                return self.err("duplicate parameter mode qualifier in named argument");
+                            }
+                            mode = self.take_mode();
                         }
-                        mode = self.take_mode();
+                        let expr = self.parse_expr()?;
+                        (Some(n), expr)
                     }
-                    Some(n)
                 } else {
-                    None
+                    (None, self.parse_expr()?)
                 };
-
-                let expr = self.parse_expr()?;
                 max_h = max_h.max(self.last_expr_height);
                 args.push(CallArg {
                     mode,
@@ -328,7 +356,7 @@ pub(super) fn hopeless_type_arg_starts(tokens: &[Token]) -> Vec<bool> {
         let prev = idx.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.kind);
         match &tok.kind {
             TokenKind::Gt | TokenKind::Shr => next_close = idx,
-            TokenKind::Lt | TokenKind::RParen | TokenKind::Read | TokenKind::Edit | TokenKind::Take => {}
+            TokenKind::Lt | TokenKind::RParen | TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon => {}
             TokenKind::LParen if matches!(prev, Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {}
             kind if type_arg_token_ok(kind, prev) => {}
             _ => next_bad = idx,

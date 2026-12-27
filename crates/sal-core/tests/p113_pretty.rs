@@ -17,8 +17,8 @@ fn io() -> EffectSet {
 }
 
 fn fn_ty(params: &[(ParamMode, TypeExpr)], ret: TypeExpr, effects: EffectSet, once: bool) -> TypeExpr {
-    let params = params.iter().map(|(mode, param_ty)| FnParamType { mode: *mode, ty: param_ty.clone() }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects), once }
+    let params = params.iter().map(|(mode, param_ty)| FnParamType { mode: *mode, name: None, ty: param_ty.clone() }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects), once, contracts: Box::default() }
 }
 
 fn closure(params: Vec<Param>, ret: TypeExpr, effects: EffectSet, body: Vec<Stmt>) -> Expr {
@@ -57,7 +57,7 @@ fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effects: EffectSet) -> FnS
     FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params,
         ret,
@@ -148,7 +148,7 @@ fn non_postfix_callees_are_grouped() {
         span: ast::SP,
     };
     assert_eq!(format_expr(&call_expr(branch, vec![ast::int(1)])), "(if c\n  f\nelse\n  g\nend)(1)");
-    let arm = |pattern, name: &str| MatchArm { pattern, body: vec![Stmt::Expr { expr: ast::var(name), span: ast::SP }], span: ast::SP };
+    let arm = |pattern, name: &str| MatchArm { pattern, guard: None, body: vec![Stmt::Expr { expr: ast::var(name), span: ast::SP }], span: ast::SP };
     let pick = Expr::Match { scrutinee: Box::new(ast::var("k")), arms: vec![arm(Pattern::Bool(true), "f"), arm(Pattern::Wildcard, "g")], span: ast::SP };
     assert_eq!(format_expr(&call_expr(pick, vec![])), "(match k\n  case true\n    f\n  else\n    g\nend)()");
 }
@@ -190,7 +190,7 @@ fn fn_types_print_in_params_returns_records_and_nesting() {
         .collect();
     let record = RecordDecl {
         name: "Handlers".to_string(),
-        is_must: true, is_compact: false, is_c_layout: false, align: None,
+        is_must: true, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields,
         invariants: Vec::new(),

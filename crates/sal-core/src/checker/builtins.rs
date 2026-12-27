@@ -13,7 +13,7 @@ pub fn builtin_fn_sig(name: &str) -> Option<FnSig> {
     Some(FnSig {
         name: spec.name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         namespace: Vec::new(),
         visibility: crate::ast::Visibility::Public,
@@ -24,7 +24,7 @@ pub fn builtin_fn_sig(name: &str) -> Option<FnSig> {
                 mode: ParamMode::Read,
                 name: (*p).to_string(),
                 ty: TypeExpr::named(*ty),
-                span,
+                default: None, span,
             })
             .collect(),
         ret: TypeExpr::named(spec.ret),

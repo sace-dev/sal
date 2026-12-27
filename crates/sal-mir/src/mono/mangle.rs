@@ -22,11 +22,12 @@ pub(crate) fn canon(ty: &TypeExpr) -> TypeExpr {
             TypeExpr::Generic { name: name.clone(), args: args.iter().map(canon).collect() }
         }
         TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(canon(elem)), size: *size },
-        TypeExpr::Fn { params, ret, effects, once } => TypeExpr::Fn {
-            params: params.iter().map(|p| FnParamType { mode: p.mode, ty: canon(&p.ty) }).collect(),
+        TypeExpr::Fn { params, ret, effects, once, .. } => TypeExpr::Fn {
+            params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: canon(&p.ty) }).collect(),
             ret: Box::new(canon(ret)),
             effects: effects.clone(),
             once: *once,
+            contracts: Box::default(),
         },
     }
 }
@@ -81,7 +82,7 @@ fn push_type(out: &mut String, ty: &TypeExpr) {
         }
         // `_F<once>` then `_P<mode><param>` per parameter, `_T<ret>`, `_E<effect>` per effect
         // (sorted: `EffectSet` is a `BTreeSet`) and `_R`: every part is self-delimiting.
-        TypeExpr::Fn { params, ret, effects, once } => {
+        TypeExpr::Fn { params, ret, effects, once, .. } => {
             out.push_str(if *once { "_F1" } else { "_F0" });
             for param in params {
                 out.push_str(match param.mode {
@@ -173,10 +174,11 @@ mod tests {
 
     fn f(params: &[(ParamMode, TypeExpr)], ret: TypeExpr, effects: &[&str], once: bool) -> TypeExpr {
         TypeExpr::Fn {
-            params: params.iter().map(|(mode, ty)| FnParamType { mode: *mode, ty: ty.clone() }).collect(),
+            params: params.iter().map(|(mode, ty)| FnParamType { mode: *mode, name: None, ty: ty.clone() }).collect(),
             ret: Box::new(ret),
             effects: Box::new(EffectSet { effects: effects.iter().map(|e| (*e).to_string()).collect() }),
             once,
+            contracts: Box::default(),
         }
     }
 

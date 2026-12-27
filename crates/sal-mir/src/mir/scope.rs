@@ -60,6 +60,7 @@ pub(super) fn var_uses(e: &Expr, name: &str) -> usize {
         Expr::MethodCall { .. }
         | Expr::Try { .. }
         | Expr::If { .. }
+        | Expr::IfLet { .. }
         | Expr::Match { .. }
         | Expr::Closure { .. }
         | Expr::Unsafe { .. }

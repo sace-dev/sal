@@ -84,7 +84,7 @@ impl<'a> FnChecker<'a> {
         let sig = FnSig {
             name: callee.to_string(),
             is_unsafe: false,
-            is_ghost: false,
+            is_ghost: false, gpu_stage: None,
             type_params: Vec::new(),
             params: roles
                 .iter()
@@ -93,7 +93,7 @@ impl<'a> FnChecker<'a> {
                     mode: ParamMode::Read,
                     name: (*name).to_string(),
                     ty: container_role_type(role, &container),
-                    span,
+                    default: None, span,
                 })
                 .collect(),
             ret: container_role_type(ret, &container),

@@ -194,7 +194,7 @@ fn find_secret(module: &Module) -> Option<String> {
                 });
                 if found.is_some() { return found; }
             }
-            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
+            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => {}
         }
     }
     None

@@ -3,62 +3,6 @@ use crate::ast::{EffectSet, Expr, MatchArm, Pattern, Span, Stmt, TypeExpr};
 use crate::lexer::TokenKind;
 
 impl Parser {
-        fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
-        match self.peek_kind().clone() {
-            TokenKind::Ident(s) if s == "_" => {
-                self.advance();
-                Ok(Pattern::Wildcard)
-            }
-            TokenKind::Ident(name) => {
-                self.advance();
-                // @sace-calls qualified_tail
-                let name = self.qualified_tail(name)?;
-                let mut bindings = Vec::new();
-                if matches!(self.peek_kind(), TokenKind::LParen) {
-                    self.advance();
-                    if !matches!(self.peek_kind(), TokenKind::RParen) {
-                        loop {
-                            let (b, _) = self.expect_ident("pattern binding")?;
-                            bindings.push(b);
-                            if matches!(self.peek_kind(), TokenKind::Comma) {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.consume(&TokenKind::RParen, "`)`")?;
-                }
-                Ok(Pattern::Variant { name, bindings })
-            }
-            TokenKind::Int(n) => {
-                self.advance();
-                Ok(i128::try_from(n).map_or(Pattern::UInt128(n), Pattern::Int))
-            }
-            TokenKind::Minus => {
-                let sp = self.advance().span;
-                match self.peek_kind().clone() {
-                    TokenKind::Int(n) => {
-                        self.advance();
-                        Ok(Pattern::Int(self.neg_u128_to_i128(n, sp)?))
-                    }
-                    other => self.err(format!(
-                        "expected integer literal after `-` in pattern, found {other}"
-                    )),
-                }
-            }
-            TokenKind::True => {
-                self.advance();
-                Ok(Pattern::Bool(true))
-            }
-            TokenKind::False => {
-                self.advance();
-                Ok(Pattern::Bool(false))
-            }
-            other => self.err(format!("expected match pattern, found {other}")),
-        }
-    }
-
     /// `var name` starts a mutable binding; `var` stays an ordinary identifier elsewhere.
     fn at_var_decl(&self) -> bool {
         matches!(self.peek_kind(), TokenKind::Ident(word) if word == "var")
@@ -104,6 +48,15 @@ impl Parser {
 
         pub fn parse_if_chain(&mut self, span: Span) -> Result<Stmt, ParseError> {
         self.enter_depth()?;
+        let pattern = if matches!(self.peek_kind(), TokenKind::Let) {
+            self.advance();
+            // @sace-calls parse_pattern
+            let pat = self.parse_pattern()?;
+            self.consume(&TokenKind::Eq, "`=` in `if let`")?;
+            Some(pat)
+        } else {
+            None
+        };
         let cond = self.parse_expr()?;
         if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "then") {
             return self.err("SAL `if` has no `then`: end the condition with a line break, put each branch on its own lines and close with `end`");
@@ -121,11 +74,9 @@ impl Parser {
             Vec::new()
         };
         self.exit_depth();
-        Ok(Stmt::If {
-            cond,
-            then_body,
-            else_body,
-            span,
+        Ok(match pattern {
+            Some(pattern) => Stmt::IfLet { pattern, scrutinee: cond, then_body, else_body, span },
+            None => Stmt::If { cond, then_body, else_body, span },
         })
     }
 
@@ -236,14 +187,22 @@ impl Parser {
         let mut arms = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::End | TokenKind::Eof) {
             let arm_span = self.peek().span;
-            let pattern = match self.peek_kind() {
+            let (pattern, guard) = match self.peek_kind() {
                 TokenKind::Case => {
                     self.advance();
-                    self.parse_pattern()?
+                    // @sace-calls parse_pattern
+                    let pat = self.parse_pattern()?;
+                    let guard = if matches!(self.peek_kind(), TokenKind::If) {
+                        self.advance();
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
+                    (pat, guard)
                 }
                 TokenKind::Else => {
                     self.advance();
-                    Pattern::Wildcard
+                    (Pattern::Wildcard, None)
                 }
                 other => {
                     return self.err(format!(
@@ -254,6 +213,7 @@ impl Parser {
             let body = self.parse_block(&[TokenKind::Case, TokenKind::Else, TokenKind::End])?;
             arms.push(MatchArm {
                 pattern,
+                guard,
                 body,
                 span: arm_span,
             });
@@ -379,6 +339,19 @@ pub(super) fn branch_stmt_to_expr(stmt: Stmt) -> Result<Expr, Box<Stmt>> {
             span,
         } => Ok(Expr::If {
             cond: Box::new(cond),
+            then_body: value_branch(then_body),
+            else_body: value_branch(else_body),
+            span,
+        }),
+        Stmt::IfLet {
+            pattern,
+            scrutinee,
+            then_body,
+            else_body,
+            span,
+        } => Ok(Expr::IfLet {
+            pattern: Box::new(pattern),
+            scrutinee: Box::new(scrutinee),
             then_body: value_branch(then_body),
             else_body: value_branch(else_body),
             span,

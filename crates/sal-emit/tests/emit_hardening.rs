@@ -210,7 +210,7 @@ fn try_and_old_expressions_fail_closed() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false,
+                is_ghost: false, gpu_stage: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -219,7 +219,7 @@ fn try_and_old_expressions_fail_closed() {
                     mode: ParamMode::Read,
                     name: "x".to_string(),
                     ty: TypeExpr::named("Int"),
-                    span,
+                    default: None, span,
                 }],
                 ret: TypeExpr::named("Int"),
                 effects: Default::default(),
@@ -253,7 +253,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
         mode: ParamMode::Edit,
         name: name.to_string(),
         ty: TypeExpr::named("Int"),
-        span,
+        default: None, span,
     };
     let edit_x = || CallArg {
         mode: ParamMode::Edit,
@@ -266,7 +266,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false,
+                    is_ghost: false, gpu_stage: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,
@@ -283,7 +283,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false,
+                    is_ghost: false, gpu_stage: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,

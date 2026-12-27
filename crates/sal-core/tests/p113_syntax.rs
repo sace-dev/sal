@@ -42,11 +42,11 @@ fn effects(names: &[&str]) -> Box<EffectSet> {
 }
 
 fn slot(mode: ParamMode, name: &str) -> FnParamType {
-    FnParamType { mode, ty: TypeExpr::named(name) }
+    FnParamType { mode, name: None, ty: TypeExpr::named(name) }
 }
 
 fn fn_ty(params: Vec<FnParamType>, ret: TypeExpr, effs: &[&str], once: bool) -> TypeExpr {
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: effects(effs), once }
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: effects(effs), once, contracts: Box::default() }
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn fn_types_work_in_every_type_position_and_nest() {
         "extern function k(a: Option<Fn(Int) returns Int>, b: Fn(Fn(Int) returns Int) returns Int, c: Result<Fn(Int) returns Option<Int>, Int>) returns Int\n",
     );
     assert_eq!(tys[0], TypeExpr::Generic { name: "Option".into(), args: vec![int_to_int.clone()] });
-    let nested = fn_ty(vec![FnParamType { mode: ParamMode::Read, ty: int_to_int.clone() }], TypeExpr::named("Int"), &[], false);
+    let nested = fn_ty(vec![FnParamType { mode: ParamMode::Read, name: None, ty: int_to_int.clone() }], TypeExpr::named("Int"), &[], false);
     assert_eq!(tys[1], nested);
     assert_eq!(tys[1].to_string(), "Fn(Fn(Int) returns Int) returns Int");
     assert!(matches!(&tys[2], TypeExpr::Generic { args, .. } if args.len() == 2), "{:?}", tys[2]);

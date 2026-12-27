@@ -210,8 +210,8 @@ impl SymbolTable {
                 TypeExpr::Array { elem: eb, size: sb },
             ) => sa == sb && self.types_alias_equal(ea, eb),
             (
-                TypeExpr::Fn { params: pa, ret: ra, effects: fa, once: oa },
-                TypeExpr::Fn { params: pb, ret: rb, effects: fb, once: ob },
+                TypeExpr::Fn { params: pa, ret: ra, effects: fa, once: oa, .. },
+                TypeExpr::Fn { params: pb, ret: rb, effects: fb, once: ob, .. },
             ) => {
                 oa == ob
                     && fa == fb

@@ -18,6 +18,7 @@ pub const fn profile_of(id: TargetId) -> &'static TargetProfile {
         TargetId::Kotlin => &KOTLIN,
         TargetId::Js => &JS,
         TargetId::Wgsl => &WGSL,
+        TargetId::Glsl => &GLSL,
         TargetId::St => &ST,
     }
 }
@@ -166,6 +167,9 @@ const WGSL: TargetProfile = TargetProfile {
     id: TargetId::Wgsl, label: "WGSL", int8_16: false, scalar64: false, match_: false,
     effects: false, zero_array: false, gpu_texture: true, ..ST
 };
+
+/// OpenGL / Vulkan GLSL compute & shader subset (matches WGSL capability profile).
+const GLSL: TargetProfile = TargetProfile { id: TargetId::Glsl, label: "GLSL", ..WGSL };
 
 /// The canonical matrix in [`TargetId::ALL`] order.
 pub const PROFILES: [TargetProfile; 9] = [NATIVE, WASM, C11, RUST, SWIFT, KOTLIN, JS, WGSL, ST];

@@ -87,6 +87,14 @@ impl Alpha<'_, '_> {
                 else_body: self.block(else_body),
                 span: *span,
             },
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                let scrutinee = Box::new(self.expr(scrutinee));
+                self.scopes.push(BTreeMap::new());
+                let pattern = Box::new(pattern.map_bindings(&mut |b| if b == "_" { b.to_string() } else { self.bind(b) }));
+                let then_body = self.stmts(then_body);
+                self.scopes.pop();
+                Expr::IfLet { pattern, scrutinee, then_body, else_body: self.block(else_body), span: *span }
+            }
             Expr::Match { scrutinee, arms, span } => Expr::Match {
                 scrutinee: Box::new(self.expr(scrutinee)),
                 arms: arms.iter().map(|a| self.arm(a)).collect(),
@@ -98,15 +106,11 @@ impl Alpha<'_, '_> {
 
     fn arm(&mut self, arm: &MatchArm) -> MatchArm {
         self.scopes.push(BTreeMap::new());
-        let pattern = match &arm.pattern {
-            Pattern::Variant { name, bindings } => {
-                Pattern::Variant { name: name.clone(), bindings: bindings.iter().map(|b| if b == "_" { b.clone() } else { self.bind(b) }).collect() }
-            }
-            other => other.clone(),
-        };
+        let pattern = arm.pattern.map_bindings(&mut |b| if b == "_" { b.to_string() } else { self.bind(b) });
+        let guard = arm.guard.as_ref().map(|g| self.expr(g));
         let body = self.stmts(&arm.body);
         self.scopes.pop();
-        MatchArm { pattern, body, span: arm.span }
+        MatchArm { pattern, guard, body, span: arm.span }
     }
 
     fn block(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
@@ -132,6 +136,14 @@ impl Alpha<'_, '_> {
                 else_body: self.block(else_body),
                 span: *span,
             },
+            Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                let scrutinee = self.expr(scrutinee);
+                self.scopes.push(BTreeMap::new());
+                let pattern = pattern.map_bindings(&mut |b| if b == "_" { b.to_string() } else { self.bind(b) });
+                let then_body = self.stmts(then_body);
+                self.scopes.pop();
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body: self.block(else_body), span: *span }
+            }
             Stmt::While { cond, body, span } => Stmt::While { cond: self.expr(cond), body: self.block(body), span: *span },
             Stmt::ForRange { var, start, end, body, span } => {
                 let (start, end) = (self.expr(start), self.expr(end));
@@ -162,7 +174,7 @@ impl Alpha<'_, '_> {
 pub(crate) fn ends_with_exit(stmts: &[Stmt]) -> bool {
     match stmts.last() {
         Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_)) => true,
-        Some(Stmt::If { then_body, else_body, .. }) => ends_with_exit(then_body) && ends_with_exit(else_body),
+        Some(Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. }) => ends_with_exit(then_body) && ends_with_exit(else_body),
         Some(Stmt::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|a| ends_with_exit(&a.body)),
         _ => false,
     }

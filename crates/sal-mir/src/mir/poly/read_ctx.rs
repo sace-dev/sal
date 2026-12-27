@@ -68,7 +68,7 @@ fn in_stmt<'a>(s: &'a Stmt, args: &[CallArg], value_block: bool) -> Option<ReadS
     match s {
         Stmt::Let { value, .. } => in_root(value, Root::Bind, args),
         Stmt::Assign { target, value, .. } => in_root(value, Root::Bind, args).or_else(|| in_root(target, Root::Other, args)),
-        Stmt::If { cond, then_body, else_body, .. } => {
+        Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => {
             in_root(cond, Root::Other, args).or_else(|| in_stmts(then_body, args, false)).or_else(|| in_stmts(else_body, args, false))
         }
         Stmt::While { cond, body, .. } => in_root(cond, Root::Other, args).or_else(|| in_stmts(body, args, false)),
@@ -119,7 +119,7 @@ fn in_expr<'a>(e: &'a Expr, args: &[CallArg], path: &mut Vec<&'a Expr>) -> Hit<'
         Expr::CallExpr { callee, args: a, .. } => first_hit(std::iter::once(&**callee).chain(a.iter().map(|c| &c.expr)), args, path),
         Expr::MethodCall { receiver, args: a, .. } => first_hit(std::iter::once(&**receiver).chain(a.iter().map(|c| &c.expr)), args, path),
         Expr::ArrayLit { elements, .. } => first_hit(elements.iter(), args, path),
-        Expr::If { cond, then_body, else_body, .. } => match in_expr(cond, args, path) {
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => match in_expr(cond, args, path) {
             Hit::No => nested(in_stmts(then_body, args, true).or_else(|| in_stmts(else_body, args, true))),
             hit => hit,
         },
@@ -154,9 +154,9 @@ fn first_hit<'a>(children: impl IntoIterator<Item = &'a Expr>, args: &[CallArg],
 /// user function, mutated, captured or left as the arm's value escapes the read's statement and
 /// needs its own alias (shadowing is ignored, which only over-approximates).
 pub(super) fn arms_only_read(arms: &[MatchArm]) -> bool {
-    arms.iter().all(|arm| match &arm.pattern {
-        Pattern::Variant { bindings, .. } => reads_only_stmts(&arm.body, bindings),
-        _ => true,
+    arms.iter().all(|arm| {
+        let bindings = arm.pattern.bound_names();
+        bindings.is_empty() || reads_only_stmts(&arm.body, &bindings)
     })
 }
 
@@ -166,7 +166,7 @@ fn reads_only_stmts(stmts: &[Stmt], names: &[String]) -> bool {
         Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => reads_only(value, names, false),
         Stmt::Assign { target, value, .. } => reads_only(target, names, false) && reads_only(value, names, false),
         Stmt::Return { value, .. } => value.as_ref().is_none_or(|v| reads_only(v, names, false)),
-        Stmt::If { cond, then_body, else_body, .. } => reads_only(cond, names, true) && reads_only_stmts(then_body, names) && reads_only_stmts(else_body, names),
+        Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => reads_only(cond, names, true) && reads_only_stmts(then_body, names) && reads_only_stmts(else_body, names),
         Stmt::While { cond, body, .. } => reads_only(cond, names, true) && reads_only_stmts(body, names),
         Stmt::ForRange { start, end, body, .. } => reads_only(start, names, true) && reads_only(end, names, true) && reads_only_stmts(body, names),
         Stmt::ForEach { iter, body, .. } => reads_only(iter, names, true) && reads_only_stmts(body, names),
@@ -207,7 +207,7 @@ fn reads_only(e: &Expr, names: &[String], query: bool) -> bool {
             reads_only(callee, names, false) && args.iter().all(|a| reads_only(&a.expr, names, false))
         }
         Expr::ArrayLit { elements, .. } => elements.iter().all(|x| reads_only(x, names, false)),
-        Expr::If { cond, then_body, else_body, .. } => reads_only(cond, names, true) && reads_only_stmts(then_body, names) && reads_only_stmts(else_body, names),
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => reads_only(cond, names, true) && reads_only_stmts(then_body, names) && reads_only_stmts(else_body, names),
         Expr::Match { scrutinee, arms, .. } => reads_only(scrutinee, names, false) && arms.iter().all(|a| reads_only_stmts(&a.body, names)),
         Expr::Closure { body, .. } => !any_in_stmts(body, &mut |x| matches!(x, Expr::Var(n, _) if names.contains(n))),
         Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => true,
@@ -231,7 +231,7 @@ pub(super) fn any_in_expr(e: &Expr, pred: &mut dyn FnMut(&Expr) -> bool) -> bool
         Expr::CallExpr { callee, args, .. } => any_in_expr(callee, pred) || args.iter().any(|a| any_in_expr(&a.expr, pred)),
         Expr::MethodCall { receiver, args, .. } => any_in_expr(receiver, pred) || args.iter().any(|a| any_in_expr(&a.expr, pred)),
         Expr::ArrayLit { elements, .. } => elements.iter().any(|x| any_in_expr(x, pred)),
-        Expr::If { cond, then_body, else_body, .. } => any_in_expr(cond, pred) || any_in_stmts(then_body, pred) || any_in_stmts(else_body, pred),
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => any_in_expr(cond, pred) || any_in_stmts(then_body, pred) || any_in_stmts(else_body, pred),
         Expr::Match { scrutinee, arms, .. } => any_in_expr(scrutinee, pred) || arms.iter().any(|a| any_in_stmts(&a.body, pred)),
         Expr::Closure { body, .. } => any_in_stmts(body, pred),
         Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => false,
@@ -244,7 +244,7 @@ pub(super) fn any_in_stmts(stmts: &[Stmt], pred: &mut dyn FnMut(&Expr) -> bool) 
     stmts.iter().any(|s| match s {
         Stmt::Let { value, .. } => any_in_expr(value, pred),
         Stmt::Assign { target, value, .. } => any_in_expr(target, pred) || any_in_expr(value, pred),
-        Stmt::If { cond, then_body, else_body, .. } => any_in_expr(cond, pred) || any_in_stmts(then_body, pred) || any_in_stmts(else_body, pred),
+        Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => any_in_expr(cond, pred) || any_in_stmts(then_body, pred) || any_in_stmts(else_body, pred),
         Stmt::While { cond, body, .. } => any_in_expr(cond, pred) || any_in_stmts(body, pred),
         Stmt::ForRange { start, end, body, .. } => any_in_expr(start, pred) || any_in_expr(end, pred) || any_in_stmts(body, pred),
         Stmt::ForEach { iter, body, .. } => any_in_expr(iter, pred) || any_in_stmts(body, pred),

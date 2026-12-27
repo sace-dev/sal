@@ -181,7 +181,7 @@ pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[Stmt]) ->
                 }
                 Ok(())
             }
-            Expr::If { then_body, else_body, .. } => {
+            Expr::If { then_body, else_body, .. } | Expr::IfLet { then_body, else_body, .. } => {
                 check_tail(target, then_body)?;
                 check_tail(target, else_body)
             }
@@ -200,7 +200,7 @@ pub(super) fn check_escaping_temp_views(target: &'static str, stmts: &[Stmt]) ->
         match s {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } => check_val(target, value)?,
             Stmt::Return { value: Some(v), .. } => check_val(target, v)?,
-            Stmt::If { then_body, else_body, .. } => {
+            Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => {
                 check_escaping_temp_views(target, then_body)?;
                 check_escaping_temp_views(target, else_body)?;
             }

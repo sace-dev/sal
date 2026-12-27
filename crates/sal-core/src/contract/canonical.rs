@@ -17,10 +17,21 @@ fn canonical_type(ty: &TypeExpr) -> String {
         TypeExpr::Named(name) => name.clone(),
         TypeExpr::Generic { name, args } => format!("{name}<{}>", list(&mut args.iter().map(canonical_type))),
         TypeExpr::Array { elem, size } => format!("Array<{},{size}>", canonical_type(elem)),
-        TypeExpr::Fn { params, ret, effects, once } => {
-            let params = list(&mut params.iter().map(|p| format!("{} {}", p.mode, canonical_type(&p.ty))));
+        TypeExpr::Fn { params, ret, effects, once, contracts } => {
+            let params = list(&mut params.iter().map(|p| {
+                let name = p.name.as_ref().map(|n| format!("{n}:")).unwrap_or_default();
+                format!("{} {name}{}", p.mode, canonical_type(&p.ty))
+            }));
             let kind = if *once { "FnOnce" } else { "Fn" };
-            format!("{kind}({params})->({})!{effects}", canonical_type(ret))
+            let mut out = format!("{kind}({params})->({})!{effects}", canonical_type(ret));
+            for clause in &contracts.0 {
+                match clause {
+                    ContractClause::Requires(e, _) => out.push_str(&format!(" requires {}", crate::parser::format_expr(e))),
+                    ContractClause::Ensures(e, _) => out.push_str(&format!(" ensures {}", crate::parser::format_expr(e))),
+                    ContractClause::Decreases(e, _) => out.push_str(&format!(" decreases {}", crate::parser::format_expr(e))),
+                }
+            }
+            out
         }
     }
 }
@@ -54,6 +65,9 @@ fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
     item.visit_signature_types(|ty| types.push(ty));
     match item {
         Item::Fn(f) => {
+            for p in &f.sig.params {
+                if let Some(default) = &p.default { expr_types(default, &mut types); }
+            }
             for clause in &f.contracts {
                 let (ContractClause::Requires(e, _)
                 | ContractClause::Ensures(e, _)
@@ -69,6 +83,12 @@ fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
         Item::TypeAlias(t) => {
             if let Some(pred) = &t.predicate {
                 expr_types(pred, &mut types);
+            }
+        }
+        Item::Const(c) => expr_types(&c.value, &mut types),
+        Item::ExternFn(sig) => {
+            for p in &sig.params {
+                if let Some(default) = &p.default { expr_types(default, &mut types); }
             }
         }
         _ => {}

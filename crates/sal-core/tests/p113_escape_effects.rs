@@ -16,8 +16,8 @@ fn generic(name: &str, arg: TypeExpr) -> TypeExpr {
 }
 
 fn fn_ty(params: Vec<(ParamMode, TypeExpr)>, ret: TypeExpr, effects: &[&str], once: bool) -> TypeExpr {
-    let params = params.into_iter().map(|(mode, param_ty)| FnParamType { mode, ty: param_ty }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(effects)), once }
+    let params = params.into_iter().map(|(mode, param_ty)| FnParamType { mode, name: None, ty: param_ty }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(effects)), once, contracts: Box::default() }
 }
 
 fn call(callee: &str, args: Vec<(&str, Expr)>) -> Expr {
@@ -50,7 +50,7 @@ fn thunk() -> TypeExpr {
 fn holder() -> Item {
     Item::Record(RecordDecl {
         name: "Holder".to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".to_string(), ty: thunk(), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),
@@ -267,7 +267,7 @@ fn generic_inference_unifies_function_types() {
     // A generic record field `cb: Fn() returns a` infers `a`, but never widens effects.
     let boxed = Item::Record(RecordDecl {
         name: "Box".to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: vec!["a".to_string()],
         fields: vec![Field { name: "cb".to_string(), ty: fn_ty(Vec::new(), ast::ty("a"), &[], false), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),

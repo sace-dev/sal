@@ -229,7 +229,7 @@ impl<'a> Interpreter<'a> {
                         | Expr::Closure { .. }
                         | Expr::Unsafe { .. } => {}
                         // Contract branches are single value expressions.
-                        Expr::If { cond, then_body, else_body, .. } => {
+                        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                             old_stack.push(cond);
                             old_stack.extend(then_body.iter().chain(else_body).filter_map(stmt_value));
                         }
@@ -299,6 +299,10 @@ impl<'a> Interpreter<'a> {
             Stmt::If { cond, then_body, else_body, .. } => {
                 let b = if boolean(self.expr(frame, cond, None)?)? { then_body } else { else_body };
                 self.block(frame, b, ret, Bindings::new())
+            }
+            Stmt::IfLet { pattern: pat, scrutinee, then_body, else_body, .. } => {
+                let v = self.expr(frame, scrutinee, None)?;
+                if let Some(b) = pattern(pat, &v) { self.block(frame, then_body, ret, b) } else { self.block(frame, else_body, ret, Bindings::new()) }
             }
             Stmt::While { cond, body, .. } => {
                 let mut prev = None;
@@ -429,21 +433,26 @@ fn boolean(value: Value) -> Eval<bool> {
     match value { Value::Bool(b) => Ok(b), _ => Err(runtime("expected Bool")) }
 }
 
-fn pattern(pattern: &Pattern, value: &Value) -> Option<Bindings> {
-    match (pattern, value) {
+fn pattern(pat: &Pattern, value: &Value) -> Option<Bindings> {
+    match (pat, value) {
         (Pattern::Wildcard, _) => Some(Bindings::new()),
         (Pattern::Int(n), v) if v.integer() == Some(*n) => Some(Bindings::new()),
         (Pattern::Bool(a), Value::Bool(b)) if a == b => Some(Bindings::new()),
         (Pattern::UInt128(n), Value::UInt128(v)) if n == v => Some(Bindings::new()),
-        (Pattern::Variant { name, bindings }, Value::Choice(owner, variant, values)) if sal_core::ast::matches_variant(owner, variant, name) => {
-            Some(
-                bindings
-                    .iter()
-                    .zip(values)
-                    .filter(|(name, _)| name.as_str() != "_")
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            )
+        (Pattern::Binding(name), v) => {
+            let mut b = Bindings::new();
+            if name != "_" { b.insert(name.clone(), v.clone()); }
+            Some(b)
+        }
+        (Pattern::Str(s), Value::String(v)) if s == v => Some(Bindings::new()),
+        (Pattern::Range { start, end, inclusive }, v) if v.integer().is_some_and(|n| n >= *start && if *inclusive { n <= *end } else { n < *end }) => Some(Bindings::new()),
+        (Pattern::Or(alts), v) => alts.iter().find_map(|alt| pattern(alt, v)),
+        (Pattern::Variant { name, patterns }, Value::Choice(owner, variant, values)) if sal_core::ast::matches_variant(owner, variant, name) && patterns.len() == values.len() => {
+            let mut out = Bindings::new();
+            for (sub, val) in patterns.iter().zip(values) {
+                out.extend(pattern(sub, val)?);
+            }
+            Some(out)
         }
         _ => None,
     }

@@ -68,11 +68,10 @@ pub(crate) struct Closures {
 // @sace-calls canon
 pub(crate) fn fn_type(params: &[Param], ret: &TypeExpr, effects: &EffectSet, once: bool) -> TypeExpr {
     canon(&TypeExpr::Fn {
-        params: params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect(),
+        params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect(),
         ret: Box::new(ret.clone()),
         effects: Box::new(effects.clone()),
-        once,
-    })
+        once, contracts: Box::default() })
 }
 
 /// True for a function taking a `Fn` parameter: like a generic function it is emitted only
@@ -156,13 +155,13 @@ impl FnCx<'_> {
         let once = caps.iter().any(|c| c.mode == ParamMode::Take);
         let sig = self.sub(&fn_type(params, ret, effects, once));
         let mut lifted_params: Vec<Param> =
-            caps.iter().map(|c| Param { mode: c.mode, name: c.name.clone(), ty: c.ty.clone(), span }).collect();
+            caps.iter().map(|c| Param { mode: c.mode, name: c.name.clone(), ty: c.ty.clone(), default: None, span }).collect();
         lifted_params.extend(params.iter().cloned());
         let decl = FnDecl {
             sig: FnSig {
                 name: target.clone(),
                 is_unsafe: false,
-                is_ghost: false,
+                is_ghost: false, gpu_stage: None,
                 type_params: Vec::new(),
                 params: lifted_params,
                 ret: ret.clone(),

@@ -227,12 +227,12 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
     let sp = Span::new(1, 1);
     let sig = FnSig {
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         namespace: Vec::new(),
         visibility: sal_core::Visibility::Public,
         name: "c_abs".to_string(),
-        params: vec![Param { mode: ParamMode::Read, name: "x".to_string(), ty: TypeExpr::named("Int"), span: sp }],
+        params: vec![Param { mode: ParamMode::Read, name: "x".to_string(), ty: TypeExpr::named("Int"), default: None, span: sp }],
         ret: TypeExpr::named("Int"),
         effects: EffectSet { effects: ["ffi".to_string()].into_iter().collect() },
         span: sp,
@@ -248,7 +248,7 @@ fn extern_fn_item_metadata_contract_and_typecheck() {
     let caller = Item::Fn(FnDecl {
         sig: FnSig {
             is_unsafe: false,
-            is_ghost: false,
+            is_ghost: false, gpu_stage: None,
             type_params: Vec::new(),
             namespace: Vec::new(),
             visibility: sal_core::Visibility::Public,
@@ -280,12 +280,12 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
         Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false,
+                is_ghost: false, gpu_stage: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
                 name: "unwrapIt".to_string(),
-                params: vec![Param { mode: ParamMode::Read, name: "v".to_string(), ty: param_ty, span: sp }],
+                params: vec![Param { mode: ParamMode::Read, name: "v".to_string(), ty: param_ty, default: None, span: sp }],
                 ret: ret_ty,
                 effects: EffectSet::none(),
                 span: sp,
@@ -311,7 +311,7 @@ fn try_expr_unwraps_result_and_option_and_rejects_plain_type() {
     assert!(has_diag(&err_ret, "requires enclosing function"), "{:?}", err_ret.diagnostics);
     let err = check_module(&Module { items: vec![make_fn(TypeExpr::named("Int"), TypeExpr::named("Int"))] }).expect_err("must reject try Int");
     assert!(has_diag(&err, "`try` requires"), "{:?}", err.diagnostics);
-    let ext_with_ref = Item::ExternFn(FnSig { is_unsafe: false, is_ghost: false, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "custom".to_string(), params: vec![], ret: TypeExpr::named("Cents"), effects: EffectSet::none(), span: sp });
+    let ext_with_ref = Item::ExternFn(FnSig { is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "custom".to_string(), params: vec![], ret: TypeExpr::named("Cents"), effects: EffectSet::none(), span: sp });
     assert!(extract_refs(&ext_with_ref).contains(&SymbolRef { name: "Cents".to_string(), kind: SymbolRefKind::TypeRef }));
 }
 

@@ -144,6 +144,7 @@ impl FnLower<'_, '_> {
             Stmt::Unsafe { body, .. } => { let lowered = self.lower_block(body)?; out.extend(lowered); }
             Stmt::While { .. } | Stmt::ForRange { .. } => self.lower_loop(stmt, out)?,
             Stmt::Fiber(_) => return self.err("`scope`, `spawn` and `select` need `sal3`"),
+            Stmt::IfLet { .. } => return self.err("`if let` must be lowered before MIR"),
             Stmt::ForEach { .. } => return self.err("`for ... in` collection loops must be lowered before MIR"),
             Stmt::Break(_) | Stmt::Continue(_) => {
                 if let Some(&base) = self.loop_depths.last() {
@@ -423,16 +424,11 @@ impl FnLower<'_, '_> {
             Pattern::Int(n) => MirPattern::Int(*n),
             Pattern::UInt128(n) => MirPattern::Int(n.cast_signed()),
             Pattern::Bool(b) => MirPattern::Bool(*b),
-            Pattern::Variant { name, bindings } => {
-                let Some(c) = choice else {
-                    return self.err(format!("variant pattern `{name}` on non-choice scrutinee"));
-                };
-                let Some((row, v)) = c.variants.iter().enumerate().find(|(_, v)| sal_core::ast::matches_variant(&c.name, &v.name, name)) else {
-                    return self.err(format!("unknown variant `{name}` for `{}`", c.name));
-                };
-                if bindings.len() != v.fields.len() {
-                    return self.err(format!("pattern `{name}` binds {} field(s), expected {}", bindings.len(), v.fields.len()));
-                }
+            Pattern::Variant { name, patterns } => {
+                let Some(bindings) = Pattern::flat_variant_bindings(patterns) else { return self.err(format!("nested pattern in `{name}` not yet lowered")); };
+                let Some(c) = choice else { return self.err(format!("variant pattern `{name}` on non-choice scrutinee")); };
+                let Some((row, v)) = c.variants.iter().enumerate().find(|(_, v)| sal_core::ast::matches_variant(&c.name, &v.name, name)) else { return self.err(format!("unknown variant `{name}` for `{}`", c.name)); };
+                if bindings.len() != v.fields.len() { return self.err(format!("pattern `{name}` binds {} field(s), expected {}", bindings.len(), v.fields.len())); }
                 let mut out = Vec::with_capacity(bindings.len());
                 for (i, (b, f)) in bindings.iter().zip(&v.fields).enumerate().filter(|(_, (b, _))| b.as_str() != "_") {
                     let local = self.bind(b, f.ty.clone());
@@ -441,6 +437,7 @@ impl FnLower<'_, '_> {
                 }
                 MirPattern::Variant { name: v.name.clone(), tag: v.tag, bindings: out }
             }
+            Pattern::Binding(_) | Pattern::Str(_) | Pattern::Range { .. } | Pattern::Or(_) => return self.err("extended match pattern not yet lowered"),
         })
     }
 }

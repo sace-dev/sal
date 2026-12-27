@@ -5,8 +5,8 @@
 //! node or `Span` field fails to compile until it is visited here too.
 
 use super::{
-    CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, GlobalDecl,
-    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
+    CallArg, ChoiceDecl, ChoiceVariant, ConstDecl, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, GlobalDecl,
+    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, TypeExpr, UnitDecl,
     UseDecl,
 };
 
@@ -55,14 +55,15 @@ impl Module {
 // @sace-calls map_expr_spans
 fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
     match item {
-        Item::Unit(UnitDecl { name: _, base: _, namespace: _, visibility: _, span }) => f(span),
-        Item::TypeAlias(crate::ast::TypeAliasDecl { name: _, base: _, predicate, namespace: _, visibility: _, span }) => {
+        Item::Unit(UnitDecl { name: _, base, namespace: _, visibility: _, span }) => { f(span); map_type_spans(base, f); }
+        Item::TypeAlias(crate::ast::TypeAliasDecl { name: _, base, predicate, namespace: _, visibility: _, span }) => {
             f(span);
+            map_type_spans(base, f);
             if let Some(pred) = predicate {
                 map_expr_spans(pred, f);
             }
         }
-        Item::Record(RecordDecl { name: _, is_must: _, is_compact: _, is_c_layout: _, align: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
+        Item::Record(RecordDecl { name: _, is_must: _, is_compact: _, is_c_layout: _, is_gpu_layout: _, align: _, type_params: _, fields, invariants, namespace: _, visibility: _, span }) => {
             f(span);
             map_fields_spans(fields, f);
             for (expr, sp) in invariants {
@@ -108,29 +109,65 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
             }
         }
         Item::Use(UseDecl { namespace: _, path: _, alias: _, name: _, span }) => f(span),
-        Item::Global(GlobalDecl { name: _, is_thread_local: _, ty: _, value, namespace: _, visibility: _, span }) => {
+        Item::Global(GlobalDecl { name: _, is_thread_local: _, ty, value, namespace: _, visibility: _, span }) => {
             f(span);
+            map_type_spans(ty, f);
+            map_expr_spans(value, f);
+        }
+        Item::Const(ConstDecl { name: _, ty, value, namespace: _, visibility: _, span }) => {
+            f(span);
+            if let Some(ty) = ty { map_type_spans(ty, f); }
             map_expr_spans(value, f);
         }
     }
 }
 
 // @sace-calls map_params_spans
-fn map_sig_spans(sig: &mut FnSig, f: &mut impl FnMut(&mut Span)) {
-    let FnSig { name: _, is_unsafe: _, is_ghost: _, type_params: _, params, ret: _, effects: _, namespace: _, visibility: _, span } = sig;
-    f(span);
-    map_params_spans(params, f);
-}
-
-fn map_params_spans(params: &mut [Param], f: &mut impl FnMut(&mut Span)) {
-    for Param { mode: _, name: _, ty: _, span } in params {
-        f(span);
+// @sace-calls map_expr_spans
+fn map_type_spans(ty: &mut TypeExpr, f: &mut impl FnMut(&mut Span)) {
+    match ty {
+        TypeExpr::Named(_) => {}
+        TypeExpr::Generic { args, .. } => args.iter_mut().for_each(|a| map_type_spans(a, f)),
+        TypeExpr::Array { elem, .. } => map_type_spans(elem, f),
+        TypeExpr::Fn { params, ret, contracts, .. } => {
+            params.iter_mut().for_each(|p| map_type_spans(&mut p.ty, f));
+            map_type_spans(ret, f);
+            for ContractClause::Requires(e, sp)
+                | ContractClause::Ensures(e, sp)
+                | ContractClause::Decreases(e, sp) in &mut contracts.0
+            {
+                f(sp);
+                map_expr_spans(e, f);
+            }
+        }
     }
 }
 
-fn map_fields_spans(fields: &mut [Field], f: &mut impl FnMut(&mut Span)) {
-    for Field { name: _, ty: _, is_private: _, is_ghost: _, span } in fields {
+// @sace-calls map_type_spans
+fn map_sig_spans(sig: &mut FnSig, f: &mut impl FnMut(&mut Span)) {
+    let FnSig { name: _, is_unsafe: _, is_ghost: _, gpu_stage: _, type_params: _, params, ret, effects: _, namespace: _, visibility: _, span } = sig;
+    f(span);
+    map_params_spans(params, f);
+    map_type_spans(ret, f);
+}
+
+// @sace-calls map_expr_spans
+// @sace-calls map_type_spans
+fn map_params_spans(params: &mut [Param], f: &mut impl FnMut(&mut Span)) {
+    for Param { mode: _, name: _, ty, default, span } in params {
         f(span);
+        map_type_spans(ty, f);
+        if let Some(expr) = default {
+            map_expr_spans(expr, f);
+        }
+    }
+}
+
+// @sace-calls map_type_spans
+fn map_fields_spans(fields: &mut [Field], f: &mut impl FnMut(&mut Span)) {
+    for Field { name: _, ty, is_private: _, is_ghost: _, span } in fields {
+        f(span);
+        map_type_spans(ty, f);
     }
 }
 
@@ -142,9 +179,11 @@ fn map_body_spans(body: &mut [Stmt], f: &mut impl FnMut(&mut Span)) {
 }
 
 // @sace-calls map_body_spans
+// @sace-calls map_expr_spans
 fn map_arms_spans(arms: &mut [MatchArm], f: &mut impl FnMut(&mut Span)) {
-    for MatchArm { pattern: _, body, span } in arms {
+    for MatchArm { pattern: _, guard, body, span } in arms {
         f(span);
+        if let Some(g) = guard { map_expr_spans(g, f); }
         map_body_spans(body, f);
     }
 }
@@ -162,7 +201,12 @@ fn map_args_spans(args: &mut [CallArg], f: &mut impl FnMut(&mut Span)) {
 // @sace-calls map_arms_spans
 fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
     match stmt {
-        Stmt::Let { mutable: _, name: _, ty: _, value: expr, span } | Stmt::Expr { expr, span } => {
+        Stmt::Let { mutable: _, name: _, ty, value: expr, span } => {
+            f(span);
+            if let Some(ty) = ty { map_type_spans(ty, f); }
+            map_expr_spans(expr, f);
+        }
+        Stmt::Expr { expr, span } => {
             f(span);
             map_expr_spans(expr, f);
         }
@@ -171,7 +215,8 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(target, f);
             map_expr_spans(value, f);
         }
-        Stmt::If { cond, then_body, else_body, span } => {
+        Stmt::If { cond, then_body, else_body, span }
+        | Stmt::IfLet { pattern: _, scrutinee: cond, then_body, else_body, span } => {
             f(span);
             map_expr_spans(cond, f);
             map_body_spans(then_body, f);
@@ -234,8 +279,12 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
         | Expr::Var(_, span) => {
             f(span);
         }
+        Expr::Cast { expr: inner, ty, span } => {
+            f(span);
+            map_expr_spans(inner, f);
+            map_type_spans(ty, f);
+        }
         Expr::UnitWrap { expr: inner, unit: _, span }
-        | Expr::Cast { expr: inner, ty: _, span }
         | Expr::Unary { op: _, expr: inner, span }
         | Expr::FieldAccess { base: inner, field: _, span }
         | Expr::Old { expr: inner, span }
@@ -248,8 +297,9 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(lhs, f);
             map_expr_spans(rhs, f);
         }
-        Expr::Call { callee: _, args, span, type_args: _ } => {
+        Expr::Call { callee: _, args, span, type_args } => {
             f(span);
+            type_args.iter_mut().for_each(|t| map_type_spans(t, f));
             map_args_spans(args, f);
         }
         Expr::MethodCall { receiver: callee, method: _, args, span } | Expr::CallExpr { callee, args, span } => {
@@ -257,7 +307,8 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(callee, f);
             map_args_spans(args, f);
         }
-        Expr::If { cond, then_body, else_body, span } => {
+        Expr::If { cond, then_body, else_body, span }
+        | Expr::IfLet { pattern: _, scrutinee: cond, then_body, else_body, span } => {
             f(span);
             map_expr_spans(cond, f);
             map_body_spans(then_body, f);
@@ -274,9 +325,10 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
                 map_expr_spans(element, f);
             }
         }
-        Expr::Closure { params, ret_type: _, effects: _, body, span } => {
+        Expr::Closure { params, ret_type, effects: _, body, span } => {
             f(span);
             map_params_spans(params, f);
+            map_type_spans(ret_type, f);
             map_body_spans(body, f);
         }
         Expr::Unsafe { body, span } => {

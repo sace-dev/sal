@@ -289,7 +289,7 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Function
     ) || matches!(
         kind,
-        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "align" | "global" | "thread_local" | "export")
+        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu")
     )
 }
 
@@ -360,29 +360,23 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                     scan_type_expr(cur, 0);
                 }
             }
-            TokenKind::Ident(word)
-                if (word == "global" || word == "thread_local")
-                    && matches!(ahead_kind(cur, 1), TokenKind::Ident(v) if v == "var") =>
-            {
-                cabi::scan_global_var_decl(cur);
-            }
-            TokenKind::Ident(word) if word == "export" && matches!(ahead_kind(cur, 1), TokenKind::Str(_)) => {
-                bump_tok(cur); // `export`
-                bump_tok(cur); // C symbol string literal: never a SAL symbol reference
-            }
-            TokenKind::Must => {
-                bump_tok(cur);
-            }
-            kind @ (TokenKind::Record | TokenKind::Choice) => {
-                scan_type_decl_block(cur, &kind);
-            }
+            // @sace-calls scan_const_decl
+            TokenKind::Ident(word) if word == "const" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => cabi::scan_const_decl(cur),
+            TokenKind::Ident(word) if (word == "global" || word == "thread_local") && matches!(ahead_kind(cur, 1), TokenKind::Ident(v) if v == "var") => cabi::scan_global_var_decl(cur),
+            TokenKind::Ident(word) if word == "export" && matches!(ahead_kind(cur, 1), TokenKind::Str(_)) => { bump_tok(cur); bump_tok(cur); }
+            TokenKind::Must => bump_tok(cur),
+            kind @ (TokenKind::Record | TokenKind::Choice) => scan_type_decl_block(cur, &kind),
             TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
                 || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice))
-                || ((w == "compact" || w == "c_layout")
+                || (matches!(w.as_str(), "compact" | "c_layout" | "gpu_layout")
                     && (matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)
-                        || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "compact" | "c_layout" | "align")))) => bump_tok(cur),
+                        || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "compact" | "c_layout" | "gpu_layout" | "align")))) => bump_tok(cur),
             TokenKind::Ident(w) if w == "align" && *ahead_kind(cur, 1) == TokenKind::LParen => {
                 cabi::scan_align_modifier(cur);
+            }
+            TokenKind::Ident(w) if w == "gpu" && matches!(ahead_kind(cur, 1), TokenKind::Ident(s) if matches!(s.as_str(), "compute" | "vertex" | "fragment")) => {
+                // @sace-calls scan_gpu_modifier
+                cabi::scan_gpu_modifier(cur);
             }
             TokenKind::Extern => {
                 bump_tok(cur);

@@ -37,7 +37,7 @@ fn sub_exprs(expr: &Expr) -> Vec<&Expr> {
             std::iter::once(receiver.as_ref()).chain(args.iter().map(|arg| &arg.expr)).collect()
         }
         Expr::ArrayLit { elements, .. } => elements.iter().collect(),
-        Expr::If { cond, .. } => vec![cond],
+        Expr::If { cond, .. } | Expr::IfLet { scrutinee: cond, .. } => vec![cond],
         Expr::Match { scrutinee, .. } => vec![scrutinee],
         Expr::IntLit(..)
         | Expr::FloatLit(..)
@@ -53,7 +53,7 @@ pub(super) fn walk_expr(expr: &Expr, f: &mut dyn FnMut(Node<'_>)) {
     f(Node::Expr(expr));
     sub_exprs(expr).into_iter().for_each(|sub| walk_expr(sub, f));
     match expr {
-        Expr::If { then_body, else_body, .. } => {
+        Expr::If { then_body, else_body, .. } | Expr::IfLet { then_body, else_body, .. } => {
             walk_stmts(then_body, f);
             walk_stmts(else_body, f);
         }
@@ -82,7 +82,7 @@ pub(super) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(Node<'_>)) {
                 walk_expr(target, f);
                 walk_expr(value, f);
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                 walk_expr(cond, f);
                 walk_stmts(then_body, f);
                 walk_stmts(else_body, f);

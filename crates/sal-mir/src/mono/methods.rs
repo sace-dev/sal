@@ -100,7 +100,7 @@ impl FnCx<'_> {
                 let (_, _, ret) = resolve_ufcs(&self.m.table, &base_ty, method, &self.namespace)?;
                 if !ret.has_type_param() { Some(ret) } else { None }
             }
-            Expr::If { then_body, .. } => Self::block_tail_expr(then_body).and_then(|e| self.peek_receiver_ty(e)),
+            Expr::If { then_body, .. } | Expr::IfLet { then_body, .. } => Self::block_tail_expr(then_body).and_then(|e| self.peek_receiver_ty(e)),
             Expr::Match { arms, .. } => arms
                 .first()
                 .and_then(|a| Self::block_tail_expr(&a.body))

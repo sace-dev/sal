@@ -17,7 +17,7 @@ use sal_core::{
 };
 
 fn fn_ty(ret_ty: TypeExpr, effects: &[&str]) -> TypeExpr {
-    TypeExpr::Fn { params: Vec::new(), ret: Box::new(ret_ty), effects: Box::new(effects_from(effects)), once: false }
+    TypeExpr::Fn { params: Vec::new(), ret: Box::new(ret_ty), effects: Box::new(effects_from(effects)), once: false, contracts: Box::default() }
 }
 
 fn option(arg: TypeExpr) -> TypeExpr {
@@ -77,7 +77,7 @@ fn rebinding_a_closure_local_keeps_every_edit_capture_it_may_hold() {
     let looped = Stmt::While { cond: ast::var("c"), body: vec![ho_f_n(), assign("f", bump("n", "Unit"))], span: ast::SP };
     let msgs = case(vec![bind_f(pure()), looped]);
     assert!(common::mentions(&msgs, aliased), "{msgs:?}");
-    let arm = MatchArm { pattern: Pattern::Wildcard, body: vec![assign("f", bump("n", "Unit"))], span: ast::SP };
+    let arm = MatchArm { pattern: Pattern::Wildcard, guard: None, body: vec![assign("f", bump("n", "Unit"))], span: ast::SP };
     let matched = Stmt::Match { scrutinee: ast::var("c"), arms: vec![arm], span: ast::SP };
     let msgs = case(vec![bind_f(pure()), Stmt::While { cond: ast::var("c"), body: vec![ho_f_n(), matched], span: ast::SP }]);
     assert!(common::mentions(&msgs, aliased), "{msgs:?}");
@@ -156,7 +156,7 @@ fn fn_subtyping_reaches_constructor_fields_and_array_literals() {
     let io = || ast::closure(Vec::new(), ast::ty("Int"), &["io"], vec![ast::run(call("emit", vec![ast::int(1)])), ast::ret(Some(ast::int(1)))]);
     let holder = Item::Record(RecordDecl {
         name: "IoHolder".to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".to_string(), ty: io_thunk.clone(), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),
@@ -184,7 +184,7 @@ fn generic_sig(name: &str, params: Vec<Param>, ret_ty: TypeExpr, effects: &[&str
 fn record(name: &str, type_params: &[&str], fields: Vec<(&str, TypeExpr)>) -> Item {
     Item::Record(RecordDecl {
         name: name.to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: type_params.iter().map(|p| (*p).to_string()).collect(),
         fields: fields.into_iter().map(|(name, ty)| Field { name: name.to_string(), ty, is_private: false, is_ghost: false, span: ast::SP }).collect(),
         invariants: Vec::new(),
@@ -238,8 +238,8 @@ fn opaque_generic_parameters_do_not_launder_borrowing_closures() {
     assert!(common::mentions(&msgs, &opaque("wrap")) && common::mentions(&msgs, "escaping closure `.val` is stored"), "{msgs:?}");
     assert!(check(ast::ty("Holder"), &[], false, boxed_body()).is_empty());
 
-    let some = MatchArm { pattern: Pattern::Variant { name: "Some".to_string(), bindings: vec!["g".to_string()] }, body: vec![ast::ret(Some(ast::var("g")))], span: ast::SP };
-    let none = MatchArm { pattern: Pattern::Variant { name: "None".to_string(), bindings: Vec::new() }, body: vec![ast::ret(Some(pure_thunk()))], span: ast::SP };
+    let some = MatchArm { pattern: Pattern::simple_variant("Some", vec!["g".to_string()]), guard: None, body: vec![ast::ret(Some(ast::var("g")))], span: ast::SP };
+    let none = MatchArm { pattern: Pattern::simple_variant("None", Vec::new()), guard: None, body: vec![ast::ret(Some(pure_thunk()))], span: ast::SP };
     let matched = Stmt::Match { scrutinee: ast::var("o"), arms: vec![some, none], span: ast::SP };
     let opt_body = || vec![ast::let_(false, "o", None, call("wrapOpt", vec![ast::var("f")])), matched.clone()];
     let msgs = check(thunk.clone(), &[], true, opt_body());
@@ -254,7 +254,7 @@ fn opaque_generic_parameters_do_not_launder_borrowing_closures() {
     assert!(msgs.is_empty(), "{msgs:?}");
 
     let (b, int_ty) = (ast::ty("b"), ast::ty("Int"));
-    let cb_ty = TypeExpr::Fn { params: vec![FnParamType { mode: ast::READ, ty: a() }], ret: Box::new(b.clone()), effects: Box::new(effects_from(&[])), once: false };
+    let cb_ty = TypeExpr::Fn { params: vec![FnParamType { mode: ast::READ, name: None, ty: a() }], ret: Box::new(b.clone()), effects: Box::new(effects_from(&[])), once: false, contracts: Box::default() };
     let apply = ast::func(generic_sig("applyGen", vec![ast::param(ast::READ, "x", a()), ast::param(ast::READ, "f", cb_ty)], b, &[], &["a", "b"]), vec![ast::ret(Some(call("f", vec![ast::var("x")])))]);
     let sum = Expr::Binary { op: BinOp::Add, lhs: Box::new(ast::var("n")), rhs: Box::new(ast::var("v")), span: ast::SP };
     let add = ast::closure(vec![ast::param(ast::READ, "v", int_ty.clone())], int_ty.clone(), &[], vec![assign("n", sum), ast::ret(Some(ast::var("n")))]);
@@ -290,7 +290,7 @@ fn fn_holding_records_keep_their_borrow_through_field_reads() {
 #[test]
 fn record_fn_field_sinks_catch_flow_derived_secret_taint() {
     let secret = TypeExpr::Generic { name: "Secret".to_string(), args: vec![ast::ty("Int")] };
-    let sink_ty = TypeExpr::Fn { params: vec![FnParamType { mode: ast::READ, ty: ast::ty("Int") }], ret: Box::new(TypeExpr::unit()), effects: Box::new(effects_from(&["io"])), once: false };
+    let sink_ty = TypeExpr::Fn { params: vec![FnParamType { mode: ast::READ, name: None, ty: ast::ty("Int") }], ret: Box::new(TypeExpr::unit()), effects: Box::new(effects_from(&["io"])), once: false, contracts: Box::default() };
     let check = |method_form: bool, payload: Expr| {
         let args = vec![arg(ast::READ, None, payload)];
         let call_cb = if method_form {

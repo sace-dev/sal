@@ -205,7 +205,7 @@ fn stmts_have_old(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => expr_has_old(value),
         Stmt::Assign { target, value, .. } => expr_has_old(target) || expr_has_old(value),
-        Stmt::If { cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
+        Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
         Stmt::While { cond, body, .. } => expr_has_old(cond) || stmts_have_old(body),
         Stmt::ForRange { start, end, body, .. } => expr_has_old(start) || expr_has_old(end) || stmts_have_old(body),
         Stmt::ForEach { iter, body, .. } => expr_has_old(iter) || stmts_have_old(body),
@@ -231,7 +231,7 @@ fn expr_has_old(expr: &Expr) -> bool {
         Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
             expr_has_old(receiver) || args.iter().any(|a| expr_has_old(&a.expr))
         }
-        Expr::If { cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => expr_has_old(cond) || stmts_have_old(then_body) || stmts_have_old(else_body),
         Expr::Match { scrutinee, arms, .. } => expr_has_old(scrutinee) || arms.iter().any(|a| stmts_have_old(&a.body)),
         Expr::ArrayLit { elements, .. } => elements.iter().any(expr_has_old),
         _ => false,

@@ -13,7 +13,7 @@ mod variants;
 
 use super::{Diagnostic, diag};
 use crate::ast::{
-    ContractClause, Expr, FnSig, Item, MatchArm, Module, Pattern, Span, Stmt, TypeExpr, Visibility, qualify,
+    ContractClause, Expr, FnSig, Item, MatchArm, Module, Span, Stmt, TypeExpr, Visibility, qualify,
 };
 use crate::builtins::lookup_builtin;
 use crate::builtins::poly::{CORE_INTRINSICS, POLY_BUILTINS};
@@ -155,9 +155,21 @@ impl Resolver<'_> {
                 args.iter_mut().for_each(|arg| self.ty(arg));
             }
             TypeExpr::Array { elem, .. } => self.ty(elem),
-            TypeExpr::Fn { params, ret, .. } => {
+            TypeExpr::Fn { params, ret, contracts, .. } => {
                 params.iter_mut().for_each(|p| self.ty(&mut p.ty));
                 self.ty(ret);
+                if !contracts.is_empty() {
+                    let saved = self.locals.clone();
+                    for p in params {
+                        if let Some(name) = &p.name { self.locals.insert(name.clone()); }
+                    }
+                    self.locals.insert("result".to_string());
+                    for clause in &mut contracts.0 {
+                        let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = clause;
+                        self.expr(e);
+                    }
+                    self.locals = saved;
+                }
             }
         }
     }
@@ -166,6 +178,9 @@ impl Resolver<'_> {
     fn sig(&mut self, sig: &mut FnSig) {
         for param in &mut sig.params {
             self.ty(&mut param.ty);
+            if let Some(default) = &mut param.default {
+                self.expr(default);
+            }
             self.locals.insert(param.name.clone());
         }
         self.ty(&mut sig.ret);
@@ -208,10 +223,11 @@ impl Resolver<'_> {
                 self.expr(receiver);
                 args.iter_mut().for_each(|arg| self.expr(&mut arg.expr));
             }
-            Expr::If { cond, then_body, else_body, .. } => {
-                self.expr(cond);
-                self.block(then_body);
-                self.block(else_body);
+            Expr::If { cond, then_body, else_body, .. } => { self.expr(cond); self.block(then_body); self.block(else_body); }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                self.expr(scrutinee); pattern.visit_variants_mut(&mut |n| self.name(n, *span, Lookup::Pattern));
+                let saved = self.locals.clone(); self.locals.extend(pattern.bound_names());
+                self.stmts(then_body); self.locals = saved; self.block(else_body);
             }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
@@ -229,10 +245,9 @@ impl Resolver<'_> {
     fn arms(&mut self, arms: &mut [MatchArm]) {
         for arm in arms {
             let saved = self.locals.clone();
-            if let Pattern::Variant { name, bindings } = &mut arm.pattern {
-                self.name(name, arm.span, Lookup::Pattern);
-                self.locals.extend(bindings.iter().cloned());
-            }
+            arm.pattern.visit_variants_mut(&mut |name| self.name(name, arm.span, Lookup::Pattern));
+            self.locals.extend(arm.pattern.bound_names());
+            if let Some(guard) = &mut arm.guard { self.expr(guard); }
             self.stmts(&mut arm.body);
             self.locals = saved;
         }
@@ -258,10 +273,11 @@ impl Resolver<'_> {
                     self.expr(a);
                     self.expr(b);
                 }
-                Stmt::If { cond, then_body, else_body, .. } => {
-                    self.expr(cond);
-                    self.block(then_body);
-                    self.block(else_body);
+                Stmt::If { cond, then_body, else_body, .. } => { self.expr(cond); self.block(then_body); self.block(else_body); }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                    self.expr(scrutinee); pattern.visit_variants_mut(&mut |n| self.name(n, *span, Lookup::Pattern));
+                    let saved = self.locals.clone(); self.locals.extend(pattern.bound_names());
+                    self.stmts(then_body); self.locals = saved; self.block(else_body);
                 }
                 Stmt::While { cond, body, .. } => {
                     self.expr(cond);
@@ -356,6 +372,11 @@ impl Resolver<'_> {
                 self.ty(&mut g.ty);
                 self.expr(&mut g.value);
                 g.name = own_name(&ns, &g.name);
+            }
+            Item::Const(c) => {
+                if let Some(ty) = &mut c.ty { self.ty(ty); }
+                self.expr(&mut c.value);
+                c.name = own_name(&ns, &c.name);
             }
             Item::Law(_) | Item::Use(_) => {}
         }

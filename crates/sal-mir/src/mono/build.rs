@@ -109,11 +109,11 @@ pub(crate) fn value(expr: Expr) -> Stmt {
 }
 
 pub(crate) fn arm(pattern: Pattern, body: Vec<Stmt>) -> MatchArm {
-    MatchArm { pattern, body, span: SP }
+    MatchArm { pattern, guard: None, body, span: SP }
 }
 
 pub(crate) fn variant(name: &str, bindings: Vec<String>) -> Pattern {
-    Pattern::Variant { name: name.to_string(), bindings }
+    Pattern::simple_variant(name, bindings)
 }
 
 pub(crate) fn match_stmt(scrutinee: Expr, arms: Vec<MatchArm>) -> Stmt {
@@ -138,11 +138,11 @@ pub(crate) fn signature(name: &str, params: Vec<(&str, TypeExpr)>, ret_ty: TypeE
     FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params: params
             .into_iter()
-            .map(|(name, ty)| Param { mode: ParamMode::Read, name: name.to_string(), ty, span: SP })
+            .map(|(name, ty)| Param { mode: ParamMode::Read, name: name.to_string(), ty, default: None, span: SP })
             .collect(),
         ret: ret_ty,
         effects: EffectSet::none(),

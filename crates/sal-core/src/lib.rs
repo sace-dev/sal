@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Core language-agnostic, zero-I/O frontend for SAL (Symbol-Addressed Language).
 
-pub use ast::{GlobalDecl, TargetOverride, TypeAliasDecl};
+pub use ast::{ConstDecl, GlobalDecl, GpuStage, TargetOverride, TypeAliasDecl};
 pub use checker::target_overrides::{
     TARGET_OVERRIDE_SPEC_SEP, expand_module_target_overrides_for_spec,
     expand_module_target_overrides_for_spec_cow, module_has_target_overrides, qualify_idempotent,
@@ -21,7 +21,7 @@ pub mod symbols;
 pub mod targets;
 
 pub use ast::{
-    BinOp, ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Expr, FiberArm, FiberKind, FiberStmt, FiberWait, Field, FnDecl, FnParamType, FnSig,
+    BinOp, ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Expr, FiberArm, FiberKind, FiberStmt, FiberWait, Field, FnDecl, FnParamType, FnSig, FnTypeContracts,
     Item, LawClause, LawDecl, LawProof, MatchArm, Module, Param, ParamMode, Pattern, RecordDecl, Span, Stmt,
     TestDecl, TypeExpr, UnaryOp, UnitDecl, UseDecl, Visibility, qualify,
 };

@@ -48,7 +48,7 @@ fn expr_names(e: &Expr, out: &mut BTreeSet<String>) {
 // @sace-calls stmt_names
 fn arm_names(arms: &[MatchArm], out: &mut BTreeSet<String>) {
     for arm in arms {
-        if let Pattern::Variant { bindings, .. } = &arm.pattern {
+        let bindings = arm.pattern.bound_names(); if !bindings.is_empty() {
             bindings.iter().for_each(|b| note(b, out));
         }
         stmt_names(&arm.body, out);
@@ -208,6 +208,7 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
                 else_body: self.block(else_body)?,
                 span: *span,
             }),
+            Stmt::IfLet { .. } => return Err(self.err("`if let` is not lowered in monomorphization")),
             Stmt::While { cond, body, span } => {
                 let cond = self.expr(cond, Some(&named("Bool")))?.0;
                 self.loop_defer_depths.push(self.defers.len());
@@ -399,7 +400,10 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
     // @sace-calls variant_fields
     // @sace-calls variant_target
     pub(crate) fn pattern(&mut self, pattern: &Pattern, scr: &TypeExpr) -> MonoResult<(Pattern, Vec<(String, TypeExpr)>)> {
-        let Pattern::Variant { name, bindings } = pattern else {
+        let Pattern::Variant { name, patterns } = pattern else {
+            return Ok((pattern.clone(), Vec::new()));
+        };
+        let Some(bindings) = Pattern::flat_variant_bindings(patterns) else {
             return Ok((pattern.clone(), Vec::new()));
         };
         let resolved = self.m.table.choice_instance(scr).and_then(|(owner, variants)|
@@ -413,6 +417,6 @@ fn emit_stmt_inner(&mut self, s: &Stmt, out: &mut Vec<Stmt>) -> MonoResult<()> {
             .filter(|(b, _)| b.as_str() != "_")
             .map(|(b, ty)| (b.clone(), ty))
             .collect();
-        Ok((Pattern::Variant { name: target, bindings: bindings.clone() }, binds))
+        Ok((Pattern::Variant { name: target, patterns: patterns.clone() }, binds))
     }
 }

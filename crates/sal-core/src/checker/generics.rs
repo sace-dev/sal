@@ -148,11 +148,12 @@ impl SymbolTable {
                 TypeExpr::Generic { name: name.clone(), args: args.iter().map(Self::canon_type).collect() }
             }
             TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(Self::canon_type(elem)), size: *size },
-            TypeExpr::Fn { params, ret, effects, once } => TypeExpr::Fn {
-                params: params.iter().map(|p| FnParamType { mode: p.mode, ty: Self::canon_type(&p.ty) }).collect(),
+            TypeExpr::Fn { params, ret, effects, once, .. } => TypeExpr::Fn {
+                params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: Self::canon_type(&p.ty) }).collect(),
                 ret: Box::new(Self::canon_type(ret)),
                 effects: effects.clone(),
                 once: *once,
+                contracts: Box::default(),
             },
         }
     }
@@ -220,8 +221,8 @@ impl Infer {
                 // Function types unify slot by slot (same modes); the actual effects must stay
                 // within the pattern's and a single-use `FnOnce` only fits a `FnOnce` pattern.
                 (
-                    TypeExpr::Fn { params: pp, ret: pr, effects: pe, once: po },
-                    TypeExpr::Fn { params: ap, ret: ar, effects: ae, once: ao },
+                    TypeExpr::Fn { params: pp, ret: pr, effects: pe, once: po, .. },
+                    TypeExpr::Fn { params: ap, ret: ar, effects: ae, once: ao, .. },
                 ) => {
                     pp.len() == ap.len()
                         && pp.iter().zip(ap).all(|(p, a)| p.mode == a.mode && go(inf, table, &p.ty, &a.ty, true))

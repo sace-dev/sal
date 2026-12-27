@@ -146,6 +146,7 @@ impl<'m> FnCx<'m> {
             Expr::If { .. } | Expr::Match { .. } => self.branch_expr(e, exp),
             Expr::ArrayLit { elements, span, repeat } => self.array_lit(elements, *span, *repeat, exp),
             Expr::Closure { .. } | Expr::CallExpr { .. } => self.closure_expr(e, exp),
+            Expr::IfLet { .. } => Err(self.err("`if let` expression is not lowered in monomorphization")),
             Expr::Unsafe { .. } => Err(self.err("`unsafe do` expression is not lowered in monomorphization")),
         }
     }
@@ -398,16 +399,18 @@ fn value_tail(&mut self, body: &[Stmt], exp: Option<&TypeExpr>) -> MonoResult<(V
             let emitted = self.bind_local(&name, ty);
             renamed.insert(name, emitted);
         }
-        if let sal_core::ast::Pattern::Variant { bindings, .. } = &mut pattern {
-            for b in bindings { if let Some(emitted) = renamed.get(b.as_str()) { *b = emitted.clone(); } }
-        }
+        pattern = pattern.map_bindings(&mut |b| renamed.get(b).cloned().unwrap_or_else(|| b.to_string()));
+        let guard = match &arm.guard {
+            Some(g) => Some(self.expr(g, None)?.0),
+            None => None,
+        };
         let out = match value {
             Some(exp) => self.value_block(&arm.body, exp),
             None => self.block(&arm.body).map(|b| (b, None)),
         };
         self.pop_scope();
         let (body, ty) = out?;
-        Ok((MatchArm { pattern, body, span: arm.span }, ty))
+        Ok((MatchArm { pattern, guard, body, span: arm.span }, ty))
     }
 
     // @sace-calls canon

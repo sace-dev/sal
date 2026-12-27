@@ -26,7 +26,8 @@ impl Stmt {
                 visit(AstChild::Expr(target));
                 visit(AstChild::Expr(value));
             }
-            Self::If { cond, then_body, else_body, .. } => {
+            Self::If { cond, then_body, else_body, .. }
+            | Self::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                 visit(AstChild::Expr(cond));
                 visit(AstChild::Block(then_body));
                 visit(AstChild::Block(else_body));
@@ -47,6 +48,7 @@ impl Stmt {
             Self::Match { scrutinee, arms, .. } => {
                 visit(AstChild::Expr(scrutinee));
                 for arm in arms {
+                    if let Some(guard) = &arm.guard { visit(AstChild::Expr(guard)); }
                     visit(AstChild::Block(&arm.body));
                 }
             }
@@ -90,7 +92,8 @@ impl Expr {
                     visit(AstChild::Expr(&a.expr));
                 }
             }
-            Self::If { cond, then_body, else_body, .. } => {
+            Self::If { cond, then_body, else_body, .. }
+            | Self::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                 visit(AstChild::Expr(cond));
                 visit(AstChild::Block(then_body));
                 visit(AstChild::Block(else_body));
@@ -98,6 +101,7 @@ impl Expr {
             Self::Match { scrutinee, arms, .. } => {
                 visit(AstChild::Expr(scrutinee));
                 for arm in arms {
+                    if let Some(guard) = &arm.guard { visit(AstChild::Expr(guard)); }
                     visit(AstChild::Block(&arm.body));
                 }
             }
@@ -144,6 +148,7 @@ impl Item {
             Self::Fn(f) => visit_sig_types(&f.sig, &mut visit),
             Self::ExternFn(sig) => visit_sig_types(sig, &mut visit),
             Self::Global(g) => visit(&g.ty),
+            Self::Const(c) => { if let Some(ty) = &c.ty { visit(ty); } }
             Self::Test(_) | Self::Law(_) | Self::Use(_) => {}
         }
     }
