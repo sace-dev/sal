@@ -150,7 +150,7 @@ fn rejects_unknown_effect_names_and_non_finite_float_literals() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false,
+                is_ghost: false, gpu_stage: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,

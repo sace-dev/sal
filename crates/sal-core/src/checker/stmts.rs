@@ -2,7 +2,7 @@ use super::branch_expr::{BranchValues, check_branch_body};
 use super::loops::{check_for_each_stmt, check_for_stmt, check_loop_body, check_loop_exit, finish_loop, push_loop_frame};
 use super::match_stmt::{check_block_local_must_leaks, check_match_stmt};
 use super::{FnChecker, LocalBinding, MAX_CHECK_DEPTH};
-use crate::ast::{Expr, Span, Stmt, TypeExpr};
+use crate::ast::{Expr, MatchArm, Pattern, Span, Stmt, TypeExpr};
 
 impl<'a> FnChecker<'a> {
     // @sace-calls is_must_covered
@@ -386,10 +386,11 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                     }
                 }
                 Stmt::If { cond, then_body, else_body, span } => {
-                    if self.check_if_stmt(cond, then_body, else_body, *span, None) {
-                        returned = true;
-                        break;
-                    }
+                    if self.check_if_stmt(cond, then_body, else_body, *span, None) { returned = true; break; }
+                }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                    let arms = [MatchArm { pattern: pattern.clone(), guard: None, body: then_body.clone(), span: *span }, MatchArm { pattern: Pattern::Wildcard, guard: None, body: else_body.clone(), span: *span }];
+                    if check_match_stmt(self, scrutinee, &arms, *span, None) { returned = true; break; }
                 }
                 // @sace-calls note_loop_rebindings
                 Stmt::While { cond, body, span } => {
@@ -421,19 +422,10 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                     break;
                 }
                 Stmt::Match { scrutinee, arms, span } => {
-                    if check_match_stmt(self, scrutinee, arms, *span, None) {
-                        returned = true;
-                        break;
-                    }
+                    if check_match_stmt(self, scrutinee, arms, *span, None) { returned = true; break; }
                 }
-                Stmt::Return { value, span } => {
-                    self.check_return_stmt(value.as_ref(), *span);
-                    returned = true;
-                    break;
-                }
-                Stmt::Expr { expr, .. } => {
-                    let _ = self.check_expr(expr);
-                }
+                Stmt::Return { value, span } => { self.check_return_stmt(value.as_ref(), *span); returned = true; break; }
+                Stmt::Expr { expr, .. } => { let _ = self.check_expr(expr); }
             }
             // A `Never`-typed `if`/`match` expression ends this path.
             if std::mem::take(&mut self.diverged_expr) {

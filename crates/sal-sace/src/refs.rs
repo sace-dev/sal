@@ -35,7 +35,7 @@ pub(crate) fn returns_fn_value(item: &Item) -> bool {
     match item {
         Item::Fn(decl) => matches!(decl.sig.ret, TypeExpr::Fn { .. }),
         Item::ExternFn(sig) => matches!(sig.ret, TypeExpr::Fn { .. }),
-        Item::Unit(_) | Item::TypeAlias(_) | Item::Record(_) | Item::Choice(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => false,
+        Item::Unit(_) | Item::TypeAlias(_) | Item::Record(_) | Item::Choice(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => false,
     }
 }
 
@@ -47,7 +47,13 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
     let mut walker = ScopedWalker { scopes: Vec::new(), found: BTreeSet::new(), returns_fn };
     let mut refs = match item {
         Item::Fn(decl) => {
-            walker.scopes.push(decl.sig.params.iter().map(|p| binder(&p.name, &p.ty)).collect());
+            walker.scopes.push(Vec::new());
+            for p in &decl.sig.params {
+                if let Some(default) = &p.default {
+                    walker.expr(default);
+                }
+                walker.bind(binder(&p.name, &p.ty));
+            }
             for clause in &decl.contracts {
                 match clause {
                     ContractClause::Requires(e, _)
@@ -95,7 +101,23 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
             walker.scopes.pop();
             extract_refs(item)
         }
-        Item::Unit(_) | Item::Choice(_) | Item::ExternFn(_) | Item::Use(_) => {
+        Item::Const(c) => {
+            walker.scopes.push(Vec::new());
+            walker.expr(&c.value);
+            walker.scopes.pop();
+            extract_refs(item)
+        }
+        Item::ExternFn(sig) => {
+            walker.scopes.push(Vec::new());
+            for p in &sig.params {
+                if let Some(default) = &p.default {
+                    walker.expr(default);
+                }
+            }
+            walker.scopes.pop();
+            extract_refs(item)
+        }
+        Item::Unit(_) | Item::Choice(_) | Item::Use(_) => {
             extract_refs(item)
         }
     };
@@ -182,6 +204,9 @@ impl ScopedWalker<'_> {
     fn closure(&mut self, params: &[Param], ret_type: &TypeExpr, body: &[Stmt]) {
         for param in params {
             self.ty(&param.ty);
+            if let Some(default) = &param.default {
+                self.expr(default);
+            }
         }
         self.ty(ret_type);
         let locals = params.iter().map(|p| binder(&p.name, &p.ty)).collect();
@@ -192,14 +217,15 @@ impl ScopedWalker<'_> {
     fn arms(&mut self, arms: &[MatchArm]) {
         for arm in arms {
             let span = arm.span;
-            let probe = MatchArm { pattern: arm.pattern.clone(), body: Vec::new(), span };
+            let probe = MatchArm { pattern: arm.pattern.clone(), guard: None, body: Vec::new(), span };
             self.leaf(Stmt::Match { scrutinee: Expr::IntLit(0, span), arms: vec![probe], span });
-            // Pattern bindings have no written type: never treated as function values.
-            let locals = match &arm.pattern {
-                sal_core::Pattern::Variant { bindings, .. } => bindings.iter().map(|b| (b.clone(), false)).collect(),
-                sal_core::Pattern::Wildcard | sal_core::Pattern::Int(_) | sal_core::Pattern::UInt128(_) | sal_core::Pattern::Bool(_) => Vec::new(),
-            };
-            self.scoped(locals, &arm.body);
+            let locals: Vec<Binder> = arm.pattern.bound_names().into_iter().map(|b| (b, false)).collect();
+            self.scopes.push(locals);
+            if let Some(guard) = &arm.guard {
+                self.expr(guard);
+            }
+            self.stmts(&arm.body);
+            self.scopes.pop();
         }
     }
 
@@ -228,6 +254,14 @@ impl ScopedWalker<'_> {
             Stmt::If { cond, then_body, else_body, .. } => {
                 self.expr(cond);
                 self.scoped(Vec::new(), then_body);
+                self.scoped(Vec::new(), else_body);
+            }
+            Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                self.expr(scrutinee);
+                let probe = MatchArm { pattern: pattern.clone(), guard: None, body: Vec::new(), span: *span };
+                self.leaf(Stmt::Match { scrutinee: Expr::IntLit(0, *span), arms: vec![probe], span: *span });
+                let locals: Vec<Binder> = pattern.bound_names().into_iter().map(|b| (b, false)).collect();
+                self.scoped(locals, then_body);
                 self.scoped(Vec::new(), else_body);
             }
             Stmt::While { cond, body, .. } => {
@@ -307,6 +341,14 @@ impl ScopedWalker<'_> {
             Expr::If { cond, then_body, else_body, .. } => {
                 self.expr(cond);
                 self.scoped(Vec::new(), then_body);
+                self.scoped(Vec::new(), else_body);
+            }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                self.expr(scrutinee);
+                let probe = MatchArm { pattern: (**pattern).clone(), guard: None, body: Vec::new(), span: *span };
+                self.leaf(Stmt::Match { scrutinee: Expr::IntLit(0, *span), arms: vec![probe], span: *span });
+                let locals: Vec<Binder> = pattern.bound_names().into_iter().map(|b| (b, false)).collect();
+                self.scoped(locals, then_body);
                 self.scoped(Vec::new(), else_body);
             }
             Expr::Match { scrutinee, arms, .. } => {

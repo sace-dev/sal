@@ -75,10 +75,10 @@ fn closure_bound_names_shadow_top_level_symbols_for_edges() {
 
 fn sig(params: Vec<FnParamType>, ret: TypeExpr, fx: &[&str], once: bool, outer_fx: &[&str]) -> Item {
     let set = |names: &[&str]| EffectSet { effects: names.iter().map(|n| (*n).to_string()).collect() };
-    let ty = TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(set(fx)), once };
-    let param = sal_core::Param { mode: ParamMode::Read, name: "cb".into(), ty, span: Span::default() };
+    let ty = TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(set(fx)), once, contracts: Box::default() };
+    let param = sal_core::Param { mode: ParamMode::Read, name: "cb".into(), ty, default: None, span: Span::default() };
     Item::ExternFn(FnSig {
-        name: "pay".into(), is_unsafe: false, is_ghost: false, type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
+        name: "pay".into(), is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
         effects: set(outer_fx), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default(),
     })
 }
@@ -86,7 +86,7 @@ fn sig(params: Vec<FnParamType>, ret: TypeExpr, fx: &[&str], once: bool, outer_f
 #[test]
 fn every_fn_signature_change_is_breaking() {
     let adapter = SalAdapter::new();
-    let slot = |mode, name: &str| FnParamType { mode, ty: TypeExpr::named(name) };
+    let slot = |mode, name: &str| FnParamType { mode, name: None, ty: TypeExpr::named(name) };
     let contract = |item: &Item| Contract::new(LANGUAGE, extract_contract(item).surface);
     let base = sig(vec![slot(ParamMode::Read, "Account")], TypeExpr::named("Receipt"), &[], false, &[]);
     let base_contract = contract(&base);
@@ -112,7 +112,7 @@ fn every_fn_signature_change_is_breaking() {
     // Nested function types: an effect on the returned `Fn` differs from one on the outer `Fn`.
     let nested = |inner: &[&str], outer: &[&str]| {
         let set = EffectSet { effects: inner.iter().map(|n| (*n).to_string()).collect() };
-        let ret = TypeExpr::Fn { params: Vec::new(), ret: Box::new(TypeExpr::named("Int")), effects: Box::new(set), once: false };
+        let ret = TypeExpr::Fn { params: Vec::new(), ret: Box::new(TypeExpr::named("Int")), effects: Box::new(set), once: false, contracts: Box::default() };
         contract(&sig(Vec::new(), ret, outer, false, &[]))
     };
     let (on_inner, on_outer) = (nested(&["io"], &[]), nested(&[], &["io"]));
@@ -121,12 +121,12 @@ fn every_fn_signature_change_is_breaking() {
     let record = |item: Item| {
         let Item::ExternFn(sig) = item else { panic!("extern fn") };
         let field = sal_core::Field { name: "cb".into(), ty: sig.params[0].ty.clone(), is_private: false, is_ghost: false, span: Span::default() };
-        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, is_compact: false, is_c_layout: false, align: None, type_params: Vec::new(), fields: vec![field], invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
+        let decl = sal_core::RecordDecl { name: "Hook".into(), is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None, type_params: Vec::new(), fields: vec![field], invariants: Vec::new(), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default() };
         contract(&Item::Record(decl))
     };
     let curried = |inner: &[&str], outer: &[&str]| {
         let set = EffectSet { effects: inner.iter().map(|n| (*n).to_string()).collect() };
-        let ret = TypeExpr::Fn { params: Vec::new(), ret: Box::new(TypeExpr::named("Int")), effects: Box::new(set), once: false };
+        let ret = TypeExpr::Fn { params: Vec::new(), ret: Box::new(TypeExpr::named("Int")), effects: Box::new(set), once: false, contracts: Box::default() };
         record(sig(Vec::new(), ret, outer, false, &[]))
     };
     let (field_inner, field_outer) = (curried(&["io"], &[]), curried(&[], &["io"]));

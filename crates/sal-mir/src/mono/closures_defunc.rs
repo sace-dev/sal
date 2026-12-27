@@ -56,7 +56,7 @@ pub(crate) struct Family {
 // @sace-calls canon
 pub(crate) fn erase(ty: &TypeExpr) -> TypeExpr {
     match canon(ty) {
-        TypeExpr::Fn { params, ret, .. } => TypeExpr::Fn { params, ret, effects: Box::new(EffectSet::none()), once: false },
+        TypeExpr::Fn { params, ret, .. } => TypeExpr::Fn { params, ret, effects: Box::new(EffectSet::none()), once: false, contracts: Box::default() },
         other => other,
     }
 }
@@ -234,11 +234,11 @@ impl Mono {
         };
         let span = Span::default();
         let fn_mode = if once { ParamMode::Take } else { ParamMode::Read };
-        let mut sig_params = vec![Param { mode: fn_mode, name: "__sal_fn".to_string(), ty: named(family), span }];
+        let mut sig_params = vec![Param { mode: fn_mode, name: "__sal_fn".to_string(), ty: named(family), default: None, span }];
         let mut forward = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
             let name = format!("__sal_p{i}");
-            sig_params.push(Param { mode: p.mode, name: name.clone(), ty: self.lower_ty(&p.ty)?, span });
+            sig_params.push(Param { mode: p.mode, name: name.clone(), ty: self.lower_ty(&p.ty)?, default: None, span });
             forward.push(CallArg { mode: p.mode, name: None, expr: var(&name), span });
         }
         let ret_ty = self.lower_ty(result)?;
@@ -260,7 +260,7 @@ impl Mono {
         let sig = FnSig {
             name: apply.to_string(),
             is_unsafe: false,
-            is_ghost: false,
+            is_ghost: false, gpu_stage: None,
             type_params: Vec::new(),
             params: sig_params,
             ret: ret_ty,

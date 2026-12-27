@@ -11,8 +11,8 @@ use sal_core::ast::{
 use sal_core::checker::effects_from;
 
 fn fn_ty(params: &[(ParamMode, TypeExpr)], ret: TypeExpr, effs: &[&str], once: bool) -> TypeExpr {
-    let params = params.iter().map(|(mode, ty)| FnParamType { mode: *mode, ty: ty.clone() }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(effs)), once }
+    let params = params.iter().map(|(mode, ty)| FnParamType { mode: *mode, name: None, ty: ty.clone() }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(effs)), once, contracts: Box::default() }
 }
 
 fn add(lhs: Expr, rhs: Expr) -> Expr { Expr::Binary { op: BinOp::Add, lhs: Box::new(lhs), rhs: Box::new(rhs), span: ast::SP } }
@@ -25,7 +25,7 @@ fn prelude() -> Vec<Item> {
     vec![
         Item::Record(RecordDecl {
             name: "Token".to_string(),
-            is_must: true, is_compact: false, is_c_layout: false, align: None,
+            is_must: true, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
             type_params: Vec::new(),
             fields: vec![Field { name: "id".to_string(), ty: ast::ty("Int"), is_private: false, is_ghost: false, span: ast::SP }],
             invariants: Vec::new(),
@@ -258,7 +258,7 @@ fn namespaced_closure_bodies_resolve_with_shadowed_params() {
 fn private_types_cannot_leak_through_fn_signatures() {
     let key = Item::Record(RecordDecl {
         name: "Key".to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "id".to_string(), ty: ast::ty("Int"), is_private: false, is_ghost: false, span: ast::SP }],
         invariants: Vec::new(),

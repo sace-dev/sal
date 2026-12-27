@@ -21,12 +21,12 @@ fn ty(name: &str) -> TypeExpr {
 }
 
 fn fn_ty(params: &[(ParamMode, TypeExpr)], ret: TypeExpr) -> TypeExpr {
-    let params = params.iter().map(|(mode, ty)| FnParamType { mode: *mode, ty: ty.clone() }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(EffectSet::none()), once: false }
+    let params = params.iter().map(|(mode, ty)| FnParamType { mode: *mode, name: None, ty: ty.clone() }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(EffectSet::none()), once: false, contracts: Box::default() }
 }
 
 fn param(name: &str, ty: TypeExpr) -> Param {
-    Param { mode: ParamMode::Read, name: name.to_string(), ty, span: SP }
+    Param { mode: ParamMode::Read, name: name.to_string(), ty, default: None, span: SP }
 }
 
 fn v(name: &str) -> Expr {
@@ -74,7 +74,7 @@ fn func(name: &str, type_params: &[&str], params: Vec<Param>, ret: TypeExpr, bod
         sig: FnSig {
             name: name.to_string(),
             is_unsafe: false,
-            is_ghost: false,
+            is_ghost: false, gpu_stage: None,
             type_params: type_params.iter().map(|t| (*t).to_string()).collect(),
             params,
             ret,
@@ -200,7 +200,7 @@ fn selected_stored_and_function_values_share_one_family() {
     let cb = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let handler = Item::Record(RecordDecl {
         name: "Handler".into(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: cb, is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),
@@ -264,7 +264,7 @@ fn unused_fn_types_and_self_referential_payloads() {
     let f = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let holder = Item::Record(RecordDecl {
         name: "Holder".into(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),
@@ -304,7 +304,7 @@ fn aliased_edit_captures_and_indirect_recursion_fail_cleanly() {
     let f = fn_ty(&[(ParamMode::Read, ty("Int"))], ty("Int"));
     let holder = Item::Record(RecordDecl {
         name: "Holder".into(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".into(), ty: f.clone(), is_private: false, is_ghost: false, span: SP }],
         invariants: Vec::new(),

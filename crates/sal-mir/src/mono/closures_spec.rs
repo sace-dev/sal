@@ -88,7 +88,7 @@ impl Mono {
                 while reserved.contains(&local) {
                     local.push('k');
                 }
-                params.push(Param { mode: cap.mode, name: local.clone(), ty: cap.ty.clone(), span: param.span });
+                params.push(Param { mode: cap.mode, name: local.clone(), ty: cap.ty.clone(), default: None, span: param.span });
                 args.push(local);
             }
             known.insert(param.name.clone(), Bound { lifted: bound.lifted.clone(), args });

@@ -40,10 +40,7 @@ fn walk_arms(
 ) {
     walk_expr(module, scrutinee, bound, captures);
     for arm in arms {
-        let names = match &arm.pattern {
-            Pattern::Variant { bindings, .. } => bindings.clone(),
-            _ => Vec::new(),
-        };
+        let names = arm.pattern.bound_names();
         scoped(module, names, &arm.body, bound, captures);
     }
 }
@@ -68,6 +65,13 @@ fn walk_stmts(
             Stmt::ForEach { var, iter, body, .. } => {
                 walk_expr(module, iter, bound, captures);
                 scoped(module, [var.clone()], body, bound, captures);
+            }
+            Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                walk_expr(module, scrutinee, bound, captures);
+                let mut inner = bound.clone();
+                inner.push(pattern.bound_names().into_iter().collect());
+                walk_stmts(module, then_body, &mut inner, captures);
+                walk_stmts(module, else_body, &mut bound.clone(), captures);
             }
             Stmt::Match { scrutinee, arms, .. } => walk_arms(module, scrutinee, arms, bound, captures),
             _ => stmt.visit_children(|child| match child {
@@ -110,6 +114,13 @@ fn walk_expr(
         }
         Expr::Closure { params, body, .. } => {
             scoped(module, params.iter().map(|p| p.name.clone()), body, bound, captures);
+        }
+        Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+            walk_expr(module, scrutinee, bound, captures);
+            let mut inner = bound.clone();
+            inner.push(pattern.bound_names().into_iter().collect());
+            walk_stmts(module, then_body, &mut inner, captures);
+            walk_stmts(module, else_body, &mut bound.clone(), captures);
         }
         Expr::Match { scrutinee, arms, .. } => walk_arms(module, scrutinee, arms, bound, captures),
         _ => expr.visit_children(|child| match child {

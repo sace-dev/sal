@@ -214,7 +214,7 @@ fn rejects_gpu_illegal_types_and_items() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false,
+                is_ghost: false, gpu_stage: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -223,7 +223,7 @@ fn rejects_gpu_illegal_types_and_items() {
                     mode: ParamMode::Read,
                     name: "a".to_string(),
                     ty: TypeExpr::Array { elem: Box::new(TypeExpr::named("Float32")), size: 0 },
-                    span: Span::default(),
+                    default: None, span: Span::default(),
                 }],
                 ret: TypeExpr::named("Unit"),
                 effects: Default::default(),
@@ -267,7 +267,7 @@ fn rejects_aliased_edit_arguments() {
         mode: ParamMode::Edit,
         name: name.to_string(),
         ty: TypeExpr::named("Float32"),
-        span,
+        default: None, span,
     };
     let edit_x = || CallArg {
         mode: ParamMode::Edit,
@@ -280,7 +280,7 @@ fn rejects_aliased_edit_arguments() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false,
+                    is_ghost: false, gpu_stage: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,
@@ -297,7 +297,7 @@ fn rejects_aliased_edit_arguments() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false,
+                    is_ghost: false, gpu_stage: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,

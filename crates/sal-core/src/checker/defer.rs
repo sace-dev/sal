@@ -2,7 +2,7 @@
 
 use super::match_stmt::check_block_local_must_leaks;
 use super::{FnChecker, LocalBinding, ScopeState};
-use crate::ast::{AstChild, Expr, Pattern, Span, Stmt, TypeExpr};
+use crate::ast::{AstChild, Expr, Span, Stmt, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default)]
@@ -65,11 +65,16 @@ fn collect_used_expr(
                 }
             }
         }
+        Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+            collect_used_expr(scrutinee, outer, shadowed, out);
+            collect_used_block(then_body, &pattern.bound_names(), outer, shadowed, out);
+            collect_used_block(else_body, &[], outer, shadowed, out);
+        }
         Expr::Match { scrutinee, arms, .. } => {
             collect_used_expr(scrutinee, outer, shadowed, out);
             for arm in arms {
-                let binds = match &arm.pattern { Pattern::Variant { bindings, .. } => bindings.as_slice(), _ => &[] };
-                collect_used_block(&arm.body, binds, outer, shadowed, out);
+                let binds = arm.pattern.bound_names();
+                collect_used_block(&arm.body, &binds, outer, shadowed, out);
             }
         }
         Expr::Closure { params, body, .. } => {
@@ -103,11 +108,16 @@ fn collect_used_block(
                 collect_used_expr(iter, outer, shadowed, out);
                 collect_used_block(body, std::slice::from_ref(var), outer, shadowed, out);
             }
+            Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                collect_used_expr(scrutinee, outer, shadowed, out);
+                collect_used_block(then_body, &pattern.bound_names(), outer, shadowed, out);
+                collect_used_block(else_body, &[], outer, shadowed, out);
+            }
             Stmt::Match { scrutinee, arms, .. } => {
                 collect_used_expr(scrutinee, outer, shadowed, out);
                 for arm in arms {
-                    let binds = match &arm.pattern { Pattern::Variant { bindings, .. } => bindings.as_slice(), _ => &[] };
-                    collect_used_block(&arm.body, binds, outer, shadowed, out);
+                    let binds = arm.pattern.bound_names();
+                    collect_used_block(&arm.body, &binds, outer, shadowed, out);
                 }
             }
             Stmt::Fiber(fiber) => {

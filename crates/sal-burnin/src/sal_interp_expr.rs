@@ -125,6 +125,12 @@ impl<'a> Interpreter<'a> {
                 let width = sibling_width(frame, [then_body, else_body].into_iter().map(Vec::as_slice));
                 return self.branch_value(frame, branch, Bindings::new(), hint.or(width.as_ref()));
             }
+            Expr::IfLet { pattern: pat, scrutinee, then_body, else_body, .. } => {
+                let v = self.expr(frame, scrutinee, None)?;
+                let width = sibling_width(frame, [then_body, else_body].into_iter().map(Vec::as_slice));
+                let (branch, binds) = match pattern(pat, &v) { Some(b) => (then_body, b), None => (else_body, Bindings::new()) };
+                return self.branch_value(frame, branch, binds, hint.or(width.as_ref()));
+            }
             Expr::Match { scrutinee, arms, .. } => return self.match_value(frame, scrutinee, arms, hint),
             // @sace-calls array_lit
             Expr::ArrayLit { elements, repeat, .. } => return self.array_lit(frame, elements, *repeat, hint),

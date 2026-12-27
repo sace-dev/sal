@@ -64,7 +64,7 @@ impl PlaceUses {
                     self.collect_arg(arg);
                 }
             }
-            Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } | Expr::Unsafe { .. } => {
+            Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } | Expr::Unsafe { .. } => {
                 let mut targets = Vec::new();
                 let mut nested = Self::default();
                 walk_branch_expr(
@@ -291,7 +291,7 @@ impl FnChecker<'_> {
                 let edits = self.locals.get(name).and_then(|b| self.closure_edits.get(&b.id));
                 edits.map(|e| e.origins.clone()).unwrap_or_default()
             }
-            Expr::If { .. } | Expr::Match { .. } => {
+            Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } => {
                 branch_tails(expr).into_iter().flat_map(|t| self.closure_edit_origins(t)).collect()
             }
             Expr::Call { args, .. } | Expr::CallExpr { args, .. } | Expr::MethodCall { args, .. } => {

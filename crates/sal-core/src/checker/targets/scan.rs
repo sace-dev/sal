@@ -117,6 +117,9 @@ impl Node {
             self.use_effect(effect);
         }
         for param in &sig.params {
+            if let Some(default) = &param.default {
+                self.use_expr(default, table);
+            }
             self.local_types.insert(param.name.clone(), param.ty.clone());
             self.use_param(param, table);
         }
@@ -190,6 +193,13 @@ impl Node {
                         }
                         node.use_stmts(body, table);
                     });
+                }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                    let arms = [
+                        MatchArm { pattern: pattern.clone(), guard: None, body: then_body.clone(), span: *span },
+                        MatchArm { pattern: Pattern::Wildcard, guard: None, body: else_body.clone(), span: *span },
+                    ];
+                    self.use_match(scrutinee, &arms, table);
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
                 Stmt::Fiber(fiber) => {
@@ -286,6 +296,13 @@ impl Node {
             Expr::ArrayLit { elements, .. } => {
                 return elements.iter().for_each(|e| self.use_value(e, table));
             }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                let arms = [
+                    MatchArm { pattern: (**pattern).clone(), guard: None, body: then_body.clone(), span: *span },
+                    MatchArm { pattern: Pattern::Wildcard, guard: None, body: else_body.clone(), span: *span },
+                ];
+                return self.use_match(scrutinee, &arms, table);
+            }
             Expr::Match { scrutinee, arms, .. } => return self.use_match(scrutinee, arms, table),
             // Anywhere but a direct call operand a closure is a first-class value.
             Expr::Closure { params, ret_type, effects, body, .. } => {
@@ -357,15 +374,14 @@ impl Node {
         self.reject_unless(|p| p.match_, &Why::UsesChoiceOrMatch);
         self.use_expr(scrutinee, table);
         for arm in arms {
-            // Payload bindings are plain values within their arm.
-            let bindings: &[String] = match &arm.pattern {
-                Pattern::Variant { name, bindings } => {
-                    self.use_variant(name, table);
-                    bindings.as_slice()
-                }
-                _ => &[],
-            };
-            self.in_scope(bindings, |node| node.use_stmts(&arm.body, table));
+            let mut variants = Vec::new();
+            arm.pattern.visit_variants(&mut |name| variants.push(name.to_string()));
+            for name in &variants { self.use_variant(name, table); }
+            let bindings = arm.pattern.bound_names();
+            self.in_scope(&bindings, |node| {
+                if let Some(guard) = &arm.guard { node.use_expr(guard, table); }
+                node.use_stmts(&arm.body, table);
+            });
         }
     }
 

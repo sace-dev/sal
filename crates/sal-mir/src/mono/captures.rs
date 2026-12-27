@@ -7,7 +7,7 @@
 //! then `edit` (assigned, or passed as an `edit` argument), then `read`. Captures are
 //! reported in order of first mention, so lifting is deterministic.
 
-use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Pattern, Stmt};
+use sal_core::ast::{AstChild, CallArg, Expr, MatchArm, ParamMode, Stmt};
 use std::collections::BTreeSet;
 
 /// One captured enclosing local and the strongest mode the closure body uses it in.
@@ -69,10 +69,7 @@ impl Walk<'_> {
     // @sace-calls block
     fn arms(&mut self, arms: &[MatchArm]) {
         for arm in arms {
-            let binds = match &arm.pattern {
-                Pattern::Variant { bindings, .. } => bindings.clone(),
-                _ => Vec::new(),
-            };
+            let binds = arm.pattern.bound_names();
             self.block(&arm.body, &binds);
         }
     }
@@ -123,6 +120,11 @@ impl Walk<'_> {
                     self.expr(iter);
                     self.block(body, std::slice::from_ref(var));
                 }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                    self.expr(scrutinee);
+                    self.block(then_body, &pattern.bound_names());
+                    self.block(else_body, &[]);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
                     self.arms(arms);
@@ -155,6 +157,11 @@ impl Walk<'_> {
             Expr::MethodCall { receiver: callee, args, .. } | Expr::CallExpr { callee, args, .. } => {
                 self.expr(callee);
                 self.args(args);
+            }
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                self.expr(scrutinee);
+                self.block(then_body, &pattern.bound_names());
+                self.block(else_body, &[]);
             }
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);

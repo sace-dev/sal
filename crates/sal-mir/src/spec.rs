@@ -218,7 +218,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
     let mut ens_params: Vec<Param> = sig.params.clone();
     ens_params.extend(edits.iter().map(|p| Param { name: format!("{SPEC_OLD_PREFIX}{}", p.name), ..(*p).clone() }));
     if has_result {
-        ens_params.push(Param { mode: ParamMode::Read, name: SPEC_RESULT.to_string(), ty: sig.ret.clone(), span: sig.span });
+        ens_params.push(Param { mode: ParamMode::Read, name: SPEC_RESULT.to_string(), ty: sig.ret.clone(), default: None, span: sig.span });
     }
     let mut preds = Vec::new();
     let old_params = edits.iter().map(|p| p.name.clone()).collect();
@@ -248,7 +248,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
 fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr, span: sal_core::ast::Span) -> FnDecl {
     let params = params.iter().map(|p| Param { mode: ParamMode::Read, ..p.clone() }).collect();
     let sig = FnSig {
-        name, is_unsafe: false, is_ghost: false, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
+        name, is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
         effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
     };
     FnDecl { sig, export_name: None, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }
@@ -325,7 +325,7 @@ fn spec_check_binders(e: &Expr, renames: &BTreeMap<String, String>) -> Result<()
     match e {
         Expr::Match { arms, .. } => {
             for a in arms {
-                if let Pattern::Variant { bindings, .. } = &a.pattern { names.extend(bindings.iter().cloned()); }
+                names.extend(a.pattern.bound_names());
                 stack.extend(&a.body);
             }
         }
@@ -338,7 +338,7 @@ fn spec_check_binders(e: &Expr, renames: &BTreeMap<String, String>) -> Result<()
                 names.push(name.clone());
             }
             Stmt::Match { arms, .. } => for a in arms {
-                if let Pattern::Variant { bindings, .. } = &a.pattern { names.extend(bindings.iter().cloned()); }
+                names.extend(a.pattern.bound_names());
             },
             _ => {}
         }
@@ -360,7 +360,7 @@ fn spec_walk_children(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> Result<(), S
         Expr::Unsafe { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
         Expr::Call { args, .. } => args.iter_mut().try_for_each(|a| f(&mut a.expr)),
         Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => f(receiver).and_then(|()| args.iter_mut().try_for_each(|a| f(&mut a.expr))),
-        Expr::If { cond, then_body, else_body, .. } => f(cond).and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => f(cond).and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Expr::Match { scrutinee, arms, .. } => f(scrutinee).and_then(|()| arms.iter_mut().flat_map(|a| a.body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Expr::ArrayLit { elements, .. } => elements.iter_mut().try_for_each(f),
         Expr::Closure { body, .. } => body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)),
@@ -373,7 +373,7 @@ fn spec_walk_stmt(stmt: &mut Stmt, f: &mut dyn FnMut(&mut Expr) -> Result<(), St
     match stmt {
         Stmt::Let { value, .. } => f(value),
         Stmt::Assign { target, value, .. } => f(target).and_then(|()| f(value)),
-        Stmt::If { cond, then_body, else_body, .. } => f(cond)
+        Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => f(cond)
             .and_then(|()| then_body.iter_mut().chain(else_body.iter_mut()).try_for_each(|s| spec_walk_stmt(s, f))),
         Stmt::While { cond: e, body, .. } | Stmt::ForEach { iter: e, body, .. } => {
             f(e).and_then(|()| body.iter_mut().try_for_each(|s| spec_walk_stmt(s, f)))

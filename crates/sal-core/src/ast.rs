@@ -6,11 +6,11 @@ mod stmt;
 mod types;
 mod walk;
 
-pub use decls::{GlobalDecl, TargetOverride};
+pub use decls::{ConstDecl, GlobalDecl, GpuStage, TargetOverride};
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use fiber::{FiberArm, FiberKind, FiberStmt, FiberWait};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
-pub use types::{EffectSet, FnParamType, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
+pub use types::{EffectSet, FnParamType, FnTypeContracts, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
 pub use walk::AstChild;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ pub enum Item {
     Use(UseDecl),
     /// `[public|private] (global|thread_local) var name: Type = expr`.
     Global(GlobalDecl),
+    /// `[public|private] const name [: Type] = expr`.
+    Const(ConstDecl),
 }
 
 impl Item {
@@ -71,6 +73,7 @@ impl Item {
             Self::Law(l) => &l.name,
             Self::Use(u) => &u.name,
             Self::Global(g) => &g.name,
+            Self::Const(c) => &c.name,
         }
     }
 
@@ -88,13 +91,14 @@ impl Item {
             Self::Use(_) => "use",
             Self::Global(g) if g.is_thread_local => "thread_local_var",
             Self::Global(_) => "global_var",
+            Self::Const(_) => "const",
         }
     }
 
     pub fn namespace(&self) -> &'static str {
         match self {
             Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) => "type",
-            Self::Fn(_) | Self::ExternFn(_) | Self::Global(_) => "value",
+            Self::Fn(_) | Self::ExternFn(_) | Self::Global(_) | Self::Const(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
             Self::Use(_) => "use",
@@ -114,6 +118,7 @@ impl Item {
             Self::Test(_) | Self::Law(_) => Visibility::Public,
             Self::Use(_) => Visibility::Private,
             Self::Global(g) => g.visibility,
+            Self::Const(c) => c.visibility,
         }
     }
 
@@ -131,6 +136,7 @@ impl Item {
             Self::Law(l) => &l.namespace,
             Self::Use(u) => &u.namespace,
             Self::Global(g) => &g.namespace,
+            Self::Const(c) => &c.namespace,
         }
     }
 
@@ -153,6 +159,7 @@ impl Item {
             Self::Law(l) => (&mut l.namespace, None),
             Self::Use(u) => (&mut u.namespace, None),
             Self::Global(g) => (&mut g.namespace, Some(&mut g.visibility)),
+            Self::Const(c) => (&mut c.namespace, Some(&mut c.visibility)),
         };
         namespace.clone_into(ns);
         if let Some(vis) = vis {
@@ -172,6 +179,7 @@ impl Item {
             Self::Law(l) => l.span,
             Self::Use(u) => u.span,
             Self::Global(g) => g.span,
+            Self::Const(c) => c.span,
         }
     }
 }
@@ -205,6 +213,7 @@ pub struct RecordDecl {
     pub is_must: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_compact: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_c_layout: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_gpu_layout: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub align: Option<u32>,
     #[serde(default)] pub type_params: Vec<String>,
     pub fields: Vec<Field>,
@@ -222,6 +231,7 @@ impl RecordDecl {
         if self.is_must { parts.push("must".to_string()); }
         if self.is_compact { parts.push("compact".to_string()); }
         if self.is_c_layout { parts.push("c_layout".to_string()); }
+        if self.is_gpu_layout { parts.push("gpu_layout".to_string()); }
         if let Some(n) = self.align { parts.push(format!("align({n})")); }
         parts.push("record".to_string());
         parts.join(" ")
@@ -246,11 +256,12 @@ pub struct ChoiceDecl {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FnSig {
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_unsafe: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_ghost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub gpu_stage: Option<GpuStage>,
     #[serde(default)] pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: TypeExpr,
@@ -316,6 +327,7 @@ impl TestDecl {
                 namespace: self.namespace.clone(),
                 is_unsafe: false,
                 is_ghost: false,
+                gpu_stage: None,
                 visibility: Visibility::Public,
                 span: self.span,
             },
@@ -398,6 +410,7 @@ impl LawDecl {
                 namespace: self.namespace.clone(),
                 is_unsafe: false,
                 is_ghost: false,
+                gpu_stage: None,
                 visibility: Visibility::Public,
                 span: self.span,
             },
@@ -442,14 +455,10 @@ impl UseDecl {
 /// `[public|private] type Name = Base [where pred]`: a named refined bounded integer alias.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TypeAliasDecl {
-    #[serde(default)]
-    pub visibility: Visibility,
-    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
-    #[serde(default)]
-    pub namespace: Vec<String>,
+    #[serde(default)] pub visibility: Visibility,
+    #[serde(default)] pub namespace: Vec<String>,
     pub name: String,
     pub base: TypeExpr,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub predicate: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub predicate: Option<Expr>,
     pub span: Span,
 }

@@ -148,7 +148,7 @@ fn reserved_names(items: &[Item]) -> BTreeSet<String> {
             Item::ExternFn(sig) => check(&sig.name),
             Item::Unit(u) => check(&u.name),
             Item::TypeAlias(t) => check(&t.name),
-            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
+            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => {}
         }
     }
     out
@@ -292,7 +292,7 @@ impl Mono {
             Item::Choice(c) if !c.type_params.is_empty() => return Ok(None),
             Item::Fn(f) if !f.sig.type_params.is_empty() || closures::is_template(f) => return Ok(None),
             // Laws are specifications; `spec` lowers them to predicate functions beforehand.
-            Item::Law(_) | Item::Use(_) | Item::Global(_) => return Ok(None),
+            Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => return Ok(None),
             Item::Record(r) => {
                 let mut out = r.clone();
                 for field in &mut out.fields {

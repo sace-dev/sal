@@ -8,7 +8,7 @@
 //! source order, so reformatting never renames them, and no SAL program can spell them.
 
 use super::{ParseError, Parser};
-use crate::ast::{Expr, Span, Stmt, TypeExpr};
+use crate::ast::{Expr, Pattern, Span, Stmt, TypeExpr};
 use crate::lexer::TokenKind;
 
 impl Parser {
@@ -87,5 +87,128 @@ impl Parser {
         stmts.push(Stmt::Let { mutable: false, name: temp, ty: Some(record), value: Expr::Var(source, at), span });
         stmts.extend(fields);
         Ok(())
+    }
+
+    fn parse_pattern_i128(&mut self) -> Result<i128, ParseError> {
+        match self.peek_kind().clone() {
+            TokenKind::Int(n) => {
+                let sp = self.advance().span;
+                self.u128_to_i128(n, sp)
+            }
+            TokenKind::Minus => {
+                let sp = self.advance().span;
+                match self.peek_kind().clone() {
+                    TokenKind::Int(n) => {
+                        self.advance();
+                        self.neg_u128_to_i128(n, sp)
+                    }
+                    other => self.err(format!("expected integer literal after `-` in pattern, found {other}")),
+                }
+            }
+            other => self.err(format!("expected integer bound in range pattern, found {other}")),
+        }
+    }
+
+    // @sace-calls qualified_tail
+    // @sace-calls parse_pattern_i128
+    fn parse_pattern_atom(&mut self) -> Result<Pattern, ParseError> {
+        match self.peek_kind().clone() {
+            TokenKind::Ident(s) if s == "_" => {
+                self.advance();
+                Ok(Pattern::Wildcard)
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                let name = self.qualified_tail(name)?;
+                if matches!(self.peek_kind(), TokenKind::LParen) {
+                    self.advance();
+                    let mut patterns = Vec::new();
+                    self.skip_newlines();
+                    if !matches!(self.peek_kind(), TokenKind::RParen) {
+                        loop {
+                            patterns.push(self.parse_pattern()?);
+                            self.skip_newlines();
+                            if matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                                self.skip_newlines();
+                                if matches!(self.peek_kind(), TokenKind::RParen) {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    self.consume(&TokenKind::RParen, "`)`")?;
+                    Ok(Pattern::Variant { name, patterns })
+                } else if name.contains("::") || name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    Ok(Pattern::Variant { name, patterns: Vec::new() })
+                } else {
+                    Ok(Pattern::Binding(name))
+                }
+            }
+            TokenKind::Int(n) => {
+                let sp = self.advance().span;
+                if matches!(self.peek_kind(), TokenKind::DotDot | TokenKind::DotDotEq) {
+                    let inclusive = *self.peek_kind() == TokenKind::DotDotEq;
+                    self.advance();
+                    let start = self.u128_to_i128(n, sp)?;
+                    let end = self.parse_pattern_i128()?;
+                    Ok(Pattern::Range { start, end, inclusive })
+                } else {
+                    Ok(i128::try_from(n).map_or(Pattern::UInt128(n), Pattern::Int))
+                }
+            }
+            TokenKind::Minus => {
+                let sp = self.advance().span;
+                match self.peek_kind().clone() {
+                    TokenKind::Int(n) => {
+                        self.advance();
+                        let start = self.neg_u128_to_i128(n, sp)?;
+                        if matches!(self.peek_kind(), TokenKind::DotDot | TokenKind::DotDotEq) {
+                            let inclusive = *self.peek_kind() == TokenKind::DotDotEq;
+                            self.advance();
+                            let end = self.parse_pattern_i128()?;
+                            Ok(Pattern::Range { start, end, inclusive })
+                        } else {
+                            Ok(Pattern::Int(start))
+                        }
+                    }
+                    other => self.err(format!("expected integer literal after `-` in pattern, found {other}")),
+                }
+            }
+            TokenKind::True => {
+                self.advance();
+                Ok(Pattern::Bool(true))
+            }
+            TokenKind::False => {
+                self.advance();
+                Ok(Pattern::Bool(false))
+            }
+            TokenKind::Str(s) => {
+                self.advance();
+                Ok(Pattern::Str(s))
+            }
+            other => self.err(format!("expected match pattern, found {other}")),
+        }
+    }
+
+    /// Parses a match / `if let` pattern including or-patterns (`p1 | p2`), nested choice
+    /// variants, string literals, and `..` / `..=` ranges.
+    // @sace-calls parse_pattern_atom
+    pub(super) fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        self.enter_depth()?;
+        let first = self.parse_pattern_atom()?;
+        if *self.peek_kind() != TokenKind::Pipe {
+            self.exit_depth();
+            return Ok(first);
+        }
+        let mut alts = vec![first];
+        while *self.peek_kind() == TokenKind::Pipe {
+            self.advance();
+            alts.push(self.parse_pattern_atom()?);
+        }
+        self.exit_depth();
+        Ok(Pattern::Or(alts))
     }
 }

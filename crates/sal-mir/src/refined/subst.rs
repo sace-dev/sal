@@ -60,17 +60,9 @@ impl SubstCtx {
         arms.iter()
             .map(|arm| {
                 let mut arm_env = env.clone();
-                let pattern = match &arm.pattern {
-                    Pattern::Variant { name, bindings } => {
-                        let new_bindings = bindings
-                            .iter()
-                            .map(|b| self.bind_name(b, arm.span, &mut arm_env))
-                            .collect();
-                        Pattern::Variant { name: name.clone(), bindings: new_bindings }
-                    }
-                    other => other.clone(),
-                };
-                MatchArm { pattern, body: self.stmts(&arm.body, &arm_env), span: arm.span }
+                let pattern = arm.pattern.map_bindings(&mut |b| self.bind_name(b, arm.span, &mut arm_env));
+                let guard = arm.guard.as_ref().map(|g| self.expr(g, &arm_env));
+                MatchArm { pattern, guard, body: self.stmts(&arm.body, &arm_env), span: arm.span }
             })
             .collect()
     }
@@ -103,6 +95,11 @@ impl SubstCtx {
                     else_body: self.stmts(else_body, &env),
                     span: *span,
                 },
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                    let mut inner = env.clone();
+                    let pattern = pattern.map_bindings(&mut |b| self.bind_name(b, *span, &mut inner));
+                    Stmt::IfLet { pattern, scrutinee: self.expr(scrutinee, &env), then_body: self.stmts(then_body, &inner), else_body: self.stmts(else_body, &env), span: *span }
+                }
                 Stmt::While { cond, body, span } => Stmt::While {
                     cond: self.expr(cond, &env),
                     body: self.stmts(body, &env),
@@ -187,6 +184,11 @@ impl SubstCtx {
                 else_body: self.stmts(else_body, env),
                 span: *span,
             },
+            Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+                let mut inner = env.clone();
+                let pattern = Box::new(pattern.map_bindings(&mut |b| self.bind_name(b, *span, &mut inner)));
+                Expr::IfLet { pattern, scrutinee: Box::new(self.expr(scrutinee, env)), then_body: self.stmts(then_body, &inner), else_body: self.stmts(else_body, env), span: *span }
+            }
             Expr::Match { scrutinee, arms, span } => Expr::Match {
                 scrutinee: Box::new(self.expr(scrutinee, env)),
                 arms: self.arms(arms, env),
@@ -226,7 +228,7 @@ fn collect_stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 collect_expr_names(target, out);
                 collect_expr_names(value, out);
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                 collect_expr_names(cond, out);
                 collect_stmt_names(then_body, out);
                 collect_stmt_names(else_body, out);
@@ -267,9 +269,8 @@ fn collect_stmt_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 
 fn collect_arm_names(arms: &[MatchArm], out: &mut BTreeSet<String>) {
     for arm in arms {
-        if let Pattern::Variant { bindings, .. } = &arm.pattern {
-            out.extend(bindings.iter().cloned());
-        }
+        out.extend(arm.pattern.bound_names());
+        if let Some(g) = &arm.guard { collect_expr_names(g, out); }
         collect_stmt_names(&arm.body, out);
     }
 }
@@ -303,7 +304,7 @@ fn collect_expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_expr_names(callee, out);
             args.iter().for_each(|a| collect_expr_names(&a.expr, out));
         }
-        Expr::If { cond, then_body, else_body, .. } => {
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => {
             collect_expr_names(cond, out);
             collect_stmt_names(then_body, out);
             collect_stmt_names(else_body, out);

@@ -258,8 +258,8 @@ impl FnChecker<'_> {
         let Some((why, _)) = self.closure_borrows(expr) else { return };
         let shown = match expr {
             Expr::Closure { params, ret_type, effects, .. } => {
-                let params = params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect();
-                let ty = TypeExpr::Fn { params, ret: ret_type.clone(), effects: effects.clone(), once: false };
+                let params = params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect();
+                let ty = TypeExpr::Fn { params, ret: ret_type.clone(), effects: effects.clone(), once: false, contracts: Box::default() };
                 SymbolTable::canon_type(&ty).to_string()
             }
             Expr::Var(name, _) => name.clone(),

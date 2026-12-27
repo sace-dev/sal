@@ -9,7 +9,7 @@
 //! re-parse as an `if` / `match` statement.
 
 use super::fibers::{fiber_end_line, format_fiber};
-use super::{format_params, render_expr, render_type};
+use super::{format_params, format_sal_string, render_expr, render_type};
 use crate::ast::{Expr, MatchArm, Pattern, Stmt, TypeExpr};
 use std::fmt::Write as _;
 
@@ -22,8 +22,12 @@ use std::fmt::Write as _;
 pub(super) fn render_branch_expr(expr: &Expr) -> String {
     let mut out = String::new();
     match expr {
-        Expr::If { cond, then_body, else_body, .. } => {
-            let _ = writeln!(out, "if {}", render_expr(cond));
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => {
+            if let Expr::IfLet { pattern, .. } = expr {
+                let _ = writeln!(out, "if let {} = {}", format_pattern(pattern), render_expr(cond));
+            } else {
+                let _ = writeln!(out, "if {}", render_expr(cond));
+            }
             let (mut then_body, mut else_body) = (then_body, else_body);
             loop {
                 format_value_block(&mut out, then_body, 2);
@@ -31,6 +35,10 @@ pub(super) fn render_branch_expr(expr: &Expr) -> String {
                     [] => break,
                     [Stmt::Expr { expr: Expr::If { cond, then_body: next_then, else_body: next_else, .. }, .. }] => {
                         let _ = writeln!(out, "else if {}", render_expr(cond));
+                        (then_body, else_body) = (next_then, next_else);
+                    }
+                    [Stmt::Expr { expr: Expr::IfLet { pattern, scrutinee, then_body: next_then, else_body: next_else, .. }, .. }] => {
+                        let _ = writeln!(out, "else if let {} = {}", format_pattern(pattern), render_expr(scrutinee));
                         (then_body, else_body) = (next_then, next_else);
                     }
                     body => {
@@ -69,8 +77,10 @@ pub(super) fn render_branch_expr(expr: &Expr) -> String {
 fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize, value: bool) {
     let pad = " ".repeat(indent);
     for arm in arms {
-        if matches!(arm.pattern, Pattern::Wildcard) {
+        if matches!(arm.pattern, Pattern::Wildcard) && arm.guard.is_none() {
             let _ = writeln!(out, "{pad}  else");
+        } else if let Some(guard) = &arm.guard {
+            let _ = writeln!(out, "{pad}  case {} if {}", format_pattern(&arm.pattern), render_expr(guard));
         } else {
             let _ = writeln!(out, "{pad}  case {}", format_pattern(&arm.pattern));
         }
@@ -82,14 +92,24 @@ fn format_match_arms(out: &mut String, arms: &[MatchArm], indent: usize, value: 
     }
 }
 
-fn format_pattern(pattern: &Pattern) -> String {
+// @sace-calls format_sal_string
+pub(super) fn format_pattern(pattern: &Pattern) -> String {
     match pattern {
         Pattern::Wildcard => "_".to_string(),
-        Pattern::Variant { name, bindings } if bindings.is_empty() => name.clone(),
-        Pattern::Variant { name, bindings } => format!("{name}({})", bindings.join(", ")),
+        Pattern::Binding(name) => name.clone(),
+        Pattern::Variant { name, patterns } if patterns.is_empty() => name.clone(),
+        Pattern::Variant { name, patterns } => {
+            let inner: Vec<String> = patterns.iter().map(format_pattern).collect();
+            format!("{name}({})", inner.join(", "))
+        }
         Pattern::Int(n) => n.to_string(),
         Pattern::UInt128(n) => n.to_string(),
         Pattern::Bool(b) => b.to_string(),
+        Pattern::Str(s) => format_sal_string(s),
+        Pattern::Range { start, end, inclusive } => {
+            format!("{start}{}{end}", if *inclusive { "..=" } else { ".." })
+        }
+        Pattern::Or(alts) => alts.iter().map(format_pattern).collect::<Vec<_>>().join(" | "),
     }
 }
 
@@ -101,6 +121,9 @@ fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], inde
     if let [Stmt::If { cond: elif_cond, then_body: elif_then, else_body: elif_else, .. }] = else_body {
         let _ = writeln!(out, "{pad}else if {}", render_expr(elif_cond).replace('\n', &format!("\n{pad}")));
         format_if_tail(out, elif_then, elif_else, indent);
+    } else if let [Stmt::IfLet { pattern, scrutinee, then_body: elif_then, else_body: elif_else, .. }] = else_body {
+        let _ = writeln!(out, "{pad}else if let {} = {}", format_pattern(pattern), render_expr(scrutinee).replace('\n', &format!("\n{pad}")));
+        format_if_tail(out, elif_then, elif_else, indent);
     } else if !else_body.is_empty() {
         let _ = writeln!(out, "{pad}else");
         format_block(out, else_body, indent + 2);
@@ -108,7 +131,9 @@ fn format_if_tail(out: &mut String, then_body: &[Stmt], else_body: &[Stmt], inde
 }
 
 fn if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt]) -> u32 {
-    if let [Stmt::If { cond, then_body: next_then, else_body: next_else, span }] = else_body {
+    if let [Stmt::If { cond, then_body: next_then, else_body: next_else, span }
+        | Stmt::IfLet { scrutinee: cond, then_body: next_then, else_body: next_else, span, .. }] = else_body
+    {
         return if_tail_end_line(span.line.max(expr_end_line(cond)), next_then, next_else);
     }
     if let Some(last) = else_body.last() {
@@ -118,7 +143,9 @@ fn if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt]) ->
 }
 
 fn expr_if_tail_end_line(header_line: u32, then_body: &[Stmt], else_body: &[Stmt]) -> u32 {
-    if let [Stmt::Expr { expr: Expr::If { cond, then_body: next_then, else_body: next_else, span }, .. }] = else_body {
+    if let [Stmt::Expr { expr: Expr::If { cond, then_body: next_then, else_body: next_else, span }
+        | Expr::IfLet { scrutinee: cond, then_body: next_then, else_body: next_else, span, .. }, .. }] = else_body
+    {
         return expr_if_tail_end_line(span.line.max(expr_end_line(cond)), next_then, next_else);
     }
     if let Some(last) = else_body.last() {
@@ -154,7 +181,8 @@ pub(super) fn expr_end_line(expr: &Expr) -> u32 {
             let elem_end = elements.iter().map(expr_end_line).max().unwrap_or(0);
             if elem_end > start { elem_end + 1 } else { start.max(elem_end) }
         }
-        Expr::If { cond, then_body, else_body, .. } => {
+        Expr::If { cond, then_body, else_body, .. }
+        | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => {
             expr_if_tail_end_line(start.max(expr_end_line(cond)), then_body, else_body) + 1
         }
         Expr::Match { scrutinee, arms, .. } => {
@@ -174,7 +202,8 @@ pub(super) fn stmt_end_line(stmt: &Stmt) -> u32 {
             start.max(expr_end_line(e))
         }
         Stmt::Assign { target, value, .. } => start.max(expr_end_line(target)).max(expr_end_line(value)),
-        Stmt::If { cond, then_body, else_body, .. } => {
+        Stmt::If { cond, then_body, else_body, .. }
+        | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => {
             if_tail_end_line(start.max(expr_end_line(cond)), then_body, else_body) + 1
         }
         Stmt::While { cond, body, .. } => body.last().map_or(start.max(expr_end_line(cond)), stmt_end_line) + 1,
@@ -198,7 +227,7 @@ pub(super) fn stmt_end_line(stmt: &Stmt) -> u32 {
 /// A branch body of an `if` / `match` expression: its trailing `if` / `match` value prints bare,
 /// as the statement the parser turns back into that value.
 fn format_value_block(out: &mut String, body: &[Stmt], indent: usize) {
-    if let Some((Stmt::Expr { expr: tail @ (Expr::If { .. } | Expr::Match { .. }), .. }, init)) = body.split_last() {
+    if let Some((Stmt::Expr { expr: tail @ (Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. }), .. }, init)) = body.split_last() {
         format_block(out, init, indent);
         if let Some(prev) = init.last() {
             let prev_end = stmt_end_line(prev);
@@ -262,6 +291,11 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
             format_if_tail(out, then_body, else_body, indent);
             let _ = writeln!(out, "{pad}end");
         }
+        Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+            let _ = writeln!(out, "{pad}if let {} = {}", format_pattern(pattern), render_expr(scrutinee));
+            format_if_tail(out, then_body, else_body, indent);
+            let _ = writeln!(out, "{pad}end");
+        }
         Stmt::While { cond, body, .. } => {
             let _ = writeln!(out, "{pad}while {}", render_expr(cond));
             format_block(out, body, indent + 2);
@@ -307,7 +341,7 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
             let _ = writeln!(out, "{pad}end");
         }
         // Bare, an `if` / `match` / `unsafe do` expression statement would re-parse as a statement.
-        Stmt::Expr { expr: e @ (Expr::If { .. } | Expr::Match { .. } | Expr::Unsafe { .. }), .. } => { let _ = writeln!(out, "{pad}({})", render_expr(e)); }
+        Stmt::Expr { expr: e @ (Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::Unsafe { .. }), .. } => { let _ = writeln!(out, "{pad}({})", render_expr(e)); }
         Stmt::Expr { expr, .. } => { let _ = writeln!(out, "{pad}{}", render_expr(expr)); }
     }
 }

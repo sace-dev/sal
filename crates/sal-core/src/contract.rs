@@ -1,6 +1,6 @@
 mod canonical;
 
-use crate::ast::{AstChild, ContractClause, Expr, Item, MatchArm, Module, Pattern, Stmt, TypeExpr, Visibility};
+use crate::ast::{AstChild, ContractClause, Expr, Item, MatchArm, Module, Stmt, TypeExpr, Visibility};
 use crate::builtins::types::is_builtin_type_name;
 use crate::checker::targets::{CapabilityTier, TargetCompat, TargetId, analyze_module_targets};
 use crate::parser::{format_expr, format_fn_sig};
@@ -135,6 +135,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             let kw = if g.is_thread_local { "thread_local" } else { "global" };
             format!("{kw} var {}:{}", g.name, g.ty)
         }
+        Item::Const(c) => match &c.ty {
+            Some(ty) => format!("const {}:{ty}={}", c.name, format_expr(&c.value)),
+            None => format!("const {}={}", c.name, format_expr(&c.value)),
+        },
     };
     // Function types again, fully delimited: `Display` leaves curried effects ambiguous.
     let surface = surface + &canonical::fn_type_suffix(item);
@@ -194,6 +198,9 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
     match item {
         Item::Fn(f) => {
             for p in &f.sig.params {
+                if let Some(default) = &p.default {
+                    collect_expr_refs(default, &mut refs);
+                }
                 bind_fn_local(&mut refs, &p.name, Some(&p.ty), None);
             }
             for c in &f.contracts {
@@ -223,7 +230,15 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
             }
         }
         Item::Global(g) => collect_expr_refs(&g.value, &mut refs),
-        Item::Unit(_) | Item::Choice(_) | Item::ExternFn(_) | Item::Use(_) => {}
+        Item::Const(c) => collect_expr_refs(&c.value, &mut refs),
+        Item::ExternFn(sig) => {
+            for p in &sig.params {
+                if let Some(default) = &p.default {
+                    collect_expr_refs(default, &mut refs);
+                }
+            }
+        }
+        Item::Unit(_) | Item::Choice(_) | Item::Use(_) => {}
     }
     let mut out = refs.out;
     out.retain(|r| r.name != item.name());
@@ -280,9 +295,22 @@ fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<SymbolRef>) {
                 });
             }
         }
-        TypeExpr::Fn { params, ret, .. } => {
+        TypeExpr::Fn { params, ret, contracts, .. } => {
             params.iter().for_each(|p| collect_type_refs(&p.ty, out));
             collect_type_refs(ret, out);
+            if !contracts.is_empty() {
+                let mut fn_refs = Refs::default();
+                for p in params {
+                    if let Some(name) = &p.name {
+                        bind_fn_local(&mut fn_refs, name, Some(&p.ty), None);
+                    }
+                }
+                for clause in &contracts.0 {
+                    let (ContractClause::Requires(e, _) | ContractClause::Ensures(e, _) | ContractClause::Decreases(e, _)) = clause;
+                    collect_expr_refs(e, &mut fn_refs);
+                }
+                out.extend(fn_refs.out);
+            }
         }
         TypeExpr::Generic { name, args } => {
             if !is_builtin_type_name(name) {
@@ -306,9 +334,7 @@ fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<SymbolRef>) {
 fn collect_stmt_refs(stmt: &Stmt, refs: &mut Refs) {
     match stmt {
         Stmt::Let { name, ty, value, .. } => {
-            if let Some(t) = ty {
-                collect_type_refs(t, &mut refs.out);
-            }
+            if let Some(t) = ty { collect_type_refs(t, &mut refs.out); }
             collect_expr_refs(value, refs);
             bind_fn_local(refs, name, ty.as_ref(), Some(value));
         }
@@ -320,6 +346,12 @@ fn collect_stmt_refs(stmt: &Stmt, refs: &mut Refs) {
         Stmt::ForEach { var, iter, body, .. } => {
             collect_expr_refs(iter, refs);
             collect_scoped(refs, std::slice::from_ref(var), |refs| collect_block(body, refs));
+        }
+        Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+            collect_expr_refs(scrutinee, refs);
+            pattern.visit_variants(&mut |n| variant_ref(n, true, &mut refs.out));
+            collect_scoped(refs, &pattern.bound_names(), |r| collect_block(then_body, r));
+            collect_block(else_body, refs);
         }
         Stmt::Match { scrutinee, arms, .. } => {
             collect_expr_refs(scrutinee, refs);
@@ -354,16 +386,16 @@ fn variant_ref(name: &str, in_pattern: bool, out: &mut BTreeSet<SymbolRef>) {
 
 // @sace-calls variant_ref
 // @sace-calls collect_scoped
-/// Payload bindings are plain values within their arm.
+/// Payload bindings are plain values within their arm (including guard).
 fn collect_arm_refs(arm: &MatchArm, refs: &mut Refs) {
-    let bindings: &[String] = match &arm.pattern {
-        Pattern::Variant { name, bindings } => {
-            variant_ref(name, true, &mut refs.out);
-            bindings
+    arm.pattern.visit_variants(&mut |name| variant_ref(name, true, &mut refs.out));
+    let bindings = arm.pattern.bound_names();
+    collect_scoped(refs, &bindings, |refs| {
+        if let Some(guard) = &arm.guard {
+            collect_expr_refs(guard, refs);
         }
-        _ => &[],
-    };
-    collect_scoped(refs, bindings, |refs| collect_block(&arm.body, refs));
+        collect_block(&arm.body, refs);
+    });
 }
 
 // @sace-calls bind_fn_local
@@ -375,7 +407,10 @@ fn collect_expr_refs(expr: &Expr, refs: &mut Refs) {
     match expr {
         // Calls and types inside a closure are dependencies of the enclosing symbol.
         Expr::Closure { params, ret_type, body, .. } => {
-            params.iter().for_each(|p| collect_type_refs(&p.ty, &mut refs.out));
+            params.iter().for_each(|p| {
+                collect_type_refs(&p.ty, &mut refs.out);
+                if let Some(default) = &p.default { collect_expr_refs(default, refs); }
+            });
             collect_type_refs(ret_type, &mut refs.out);
             collect_scoped(refs, &[], |refs| {
                 params.iter().for_each(|p| bind_fn_local(refs, &p.name, Some(&p.ty), None));
@@ -383,13 +418,8 @@ fn collect_expr_refs(expr: &Expr, refs: &mut Refs) {
             });
             return;
         }
-        Expr::Var(name, _) => {
-            variant_ref(name, false, &mut refs.out);
-            return;
-        }
-        Expr::UnitWrap { unit, .. } => {
-            refs.out.insert(SymbolRef { name: unit.clone(), kind: SymbolRefKind::TypeRef });
-        }
+        Expr::Var(name, _) => { variant_ref(name, false, &mut refs.out); return; }
+        Expr::UnitWrap { unit, .. } => { refs.out.insert(SymbolRef { name: unit.clone(), kind: SymbolRefKind::TypeRef }); }
         Expr::Cast { ty, .. } => collect_type_refs(ty, &mut refs.out),
         Expr::Call { callee, type_args, .. } => {
             type_args.iter().for_each(|ty| collect_type_refs(ty, &mut refs.out));
@@ -411,6 +441,13 @@ fn collect_expr_refs(expr: &Expr, refs: &mut Refs) {
         }
         Expr::MethodCall { method, .. } => {
             refs.out.insert(SymbolRef { name: method.clone(), kind: SymbolRefKind::Calls });
+        }
+        Expr::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+            collect_expr_refs(scrutinee, refs);
+            pattern.visit_variants(&mut |n| variant_ref(n, true, &mut refs.out));
+            collect_scoped(refs, &pattern.bound_names(), |r| collect_block(then_body, r));
+            collect_block(else_body, refs);
+            return;
         }
         Expr::Match { scrutinee, arms, .. } => {
             collect_expr_refs(scrutinee, refs);

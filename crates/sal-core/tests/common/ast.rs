@@ -34,7 +34,7 @@ pub fn call_expr(callee: Expr, args: Vec<CallArg>) -> Expr {
 }
 
 pub fn param(mode: ParamMode, name: &str, ty: TypeExpr) -> Param {
-    Param { mode, name: name.to_string(), ty, span: SP }
+    Param { mode, name: name.to_string(), ty, default: None, span: SP }
 }
 
 pub fn closure(params: Vec<Param>, ret: TypeExpr, effs: &[&str], body: Vec<Stmt>) -> Expr {
@@ -57,7 +57,7 @@ pub fn sig(name: &str, params: Vec<Param>, ret: TypeExpr, effs: &[&str]) -> FnSi
     FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params,
         ret,

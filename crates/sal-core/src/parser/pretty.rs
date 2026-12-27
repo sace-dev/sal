@@ -22,7 +22,7 @@ fn format_call_args(args: &[CallArg]) -> String {
 
 /// A SAL string literal for `s`: escapes only what the lexer decodes (`\n`, `\t`, `\r`, `\"`, `\\`)
 /// and keeps every other character verbatim (`{:?}` would print `\u{..}`, a lex error).
-fn format_sal_string(s: &str) -> String {
+pub(super) fn format_sal_string(s: &str) -> String {
     let mut out = String::from('"');
     for c in s.chars() {
         match c {
@@ -76,7 +76,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::Binary { op, .. } => binary_precedence(*op),
         Expr::Unary { .. } | Expr::Try { .. } => UNARY_PRECEDENCE,
         // Block-shaped expressions bind loosest: any operand or callee position groups them.
-        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => 0,
+        Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => 0,
         _ => POSTFIX_PRECEDENCE,
     };
     // After a bare type name in a cast, the parser reads '<' as a
@@ -135,7 +135,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::CallExpr { callee, args, .. } => format!("{}({})", render_callee(callee), format_call_args(args)),
         Expr::Old { expr, .. } => format!("old({})", render_expr(expr)),
         Expr::Try { expr, .. } => format!("try {}", unary_operand(expr)),
-        Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => render_branch_expr(expr),
+        Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => render_branch_expr(expr),
         Expr::ArrayLit { elements, repeat, .. } => {
             let items = elements.iter().map(render_expr).collect::<Vec<_>>().join(", ");
             repeat.map_or_else(|| format!("[{items}]"), |count| format!("[{items}; {count}]"))
@@ -158,7 +158,7 @@ fn render_callee(callee: &Expr) -> String {
 fn ends_in_bare_name(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Named(_) => true,
-        TypeExpr::Fn { ret, effects, .. } => effects.is_pure() && ends_in_bare_name(ret),
+        TypeExpr::Fn { ret, effects, contracts, .. } => effects.is_pure() && contracts.is_empty() && ends_in_bare_name(ret),
         TypeExpr::Generic { .. } | TypeExpr::Array { .. } => false,
     }
 }
@@ -183,30 +183,49 @@ pub(super) fn render_type(ty: &TypeExpr, effects_follows: bool) -> String {
             format!("{name}<{}>", args.join(", "))
         }
         TypeExpr::Array { elem, size } => format!("Array<{}, {size}>", render_type(elem, false)),
-        TypeExpr::Fn { params, ret, effects, once } => {
+        TypeExpr::Fn { params, ret, effects, once, contracts } => {
             let params: Vec<String> = params
                 .iter()
-                .map(|p| match p.mode {
-                    ParamMode::Read => render_type(&p.ty, false),
-                    mode => format!("{mode} {}", render_type(&p.ty, false)),
+                .map(|p| {
+                    let mode = if p.mode == ParamMode::Read { String::new() } else { format!("{} ", p.mode) };
+                    let name = p.name.as_ref().map(|n| format!("{n}: ")).unwrap_or_default();
+                    format!("{mode}{name}{}", render_type(&p.ty, false))
                 })
                 .collect();
-            // Any clause printed here (even `effects none`) follows `ret`, which must then spell its own.
             let has_clause = !effects.is_pure() || effects_follows;
             let ret = render_type(ret, has_clause);
             let keyword = if *once { "FnOnce" } else { "Fn" };
-            let clause = if has_clause { format!(" effects {effects}") } else { String::new() };
-            format!("{keyword}({}) returns {ret}{clause}", params.join(", "))
+            let mut out = format!("{keyword}({}) returns {ret}", params.join(", "));
+            if has_clause {
+                let _ = write!(out, " effects {effects}");
+            }
+            for clause in &contracts.0 {
+                match clause {
+                    ContractClause::Requires(e, _) => { let _ = write!(out, " requires {}", render_expr(e)); }
+                    ContractClause::Ensures(e, _) => { let _ = write!(out, " ensures {}", render_expr(e)); }
+                    ContractClause::Decreases(e, _) => { let _ = write!(out, " decreases {}", render_expr(e)); }
+                }
+            }
+            out
         }
     }
 }
 
-/// `name: T` parameters joined by `, `, prefixing `edit`/`take` and omitting the default `read`.
-pub(super) fn format_params(params: &[crate::ast::Param]) -> String {
-    params.iter().map(|p| match p.mode {
+/// `name: T [= expr]` parameters joined by `, `, prefixing `edit`/`take` and omitting `read`.
+fn format_param(p: &crate::ast::Param) -> String {
+    let base = match p.mode {
         ParamMode::Read => format!("{}: {}", p.name, render_type(&p.ty, false)),
         mode => format!("{mode} {}: {}", p.name, render_type(&p.ty, false)),
-    }).collect::<Vec<_>>().join(", ")
+    };
+    match &p.default {
+        Some(expr) => format!("{base} = {}", render_expr(expr)),
+        None => base,
+    }
+}
+
+// @sace-calls format_param
+pub(super) fn format_params(params: &[crate::ast::Param]) -> String {
+    params.iter().map(format_param).collect::<Vec<_>>().join(", ")
 }
 
 // @sace-calls render_signature_with_contracts
@@ -219,16 +238,14 @@ fn render_signature_with_contracts(sig: &FnSig, has_contracts: bool) -> String {
     const SIG_EFFECTS_WRAP_COL: usize = 120;
     const SIG_PARAMS_WRAP_COL: usize = 120;
 
-    let prefix = if sig.is_unsafe { "unsafe function" } else if sig.is_ghost { "ghost function" } else { "function" };
+    let base_prefix = if sig.is_unsafe { "unsafe function" } else if sig.is_ghost { "ghost function" } else { "function" };
+    let prefix = match sig.gpu_stage {
+        Some(stage) => format!("{stage} {base_prefix}"),
+        None => base_prefix.to_string(),
+    };
     let head = format!("{prefix} {}{}", sig.name, type_list(&sig.type_params));
-    let param_items: Vec<String> = sig
-        .params
-        .iter()
-        .map(|p| match p.mode {
-            ParamMode::Read => format!("{}: {}", p.name, render_type(&p.ty, false)),
-            mode => format!("{mode} {}: {}", p.name, render_type(&p.ty, false)),
-        })
-        .collect();
+    // @sace-calls format_param
+    let param_items: Vec<String> = sig.params.iter().map(format_param).collect();
     let inline_params = param_items.join(", ");
     // Pure functions omit `effects none`; the parser defaults an absent clause to pure.
     let effects_clause = if sig.effects.is_pure() {
@@ -367,12 +384,8 @@ fn render_item_body(item: &Item) -> String {
         // @sace-calls render_law
         Item::Law(law) => out.push_str(&super::laws::render_law(law)),
         Item::Use(u) => match &u.alias {
-            Some(alias) => {
-                let _ = writeln!(out, "use {} as {alias}", u.path.join("::"));
-            }
-            None => {
-                let _ = writeln!(out, "use {}", u.path.join("::"));
-            }
+            Some(alias) => { let _ = writeln!(out, "use {} as {alias}", u.path.join("::")); }
+            None => { let _ = writeln!(out, "use {}", u.path.join("::")); }
         },
         Item::Test(t) => {
             let _ = writeln!(out, "test {} effects {}", format_sal_string(&t.name), t.effects);
@@ -384,6 +397,10 @@ fn render_item_body(item: &Item) -> String {
             let kw = if g.is_thread_local { "thread_local" } else { "global" };
             let _ = writeln!(out, "{kw} var {}: {} = {}", g.name, render_type(&g.ty, false), render_expr(&g.value));
         }
+        Item::Const(c) => match &c.ty {
+            Some(ty) => { let _ = writeln!(out, "const {}: {} = {}", c.name, render_type(ty, false), render_expr(&c.value)); }
+            None => { let _ = writeln!(out, "const {} = {}", c.name, render_expr(&c.value)); }
+        },
     }
     out
 }

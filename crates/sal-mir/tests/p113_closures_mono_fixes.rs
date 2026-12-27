@@ -135,7 +135,7 @@ fn a_capture_named_like_an_apply_parameter_keeps_its_own_value() {
     let (out, _) = lower(&checked(src));
     let apply = find_fn(&out, "__sal_apply_F0_PrInt_TInt_R");
     let [Stmt::Match { arms, .. }] = apply.body.as_slice() else { panic!("{:#?}", apply.body) };
-    assert!(matches!(&arms[0].pattern, Pattern::Variant { bindings, .. } if bindings == &["__sal_c0"]), "{arms:#?}");
+    assert!(matches!(&arms[0].pattern, Pattern::Variant { patterns, .. } if Pattern::flat_variant_bindings(patterns).as_deref() == Some(&["__sal_c0".to_string()])), "{arms:#?}");
     let [Stmt::Return { value: Some(Expr::Call { args, .. }), .. }] = arms[0].body.as_slice() else { panic!("{arms:#?}") };
     let passed: Vec<&Expr> = args.iter().map(|a| &a.expr).collect();
     assert!(matches!(passed.as_slice(), [Expr::Var(c, _), Expr::Var(p, _)] if c == "__sal_c0" && p == "__sal_p0"), "{passed:#?}");
@@ -159,7 +159,7 @@ fn empty_arm<'a>(out: &'a Module, apply: &str) -> &'a [Stmt] {
     let [Stmt::Match { arms, .. }] = decl.body.as_slice() else { panic!("{:#?}", decl.body) };
     let [only] = arms.as_slice() else { panic!("one `__Empty` arm: {arms:#?}") };
     let empty = format!("{fam}__Empty");
-    assert!(matches!(&only.pattern, Pattern::Variant { name, bindings } if *name == empty && bindings.is_empty()), "{arms:#?}");
+    assert!(matches!(&only.pattern, Pattern::Variant { name, patterns } if *name == empty && patterns.is_empty()), "{arms:#?}");
     let Some(Stmt::Expr { expr: Expr::Call { callee, args, .. }, .. }) = only.body.first() else { panic!("{arms:#?}") };
     assert!(callee == "assert" && matches!(args.as_slice(), [a] if matches!(a.expr, Expr::BoolLit(false, _))), "{arms:#?}");
     &only.body

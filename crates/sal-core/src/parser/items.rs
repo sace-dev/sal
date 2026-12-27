@@ -124,10 +124,18 @@ impl Parser {
                 let (pname, pspan) = self.expect_ident("parameter name")?;
                 self.consume(&TokenKind::Colon, "`:`")?;
                 let ty = self.parse_type()?;
+                let default = if matches!(self.peek_kind(), TokenKind::Eq) {
+                    self.advance();
+                    self.skip_newlines();
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
                 params.push(Param {
                     mode,
                     name: pname,
                     ty,
+                    default,
                     span: pspan,
                 });
                 self.skip_newlines();
@@ -180,6 +188,7 @@ impl Parser {
             visibility: Visibility::Public,
             is_unsafe,
             is_ghost,
+            gpu_stage: None,
             name,
             type_params,
             params,
@@ -213,6 +222,7 @@ impl Parser {
         is_must: bool,
         is_compact: bool,
         is_c_layout: bool,
+        is_gpu_layout: bool,
         align: Option<u32>,
         start_span: Span,
     ) -> Result<RecordDecl, ParseError> {
@@ -229,6 +239,7 @@ impl Parser {
             is_must,
             is_compact,
             is_c_layout,
+            is_gpu_layout,
             align,
             type_params,
             fields,
@@ -367,12 +378,16 @@ impl Parser {
             // @sace-calls parse_type_alias
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
             TokenKind::Must | TokenKind::Record => Ok(Item::Record(self.parse_record_with_mods()?)),
-            TokenKind::Ident(w) if w == "compact" || w == "c_layout" || w == "align" => {
+            TokenKind::Ident(w) if matches!(w.as_str(), "compact" | "c_layout" | "gpu_layout" | "align") => {
                 Ok(Item::Record(self.parse_record_with_mods()?))
             }
+            // @sace-calls parse_const_decl
+            TokenKind::Ident(w) if w == "const" => Ok(Item::Const(self.parse_const_decl()?)),
             TokenKind::Ident(w) if w == "global" => Ok(Item::Global(self.parse_global_var(false)?)),
             TokenKind::Ident(w) if w == "thread_local" => Ok(Item::Global(self.parse_global_var(true)?)),
             TokenKind::Ident(w) if w == "export" => Ok(Item::Fn(self.parse_export_fn()?)),
+            // @sace-calls parse_gpu_fn
+            TokenKind::Ident(w) if w == "gpu" => Ok(Item::Fn(self.parse_gpu_fn()?)),
             TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
             TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
             TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {

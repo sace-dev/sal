@@ -82,8 +82,9 @@ pub enum TokenKind {
     /// `;` — only inside `[...]` (the repeated array literal `[value; count]`).
     Semi,
     Colon, // :
-    Dot,   // .
-    DotDot,     // ..
+    Dot,      // .
+    DotDot,   // ..
+    DotDotEq, // ..=
     ColonColon, // ::
     Amp,        // &
     Pipe,       // |
@@ -173,7 +174,7 @@ token_tables! {
         Tilde => ("~", '~'),
     }
     context_single {
-        Semi => ";", Amp => "&", Pipe => "|",
+        Semi => ";", Amp => "&", Pipe => "|", DotDotEq => "..=",
     }
 }
 

@@ -18,7 +18,7 @@
 use super::exprs::collect_expr_root_vars;
 use super::{FnChecker, SymbolTable, builtin_fn_sig};
 use crate::builtins::effects::SECRET_SINK_EFFECTS;
-use crate::ast::{AstChild, CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Pattern, Span, Stmt, TypeExpr, qualify};
+use crate::ast::{AstChild, CallArg, EffectSet, Expr, FnParamType, Param, ParamMode, Span, Stmt, TypeExpr, qualify};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// First name in `tainted` that `expr` mentions.
@@ -31,8 +31,8 @@ fn tainted_root(expr: &Expr, tainted: &BTreeSet<String>) -> Option<String> {
 
 /// The function type a closure literal evaluates to (its `once` flag is irrelevant here).
 fn closure_type(params: &[Param], ret: &TypeExpr, effects: &EffectSet) -> TypeExpr {
-    let params = params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret.clone()), effects: Box::new(effects.clone()), once: false }
+    let params = params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret.clone()), effects: Box::new(effects.clone()), once: false, contracts: Box::default() }
 }
 
 /// What the scan knows at one point of a closure body.
@@ -138,13 +138,15 @@ impl Taint<'_> {
                     let tainted = self.leaked(iter).is_some();
                     self.block(ret, std::slice::from_ref(var), tainted, body);
                 }
+                Stmt::IfLet { pattern, scrutinee, then_body, else_body, .. } => {
+                    let tainted = self.leaked(scrutinee).is_some();
+                    self.block(ret, &pattern.bound_names(), tainted, then_body);
+                    self.block(ret, &[], false, else_body);
+                }
                 Stmt::Match { scrutinee, arms, .. } => {
                     let tainted = self.leaked(scrutinee).is_some();
                     for arm in arms {
-                        let binds = match &arm.pattern {
-                            Pattern::Variant { bindings, .. } => bindings.clone(),
-                            Pattern::Wildcard | Pattern::Int(_) | Pattern::UInt128(_) | Pattern::Bool(_) => Vec::new(),
-                        };
+                        let binds = arm.pattern.bound_names();
                         self.block(ret, &binds, tainted, &arm.body);
                     }
                 }
@@ -181,7 +183,7 @@ impl Taint<'_> {
                     _ => tainted_root(expr, names),
                 }
             }
-            Expr::Var(..) | Expr::If { .. } | Expr::Match { .. } | Expr::Closure { .. } => tainted_root(expr, names),
+            Expr::Var(..) | Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::Closure { .. } => tainted_root(expr, names),
             _ => {
                 let mut found = None;
                 expr.visit_children(|child| {

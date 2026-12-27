@@ -274,11 +274,10 @@ impl Node {
         };
         match expr {
             Expr::Closure { params, ret_type, effects, .. } => FnValue::Yes(Some(TypeExpr::Fn {
-                params: params.iter().map(|p| FnParamType { mode: p.mode, ty: p.ty.clone() }).collect(),
+                params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: p.ty.clone() }).collect(),
                 ret: ret_type.clone(),
                 effects: effects.clone(),
-                once: false,
-            })),
+                once: false, contracts: Box::default() })),
             Expr::Var(name, _) => self.fn_locals.get(name).map_or(FnValue::No, |ty| FnValue::Yes(ty.clone())),
             Expr::Cast { ty: ty @ TypeExpr::Fn { .. }, .. } => FnValue::Yes(Some(ty.clone())),
             // A local shadowing a declared function: either may be the callee (fail closed).
@@ -304,7 +303,7 @@ impl Node {
                     .map(|f| FnValue::Yes(Some(f.ty.clone())))
                     .collect(),
             ),
-            Expr::If { then_body, else_body, .. } => any(vec![tail(then_body), tail(else_body)]),
+            Expr::If { then_body, else_body, .. } | Expr::IfLet { then_body, else_body, .. } => any(vec![tail(then_body), tail(else_body)]),
             Expr::Match { arms, .. } => any(arms.iter().map(|arm| tail(&arm.body)).collect()),
             _ => FnValue::No,
         }

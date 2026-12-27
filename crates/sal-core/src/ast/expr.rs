@@ -1,4 +1,4 @@
-use super::stmt::{MatchArm, Stmt};
+use super::stmt::{MatchArm, Pattern, Stmt};
 use super::types::{EffectSet, Param, ParamMode, Span, TypeExpr};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -139,6 +139,14 @@ pub enum Expr {
         else_body: Vec<Stmt>,
         span: Span,
     },
+    /// Expression-valued `if let Pattern = Expr ... else ... end`.
+    IfLet {
+        pattern: Box<Pattern>,
+        scrutinee: Box<Expr>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+        span: Span,
+    },
     /// Expression-valued exhaustive `match`.
     Match {
         scrutinee: Box<Expr>,
@@ -224,6 +232,7 @@ impl Expr {
             | Self::Old { span: s, .. }
             | Self::Try { span: s, .. }
             | Self::If { span: s, .. }
+            | Self::IfLet { span: s, .. }
             | Self::Match { span: s, .. }
             | Self::ArrayLit { span: s, .. }
             | Self::Closure { span: s, .. }

@@ -13,12 +13,12 @@ use sal_core::{
 };
 
 fn fn_ty(params: &[(ParamMode, &str)], ret: TypeExpr, fx: &[&str], once: bool) -> TypeExpr {
-    let params = params.iter().map(|(mode, t)| FnParamType { mode: *mode, ty: ast::ty(t) }).collect();
-    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(fx)), once }
+    let params = params.iter().map(|(mode, t)| FnParamType { mode: *mode, name: None, ty: ast::ty(t) }).collect();
+    TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(effects_from(fx)), once, contracts: Box::default() }
 }
 
 fn param(mode: ParamMode, name: &str, param_ty: TypeExpr, span: Span) -> Param {
-    Param { mode, name: name.to_string(), ty: param_ty, span }
+    Param { mode, name: name.to_string(), ty: param_ty, default: None, span }
 }
 
 fn var(name: &str, span: Span) -> Expr {
@@ -46,7 +46,7 @@ fn func(name: &str, params: Vec<Param>, ret_ty: TypeExpr, contracts: Vec<Contrac
     let sig = FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false,
+        is_ghost: false, gpu_stage: None,
         type_params: Vec::new(),
         params,
         ret: ret_ty,
@@ -150,7 +150,7 @@ fn escaping_function_values_are_payload_choices_device_targets_reject() {
     let make = func("makeAdder", vec![param(ParamMode::Read, "n", ast::ty("Int32"), S)], adder.clone(), vec![], vec![ret(lambda, S)]);
     let handler = Item::Record(RecordDecl {
         name: "Handler".to_string(),
-        is_must: false, is_compact: false, is_c_layout: false, align: None,
+        is_must: false, is_compact: false, is_c_layout: false, is_gpu_layout: false, align: None,
         type_params: Vec::new(),
         fields: vec![Field { name: "cb".to_string(), ty: adder, is_private: false, is_ghost: false, span: S }],
         invariants: Vec::new(),

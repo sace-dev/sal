@@ -72,6 +72,11 @@ pub(super) fn scan_param(cur: &mut RenameCursor<'_>) {
         callable = at_fn_type(cur);
         scan_type_expr(cur, 0);
     }
+    if *cur_kind(cur) == TokenKind::Eq {
+        bump_tok(cur);
+        // @sace-calls scan_inline_expr
+        super::cabi::scan_inline_expr(cur, true, false);
+    }
     if let Some(name) = name {
         bind_local(cur, &name, 0, callable);
     }
@@ -203,6 +208,12 @@ pub(super) fn scan_fn_type_tail(cur: &mut RenameCursor<'_>, depth: usize) {
     while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
         let start = cur.idx;
         skip_param_mode(cur);
+        if matches!(cur_kind(cur), TokenKind::Ident(_))
+            && matches!(cur.tokens.get(cur.idx.saturating_add(1)).map(|t| &t.kind), Some(TokenKind::Colon))
+        {
+            bump_tok(cur); // optional Fn param name: binder, never rename
+            bump_tok(cur); // `:`
+        }
         scan_type_expr(cur, depth + 1);
         skip_line_breaks(cur);
         if *cur_kind(cur) == TokenKind::Comma {
@@ -219,6 +230,11 @@ pub(super) fn scan_fn_type_tail(cur: &mut RenameCursor<'_>, depth: usize) {
         scan_type_expr(cur, depth + 1);
     }
     skip_effects(cur);
+    while matches!(cur_kind(cur), TokenKind::Requires | TokenKind::Ensures) {
+        bump_tok(cur);
+        // @sace-calls scan_inline_expr
+        super::cabi::scan_inline_expr(cur, true, true);
+    }
 }
 
 /// A closure literal `function(params) returns R [effects ...] do ... end`: renames its

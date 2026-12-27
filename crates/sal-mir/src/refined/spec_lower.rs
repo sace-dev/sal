@@ -108,12 +108,12 @@ fn contract_expr_for_type(
                 scrutinee: Box::new(Expr::Var(var_name.to_string(), span)),
                 arms: vec![
                     MatchArm {
-                        pattern: Pattern::Variant { name: "Some".to_string(), bindings: vec!["$ref_v".to_string()] },
+                        pattern: Pattern::simple_variant("Some", vec!["$ref_v".to_string()]), guard: None,
                         body: vec![Stmt::Expr { expr: inner, span }],
                         span,
                     },
                     MatchArm {
-                        pattern: Pattern::Wildcard,
+                        pattern: Pattern::Wildcard, guard: None,
                         body: vec![Stmt::Expr { expr: Expr::BoolLit(true, span), span }],
                         span,
                     },
@@ -130,21 +130,21 @@ fn contract_expr_for_type(
             let mut arms = Vec::new();
             if let Some(p) = ok_pred {
                 arms.push(MatchArm {
-                    pattern: Pattern::Variant { name: "Ok".to_string(), bindings: vec!["$ref_v".to_string()] },
+                    pattern: Pattern::simple_variant("Ok", vec!["$ref_v".to_string()]), guard: None,
                     body: vec![Stmt::Expr { expr: p, span }],
                     span,
                 });
             }
             if let Some(p) = err_pred {
                 arms.push(MatchArm {
-                    pattern: Pattern::Variant { name: "Err".to_string(), bindings: vec!["$ref_e".to_string()] },
+                    pattern: Pattern::simple_variant("Err", vec!["$ref_e".to_string()]), guard: None,
                     body: vec![Stmt::Expr { expr: p, span }],
                     span,
                 });
             }
             if arms.len() < 2 {
                 arms.push(MatchArm {
-                    pattern: Pattern::Wildcard,
+                    pattern: Pattern::Wildcard, guard: None,
                     body: vec![Stmt::Expr { expr: Expr::BoolLit(true, span), span }],
                     span,
                 });
@@ -215,7 +215,7 @@ fn erase_nested_in_expr(expr: &mut Expr, widths: &BTreeMap<String, IntWidth>) {
             erase_nested_in_expr(callee, widths);
             args.iter_mut().for_each(|a| erase_nested_in_expr(&mut a.expr, widths));
         }
-        Expr::If { cond, then_body, else_body, .. } => {
+        Expr::If { cond, then_body, else_body, .. } | Expr::IfLet { scrutinee: cond, then_body, else_body, .. } => {
             erase_nested_in_expr(cond, widths);
             erase_nested_in_stmts(then_body, widths);
             erase_nested_in_stmts(else_body, widths);
@@ -248,7 +248,7 @@ fn erase_nested_in_stmts(stmts: &mut [Stmt], widths: &BTreeMap<String, IntWidth>
                 erase_nested_in_expr(target, widths);
                 erase_nested_in_expr(value, widths);
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If { cond, then_body, else_body, .. } | Stmt::IfLet { scrutinee: cond, then_body, else_body, .. } => {
                 erase_nested_in_expr(cond, widths);
                 erase_nested_in_stmts(then_body, widths);
                 erase_nested_in_stmts(else_body, widths);

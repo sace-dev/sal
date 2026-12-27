@@ -7,7 +7,7 @@
 use super::FnChecker;
 use super::exprs::{collect_expr_root_vars, expr_contains_try};
 use super::match_stmt::check_match_stmt;
-use crate::ast::{AstChild, Expr, Span, Stmt, TypeExpr};
+use crate::ast::{AstChild, Expr, MatchArm, Pattern, Span, Stmt, TypeExpr};
 use std::collections::BTreeSet;
 
 /// Internal bottom type of diverging branches; it unifies with every type.
@@ -150,6 +150,18 @@ fn branch_expr_type(
             }
             ("if", checker.check_if_stmt(cond, then_body, else_body, *span, Some(&mut values)))
         }
+        Expr::IfLet { pattern, scrutinee, then_body, else_body, span } => {
+            if else_body.is_empty() {
+                let _ = checker.check_expr(scrutinee);
+                checker.push(*span, "`if let` expression requires an `else` branch", Some("add `else` with a value so every path produces one".to_string()));
+                return None;
+            }
+            let arms = [
+                MatchArm { pattern: (**pattern).clone(), guard: None, body: then_body.clone(), span: *span },
+                MatchArm { pattern: Pattern::Wildcard, guard: None, body: else_body.clone(), span: *span },
+            ];
+            ("if", check_match_stmt(checker, scrutinee, &arms, *span, Some(&mut values)))
+        }
         Expr::Match { scrutinee, arms, span } => {
             ("match", check_match_stmt(checker, scrutinee, arms, *span, Some(&mut values)))
         }
@@ -212,7 +224,7 @@ pub(super) fn walk_branch_expr(expr: &Expr, on_stmt: &mut dyn FnMut(&Stmt), on_e
         }
     }
     match expr {
-        Expr::If { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => expr.visit_children(|child| match child {
+        Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::ArrayLit { .. } => expr.visit_children(|child| match child {
             AstChild::Expr(e) => on_expr(e),
             AstChild::Block(b) => walk_block(b, on_stmt, on_expr),
         }),

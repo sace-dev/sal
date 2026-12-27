@@ -253,6 +253,11 @@ fn lex_symbol_or_error(
             return Err(LexError { line: start_span.line, col: start_span.col, message: msg.to_string() });
         }
     }
+    if cur.bytes.get(cur.pos..cur.pos + 3) == Some(b"..=") {
+        cur.pos += 3;
+        cur.col += 3;
+        return Ok(Token { kind: TokenKind::DotDotEq, span: start_span });
+    }
     if let Some(two) = cur.bytes.get(cur.pos..cur.pos + 2) {
         if two == b"->" {
             return Err(LexError {
