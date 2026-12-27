@@ -115,7 +115,7 @@ fn stmts_mention_decimal(stmts: &[Stmt]) -> bool {
 #[must_use]
 pub fn module_uses_decimal(sal_mod: &Module) -> bool {
     sal_mod.items.iter().any(|item| {
-        if matches!(item, Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_)) {
+        if matches!(item, Item::Test(_) | Item::Law(_) | Item::Use(_)) {
             return false;
         }
         let mut sig_dec = false;

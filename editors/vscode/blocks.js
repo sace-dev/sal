@@ -90,10 +90,10 @@ function scanBlocks(text) {
           if (lineIdx > open.line) labels.push({ line: lineIdx, label: open.label, unmatched: false });
         }
       } else if (w === 'function') {
-        if ((prev && prev.text === 'extern') || (stack.length && stack[stack.length - 1].kind === 'interface')) continue;
+        if (prev && prev.text === 'extern') continue;
         const lbl = next && next.text === '(' ? summarize('function' + extractParens(code, next.start)) : next && next.kind === 'word' ? 'function ' + next.text : 'function';
         push('function', lbl);
-      } else if (w === 'record' || w === 'choice' || w === 'interface') {
+      } else if (w === 'record' || w === 'choice') {
         push(w, next && next.kind === 'word' ? w + ' ' + next.text : w);
       } else if (w === 'namespace' && i === 0 && next && next.kind === 'word') {
         let ns = next.text;

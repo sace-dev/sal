@@ -105,10 +105,6 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
                 .collect();
             format!("{k} {}{}[{}]", c.name, type_param_list(&c.type_params), variants.join("|"))
         }
-        Item::Interface(i) => {
-            let ms: Vec<String> = i.methods.iter().map(format_fn_sig).collect();
-            format!("interface {}[{}]", i.name, ms.join(";"))
-        }
         Item::Fn(f) => {
             let mut s = match &f.export_name {
                 Some(c_name) => format!("export {c_name:?} {}", format_fn_sig(&f.sig)),
@@ -227,7 +223,7 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
             }
         }
         Item::Global(g) => collect_expr_refs(&g.value, &mut refs),
-        Item::Unit(_) | Item::Choice(_) | Item::Interface(_) | Item::ExternFn(_) | Item::Use(_) => {}
+        Item::Unit(_) | Item::Choice(_) | Item::ExternFn(_) | Item::Use(_) => {}
     }
     let mut out = refs.out;
     out.retain(|r| r.name != item.name());

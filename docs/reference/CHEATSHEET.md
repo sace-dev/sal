@@ -12,7 +12,7 @@ Quick lookup for SAL syntax, types, intrinsics, contracts, and CLI commands. See
 | Construct | Syntax |
 | --- | --- |
 | Unit / Refined / Record | `unit Cents: Int` · `type Port = UInt16 where self >= 1 and self <= 65535` · `record Pair<a, b> ... end` · `must record Token ... end` |
-| Choice / Interface | `choice Status<a> Ok(val: a) Err(code: Int) end` · `interface Reader ... end` |
+| Choice | `choice Status<a> Ok(val: a) Err(code: Int) end` |
 | Function | `function f<a>(mode x: a) returns Int effects [alloc] [do] ... end` (`do` optional) |
 | Target override | `function f(x: Int) returns Int default ... target(wasm) ... end` (no `do` after `default`) |
 | Extern function | `extern function write(text: StrSlice) returns Unit effects [io, ffi]` (`private extern` allowed) |

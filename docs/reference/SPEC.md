@@ -13,7 +13,7 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 
 | Top-level item | Symbol namespace | Notes |
 | --- | --- | --- |
-| `unit`, `type` (refined alias), `record`, `must record`, `choice`, `interface` | `type` | Nominal types, refined bounded integers (`where`), algebraic sums, and method contracts. |
+| `unit`, `type` (refined alias), `record`, `must record`, `choice` | `type` | Nominal types, refined bounded integers (`where`), and algebraic sums. |
 | `function`, `extern function` | `value` | Checked functions and typed host FFI boundaries. |
 | `test` | `test` | Parameterless test bodies (`sal test`); always public, not callable. |
 | `law` | `law` | Universally quantified specifications; always public, not callable. |
@@ -26,7 +26,7 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 
 - `--` begins a line comment. Indentation is non-significant, and blocks close with `end`.
 - Canonical names use complete English words without underscores: `PascalCase` for types, units, and variants; `camelCase` for functions, locals, parameters, and fields.
-- **`do` rules.** `do` is optional before a `function` or `test` body and **mandatory** before a closure literal body (`function(...) [returns T] [effects ...] do ... end`). Records, choices, interfaces, `if`, `while`, `for`, `match`, `namespace`, `law`, and `default` / `target(...)` override bodies open directly without `do`.
+- **`do` rules.** `do` is optional before a `function` or `test` body and **mandatory** before a closure literal body (`function(...) [returns T] [effects ...] do ... end`). Records, choices, `if`, `while`, `for`, `match`, `namespace`, `law`, and `default` / `target(...)` override bodies open directly without `do`.
 - **Punctuation.** Statement semicolons are outside the grammar (`;` is valid exclusively inside `[value; count]` repeat array literals). Braces are outside statement and expression grammar *except* inside `$"..."` interpolated strings, where `{expr}` interpolates an expression and `{{` / `}}` escape literal braces.
 - **Contextual words.** `namespace`, `public`, `private`, `use`, `type`, `where`, `defer`, `in`, `implies`, `default`, `target`, `test`, `law`, `proof`, `auto`, `lean`, `tested`, `var`, `invariant`, `decreases`, `forall`, and `exists` are contextual and remain usable as ordinary identifiers elsewhere.
 - **Expression-valued `if` and `match`.** Both work as statements or expressions. Expression `if` requires `else`; `match` must be exhaustive (all variants or a `case _` / `else` catch-all; open integer domains require a catch-all). Each arm's last statement yields its value, all arms unify to one type, and bare integer literals inherit a typed sibling's or expected result's width with compile-time range checks.
@@ -57,7 +57,7 @@ SAL is symbol-addressed: every top-level declaration carries stable identity (`s
 
 **Generics and nested destructuring.** `record`, `choice`, and `function` declarations accept Gleam-style lowercase opaque type parameters (`<a>`, `<a, b>`), explicit or inferred in order of first appearance in function signatures, and lower via monomorphization. Any function type parameter not physically contained in a `read` or `edit` parameter may instantiate to a linear `must` type and is checked linearly in the generic body. `let` record destructuring supports arbitrary nesting (`let Outer(a, inner: Inner(b, c: _)) = take src`).
 
-**Method / UFCS resolution.** `receiver.method(args...)` (with `receiver: T`) resolves in 5 steps: (1) interface method if `T` is an interface, (2) `Fn`-typed record field call, (3) built-in type method, (4) nominal type-namespace UFCS (`N::method` for a record/choice/unit in `N`), (5) current-namespace (`caller_ns::method`) or root UFCS matching parameter 0. MVS receiver-mode rules are never relaxed: `edit` methods require a mutable place (`var` or `edit` param), and `take` methods reject implicit moves.
+**Method / UFCS resolution.** `receiver.method(args...)` (with `receiver: T`) resolves in 4 steps: (1) `Fn`-typed record field call, (2) built-in type method, (3) nominal type-namespace UFCS (`N::method` for a record/choice/unit in `N`), (4) current-namespace (`caller_ns::method`) or root UFCS matching parameter 0. MVS receiver-mode rules are never relaxed: `edit` methods require a mutable place (`var` or `edit` param), and `take` methods reject implicit moves.
 
 **FFI (`extern function`).** User `extern function` and `private extern function` declarations must declare `effects [ffi]` and use C-ABI-compatible parameter and return types. Names prefixed with `sal_std_` are reserved for `namespace stdlib.*`, where subsystem policy enforces effect budgets and permits `String`/`Bytes`/`Secret` handles. Names prefixed with `sal_rt_` are reserved for the runtime; only its allocation probes, releases, hash helpers and fiber calls (`effects [concurrent]`) may be declared, with their exact signatures.
 
@@ -69,7 +69,7 @@ Structural equality (`==`, `!=`, `assertEq`), ordering (`<`, `<=`, `>`, `>=`), a
 
 | Trait | Supported shapes | Exact exclusions |
 | --- | --- | --- |
-| `Eq` | Scalars, `String`, `Bytes`, `Decimal`, `StrSlice`, `Id<T>`, units, `Array`, concrete records/choices, `Option`, `Result`, `Own`. | `Secret<T>` (or any secret-bearing aggregate), linear `must` values, opaque type parameters, interfaces, `Fn`/`FnOnce`, `List`/`Map`/`Set`/`Queue`/`Pool`/`Slice`. |
+| `Eq` | Scalars, `String`, `Bytes`, `Decimal`, `StrSlice`, `Id<T>`, units, `Array`, concrete records/choices, `Option`, `Result`, `Own`. | `Secret<T>` (or any secret-bearing aggregate), linear `must` values, opaque type parameters, `Fn`/`FnOnce`, `List`/`Map`/`Set`/`Queue`/`Pool`/`Slice`. |
 | `Ord` | Lexicographic over `Eq` shapes (choice variants in declaration order, then fields; `None < Some`; `Ok < Err`); top-level scalar floats and float units retain IEEE `<`. | All `Eq` exclusions, plus `StrSlice`, `Id<T>`, and floats inside any aggregate (NaN breaks total order). |
 | `Hash` | `Eq` shapes without floats or `Id<T>`. | All `Eq` exclusions, plus `Float`, `Float32`, `Float64` (top-level or nested; NaN/`-0.0`) and `Id<T>`. |
 

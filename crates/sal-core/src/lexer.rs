@@ -21,7 +21,6 @@ pub enum TokenKind {
     Record,
     Must,
     Choice,
-    Interface,
     Function,
     Returns,
     Extern,
@@ -153,7 +152,7 @@ macro_rules! token_tables {
 token_tables! {
     keywords {
         Unit => "unit", Record => "record", Must => "must", Choice => "choice",
-        Interface => "interface", Function => "function", Returns => "returns", Extern => "extern",
+        Function => "function", Returns => "returns", Extern => "extern",
         Effects => "effects", NoneKw => "none", Requires => "requires", Ensures => "ensures",
         Do => "do", End => "end", Let => "let", Mut => "mut", If => "if", Else => "else",
         Match => "match", Case => "case", While => "while", Return => "return", Read => "read",

@@ -396,14 +396,6 @@ impl UseExpander<'_> {
                     }
                 }
             }
-            Item::Interface(iface) => {
-                for m in &mut iface.methods {
-                    for p in &mut m.params {
-                        self.ty(&mut p.ty, p.span);
-                    }
-                    self.ty(&mut m.ret, m.span);
-                }
-            }
             Item::Fn(function) => {
                 self.sig(&mut function.sig);
                 for clause in &mut function.contracts {

@@ -1,11 +1,12 @@
+mod cabi;
+
 use super::generics::infer_fn_type_params;
 use super::{ParseError, Parser};
 use crate::ast::{
-    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FnDecl, FnSig, GlobalDecl,
-    InterfaceDecl, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
+    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FnDecl, FnSig, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
 };
 use crate::lexer::TokenKind;
-use crate::ast::TypeAliasDecl;
+use cabi::parse_type_alias;
 use std::collections::BTreeSet;
 
 impl Parser {
@@ -236,92 +237,6 @@ impl Parser {
         })
     }
 
-    fn parse_record_with_mods(&mut self) -> Result<RecordDecl, ParseError> {
-        let start_span = self.peek().span;
-        let (mut is_must, mut is_compact, mut is_c_layout, mut align) = (false, false, false, None);
-        loop {
-            match self.peek_kind() {
-                TokenKind::Must if !is_must => {
-                    is_must = true;
-                    self.advance();
-                }
-                TokenKind::Ident(w) if w == "compact" && !is_compact => {
-                    is_compact = true;
-                    self.advance();
-                }
-                TokenKind::Ident(w) if w == "c_layout" && !is_c_layout => {
-                    is_c_layout = true;
-                    self.advance();
-                }
-                TokenKind::Ident(w) if w == "align" && align.is_none() => {
-                    self.advance();
-                    self.consume(&TokenKind::LParen, "`(` after `align`")?;
-                    let n = match self.peek_kind().clone() {
-                        TokenKind::Int(v) if v > 0 => {
-                            let sp = self.advance().span;
-                            u32::try_from(v).map_err(|_| ParseError {
-                                line: sp.line,
-                                col: sp.col,
-                                message: format!("invalid `align` value `{v}`"),
-                            })?
-                        }
-                        TokenKind::Int(v) => {
-                            return self.err(format!("`align` value must be a positive integer (> 0), got `{v}`"));
-                        }
-                        other => {
-                            return self.err(format!("expected positive integer inside `align(...)`, found {other}"));
-                        }
-                    };
-                    self.consume(&TokenKind::RParen, "`)` after alignment")?;
-                    align = Some(n);
-                }
-                _ => break,
-            }
-        }
-        self.parse_record(is_must, is_compact, is_c_layout, align, start_span)
-    }
-
-    fn parse_global_var(&mut self, is_thread_local: bool) -> Result<GlobalDecl, ParseError> {
-        let span = self.advance().span;
-        let kw = if is_thread_local { "thread_local" } else { "global" };
-        match self.peek_kind() {
-            TokenKind::Ident(w) if w == "var" => {
-                self.advance();
-            }
-            other => return self.err(format!("expected `var` after `{kw}`, found {other}")),
-        }
-        let (name, _) = self.expect_ident("global variable name")?;
-        self.consume(&TokenKind::Colon, "`:`")?;
-        let ty = self.parse_type()?;
-        self.consume(&TokenKind::Eq, "`=`")?;
-        let value = self.parse_expr()?;
-        Ok(GlobalDecl {
-            name,
-            is_thread_local,
-            ty,
-            value,
-            namespace: Vec::new(),
-            visibility: Visibility::Public,
-            span,
-        })
-    }
-
-    fn parse_export_fn(&mut self) -> Result<FnDecl, ParseError> {
-        let span = self.advance().span;
-        let TokenKind::Str(c_name) = self.peek_kind().clone() else {
-            return self.err("expected C symbol name string after `export`, e.g. `export \"c_name\" function ...`");
-        };
-        self.advance();
-        let is_unsafe = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "unsafe");
-        if is_unsafe {
-            self.advance();
-        }
-        let mut f = self.parse_fn(is_unsafe, false)?;
-        f.export_name = Some(c_name);
-        f.sig.span = span;
-        Ok(f)
-    }
-
     pub(super) fn parse_choice(&mut self, is_ghost: bool) -> Result<ChoiceDecl, ParseError> {
         let span = self.consume(&TokenKind::Choice, "`choice`")?;
         let name = self.expect_ident("choice name")?.0;
@@ -369,30 +284,6 @@ impl Parser {
             is_ghost,
             type_params,
             variants,
-            span,
-        })
-    }
-
-    fn parse_interface(&mut self) -> Result<InterfaceDecl, ParseError> {
-        let span = self.consume(&TokenKind::Interface, "`interface`")?;
-        let name = self.expect_ident("interface name")?.0;
-        self.skip_newlines();
-        let mut methods = Vec::new();
-        while !matches!(self.peek_kind(), TokenKind::End | TokenKind::Eof) {
-            let (is_unsafe, is_ghost) = match self.peek_kind() {
-                TokenKind::Ident(w) if w == "unsafe" => { self.advance(); (true, false) }
-                TokenKind::Ident(w) if w == "ghost" => { self.advance(); (false, true) }
-                _ => (false, false),
-            };
-            methods.push(self.parse_signature(is_unsafe, is_ghost)?);
-            self.skip_newlines();
-        }
-        self.consume(&TokenKind::End, "`end`")?;
-        Ok(InterfaceDecl {
-            namespace: Vec::new(),
-            visibility: Visibility::Public,
-            name,
-            methods,
             span,
         })
     }
@@ -466,6 +357,9 @@ impl Parser {
         })
     }
 
+    // @sace-calls parse_record_with_mods
+    // @sace-calls parse_global_var
+    // @sace-calls parse_export_fn
     pub fn parse_decl(&mut self) -> Result<Item, ParseError> {
         self.skip_newlines();
         match self.peek_kind() {
@@ -480,7 +374,6 @@ impl Parser {
             TokenKind::Ident(w) if w == "thread_local" => Ok(Item::Global(self.parse_global_var(true)?)),
             TokenKind::Ident(w) if w == "export" => Ok(Item::Fn(self.parse_export_fn()?)),
             TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
-            TokenKind::Interface => Ok(Item::Interface(self.parse_interface()?)),
             TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
             TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {
                 let w = w.clone();
@@ -514,38 +407,8 @@ impl Parser {
                 self.err("SAL uses `function name(...) returns Type do ... end` for functions")
             }
             other => self.err(format!(
-                "expected top-level declaration (`unit`, `record`, `must record`, `choice`, `interface`, `function`, `extern function`, `test`, `law`), found {other}"
+                "expected top-level declaration (`unit`, `record`, `must record`, `choice`, `function`, `extern function`, `test`, `law`), found {other}"
             )),
         }
     }
-}
-
-/// `[public|private] type Name = Base [where pred]`
-fn parse_type_alias(p: &mut Parser) -> Result<TypeAliasDecl, ParseError> {
-    let span = p.advance().span;
-    let (name, name_span) = p.expect_ident("type alias name")?;
-    if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-        return Err(ParseError {
-            line: name_span.line,
-            col: name_span.col,
-            message: format!("type alias name `{name}` must start with an uppercase letter"),
-        });
-    }
-    p.consume(&TokenKind::Eq, "`=`")?;
-    let base = p.parse_type()?;
-    let predicate = if matches!(p.peek_non_newline_kind(), TokenKind::Ident(w) if w == "where") {
-        p.skip_newlines();
-        p.advance();
-        Some(p.parse_expr()?)
-    } else {
-        None
-    };
-    Ok(TypeAliasDecl {
-        visibility: Visibility::Public,
-        namespace: Vec::new(),
-        name,
-        base,
-        predicate,
-        span,
-    })
 }

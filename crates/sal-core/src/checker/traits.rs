@@ -54,9 +54,6 @@ impl SymbolTable {
             TypeExpr::Named(n) if n == "StrSlice" && tr == StructuralTrait::Ord => {
                 Some("`StrSlice` has no structural ordering; compare with `strSliceEquals`".to_string())
             }
-            TypeExpr::Named(n) if self.interfaces.contains_key(n) => {
-                Some(format!("interface `{n}` has no structural {}", tr.label()))
-            }
             TypeExpr::Generic { name, .. } => match name.as_str() {
                 "Secret" => Some(format!("secret-containing values have no structural {}", tr.label())),
                 "Id" if tr != StructuralTrait::Eq => Some(format!("`{cur}` has no structural {}", tr.label())),

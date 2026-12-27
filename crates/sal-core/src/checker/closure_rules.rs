@@ -164,7 +164,7 @@ impl FnChecker<'_> {
 
     /// The declared result type of a call through a local function value, a declaration, a
     /// polymorphic or monomorphic built-in, a closure literal, a function-valued place
-    /// (`(h.cb)()`), an interface method or a record's `Fn` field (`h.cb()`).
+    /// (`(h.cb)()`) or a record's `Fn` field (`h.cb()`).
     // @sace-calls poly_builtin_sig
     // @sace-calls builtin_fn_sig
     // @sace-calls shadowed_callee
@@ -190,11 +190,6 @@ impl FnChecker<'_> {
             },
             Expr::MethodCall { receiver, method, .. } => {
                 let recv = self.value_type(receiver)?;
-                if let TypeExpr::Named(iface) = &recv
-                    && let Some(decl) = self.table.interfaces.get(iface)
-                {
-                    return decl.methods.iter().find(|m| m.name == *method).map(|m| m.ret.clone());
-                }
                 if let Some((_, fields)) = self.table.record_instance(&recv)
                     && let Some(ty) = fields.iter().find(|f| f.name == *method).and_then(|f| fn_ret(&f.ty))
                 {

@@ -155,7 +155,7 @@ impl FnChecker<'_> {
         );
     }
 
-    /// A user, `extern` or interface callee with `effects [alloc]` may free or grow a handle
+    /// A user or `extern` callee with `effects [alloc]` may free or grow a handle
     /// it receives as `read`; no live slice may borrow the argument's storage meanwhile.
     // @sace-calls check_not_borrowed
     pub(super) fn check_alloc_callee_arg(&mut self, sig: &FnSig, arg: &CallArg, mode: ParamMode, ty: &TypeExpr) {

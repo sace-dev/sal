@@ -26,7 +26,7 @@ end
 }
 
 #[test]
-fn rename_type_unit_record_choice_interface_and_contracts() {
+fn rename_type_unit_record_choice_and_contracts() {
     let adapter = SalAdapter::new();
     let unit_def = "unit Cents: Int\n";
     let (unit_out, unit_n) = adapter
@@ -66,26 +66,8 @@ end
 }
 
 #[test]
-fn rename_handles_contracts_old_method_calls_and_interface_methods() {
+fn rename_handles_contracts_old_and_method_calls() {
     let adapter = SalAdapter::new();
-    let iface = "\
-interface Store
-  function x(s: Store) returns Int
-end
-";
-    let (iface_unchanged, iface_n) = adapter
-        .rename_symbol_body("sal", iface, "x", "y", false)
-        .expect("interface method name must stay intact");
-    assert_eq!(iface_n, 0, "{iface_unchanged}");
-    assert_eq!(iface_unchanged, iface);
-
-    let (iface_renamed, iface_type_n) = adapter
-        .rename_symbol_body("sal", iface, "Store", "Vault", true)
-        .expect("rename interface type");
-    assert_eq!(iface_type_n, 2, "{iface_renamed}");
-    assert!(iface_renamed.contains("interface Vault"), "{iface_renamed}");
-    assert!(iface_renamed.contains("function x(s: Vault)"), "{iface_renamed}");
-
     let fn_with_contracts = "\
 -- café x() comment
 function check(x: Int, s: Store) returns Int

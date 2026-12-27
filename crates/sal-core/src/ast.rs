@@ -1,3 +1,4 @@
+mod decls;
 mod expr;
 mod fiber;
 mod spans;
@@ -5,6 +6,7 @@ mod stmt;
 mod types;
 mod walk;
 
+pub use decls::{GlobalDecl, TargetOverride};
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use fiber::{FiberArm, FiberKind, FiberStmt, FiberWait};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
@@ -43,7 +45,6 @@ pub enum Item {
     TypeAlias(TypeAliasDecl),
     Record(RecordDecl),
     Choice(ChoiceDecl),
-    Interface(InterfaceDecl),
     Fn(FnDecl),
     ExternFn(FnSig),
     /// `test "name" [effects ...] ... end`, run by the interpreter's test runner.
@@ -64,7 +65,6 @@ impl Item {
             Self::TypeAlias(t) => &t.name,
             Self::Record(r) => &r.name,
             Self::Choice(c) => &c.name,
-            Self::Interface(i) => &i.name,
             Self::Fn(f) => &f.sig.name,
             Self::ExternFn(sig) => &sig.name,
             Self::Test(t) => &t.name,
@@ -81,7 +81,6 @@ impl Item {
             Self::Record(r) if r.is_must => "must_record",
             Self::Record(_) => "record",
             Self::Choice(_) => "choice",
-            Self::Interface(_) => "interface",
             Self::Fn(_) => "fn",
             Self::ExternFn(_) => "extern_fn",
             Self::Test(_) => "test",
@@ -94,7 +93,7 @@ impl Item {
 
     pub fn namespace(&self) -> &'static str {
         match self {
-            Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) | Self::Interface(_) => "type",
+            Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) => "type",
             Self::Fn(_) | Self::ExternFn(_) | Self::Global(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
@@ -110,7 +109,6 @@ impl Item {
             Self::TypeAlias(t) => t.visibility,
             Self::Record(r) => r.visibility,
             Self::Choice(c) => c.visibility,
-            Self::Interface(i) => i.visibility,
             Self::Fn(f) => f.sig.visibility,
             Self::ExternFn(sig) => sig.visibility,
             Self::Test(_) | Self::Law(_) => Visibility::Public,
@@ -127,7 +125,6 @@ impl Item {
             Self::TypeAlias(t) => &t.namespace,
             Self::Record(r) => &r.namespace,
             Self::Choice(c) => &c.namespace,
-            Self::Interface(i) => &i.namespace,
             Self::Fn(f) => &f.sig.namespace,
             Self::ExternFn(sig) => &sig.namespace,
             Self::Test(t) => &t.namespace,
@@ -150,7 +147,6 @@ impl Item {
             Self::TypeAlias(t) => (&mut t.namespace, Some(&mut t.visibility)),
             Self::Record(r) => (&mut r.namespace, Some(&mut r.visibility)),
             Self::Choice(c) => (&mut c.namespace, Some(&mut c.visibility)),
-            Self::Interface(i) => (&mut i.namespace, Some(&mut i.visibility)),
             Self::Fn(f) => (&mut f.sig.namespace, Some(&mut f.sig.visibility)),
             Self::ExternFn(sig) => (&mut sig.namespace, Some(&mut sig.visibility)),
             Self::Test(t) => (&mut t.namespace, None),
@@ -170,7 +166,6 @@ impl Item {
             Self::TypeAlias(t) => t.span,
             Self::Record(r) => r.span,
             Self::Choice(c) => c.span,
-            Self::Interface(i) => i.span,
             Self::Fn(f) => f.sig.span,
             Self::ExternFn(sig) => sig.span,
             Self::Test(t) => t.span,
@@ -248,18 +243,6 @@ pub struct ChoiceDecl {
     pub variants: Vec<ChoiceVariant>,
     #[serde(default)] pub namespace: Vec<String>,
     #[serde(default)] pub visibility: Visibility,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterfaceDecl {
-    pub name: String,
-    pub methods: Vec<FnSig>,
-    /// Logical namespace path (`namespace a.b ... end`); empty at top level.
-    #[serde(default)]
-    pub namespace: Vec<String>,
-    #[serde(default)]
-    pub visibility: Visibility,
     pub span: Span,
 }
 
@@ -468,29 +451,5 @@ pub struct TypeAliasDecl {
     pub base: TypeExpr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicate: Option<Expr>,
-    pub span: Span,
-}
-
-/// Target-specific body override (`target(wasm) ...`) checked against the enclosing
-/// function's shared signature, effects, and contracts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TargetOverride {
-    pub target: crate::targets::TargetId,
-    pub body: Vec<Stmt>,
-    pub span: Span,
-}
-
-/// `[public|private] (global|thread_local) var name: Type = expr`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GlobalDecl {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_thread_local: bool,
-    pub ty: TypeExpr,
-    pub value: Expr,
-    #[serde(default)]
-    pub namespace: Vec<String>,
-    #[serde(default)]
-    pub visibility: Visibility,
     pub span: Span,
 }

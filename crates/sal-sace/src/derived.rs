@@ -85,7 +85,7 @@ pub(crate) fn rebind_dead_ref_callers(
 }
 
 /// The words that declare a type, before its name.
-const TYPE_KEYWORDS: [&str; 5] = ["record", "choice", "unit", "type", "interface"];
+const TYPE_KEYWORDS: [&str; 4] = ["record", "choice", "unit", "type"];
 
 /// What may stand before a variant on its line in a `choice`.
 const VARIANT_INDENTS: [&str; 8] = ["", "  ", "   ", "    ", "      ", "        ", "\t", "\t\t"];

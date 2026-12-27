@@ -1,7 +1,7 @@
 use super::resolve::{NameIndex, resolve_fn_sig, resolve_item};
 use super::{CheckError, Diagnostic, diag};
 use crate::ast::{
-    ChoiceDecl, FnDecl, FnSig, InterfaceDecl, Item, RecordDecl, Span, TypeExpr, UnitDecl,
+    ChoiceDecl, FnDecl, FnSig, Item, RecordDecl, Span, TypeExpr, UnitDecl,
 };
 use crate::ast::TypeAliasDecl;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,6 @@ pub struct SymbolTable {
     pub type_aliases: BTreeMap<String, TypeAliasDecl>,
     pub records: BTreeMap<String, RecordDecl>,
     pub choices: BTreeMap<String, ChoiceDecl>,
-    pub interfaces: BTreeMap<String, InterfaceDecl>,
     pub functions: BTreeMap<String, FnSig>,
     pub variants_to_choice: BTreeMap<String, String>,
     /// Namespace and visibility of every declaration, by qualified name.
@@ -120,12 +119,6 @@ impl SymbolTable {
                     let (name, span) = (c.name.clone(), c.span);
                     if table.choices.insert(name.clone(), c).is_some() {
                         diags.push(diag(&name, span, format!("duplicate choice `{name}`"), None));
-                    }
-                }
-                Header::Item(Item::Interface(i)) => {
-                    let (name, span) = (i.name.clone(), i.span);
-                    if table.interfaces.insert(name.clone(), i).is_some() {
-                        diags.push(diag(&name, span, format!("duplicate interface `{name}`"), None));
                     }
                 }
                 Header::Item(_) => {}

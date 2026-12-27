@@ -11,7 +11,7 @@ Normative boundary between SAL's compiler, SACE symbol storage, derived portabil
 
 `SalAdapter` ([crates/sal-sace/src/lib.rs](../../crates/sal-sace/src/lib.rs)) is a zero-sized, lock-free `Send + Sync` SACE `LanguageAdapter` (`SoundnessMode::StaticSound`).
 
-- **Symbol IDs and containers.** Every SAL symbol is addressed as `sal:<namespace>:<qualified_name>`, where `<namespace>` is `type` (`unit`, `type_alias`, `record`, `must_record`, `choice`, `interface`), `value` (`fn`, `extern_fn`), `test`, or `law`, and `<qualified_name>` is `a::b::name` (or plain `name` at top level). Lexical imports use `sal:use:<path_meta>:<qualified_name>`, symbol-stored workspace manifests use `sal:manifest:<name>` ([crates/sal-sace/src/manifest.rs](../../crates/sal-sace/src/manifest.rs)), and containers use `ctr:<path_meta>` ([crates/sal-sace/src/import.rs](../../crates/sal-sace/src/import.rs)).
+- **Symbol IDs and containers.** Every SAL symbol is addressed as `sal:<namespace>:<qualified_name>`, where `<namespace>` is `type` (`unit`, `type_alias`, `record`, `must_record`, `choice`), `value` (`fn`, `extern_fn`), `test`, or `law`, and `<qualified_name>` is `a::b::name` (or plain `name` at top level). Lexical imports use `sal:use:<path_meta>:<qualified_name>`, symbol-stored workspace manifests use `sal:manifest:<name>` ([crates/sal-sace/src/manifest.rs](../../crates/sal-sace/src/manifest.rs)), and containers use `ctr:<path_meta>` ([crates/sal-sace/src/import.rs](../../crates/sal-sace/src/import.rs)).
 - **Visibility.** Stored as `"pub"` (default `public`) or `"private"`; `is_public` accepts `"pub"` / `"public"`.
 
 | Operation | Surface | Role |
@@ -78,7 +78,7 @@ A symbol's `CapabilityTier` is the maximum tier required across itself and its d
 | `Core64` | Adds 64-bit scalars, `Int128`/`UInt128`, and `Decimal` | CPU, WASM, JVM |
 | `Alloc` | Adds heap values (`String`, `Bytes`, `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`) and `alloc`, `io`, `net`, `log` | Hosted native & WASM (lazy linear-memory heap) |
 
-`analyze_module_targets` formats a one-line report (`Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✗ (UsesDecimal) / PLC ✗ (UsesDecimal)`) backed by all 18 live `TargetIncompatibilityReason` variants:
+`analyze_module_targets` formats a one-line report (`Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✗ (UsesDecimal) / PLC ✗ (UsesDecimal)`) backed by all 17 live `TargetIncompatibilityReason` variants:
 
 | Reason code | Trigger |
 | --- | --- |
@@ -89,7 +89,7 @@ A symbol's `CapabilityTier` is the maximum tier required across itself and its d
 | `Uses128BitScalar(name)`, `Uses64BitScalar(name)`, `UsesNarrowScalar(name)` | Scalar width unsupported by the target (`Int128`/`UInt128`, 64-bit, or 8/16-bit) |
 | `UsesChoiceOrMatch`, `UsesPayloadChoice` | `choice`/`match`, or a variant carrying payload fields |
 | `UsesScalarEdit`, `UsesFixedArray` | Non-referenceable `edit` parameter, or unsupported fixed `Array` form |
-| `UsesRecursion`, `UsesExternFn`, `UsesInterface` | Direct/mutual recursion, `extern function`, or `interface` |
+| `UsesRecursion`, `UsesExternFn` | Direct/mutual recursion or `extern function` |
 | `UsesBuiltin(name)` | Built-in not lowered by the target |
 | `PendingLowering(name)` | Item not exported by the target (e.g., `test` items outside Native JIT) |
 | `UnknownType(name)`, `TransitiveCallee(name)` | Undeclared type, or incompatible/undeclared callee |

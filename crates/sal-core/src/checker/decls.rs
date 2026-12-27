@@ -7,7 +7,7 @@ use crate::ast::{ChoiceDecl, Field, Item, RecordDecl, TypeExpr};
 use crate::builtins::types::{self, is_builtin_type_name};
 use std::collections::BTreeSet;
 
-/// A top-level `unit`, `record`, `choice` or `interface` may not take a built-in type's name.
+/// A top-level `unit`, `record`, or `choice` may not take a built-in type's name.
 // @sace-calls is_builtin_type_name
 pub(super) fn reject_builtin_type_name(item: &Item, diags: &mut Vec<Diagnostic>) {
     let (kind, name, span) = match item {
@@ -15,7 +15,6 @@ pub(super) fn reject_builtin_type_name(item: &Item, diags: &mut Vec<Diagnostic>)
         Item::TypeAlias(t) => ("type alias", &t.name, t.span),
         Item::Record(r) => ("record", &r.name, r.span),
         Item::Choice(c) => ("choice", &c.name, c.span),
-        Item::Interface(i) => ("interface", &i.name, i.span),
         _ => return,
     };
     // The checker looks built-ins up by bare name (`Secret<a>`, `Int64`), so a top-level

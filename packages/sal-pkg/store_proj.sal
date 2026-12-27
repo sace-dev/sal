@@ -163,7 +163,7 @@ namespace sal.pkg.store
 
   private function isBlockOpener(tok: String, depth: Int) returns Bool
   do
-    if stringEquals(tok, "do") or stringEquals(tok, "record") or stringEquals(tok, "choice") or stringEquals(tok, "interface") or stringEquals(tok, "match") or stringEquals(tok, "while") or stringEquals(tok, "for")
+    if stringEquals(tok, "do") or stringEquals(tok, "record") or stringEquals(tok, "choice") or stringEquals(tok, "match") or stringEquals(tok, "while") or stringEquals(tok, "for")
       return true
     end
     return depth == 0 and stringEquals(tok, "law")

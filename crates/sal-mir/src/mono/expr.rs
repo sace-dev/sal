@@ -90,7 +90,6 @@ impl<'m> FnCx<'m> {
     // @sace-calls field_access
     // @sace-calls float_literal_type
     // @sace-calls int_literal_type
-    // @sace-calls method_call
     // @sace-calls named
     // @sace-calls new
     // @sace-calls try_expr
@@ -306,22 +305,6 @@ impl<'m> FnCx<'m> {
             .map(|f| canon(&f.ty))
             .ok_or_else(|| self.err(format!("no field `{field}` on `{bt}`")))?;
         Ok((Expr::FieldAccess { base: Box::new(b), field: field.to_string(), span }, ty))
-    }
-
-    // @sace-calls canon
-    // @sace-calls err
-    // @sace-calls expr
-    // @sace-calls new
-    // @sace-calls sig_args
-    pub(crate) fn method_call(&mut self, r: Expr, rt: &TypeExpr, method: &str, args: &[CallArg], span: Span) -> MonoResult<Typed> {
-        let sig = match &rt {
-            TypeExpr::Named(n) => self.m.table.interfaces.get(n).and_then(|i| i.methods.iter().find(|m| m.name == method)).cloned(),
-            _ => None,
-        }
-        .ok_or_else(|| self.err(format!("no method `{method}` on `{rt}`")))?;
-        let params: Vec<TypeExpr> = sig.params.iter().map(|p| canon(&p.ty)).collect();
-        let args = self.sig_args(args, &params)?;
-        Ok((Expr::MethodCall { receiver: Box::new(r), method: method.to_string(), args, span }, canon(&sig.ret)))
     }
 
     /// A block (its own scope) whose tail statement yields the value of an `if` / `match`

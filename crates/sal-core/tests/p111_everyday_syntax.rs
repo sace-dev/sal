@@ -144,11 +144,9 @@ fn rejects_let_mut_and_omits_redundant_returns_unit_in_pretty_output() {
 
     let input = "\
 extern function notifyRaw(code: Int) returns Unit effects [ffi]\n\n\
-interface Sink\n  function emit(code: Int) returns Unit effects [io]\nend\n\n\
 function ping(code: Int) returns Unit effects [ffi]\ndo\n  notifyRaw(code)\nend\n";
     let expected = "\
 extern function notifyRaw(code: Int) effects [ffi]\n\n\
-interface Sink\n  function emit(code: Int) effects [io]\nend\n\n\
 function ping(code: Int) effects [ffi]\ndo\n  notifyRaw(code)\nend\n";
 
     let parsed = parse_module(input).expect("parse input with explicit returns Unit");

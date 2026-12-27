@@ -1,11 +1,10 @@
 //! Method call syntax (built-in type methods and type/same-namespace UFCS) with strict MVS safety.
 //!
 //! Resolution order for `receiver.method(args...)` where `receiver: T`:
-//! 1. Interface method (when `T` is a declared interface)
-//! 2. Record `Fn`-typed field call (`(receiver.method)(args...)`)
-//! 3. Built-in type method (`crates/sal-core/src/builtins/methods.rs`)
-//! 4. User / stdlib type-namespace UFCS (`N::method` when `T` is a record/choice/unit in `N`)
-//! 5. Same-file / current-namespace UFCS (`caller_ns::method`, or root `method`) when parameter 0 matches `T`
+//! 1. Record `Fn`-typed field call (`(receiver.method)(args...)`)
+//! 2. Built-in type method (`crates/sal-core/src/builtins/methods.rs`)
+//! 3. User / stdlib type-namespace UFCS (`N::method` when `T` is a record/choice/unit in `N`)
+//! 4. Same-file / current-namespace UFCS (`caller_ns::method`, or root `method`) when parameter 0 matches `T`
 //!
 //! Parameter-0 mode safety is never relaxed: `edit` methods require a mutable place (`var` or
 //! `edit` parameter), and `take` methods reject implicit moves so linear consumption stays explicit.
@@ -200,7 +199,7 @@ impl FnChecker<'_> {
         self.check_call(callee, &[], &full_args, span, expected)
     }
 
-    /// Typechecks `receiver.method(args...)` across interfaces, `Fn` record fields, built-ins, and UFCS.
+    /// Typechecks `receiver.method(args...)` across `Fn` record fields, built-ins, and UFCS.
     // @sace-calls value_type
     // @sace-calls probe_type
     // @sace-calls lookup_builtin_method
@@ -219,16 +218,6 @@ impl FnChecker<'_> {
             let _ = self.check_expr(receiver);
             return None;
         };
-        if let TypeExpr::Named(iface_name) = &recv_ty
-            && let Some(iface) = self.table.interfaces.get(iface_name).cloned()
-        {
-            let _ = self.check_expr(receiver)?;
-            if let Some(sig) = iface.methods.iter().find(|m| m.name == method).cloned() {
-                return self.check_call_against_sig(&sig, args, span, None);
-            }
-            self.push(span, format!("interface `{iface_name}` has no method `{method}`"), None);
-            return None;
-        }
         let field_fn = self.table.record_instance(&recv_ty).and_then(|(_, fields)| {
             fields.into_iter().find(|f| f.name == method && matches!(f.ty, TypeExpr::Fn { .. })).map(|f| f.ty)
         });

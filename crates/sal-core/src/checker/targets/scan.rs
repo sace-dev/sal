@@ -277,20 +277,10 @@ impl Node {
                 let field_fn = |ty: &TypeExpr| table.record_instance(ty).is_some_and(|(_, fields)| fields.iter().any(|f| f.name == *method && matches!(f.ty, TypeExpr::Fn { .. })));
                 if recv_ty.as_ref().is_some_and(field_fn) {
                     self.reject_unless(|p| p.payload_choice, &Why::UsesPayloadChoice);
-                } else if let Some(ty) = recv_ty.as_ref()
-                    && let TypeExpr::Named(name) = ty
-                    && table.interfaces.contains_key(name)
-                {
-                    self.reject(&TargetId::ALL, &Why::UsesInterface);
                 } else if let Some(callee) = recv_ty.as_ref().and_then(|ty| crate::checker::methods::resolve_method_callee(table, ty, method, &self.namespace)) {
                     self.use_call(&callee, table);
                     self.use_edit_captures(receiver, table);
                     args.iter().for_each(|arg| self.use_edit_captures(&arg.expr, table));
-                } else if !table.interfaces.is_empty() && recv_ty.is_none() {
-                    // Conservatively preserve interface rejection only when interfaces exist and receiver type is opaque.
-                    if matches!(receiver.as_ref(), Expr::Var(..)) {
-                        self.reject(&TargetId::ALL, &Why::UsesInterface);
-                    }
                 }
             }
             Expr::ArrayLit { elements, .. } => {

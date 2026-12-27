@@ -1,7 +1,7 @@
 //! Phase 1.1.3 checker follow-ups on hand-built ASTs: a re-bound closure local keeps every
 //! `edit` capture it may hold on any path (P0-4), call results borrow through polymorphic
 //! built-ins and wrapped function values (P0-2), higher-order effects are charged through
-//! `CallExpr` and interface methods (P0-1), function subtyping reaches constructor
+//! `CallExpr` (P0-1), function subtyping reaches constructor
 //! fields and array literals (P1-3), opaque generic parameters, `Fn`-holding records, field
 //! reads and `match` bindings never launder a borrowing closure (re-audit P0), and record
 //! `Fn`-field sinks see flow-derived `Secret<T>` taint (re-audit P1).
@@ -12,7 +12,7 @@ use common::ast;
 use sal_core::ast::CallArg;
 use sal_core::checker::effects_from;
 use sal_core::{
-    BinOp, Expr, Field, FnParamType, FnSig, InterfaceDecl, Item, MatchArm, Param, ParamMode,
+    BinOp, Expr, Field, FnParamType, FnSig, Item, MatchArm, Param, ParamMode,
     Pattern, RecordDecl, Stmt, TypeExpr, Visibility,
 };
 
@@ -134,11 +134,11 @@ fn closure_taint_resolves_shadowed_callees_in_their_namespace() {
     assert!(common::mentions(&msgs, "closure passes secret `s` into sink `emit`"), "{msgs:?}");
 }
 
-/// P0-1: `ho(cb)` is charged `cb`'s effects through a closure literal and an interface method.
+/// P0-1: `ho(cb)` is charged `cb`'s effects through a closure literal.
 #[test]
-fn higher_order_effects_are_charged_through_call_expr_and_interface_methods() {
+fn higher_order_effects_are_charged_through_call_expr() {
     let cb = fn_ty(TypeExpr::unit(), &[]);
-    let ho = ast::closure(vec![ast::param(ast::READ, "cb", cb.clone())], TypeExpr::unit(), &[], vec![ast::run(call("cb", Vec::new()))]);
+    let ho = ast::closure(vec![ast::param(ast::READ, "cb", cb)], TypeExpr::unit(), &[], vec![ast::run(call("cb", Vec::new()))]);
     let via_lit = |effects: &[&str]| {
         let call_lit = Expr::CallExpr { callee: Box::new(ho.clone()), args: vec![arg(ast::READ, None, io_cb())], span: ast::SP };
         ast::messages(vec![emit(), ast::func(ast::sig("viaLit", Vec::new(), TypeExpr::unit(), effects), vec![ast::run(call_lit)])])
@@ -146,18 +146,6 @@ fn higher_order_effects_are_charged_through_call_expr_and_interface_methods() {
     let msgs = via_lit(&[]);
     assert!(common::mentions(&msgs, "higher-order effect violation"), "{msgs:?}");
     assert!(via_lit(&["io"]).is_empty(), "{:?}", via_lit(&["io"]));
-
-    let runner = Item::Interface(InterfaceDecl {
-        name: "Runner".to_string(),
-        methods: vec![ast::sig("run", vec![ast::param(ast::READ, "cb", cb)], TypeExpr::unit(), &[])],
-        namespace: Vec::new(),
-        visibility: Visibility::Public,
-        span: ast::SP,
-    });
-    let method = Expr::MethodCall { receiver: Box::new(ast::var("r")), method: "run".to_string(), args: vec![arg(ast::READ, None, io_cb())], span: ast::SP };
-    let caller = ast::func(ast::sig("viaIface", vec![ast::param(ast::READ, "r", ast::ty("Runner"))], TypeExpr::unit(), &[]), vec![ast::run(method)]);
-    let msgs = ast::messages(vec![emit(), runner, caller]);
-    assert!(common::mentions(&msgs, "higher-order effect violation"), "{msgs:?}");
 }
 
 /// P1-3: a pure closure widens into an `io` function-typed record field and array element.

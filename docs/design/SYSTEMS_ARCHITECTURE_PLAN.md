@@ -14,7 +14,7 @@ Every addition in this plan must satisfy SAL's core laws. Reject any design that
 - **Wrapper-type proliferation:** No `Shared<T>`, `Frozen<T>`, `Rc<T>`, `Arc<T>`, or `Weak<T>` in surface syntax. Programmers write normal MVS values (`Own<T>`, `List<T>`, `Map<K, V>`, `Bytes`, `String`, records, choices) with `read` / `edit` / `take`.
 - **Interior mutability inside values:** No `OnceLock`, `RefCell`, `Cell`, or `Mutex` hidden inside immutable values. Cache residency and page eviction live strictly at the store/host boundary, never mutated inside a value node.
 - **Observable pointer identity:** No raw pointer equality (`Arc::ptr_eq`) or address-dependent semantics. Structural diffing uses explicit deterministic IDs or observationally pure backing-equality short-circuits.
-- **Rust-style trait solvers or `'a` lifetimes:** Keep Gleam-style opaque generics, explicit behavior interfaces, and non-escaping views.
+- **Rust-style trait solvers or `'a` lifetimes:** Keep Gleam-style opaque generics, explicit function values/UFCS, and non-escaping views.
 - **Unconstrained shared-memory threads:** No raw `thread::spawn` + `Arc<Mutex<T>>` sharing mutable memory across threads.
 
 ---

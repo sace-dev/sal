@@ -65,7 +65,6 @@ impl SymbolTable {
                     || n == super::fibers::SCOPE_TYPE
                     || self.units.contains_key(n)
                     || self.type_aliases.contains_key(n)
-                    || self.interfaces.contains_key(n)
                     || self.decl_type_params(n).is_some_and(<[String]>::is_empty)
             }
             TypeExpr::Generic { name, args } => {

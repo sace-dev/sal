@@ -331,13 +331,6 @@ fn render_item_body(item: &Item) -> String {
             }
             out.push_str("end\n");
         }
-        Item::Interface(iface) => {
-            let _ = writeln!(out, "interface {}", iface.name);
-            for m in &iface.methods {
-                let _ = writeln!(out, "  {}", render_signature(m).replace('\n', "\n  "));
-            }
-            out.push_str("end\n");
-        }
         Item::Fn(f) => {
             if let Some(c_name) = &f.export_name {
                 let _ = write!(out, "export {} ", format_sal_string(c_name));

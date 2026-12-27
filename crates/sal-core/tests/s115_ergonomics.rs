@@ -15,10 +15,6 @@ fn var_diagnostics_recommend_var_and_void_functions_omit_returns_unit() {
     let void_program = "\
 extern function logCount(count: Int) effects [ffi]
 
-interface Notifier
-  function notify(count: Int) effects [io]
-end
-
 function runGreeting(count: Int) effects [ffi]
   var counter = 0
   counter = counter + 1

@@ -6,7 +6,7 @@
 
 use super::{
     CallArg, ChoiceDecl, ChoiceVariant, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, GlobalDecl,
-    InterfaceDecl, Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
+    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, UnitDecl,
     UseDecl,
 };
 
@@ -75,12 +75,6 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
             for ChoiceVariant { name: _, fields, span } in variants {
                 f(span);
                 map_fields_spans(fields, f);
-            }
-        }
-        Item::Interface(InterfaceDecl { name: _, methods, namespace: _, visibility: _, span }) => {
-            f(span);
-            for sig in methods {
-                map_sig_spans(sig, f);
             }
         }
         Item::Fn(FnDecl { sig, export_name: _, contracts, body, target_overrides }) => {

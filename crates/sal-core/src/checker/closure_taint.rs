@@ -5,7 +5,7 @@
 //! bindings, and a shadowing `let`, loop variable or untainted pattern binding clears it for
 //! the rest of its block. A secret leaks when it reaches
 //! - the closure's non-secret result;
-//! - a sink call: a declared, built-in, local `Fn`, `CallExpr`, interface-method or record
+//! - a sink call: a declared, built-in, local `Fn`, `CallExpr`, or record
 //!   `Fn`-field callee (`h.cb(x)`, `(h.cb)(x)`) with an `io` / `log` / `net` / `ffi` / `hw`
 //!   effect;
 //! - an outer non-secret binding the closure captures by `edit`, assigned directly or passed
@@ -208,7 +208,7 @@ impl Taint<'_> {
     }
 
     /// Effects of the callee of a `CallExpr` (a closure literal or a function-valued name or
-    /// field path, `(h.cb)(x)`) or of a method call (an interface method or a record's `Fn`
+    /// field path, `(h.cb)(x)`) or of a method call (a record's `Fn`
     /// field, `h.cb(x)`).
     // @sace-calls place_type
     // @sace-calls record_instance
@@ -224,11 +224,6 @@ impl Taint<'_> {
             },
             Expr::MethodCall { receiver, method, .. } => {
                 let recv = self.place_type(receiver)?;
-                if let TypeExpr::Named(iface) = &recv
-                    && let Some(decl) = self.table.interfaces.get(iface)
-                {
-                    return decl.methods.iter().find(|m| m.name == *method).map(|m| m.effects.clone());
-                }
                 if let Some((_, fields)) = self.table.record_instance(&recv)
                     && let Some(eff) = fields.iter().find(|f| f.name == *method).and_then(|f| fn_effects(&f.ty))
                 {

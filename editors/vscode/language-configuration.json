@@ -26,12 +26,12 @@
   ],
   "folding": {
     "markers": {
-      "start": "^\\s*(?:(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|interface|test|law|if|match|while|for)\\b|(?:let|var|return|defer)\\b(?:(?!--).)*\\b(?:if|match)\\b|(?:let|var|return)\\b(?:(?!--).)*\\bfunction\\s*\\()(?!(?:(?!--).)*\\bend\\b)",
+      "start": "^\\s*(?:(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|test|law|if|match|while|for)\\b|(?:let|var|return|defer)\\b(?:(?!--).)*\\b(?:if|match)\\b|(?:let|var|return)\\b(?:(?!--).)*\\bfunction\\s*\\()(?!(?:(?!--).)*\\bend\\b)",
       "end": "^\\s*end\\b"
     }
   },
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|interface|test|law|do|if|else|match|case|while|for)\\b(?!.*\\bend\\b).*$",
+    "increaseIndentPattern": "^\\s*(?:(?:private|public|must)\\s+)*(?:namespace|function|record|choice|test|law|do|if|else|match|case|while|for)\\b(?!.*\\bend\\b).*$",
     "decreaseIndentPattern": "^\\s*(?:end|else|case|do)\\b.*$"
   },
   "wordPattern": "[A-Za-z_][A-Za-z0-9_]*"

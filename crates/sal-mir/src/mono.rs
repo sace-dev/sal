@@ -55,8 +55,8 @@ mod poly;
 mod scope;
 mod stmt;
 mod types;
-
 mod parallel;
+
 use expr::FnCx;
 use mangle::canon;
 use sal_core::ast::{
@@ -146,7 +146,6 @@ fn reserved_names(items: &[Item]) -> BTreeSet<String> {
             }
             Item::Fn(f) => check(&f.sig.name),
             Item::ExternFn(sig) => check(&sig.name),
-            Item::Interface(i) => check(&i.name),
             Item::Unit(u) => check(&u.name),
             Item::TypeAlias(t) => check(&t.name),
             Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
@@ -307,13 +306,6 @@ impl Mono {
                     field.ty = self.lower_ty(&field.ty)?;
                 }
                 Item::Choice(out)
-            }
-            Item::Interface(i) => {
-                let mut out = i.clone();
-                for method in &mut out.methods {
-                    *method = self.lower_sig(method)?;
-                }
-                Item::Interface(out)
             }
             Item::Fn(f) => Item::Fn(self.concrete_fn(f, &BTreeMap::new(), BTreeMap::new())?),
             Item::ExternFn(sig) if !sig.type_params.is_empty() => {
