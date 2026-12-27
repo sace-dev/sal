@@ -1,6 +1,7 @@
 //! Scope- and syntax-aware identifier renaming for SAL symbol bodies.
 
 mod body;
+mod cabi;
 mod closure;
 
 use body::scan_body_tokens;
@@ -251,7 +252,7 @@ fn scan_fn_header(cur: &mut RenameCursor<'_>, top_level: bool) {
 }
 
 fn scan_type_decl_block(cur: &mut RenameCursor<'_>, kind: &TokenKind) {
-    bump_tok(cur); // `record` / `choice` / `interface`
+    bump_tok(cur); // `record` / `choice`
     consume_ident(cur, cur.is_definition);
     // @sace-calls skip_type_params
     skip_type_params(cur);
@@ -263,10 +264,6 @@ fn scan_type_decl_block(cur: &mut RenameCursor<'_>, kind: &TokenKind) {
             TokenKind::Choice => {
                 consume_ident(cur, false);
                 if *cur_kind(cur) == TokenKind::LParen { scan_typed_field_list(cur); }
-            }
-            TokenKind::Interface => {
-                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe" || w == "ghost") && *ahead_kind(cur, 1) == TokenKind::Function { bump_tok(cur); }
-                if *cur_kind(cur) == TokenKind::Function { scan_fn_header(cur, false); }
             }
             _ => {}
         }
@@ -288,7 +285,6 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Must
             | TokenKind::Record
             | TokenKind::Choice
-            | TokenKind::Interface
             | TokenKind::Extern
             | TokenKind::Function
     ) || matches!(
@@ -313,6 +309,8 @@ fn scan_namespace_header(cur: &mut RenameCursor<'_>) {
 
 // @sace-calls at_decl_keyword
 // @sace-calls scan_namespace_header
+// @sace-calls scan_global_var_decl
+// @sace-calls scan_align_modifier
 fn scan_sal_items(cur: &mut RenameCursor<'_>) {
     skip_line_breaks(cur);
     // How long the namespace was around each block that is open.
@@ -366,27 +364,7 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                 if (word == "global" || word == "thread_local")
                     && matches!(ahead_kind(cur, 1), TokenKind::Ident(v) if v == "var") =>
             {
-                bump_tok(cur); // `global` or `thread_local`
-                bump_tok(cur); // `var`
-                consume_ident(cur, cur.is_definition);
-                if *cur_kind(cur) == TokenKind::Colon {
-                    bump_tok(cur);
-                    scan_type_expr(cur, 0);
-                }
-                if *cur_kind(cur) == TokenKind::Eq {
-                    bump_tok(cur);
-                    while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::Eof) {
-                        if matches!(cur_kind(cur), TokenKind::Ident(_)) {
-                            let end = path_end(cur);
-                            let after = cur.tokens.get(end).map_or(&TokenKind::Eof, |t| &t.kind);
-                            if *after == TokenKind::LParen {
-                                consume_ident(cur, true);
-                                continue;
-                            }
-                        }
-                        bump_tok(cur);
-                    }
-                }
+                cabi::scan_global_var_decl(cur);
             }
             TokenKind::Ident(word) if word == "export" && matches!(ahead_kind(cur, 1), TokenKind::Str(_)) => {
                 bump_tok(cur); // `export`
@@ -395,7 +373,7 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             TokenKind::Must => {
                 bump_tok(cur);
             }
-            kind @ (TokenKind::Record | TokenKind::Choice | TokenKind::Interface) => {
+            kind @ (TokenKind::Record | TokenKind::Choice) => {
                 scan_type_decl_block(cur, &kind);
             }
             TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
@@ -404,14 +382,7 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                     && (matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)
                         || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "compact" | "c_layout" | "align")))) => bump_tok(cur),
             TokenKind::Ident(w) if w == "align" && *ahead_kind(cur, 1) == TokenKind::LParen => {
-                bump_tok(cur); // `align`
-                bump_tok(cur); // `(`
-                while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
-                    bump_tok(cur);
-                }
-                if *cur_kind(cur) == TokenKind::RParen {
-                    bump_tok(cur);
-                }
+                cabi::scan_align_modifier(cur);
             }
             TokenKind::Extern => {
                 bump_tok(cur);

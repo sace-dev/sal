@@ -126,7 +126,7 @@ fn visit_sig_types<'a>(sig: &'a FnSig, visit: &mut impl FnMut(&'a TypeExpr)) {
 
 impl Item {
     /// Visits every [`TypeExpr`] written in `self`'s declared signature surface
-    /// (unit base, record/variant fields, interface/function/extern signatures; never bodies).
+    /// (unit base, record/variant fields, function/extern signatures; never bodies).
     pub fn visit_signature_types<'a>(&'a self, mut visit: impl FnMut(&'a TypeExpr)) {
         match self {
             Self::Unit(u) => visit(&u.base),
@@ -139,11 +139,6 @@ impl Item {
             Self::Choice(c) => {
                 for f in c.variants.iter().flat_map(|v| &v.fields) {
                     visit(&f.ty);
-                }
-            }
-            Self::Interface(i) => {
-                for m in &i.methods {
-                    visit_sig_types(m, &mut visit);
                 }
             }
             Self::Fn(f) => visit_sig_types(&f.sig, &mut visit),

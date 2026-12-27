@@ -131,7 +131,7 @@ function widenDemo(b: UInt8, f: Float32) returns Float64\n  effects none\ndo\n\
 }
 
 #[test]
-fn unsupported_generics_must_interfaces_payload_choices_and_builtins_fail_closed() {
+fn unsupported_generics_must_payload_choices_and_builtins_fail_closed() {
     let generic_cases = [
         ("Pool", "record R\n  p: Pool<Int>\nend\n"),
         ("Id", "record R\n  i: Id<Int>\nend\n"),
@@ -171,11 +171,6 @@ fn unsupported_generics_must_interfaces_payload_choices_and_builtins_fail_closed
     assert_emits_needles(&must_mod, EmitTarget::St, "must", &["TYPE Ticket :", "id : LINT;"]);
     let must_gpu = check_sal("must record Handle\n  id: UInt32\nend\n");
     assert_emits_needles(&must_gpu, EmitTarget::Wgsl, "must_wgsl", &["struct Handle", "id: u32"]);
-
-    let iface_mod = check_sal("interface Clock\n  function now() returns Int\nend\n");
-    for (target, tname) in ALL_TARGETS {
-        assert_emit_unsupported(&iface_mod, target, tname, "interface");
-    }
 
     let payload_choice = check_sal("choice Event\n  Empty\n  Click(x: Int, y: Int)\nend\n");
     assert_emits_needles(&payload_choice, EmitTarget::C, "payload", &["Event_TAG_Click", "union {"]);

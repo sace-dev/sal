@@ -193,11 +193,11 @@ do
     secondScope: "entity.name.function.sal",
   ))
   document.pushCaptureRule(rulesId, CaptureRule(
-    pattern: "\\b(record|choice|interface|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+    pattern: "\\b(record|choice|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
     firstScope: "storage.type.declaration.sal",
     secondScope: "entity.name.type.sal",
   ))
-  let declarationWords = "function,extern,record,choice,interface,unit,test,law,private,public,const"
+  let declarationWords = "function,extern,record,choice,unit,test,law,private,public,const"
   let declarationPattern = wordPattern(declarationWords)
   document.pushTokenRule(rulesId, TokenRule(scopeName: "storage.type.declaration.sal", pattern: declarationPattern))
   return document.wrapPatterns(rulesId)

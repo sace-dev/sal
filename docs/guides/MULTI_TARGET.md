@@ -179,7 +179,7 @@ Every backend enforces its subset fail-closed: unsupported constructs are reject
 | Quint (`FIR`) | Yes (bounded) | Yes (bounded) | Yes (FIR 3.1) | Yes / Yes (FIR 3.2) | Pure FIR | Pure FIR | Pure FIR | Partial (`List<T>`) | No |
 
 Additional fail-closed rules enforced by `sal-core` / `sal-emit`:
-- **Source emitters** (`c`, `rust`, `swift`, `kotlin`, `js`, `wgsl`, `glsl`, `st`) do not link the SAL heap runtime and reject `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`, `StrSlice`, `Id<T>`, and interfaces. `Secret<T>` is fully supported on Native and WASM/Web (stack + `Own`/`String`/`Bytes` zero-scrub), supported for stack values only on C11, and rejected on the remaining source emitters.
+- **Source emitters** (`c`, `rust`, `swift`, `kotlin`, `js`, `wgsl`, `glsl`, `st`) do not link the SAL heap runtime and reject `Own<T>`, `List`, `Map`, `Set`, `Queue`, `Pool`, `StrSlice`, and `Id<T>`. `Secret<T>` is fully supported on Native and WASM/Web (stack + `Own`/`String`/`Bytes` zero-scrub), supported for stack values only on C11, and rejected on the remaining source emitters.
 - **WGSL & GLSL** also reject 8/16-bit scalars (`Int8`, `Int16`, `UInt8`, `UInt16`), zero-length fixed arrays, and structural `hash`; **WGSL** additionally rejects `gpuSample*` outside supported shader forms.
 - **C11** rejects returning fixed `Array<T, N>` by value, rejects aggregate `Slice<T>` in emitted C bodies, and rejects `StrSlice` in `--header` mode.
 - **Structured Text (ST)** rejects structural `hash` and hosted effects.

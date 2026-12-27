@@ -18,7 +18,6 @@ Self-contained reference for writing, checking, formatting, testing, and proving
   - Target overrides — a function may define a portable `default` body plus `target(native|wasm|c|...)` override bodies checked and proved against the same signature/contract.
   - `record Account ... end` and linear `must record Handle ... end` — field syntax `name: Type`; construct with named fields `Account(balance: 100 Cents)`.
   - `choice Status<a> Ok(value: a) Err(code: Int) end` — algebraic sum type; construct with named fields and match positionally (`case Ok(v)`). Recursive `record`/`choice` types must break cycles through `Own<T>` or heap containers (`List<T>`, `Map<K, V>`, `Pool<T>`, etc.).
-  - `interface Reader ... end` — method signature contract.
   - `function name<a>(mode x: a) returns R effects [...] [requires ...] [ensures ...] do ... end` — `do` is optional on functions/tests and **mandatory** on closures. Omit `returns Unit` for void functions and omit `effects none` for pure functions.
   - `[private] extern function cSymbol(x: Int) returns Int effects [ffi]` — typed C-ABI FFI boundary (`private extern function` keeps the FFI import namespace-local).
   - `test "description" [effects [...]] do ... end` and `law propName(x: UInt32) requires ... let ... ensures ... [proof auto|lean Mod.Thm|tested] end`.
@@ -55,7 +54,7 @@ Self-contained reference for writing, checking, formatting, testing, and proving
 
 ### Built-In Methods & UFCS
 
-Method calls `receiver.method(args...)` resolve in order: (1) interface method, (2) record `Fn` field, (3) built-in type method, (4) type-namespace UFCS (`N::method` when `receiver: N::T`), (5) same-file / current-namespace UFCS (`method` whose parameter 0 matches `T`). `edit` methods require a mutable place (`var` or `edit` parameter); `take` is **never** implicit (`docDrop(take doc)`, `keyringClose(take ring)` stay explicit). Note: `Result<T, E>`'s `unwrapOr` method maps to the `unwrapOrResult` free function when called unqualified.
+Method calls `receiver.method(args...)` resolve in order: (1) record `Fn` field, (2) built-in type method, (3) type-namespace UFCS (`N::method` when `receiver: N::T`), (4) same-file / current-namespace UFCS (`method` whose parameter 0 matches `T`). `edit` methods require a mutable place (`var` or `edit` parameter); `take` is **never** implicit (`docDrop(take doc)`, `keyringClose(take ring)` stay explicit). Note: `Result<T, E>`'s `unwrapOr` method maps to the `unwrapOrResult` free function when called unqualified.
 
 | Receiver | Full-Word Built-In Methods |
 | --- | --- |

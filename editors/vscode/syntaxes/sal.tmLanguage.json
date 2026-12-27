@@ -157,7 +157,7 @@
           }
         },
         {
-          "match": "\\b(record|choice|interface|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(record|choice|unit)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "storage.type.declaration.sal"
@@ -169,7 +169,7 @@
         },
         {
           "name": "storage.type.declaration.sal",
-          "match": "\\b(function|extern|record|choice|interface|unit|test|law|private|public|const)\\b"
+          "match": "\\b(function|extern|record|choice|unit|test|law|private|public|const)\\b"
         }
       ]
     },

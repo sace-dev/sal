@@ -376,7 +376,7 @@ impl<'a> FnChecker<'a> {
 
     // @sace-calls record_instance
     // @sace-calls call_fn_value
-        /// `receiver.method(args)`: interface method, `Fn`-typed record field, built-in type method,
+        /// `receiver.method(args)`: `Fn`-typed record field, built-in type method,
     /// or type-namespace UFCS function (implemented in `checker/methods.rs`).
     // @sace-calls check_method_call_impl
     pub fn check_method_call(

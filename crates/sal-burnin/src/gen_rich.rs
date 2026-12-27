@@ -154,7 +154,7 @@ pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
     // C11 scrubs stack `Secret<T>` with `sal_volatile_zero` (SAL 1.1.4); host targets reject it.
     const NON_C_EMIT_TARGETS: [EmitTarget; 6] =
         [EmitTarget::Rust, EmitTarget::Swift, EmitTarget::Kotlin, EmitTarget::Js, EmitTarget::St, EmitTarget::Wgsl];
-    const CASES: [(&str, &str, &[EmitTarget]); 6] = [
+    const CASES: [(&str, &str, &[EmitTarget]); 5] = [
         (
             "generic_result_gpu_plc",
             "record Outcome\n  res: Result<Int, Int>\nend\n",
@@ -179,11 +179,6 @@ pub fn generate_emit_unsupported_case(rng: &mut Rng) -> EmitUnsupportedCase {
             "generic_secret_option",
             "record Vault\n  key: Secret<Int>\n  opt: Option<Int>\nend\n",
             &NON_C_EMIT_TARGETS,
-        ),
-        (
-            "interface_decl",
-            "interface Clock\n  function now() returns Int\nend\n",
-            &crate::quality_suites::TARGETS,
         ),
     ];
     let (label, source, must_reject_targets) = CASES[rng.range(CASES.len())];

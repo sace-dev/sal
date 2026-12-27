@@ -156,7 +156,7 @@ impl SymbolTable {
     // @sace-calls slot_key
     fn native_word_violation(&self, name: &str, index: usize, arg: &TypeExpr) -> Option<String> {
         let key = native_slot_is_key(name, index)?;
-        match self.slot_key(arg, true, 0) {
+        match self.slot_key(arg, 0) {
             Err(why) => Some(format!("`{name}` cannot hold `{arg}`: {why}")),
             Ok(false) if key => Some(format!(
                 "`{name}` key `{arg}`: map keys and set elements must be integers, `Bool`, or records / choices / arrays of only integers and `Bool` (the runtime compares canonical words, so `{arg}` would compare by handle or bit pattern)"
@@ -168,35 +168,31 @@ impl SymbolTable {
     /// Whether a container slot of type `ty` compares as canonical key words (every leaf an
     /// integer or `Bool`), or why it cannot be stored. Every built-in leaf is classified by the
     /// exhaustive [`slot_rules::SlotLeaf`] allowlist, so `Bytes`, `Pool`s, `Decimal`s, `Own`
-    /// boxes, views and unknown types are rejected at any depth; only an interface value at the
-    /// slot itself (`top`) is a plain one-word handle.
+    /// boxes, views and unknown types are rejected at any depth.
     // @sace-calls slot_key
     // @sace-calls slot_fields_key
-    fn slot_key(&self, ty: &TypeExpr, top: bool, depth: usize) -> Result<bool, String> {
+    fn slot_key(&self, ty: &TypeExpr, depth: usize) -> Result<bool, String> {
         if depth > MAX_SLOT_DEPTH {
             return Err(format!("`{ty}` nests too deeply to lay out as container words"));
         }
         let (name, args) = match ty {
             TypeExpr::Named(n) if self.scope_params.contains(n) => return Ok(true),
             TypeExpr::Named(n) => match self.units.get(n).map(|u| &u.base).or_else(|| self.type_aliases.get(n).map(|t| &t.base)) {
-                Some(base) => return self.slot_key(base, top, depth + 1),
+                Some(base) => return self.slot_key(base, depth + 1),
                 None => (n, &[][..]),
             },
             TypeExpr::Generic { name, args } => (name, args.as_slice()),
-            TypeExpr::Array { elem, .. } => return self.slot_key(elem, false, depth + 1),
+            TypeExpr::Array { elem, .. } => return self.slot_key(elem, depth + 1),
             TypeExpr::Fn { .. } => return Ok(false),
         };
         if let ("Secret", [inner]) = (name.as_str(), args) {
-            return self.slot_key(inner, top, depth + 1);
+            return self.slot_key(inner, depth + 1);
         }
         if let Some(leaf) = types::slot_leaf(name) {
             return leaf.verdict(name).unwrap_or_else(|| self.slot_fields_key(ty, depth));
         }
         if self.records.contains_key(name) || self.choices.contains_key(name) {
             return self.slot_fields_key(ty, depth);
-        }
-        if top && self.interfaces.contains_key(name) {
-            return Ok(false);
         }
         Err(slot_rules::opaque_reason(name))
     }
@@ -254,7 +250,7 @@ impl SymbolTable {
         } else {
             Vec::new()
         };
-        fields.iter().try_fold(true, |key, f| self.slot_key(f, false, depth + 1).map(|k| key && k))
+        fields.iter().try_fold(true, |key, f| self.slot_key(f, depth + 1).map(|k| key && k))
     }
 
     /// Why `ty` is not a well-formed type, or `None`. `top` is true for the outermost type

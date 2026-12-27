@@ -11,8 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const TOKENS: [&str; 43] = [
-    "function", "record", "must", "choice", "unit", "interface", "extern", "returns", "effects",
+const TOKENS: [&str; 42] = [
+    "function", "record", "must", "choice", "unit", "extern", "returns", "effects",
     "none", "do", "end", "if", "else", "while", "match", "case", "let", "mut", "return", "edit",
     "take", "as", "and", "or", "not", "true", "false", "Int", "Int32", "UInt32", "UInt64", "Int8",
     "Float32", "Decimal", "Secret", "Pool", "List", "Map", "Bytes", "Array", "arrayGet",

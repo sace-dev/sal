@@ -25,12 +25,7 @@ fn resolve_ufcs(
     Some((callee, mode, canon(&sig.ret)))
 }
 
-fn is_interface_or_fn_field(table: &sal_core::checker::SymbolTable, rt: &TypeExpr, method: &str) -> bool {
-    if let TypeExpr::Named(n) = rt
-        && table.interfaces.contains_key(n)
-    {
-        return true;
-    }
+fn is_fn_field(table: &sal_core::checker::SymbolTable, rt: &TypeExpr, method: &str) -> bool {
     table
         .record_instance(rt)
         .and_then(|(_, fs)| fs.into_iter().find(|f| f.name == method))
@@ -135,7 +130,7 @@ impl FnCx<'_> {
         self.call(callee, &[], &full_args, span, exp)
     }
 
-    // @sace-calls is_interface_or_fn_field
+    // @sace-calls is_fn_field
     // @sace-calls resolve_ufcs
     // @sace-calls desugar_to_call
     pub(crate) fn try_lower_method_for_ty(
@@ -147,7 +142,7 @@ impl FnCx<'_> {
         span: Span,
         exp: Option<&TypeExpr>,
     ) -> MonoResult<Option<Typed>> {
-        if is_interface_or_fn_field(&self.m.table, rt, method) {
+        if is_fn_field(&self.m.table, rt, method) {
             return Ok(None);
         }
         if let Some(builtin) = lookup_builtin_method(rt, method) {

@@ -148,12 +148,6 @@ fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagn
         Item::Record(r) => decls::check_record_decl(r, table, diags),
         // @sace-calls check_choice_decl
         Item::Choice(c) => decls::check_choice_decl(c, table, diags),
-        Item::Interface(i) => {
-            for m in &i.methods {
-                reject_generic_sig(&i.name, m, "interface methods", diags);
-                check_sig(&i.name, m, table, diags);
-            }
-        }
         Item::Fn(f) => check_fn(false, f, table, diags),
         // @sace-calls reject_generic_sig
         // @sace-calls check_extern_ffi
@@ -178,7 +172,7 @@ fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagn
     }
 }
 
-/// Foreign and interface signatures have no per-instantiation body: no type parameters.
+/// Foreign signatures have no per-instantiation body: no type parameters.
 fn reject_generic_sig(owner: &str, sig: &FnSig, what: &str, diags: &mut Vec<Diagnostic>) {
     if !sig.type_params.is_empty() {
         diags.push(diag(

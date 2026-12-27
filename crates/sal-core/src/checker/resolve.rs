@@ -8,6 +8,7 @@
 //! `public` items, except to code inside the declaring namespace (or nested in it).
 //! Modules without namespaces resolve to themselves, unchanged.
 
+mod exposure;
 mod variants;
 
 use super::{Diagnostic, diag};
@@ -29,7 +30,7 @@ struct Scope {
 /// Which declarations a reference may name, mirroring the checker's own lookups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lookup {
-    /// Type positions: units, records, choices and interfaces.
+    /// Type positions: units, records, and choices.
     Type,
     /// Variable positions: choice variants, then functions.
     Value,
@@ -324,13 +325,6 @@ impl Resolver<'_> {
                 }
                 choice.name = own_name(&ns, &choice.name);
             }
-            Item::Interface(iface) => {
-                for method in &mut iface.methods {
-                    method.params.iter_mut().for_each(|param| self.ty(&mut param.ty));
-                    self.ty(&mut method.ret);
-                }
-                iface.name = own_name(&ns, &iface.name);
-            }
             Item::Fn(function) => {
                 self.sig(&mut function.sig);
                 for clause in &mut function.contracts {
@@ -364,49 +358,6 @@ impl Resolver<'_> {
                 g.name = own_name(&ns, &g.name);
             }
             Item::Law(_) | Item::Use(_) => {}
-        }
-    }
-}
-
-impl Resolver<'_> {
-    /// Private namespaced types named anywhere in a resolved type.
-    fn private_types_in(&self, ty: &TypeExpr, out: &mut BTreeSet<String>) {
-        let (name, args): (&String, &[TypeExpr]) = match ty {
-            TypeExpr::Named(name) => (name, &[]),
-            TypeExpr::Generic { name, args } => (name, args),
-            TypeExpr::Array { elem, .. } => {
-                self.private_types_in(elem, out);
-                return;
-            }
-            TypeExpr::Fn { params, ret, .. } => return params.iter().map(|p| &p.ty).chain([ret.as_ref()]).for_each(|t| self.private_types_in(t, out)),
-        };
-        if let Some(scope) = self.index.types.get(name)
-            && scope.visibility == Visibility::Private
-            && !scope.namespace.is_empty()
-        {
-            out.insert(name.clone());
-        }
-        for arg in args {
-            self.private_types_in(arg, out);
-        }
-    }
-
-        /// A `public` item may not expose a `private` type in its signature, fields or variants.
-    // @sace-calls private_types_in
-    fn check_exposure(&mut self, item: &Item) {
-        if item.visibility() != Visibility::Public {
-            return;
-        }
-        let mut private = BTreeSet::new();
-        item.visit_signature_types(|ty| self.private_types_in(ty, &mut private));
-        for ty in private {
-            let owner = item.name();
-            self.diags.push(diag(
-                &self.symbol,
-                self.span,
-                format!("public `{owner}` exposes private type `{ty}`"),
-                Some(format!("mark `{ty}` `public` or `{owner}` `private`")),
-            ));
         }
     }
 }

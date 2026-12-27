@@ -194,22 +194,19 @@ fn find_secret(module: &Module) -> Option<String> {
                 });
                 if found.is_some() { return found; }
             }
-            Item::Interface(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
+            Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) => {}
         }
     }
     None
 }
 
-/// Fail-closed `SAL-MIR` front door for `target`: rejects `interface` items and `Secret<T>` (host
+/// Fail-closed `SAL-MIR` front door for `target`: rejects `Secret<T>` (host
 /// code cannot enforce information flow; only C11 scrubs, at each `Drop`), then lowers it all.
 // @sace-calls find_secret
 // @sace-calls lower_module_to_mir
 // @sace-calls unsupported
 pub(crate) fn lower_for_emit(module: &Module, target: &'static str) -> Result<MirModule, EmitError> {
     let module = sal_core::TargetId::parse_keyword(target).map_or(std::borrow::Cow::Borrowed(module), |t| sal_core::resolve_module_for_target_cow(module, t));
-    if let Some(Item::Interface(i)) = module.items.iter().find(|i| matches!(i, Item::Interface(_))) {
-        return Err(unsupported(target, format!("interface `{}`", i.name)));
-    }
     if let Some(ty) = find_secret(&module).filter(|_| target != "c") {
         return Err(unsupported(target, format!("`{ty}`: Secret values")));
     }
@@ -388,8 +385,6 @@ mod tests {
 
     #[test]
     fn front_door_and_gate_fail_closed_per_feature() -> Result<(), String> {
-        let iface = lower_for_emit(&checked("interface Clock\n  function now() returns Int\nend\n")?, "st");
-        assert!(matches!(iface, Err(EmitError::Unsupported { target: "st", ref construct }) if construct.contains("interface")));
         let secret = lower_for_emit(&checked("record R\n  k: Secret<Int>\nend\n")?, "js");
         assert!(matches!(secret, Err(EmitError::Unsupported { target: "js", ref construct }) if construct.contains("Secret")));
         let src = "choice Ev\n  Empty\n  Click(x: Int)\nend\nfunction fact(n: Int) returns Int\n  match Click(x: n)\n    case Click(x)\n      if x <= 1\n        return 1\n      end\n      return x * fact(x - 1)\n    case Empty\n      return 0\n  end\nend\n";

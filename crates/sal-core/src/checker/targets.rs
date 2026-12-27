@@ -112,7 +112,6 @@ pub enum TargetIncompatibilityReason {
     UsesFixedArray,
     UsesRecursion,
     UsesExternFn,
-    UsesInterface,
     UsesBuiltin(String),
     /// An item this target does not lower as an export, such as a `test` item, which only
     /// `sal test` runs (on the Native JIT).
@@ -139,7 +138,6 @@ impl fmt::Display for TargetIncompatibilityReason {
             Self::UsesFixedArray => ("UsesFixedArray", None),
             Self::UsesRecursion => ("UsesRecursion", None),
             Self::UsesExternFn => ("UsesExternFn", None),
-            Self::UsesInterface => ("UsesInterface", None),
             Self::UsesBuiltin(d) => ("UsesBuiltin", Some(d)),
             Self::PendingLowering(d) => ("PendingLowering", Some(d)),
             Self::UnknownType(d) => ("UnknownType", Some(d)),
@@ -213,7 +211,7 @@ impl fmt::Display for SymbolTargetReport {
 /// Per-symbol reports for a module, split by SAL namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleTargetReport {
-    /// Units, records, choices, and interfaces by name.
+    /// Units, records, and choices by name.
     pub types: BTreeMap<String, SymbolTargetReport>,
     /// Functions and extern functions by name.
     pub functions: BTreeMap<String, SymbolTargetReport>,
@@ -400,12 +398,6 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             }
         }
         Item::Choice(c) => node.use_choice(c),
-        Item::Interface(i) => {
-            node.reject_unless(|p| p.interfaces, &TargetIncompatibilityReason::UsesInterface);
-            for method in &i.methods {
-                node.use_sig(method, table);
-            }
-        }
         Item::Fn(f) => {
             node.namespace = f.sig.namespace.clone();
             // Generic functions and records lower everywhere through monomorphization.

@@ -50,7 +50,6 @@ impl OpenIndex {
                 Item::Unit(u) => idx.add_type(&ns_key, &u.name, vis, false),
                 Item::TypeAlias(t) => idx.add_type(&ns_key, &t.name, vis, false),
                 Item::Record(r) => idx.add_type(&ns_key, &r.name, vis, false),
-                Item::Interface(i) => idx.add_type(&ns_key, &i.name, vis, false),
                 Item::Choice(c) => {
                     idx.add_type(&ns_key, &c.name, vis, true);
                     for v in &c.variants {

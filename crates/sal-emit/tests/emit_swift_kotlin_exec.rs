@@ -216,7 +216,6 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
         ("Pool", "record R\n  p: Pool<Int>\nend\n"),
         ("List", "record R\n  xs: List<Int>\nend\n"),
         ("Map", "record R\n  m: Map<Int, Int>\nend\n"),
-        ("interface", "interface Clock\n  function now() returns Int\nend\n"),
         ("listNew", "function f() returns Int\n  effects [alloc]\ndo\n  let xs = listNew()\n  return listLength(xs)\nend\n"),
     ];
     for (needle, src) in cases {

@@ -134,7 +134,7 @@ impl EntryExports {
 }
 
 /// Return a namespace-resolved copy of `module` keeping only symbols (functions, externs,
-/// units, records, choices, interfaces) transitively reachable from `entries`. Tests are never
+/// units, records, choices) transitively reachable from `entries`. Tests are never
 /// entries and are dropped.
 ///
 /// # Errors

@@ -97,8 +97,6 @@ pub struct TargetProfile {
     pub effects: bool,
     /// `extern function` declarations (FFI).
     pub ffi: bool,
-    /// `interface` declarations.
-    pub interfaces: bool,
     /// `Slice<T>` views over scalars and their builtins.
     pub slice: bool,
     /// Structural `hash` (folds 64-bit wrapping words).
@@ -125,7 +123,7 @@ const NATIVE: TargetProfile = TargetProfile {
     id: TargetId::Native, label: "Native", host: false, device: false, emitted: false, heap: true, own: true,
     int8_16: true, scalar64: true, int128: true, decimal: true, string: true, bytes: true,
     payload_choice: true, match_: true, recursion: true, hosted_effects: true, effects: true,
-    ffi: true, interfaces: true, slice: true, hash: true, slice_agg: true, array_return: true, zero_array: true, gpu_texture: false,
+    ffi: true, slice: true, hash: true, slice_agg: true, array_return: true, zero_array: true, gpu_texture: false,
     secret: SecretSupport::Full, edit: EDIT_ALL,
     builtins: BuiltinSupport { decimal: true, string_view: true, string_concat: true, all: true },
 };
@@ -136,19 +134,19 @@ const NATIVE: TargetProfile = TargetProfile {
 const WASM: TargetProfile = TargetProfile { id: TargetId::Wasm, label: "WASM", ..NATIVE };
 
 const C11: TargetProfile = TargetProfile {
-    id: TargetId::C11, label: "C11", emitted: true, heap: false, own: false, bytes: false, interfaces: false,
+    id: TargetId::C11, label: "C11", emitted: true, heap: false, own: false, bytes: false,
     slice_agg: false, array_return: false, secret: SecretSupport::StackOnly, builtins: DEC_TEXT,
     ..NATIVE
 };
 
 const RUST: TargetProfile = TargetProfile {
-    id: TargetId::Rust, label: "Rust", emitted: true, heap: false, own: false, ffi: false, interfaces: false,
+    id: TargetId::Rust, label: "Rust", emitted: true, heap: false, own: false, ffi: false,
     secret: SecretSupport::None, builtins: DEC_TEXT, ..NATIVE
 };
 
 const SWIFT: TargetProfile = TargetProfile {
     id: TargetId::Swift, label: "Swift", host: true, emitted: true, heap: false, own: false,
-    int128: false, interfaces: false, secret: SecretSupport::None,
+    int128: false, secret: SecretSupport::None,
     builtins: BuiltinSupport { string_concat: true, ..DEC_TEXT }, ..NATIVE
 };
 
@@ -177,7 +175,7 @@ const ST: TargetProfile = TargetProfile {
     id: TargetId::St, label: "PLC", host: false, device: true, emitted: true, heap: false, own: false,
     int8_16: true, scalar64: true, int128: false, decimal: false, string: false, bytes: false,
     payload_choice: false, match_: true, recursion: false, hosted_effects: false, effects: true,
-    ffi: false, interfaces: false, slice: false, hash: false, slice_agg: false, array_return: true,
+    ffi: false, slice: false, hash: false, slice_agg: false, array_return: true,
     zero_array: true, gpu_texture: false, secret: SecretSupport::None, edit: EDIT_ALL, builtins: NO_BUILTINS,
 };
 
