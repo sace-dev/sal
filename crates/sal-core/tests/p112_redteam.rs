@@ -143,7 +143,7 @@ fn p2_3_str_slices_generics_and_aggregate_comparisons_classify_targets() {
         assert_eq!(sym(name).facts.compatible_targets, TargetId::ALL.to_vec(), "{name}: {}", sym(name));
     }
     // `StrSlice` views need the SAL heap runtime, which Native and WASM link.
-    assert_eq!(sym("text").facts.compatible_targets, [TargetId::Native, TargetId::Wasm], "{}", sym("text"));
+    assert_eq!(sym("text").facts.compatible_targets, [TargetId::Native, TargetId::Wasm, TargetId::Wasi], "{}", sym("text"));
     let generic = TargetIncompatibilityReason::UsesGenericType("StrSlice".to_string());
     assert_eq!(sym("text").reasons(TargetId::Rust), [generic]);
 }

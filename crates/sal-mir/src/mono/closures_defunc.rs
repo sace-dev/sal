@@ -260,7 +260,7 @@ impl Mono {
         let sig = FnSig {
             name: apply.to_string(),
             is_unsafe: false,
-            is_ghost: false, gpu_stage: None,
+            is_ghost: false, gpu_stage: None, link_name: None,
             type_params: Vec::new(),
             params: sig_params,
             ret: ret_ty,

@@ -380,7 +380,10 @@ fn render_item_body(item: &Item) -> String {
             }
             out.push_str("end\n");
         }
-        Item::ExternFn(sig) => _ = writeln!(out, "extern {}", render_signature(sig)),
+        Item::ExternFn(sig) => match &sig.link_name {
+            Some(c_name) => _ = writeln!(out, "extern {} {}", format_sal_string(c_name), render_signature(sig)),
+            None => _ = writeln!(out, "extern {}", render_signature(sig)),
+        },
         // @sace-calls render_law
         Item::Law(law) => out.push_str(&super::laws::render_law(law)),
         Item::Use(u) => match &u.alias {

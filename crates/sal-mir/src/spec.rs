@@ -248,7 +248,7 @@ fn spec_predicates(f: &FnDecl) -> Result<(Vec<FnDecl>, Option<MirContract>), Mir
 fn spec_predicate_fn(of: &FnSig, name: String, params: &[Param], body: Expr, span: sal_core::ast::Span) -> FnDecl {
     let params = params.iter().map(|p| Param { mode: ParamMode::Read, ..p.clone() }).collect();
     let sig = FnSig {
-        name, is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
+        name, is_unsafe: false, is_ghost: false, gpu_stage: None, link_name: None, type_params: Vec::new(), params, ret: TypeExpr::Named("Bool".to_string()),
         effects: EffectSet::default(), namespace: of.namespace.clone(), visibility: of.visibility, span,
     };
     FnDecl { sig, export_name: None, contracts: Vec::new(), body: vec![Stmt::Return { value: Some(body), span }], target_overrides: Vec::new() }

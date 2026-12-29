@@ -129,11 +129,7 @@ fn canonical_dep_namespace(ns: &str) -> Result<String, String> {
 }
 
 fn parse_artifact_target(raw: &str) -> Option<TargetId> {
-    if raw == "plc" {
-        Some(TargetId::St)
-    } else {
-        TargetId::parse_keyword(raw)
-    }
+    TargetId::parse_manifest_keyword(raw)
 }
 
 // @sace-calls is_valid_package_name
@@ -373,14 +369,14 @@ pub fn resolve_manifest_deps(
                 manifest.package_name, blob.content_key, cert.content_key
             ));
         }
-        if !blob.target.is_empty() && !manifest.targets.is_empty() {
+        if !blob.target.is_empty() {
             let Some(target_id) = parse_artifact_target(&blob.target) else {
                 return Err(format!(
                     "manifest `{}` dependency `{namespace}` artifact has unrecognized target `{}`",
                     manifest.package_name, blob.target
                 ));
             };
-            if !manifest.targets.contains(&target_id) {
+            if !manifest.targets.is_empty() && !manifest.targets.contains(&target_id) {
                 return Err(format!(
                     "manifest `{}` dependency `{namespace}` artifact target `{}` is not enabled in manifest targets",
                     manifest.package_name, blob.target

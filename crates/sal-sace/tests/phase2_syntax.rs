@@ -248,3 +248,91 @@ end
     assert_eq!(c_tail, 1, "renamed:\n{r_tail}");
     assert!(r_tail.contains("function after_fn()"));
 }
+
+#[test]
+fn adapter_extern_link_name_and_os_targets_index_and_rename() {
+    let adapter = SalAdapter::new();
+    let body = "\
+extern \"objc_msgSend\" function msgSend0(target: UInt64, sel: UInt64) returns UInt64 effects [ffi]
+unsafe extern \"raw_sym\" function rawCall(x: UInt64) returns UInt64 effects [ffi]
+function dispatch(t: UInt64, s: UInt64) returns UInt64 effects [ffi]
+default
+  return 0
+target(darwin)
+  return msgSend0(t, s)
+target(linux)
+  return rawCall(t)
+target(windows)
+  return 1
+target(ios)
+  return msgSend0(t, s)
+target(android)
+  return 2
+end
+";
+    let snap = SalAdapter::import_source("platform.sal", body).expect("import extern+os source");
+    let names: Vec<String> = snap.live_symbols().map(|(_, sv)| sv.display_name.clone()).collect();
+    assert!(names.contains(&"msgSend0".to_string()));
+    assert!(names.contains(&"rawCall".to_string()));
+    assert!(names.contains(&"dispatch".to_string()));
+
+    let (renamed, count) = adapter
+        .rename_symbol_body("sal", body, "msgSend0", "objcMsgSend0", true)
+        .expect("rename extern link_name function");
+    assert_eq!(count, 3, "expected decl + 2 calls renamed:\n{renamed}");
+    assert!(renamed.contains("extern \"objc_msgSend\" function objcMsgSend0("), "{renamed}");
+    assert!(renamed.contains("target(darwin)\n  return objcMsgSend0(t, s)"), "{renamed}");
+    assert!(renamed.contains("target(ios)\n  return objcMsgSend0(t, s)"), "{renamed}");
+}
+
+#[test]
+fn adapter_wasi_embedded_and_gpu_target_overrides_import_validate_and_rename() {
+    let adapter = SalAdapter::new();
+    let src = "\
+function helperWasi(x: Int32) returns Int32
+do
+  return x + 1
+end
+
+function helperEmbedded(x: Int32) returns Int32
+do
+  return x + 2
+end
+
+function helperSpirv(x: Int32) returns Int32
+do
+  return x + 3
+end
+
+function kernel(x: Int32) returns Int32
+default
+  return x
+target(wasi)
+  return helperWasi(x)
+target(embedded)
+  return helperEmbedded(x)
+target(spirv)
+  return helperSpirv(x)
+target(msl)
+  return x + 4
+target(hlsl)
+  return x + 5
+target(cuda)
+  return x + 6
+end
+";
+    let snap = SalAdapter::import_source("targets_ext.sal", src).expect("import extended targets");
+    let all: std::collections::BTreeSet<String> = snap.live_symbols().map(|(id, _)| id.clone()).collect();
+    adapter.validate_scoped(&snap, &all).expect("validate extended target overrides");
+
+    let sym = snap.symbols.get("sal:value:kernel").expect("kernel symbol");
+    assert!(sym.refs.iter().any(|e| e.to == "sal:value:helperWasi"), "refs: {:?}", sym.refs);
+    assert!(sym.refs.iter().any(|e| e.to == "sal:value:helperEmbedded"), "refs: {:?}", sym.refs);
+    assert!(sym.refs.iter().any(|e| e.to == "sal:value:helperSpirv"), "refs: {:?}", sym.refs);
+
+    let (renamed, count) = adapter
+        .rename_symbol_body("sal", src, "helperSpirv", "gpuSpirv", true)
+        .expect("rename helperSpirv");
+    assert_eq!(count, 2, "expected decl + target(spirv) call renamed:\n{renamed}");
+    assert!(renamed.contains("target(spirv)\n  return gpuSpirv(x)"), "{renamed}");
+}

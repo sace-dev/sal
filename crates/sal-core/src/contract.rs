@@ -128,7 +128,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             }
             s
         }
-        Item::ExternFn(sig) => format!("extern {}", format_fn_sig(sig)),
+        Item::ExternFn(sig) => match &sig.link_name {
+            Some(c_name) => format!("extern {c_name:?} {}", format_fn_sig(sig)),
+            None => format!("extern {}", format_fn_sig(sig)),
+        },
         Item::Test(t) => format!("test {:?} effects {}", t.name, t.effects),
         Item::Law(_) | Item::Use(_) => crate::parser::pretty_print_item(item),
         Item::Global(g) => {

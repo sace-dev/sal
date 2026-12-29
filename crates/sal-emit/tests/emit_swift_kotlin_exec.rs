@@ -232,7 +232,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false, gpu_stage: None,
+                is_ghost: false, gpu_stage: None, link_name: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -258,7 +258,7 @@ fn swift_and_kotlin_fail_closed_on_unsupported_constructs() {
     let alias_arg = CallArg { mode: ParamMode::Edit, name: None, expr: Expr::Var("a".to_string(), span), span };
     let mut rec_alias = parse_module("record A\n  v: Int\nend\nfunction two(edit x: A, edit y: A) returns Int\n  effects none\ndo\n  return x.v + y.v\nend\n").expect("parse");
     rec_alias.items.push(Item::Fn(FnDecl {
-        sig: FnSig { is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "bad".to_string(), params: Vec::new(), ret: TypeExpr::named("Int"), effects: Default::default(), span },
+        sig: FnSig { is_unsafe: false, is_ghost: false, gpu_stage: None, link_name: None, type_params: Vec::new(), namespace: Vec::new(), visibility: sal_core::Visibility::Public, name: "bad".to_string(), params: Vec::new(), ret: TypeExpr::named("Int"), effects: Default::default(), span },
         export_name: None, contracts: Vec::new(),
         body: vec![
             Stmt::Let {

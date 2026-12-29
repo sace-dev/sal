@@ -78,7 +78,7 @@ fn sig(params: Vec<FnParamType>, ret: TypeExpr, fx: &[&str], once: bool, outer_f
     let ty = TypeExpr::Fn { params, ret: Box::new(ret), effects: Box::new(set(fx)), once, contracts: Box::default() };
     let param = sal_core::Param { mode: ParamMode::Read, name: "cb".into(), ty, default: None, span: Span::default() };
     Item::ExternFn(FnSig {
-        name: "pay".into(), is_unsafe: false, is_ghost: false, gpu_stage: None, type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
+        name: "pay".into(), is_unsafe: false, is_ghost: false, gpu_stage: None, link_name: None, type_params: Vec::new(), params: vec![param], ret: TypeExpr::named("Int"),
         effects: set(outer_fx), namespace: Vec::new(), visibility: Visibility::Public, span: Span::default(),
     })
 }

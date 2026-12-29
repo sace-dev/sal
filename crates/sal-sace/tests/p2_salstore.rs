@@ -343,3 +343,58 @@ fn comment_preserving_projection_and_scoped_validation_cache_integration() {
     assert!(text.contains("return x + 42"));
     assert_eq!(projected.maps["app.sal"].len(), 3);
 }
+
+#[test]
+fn manifest_artifact_target_parsing_accepts_canonical_nine_and_rejects_source_only_overrides() {
+    let all_nine: BTreeSet<TargetId> = [
+        TargetId::Native, TargetId::Wasm, TargetId::C11, TargetId::Rust, TargetId::Swift,
+        TargetId::Kotlin, TargetId::Js, TargetId::Wgsl, TargetId::St,
+    ]
+    .into_iter()
+    .collect();
+    for raw in ["native", "wasm", "c", "c11", "rust", "swift", "kotlin", "js", "wgsl", "st", "plc"] {
+        let mut store = chain_store();
+        let key = format!("ck:dep:{raw}");
+        store.put_artifact(CompiledBlob::new(&key, ArtifactKind::EmitSource, raw, b"ok".to_vec())).expect("put");
+        let manifest = WorkspaceManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            package_name: "target-check".to_string(),
+            targets: all_nine.clone(),
+            dependencies: BTreeMap::from([("dep.ok".to_string(), ManifestDep { content_key: key, contract_hash: None, signer_key_id: None })]),
+            link_flags: Vec::new(),
+            entry_symbols: [ENTRY_ID.to_string()].into_iter().collect(),
+        };
+        assert!(resolve_manifest_deps(&manifest, &store).is_ok(), "manifest should accept `{raw}`");
+    }
+    for raw in ["wasi", "embedded", "spirv", "msl", "hlsl", "cuda", "darwin", "ios", "linux", "android", "windows"] {
+        let mut store = chain_store();
+        let key = format!("ck:bad:{raw}");
+        store.put_artifact(CompiledBlob::new(&key, ArtifactKind::EmitSource, raw, b"no".to_vec())).expect("put");
+        let manifest = WorkspaceManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            package_name: "target-check".to_string(),
+            targets: all_nine.clone(),
+            dependencies: BTreeMap::from([("dep.bad".to_string(), ManifestDep { content_key: key, contract_hash: None, signer_key_id: None })]),
+            link_flags: Vec::new(),
+            entry_symbols: [ENTRY_ID.to_string()].into_iter().collect(),
+        };
+        let err = resolve_manifest_deps(&manifest, &store).expect_err(&format!("manifest must reject `{raw}`"));
+        assert!(err.contains("unrecognized target"), "`{raw}` error: {err}");
+    }
+    // Empty `manifest.targets` still validates non-empty artifact target names.
+    for (raw, expect_ok) in [("wasm", true), ("wasi", false), ("cuda", false)] {
+        let mut store = chain_store();
+        let key = format!("ck:empty:{raw}");
+        store.put_artifact(CompiledBlob::new(&key, ArtifactKind::EmitSource, raw, b"x".to_vec())).expect("put");
+        let manifest = WorkspaceManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            package_name: "empty-targets".to_string(),
+            targets: BTreeSet::new(),
+            dependencies: BTreeMap::from([("dep.x".to_string(), ManifestDep { content_key: key, contract_hash: None, signer_key_id: None })]),
+            link_flags: Vec::new(),
+            entry_symbols: [ENTRY_ID.to_string()].into_iter().collect(),
+        };
+        let res = resolve_manifest_deps(&manifest, &store);
+        assert_eq!(res.is_ok(), expect_ok, "empty targets with `{raw}`: {res:?}");
+    }
+}

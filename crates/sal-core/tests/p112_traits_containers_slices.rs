@@ -174,11 +174,11 @@ fn phase_112_features_match_the_monomorphizing_backends() {
     assert_eq!(sym("view").facts.capability_tier, sal_core::CapabilityTier::Core32);
     // C11 views only scalar elements; WASM lays aggregate views out in linear memory.
     let rec_view = targets("recView");
-    assert_eq!(rec_view, [TargetId::Native, TargetId::Wasm, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js]);
+    assert_eq!(rec_view, [TargetId::Native, TargetId::Wasm, TargetId::Wasi, TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js]);
     assert_eq!(sym("recView").reasons(TargetId::C11), [generic("Slice")]);
     // `StrSlice` views and `Own` boxes need the heap runtime Native and WASM link.
-    assert_eq!(targets("text"), [TargetId::Native, TargetId::Wasm], "text: {}", sym("text"));
-    assert_eq!(targets("boxed"), [TargetId::Native, TargetId::Wasm], "boxed: {}", sym("boxed"));
+    assert_eq!(targets("text"), [TargetId::Native, TargetId::Wasm, TargetId::Wasi], "text: {}", sym("text"));
+    assert_eq!(targets("boxed"), [TargetId::Native, TargetId::Wasm, TargetId::Wasi], "boxed: {}", sym("boxed"));
     // Text comparisons lower to `stringEquals` / `stringLength` / `stringByteAt`, which every
     // `String` target (C11 and the WASM 1.0 linear-memory `String` heap included) lowers.
     let hosted_text = common::CPU_AND_HOSTED;

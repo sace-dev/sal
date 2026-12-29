@@ -6,9 +6,9 @@ pub mod ast;
 
 use sal_core::{Expr, Item, Stmt, TargetId, check_module, parse_module};
 
-pub const CPU_AND_HOSTED: [TargetId; 7] = [
-    TargetId::Native, TargetId::Wasm, TargetId::C11, TargetId::Rust, TargetId::Swift,
-    TargetId::Kotlin, TargetId::Js,
+pub const CPU_AND_HOSTED: [TargetId; 9] = [
+    TargetId::Native, TargetId::Wasm, TargetId::Wasi, TargetId::C11, TargetId::Embedded,
+    TargetId::Rust, TargetId::Swift, TargetId::Kotlin, TargetId::Js,
 ];
 
 pub fn errors(src: &str) -> Vec<String> {

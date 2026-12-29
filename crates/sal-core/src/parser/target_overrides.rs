@@ -5,7 +5,7 @@ use crate::ast::{Stmt, TargetOverride};
 use crate::lexer::TokenKind;
 use crate::targets::TargetId;
 
-const VALID_TARGETS: &str = "native, wasm, c, rust, swift, kotlin, js, wgsl, glsl, st";
+const VALID_TARGETS: &str = "native, wasm, wasi, c, c11, embedded, rust, swift, kotlin, js, st, wgsl, glsl, spirv, msl, hlsl, cuda, darwin, ios, linux, android, windows";
 
 impl Parser {
     /// True when the next tokens are a contextual `default` section header on its own line.

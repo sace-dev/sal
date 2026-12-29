@@ -332,3 +332,116 @@ end
     assert!(refs.contains(&SymbolRef { name: "Present".into(), kind: SymbolRefKind::TypeRef }));
     assert_roundtrip(src);
 }
+
+#[test]
+fn target_os_overrides_parse_and_roundtrip() {
+    let src = "\
+function platform_id() returns Int
+default
+  return 0
+target(darwin)
+  return 1
+target(linux)
+  return 2
+target(windows)
+  return 3
+target(ios)
+  return 4
+target(android)
+  return 5
+end
+";
+    let m = parse_module(src).expect("parse OS target overrides");
+    let Item::Fn(f) = &m.items[0] else {
+        panic!("expected fn");
+    };
+    let expected = [
+        (TargetId::Darwin, "darwin", "Darwin"),
+        (TargetId::Linux, "linux", "Linux"),
+        (TargetId::Windows, "windows", "Windows"),
+        (TargetId::Ios, "ios", "iOS"),
+        (TargetId::Android, "android", "Android"),
+    ];
+    assert_eq!(f.target_overrides.len(), expected.len());
+    for (idx, (id, kw, label)) in expected.into_iter().enumerate() {
+        assert_eq!(f.target_overrides[idx].target, id);
+        assert_eq!(id.keyword(), kw);
+        assert_eq!(TargetId::parse_keyword(kw), Some(id));
+        assert_eq!(id.label(), label);
+    }
+    let printed = pretty_print_module(&m);
+    for kw in ["darwin", "linux", "windows", "ios", "android"] {
+        assert!(printed.contains(&format!("target({kw})\n")), "printed:\n{printed}");
+    }
+    assert_roundtrip(src);
+}
+
+#[test]
+fn extern_link_name_parses_roundtrips_and_hashes_contract() {
+    let src = "\
+extern \"objc_msgSend\" function msgSend0(target: UInt64, sel: UInt64) returns UInt64 effects [ffi]
+extern \"c_raw\" unsafe function rawCall(p: UInt64) returns Int effects [ffi]
+";
+    let m = parse_module(src).expect("parse extern link_name");
+    let Item::ExternFn(s0) = &m.items[0] else { panic!("expected extern fn 0"); };
+    assert_eq!(s0.link_name.as_deref(), Some("objc_msgSend"));
+    assert!(!s0.is_unsafe);
+    let Item::ExternFn(s1) = &m.items[1] else { panic!("expected extern fn 1"); };
+    assert_eq!(s1.link_name.as_deref(), Some("c_raw"));
+    assert!(s1.is_unsafe);
+    assert_roundtrip(src);
+
+    let alt = parse_module(
+        "unsafe extern \"c_raw\" function rawCall(p: UInt64) returns Int effects [ffi]\n\
+         extern unsafe \"c_raw\" function rawCall2(p: UInt64) returns Int effects [ffi]\n",
+    ).expect("parse unsafe extern link_name forms");
+    assert!(matches!(&alt.items[0], Item::ExternFn(s) if s.is_unsafe && s.link_name.as_deref() == Some("c_raw")));
+    assert!(matches!(&alt.items[1], Item::ExternFn(s) if s.is_unsafe && s.link_name.as_deref() == Some("c_raw")));
+
+    let a = parse_item("extern \"sym_a\" function f(x: Int) returns Int effects [ffi]\n").expect("a");
+    let b = parse_item("extern \"sym_b\" function f(x: Int) returns Int effects [ffi]\n").expect("b");
+    assert_ne!(extract_contract(&a).hash, extract_contract(&b).hash);
+}
+
+#[test]
+fn six_new_targets_report_compatibility_wasi_embedded_limits_and_manifest_keywords() {
+    use sal_core::{TargetIncompatibilityReason as Why, analyze_module_targets, check_module};
+    let src = "\
+function pure32(x: Int32) returns Int32 do return x + 1 end
+function usePool() returns Id<Int32> effects [alloc]
+do
+  var p: Pool<Int32> = poolNew()
+  return poolAlloc(p, 1)
+end
+function useFiber() returns Int32 effects [concurrent]
+do
+  scope s do end
+  return 0
+end
+extern function extCall(x: Int32) returns Int32 effects [ffi]
+function useHw() returns Int32 effects [hw] do return 1 end
+";
+    let m = parse_module(src).expect("parse");
+    check_module(&m).expect("check");
+    let report = analyze_module_targets(&m);
+    let pure = &report.functions["pure32"];
+    for t in [TargetId::Wasi, TargetId::Embedded, TargetId::Spirv, TargetId::Msl, TargetId::Hlsl, TargetId::Cuda] {
+        assert!(pure.is_compatible(t), "{t:?} must accept pure Int32 fn: {pure}");
+    }
+    let pool = &report.functions["usePool"];
+    assert!(pool.is_compatible(TargetId::Native) && pool.is_compatible(TargetId::Wasm));
+    assert!(!pool.is_compatible(TargetId::Wasi), "WASI must reject Pool/poolNew: {pool}");
+    let fiber = &report.functions["useFiber"];
+    assert!(fiber.is_compatible(TargetId::Native) && fiber.is_compatible(TargetId::Wasm));
+    assert!(fiber.reasons(TargetId::Wasi).contains(&Why::UsesEffect("concurrent".into())), "{fiber}");
+    let ext = &report.functions["extCall"];
+    assert!(ext.is_compatible(TargetId::Wasi) && !ext.is_compatible(TargetId::Embedded));
+    assert!(ext.reasons(TargetId::Embedded).contains(&Why::UsesExternFn), "{ext}");
+    assert!(report.functions["useHw"].is_compatible(TargetId::Embedded));
+    for ok in ["native", "wasm", "c", "c11", "rust", "swift", "kotlin", "js", "wgsl", "st", "plc"] {
+        assert!(TargetId::parse_manifest_keyword(ok).is_some(), "manifest must accept {ok}");
+    }
+    for bad in ["wasi", "embedded", "spirv", "msl", "hlsl", "cuda", "darwin", "ios", "linux", "android", "windows"] {
+        assert_eq!(TargetId::parse_manifest_keyword(bad), None, "manifest must reject {bad}");
+    }
+}

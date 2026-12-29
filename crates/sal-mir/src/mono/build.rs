@@ -138,7 +138,7 @@ pub(crate) fn signature(name: &str, params: Vec<(&str, TypeExpr)>, ret_ty: TypeE
     FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false, gpu_stage: None,
+        is_ghost: false, gpu_stage: None, link_name: None,
         type_params: Vec::new(),
         params: params
             .into_iter()

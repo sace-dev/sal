@@ -73,8 +73,10 @@ mod tests {
         check_module(&module).map_err(|e| e.to_string())?;
         let report = analyze_module_targets(&module);
         let f = report.functions.get("f").ok_or("missing report for f")?;
-        assert!(f.is_compatible(TargetId::Wgsl));
-        for target in TargetId::ALL.into_iter().filter(|t| *t != TargetId::Wgsl) {
+        for gpu in [TargetId::Wgsl, TargetId::Spirv, TargetId::Msl, TargetId::Hlsl] {
+            assert!(f.is_compatible(gpu), "{gpu:?} must accept gpuSampleR");
+        }
+        for target in TargetId::ALL.into_iter().filter(|t| !matches!(t, TargetId::Wgsl | TargetId::Spirv | TargetId::Msl | TargetId::Hlsl)) {
             assert!(!f.is_compatible(target), "{target:?} must reject gpuSampleR");
         }
         Ok(())

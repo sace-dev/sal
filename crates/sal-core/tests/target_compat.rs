@@ -33,7 +33,7 @@ end
     assert!(!mix.facts.may_alloc && !mix.facts.is_recursive && !mix.facts.uses_decimal);
     assert_eq!(
         mix.to_string(),
-        "Native ✓ / WASM ✓ / C11 ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✓ / PLC ✓"
+        "Native ✓ / WASM ✓ / WASI ✓ / C11 ✓ / Embedded ✓ / Rust ✓ / Swift ✓ / Kotlin ✓ / JS ✓ / WGSL ✓ / SPIR-V ✓ / MSL ✓ / HLSL ✓ / CUDA ✓ / PLC ✓"
     );
 }
 
@@ -165,7 +165,7 @@ end
     let alloc = Why::UsesEffect("alloc".to_string());
     assert!(build.reasons(TargetId::Wgsl).contains(&alloc));
     assert!(build.reasons(TargetId::St).contains(&alloc));
-    assert_eq!(build.facts.compatible_targets, [TargetId::Native, TargetId::Wasm]);
+    assert_eq!(build.facts.compatible_targets, [TargetId::Native, TargetId::Wasm, TargetId::Wasi]);
 
     let greeting = function(&report, "greeting");
     assert_eq!(greeting.facts.capability_tier, CapabilityTier::Alloc);
@@ -402,13 +402,13 @@ fn phase_111_features_are_compatible_wherever_their_scalar_tier_is() {
     // WGSL lowers no `match`, statement or expression; every other target does.
     let grade = function(&report, "grade");
     assert_eq!(grade.reasons(TargetId::Wgsl), [Why::UsesChoiceOrMatch]);
-    assert_eq!(grade.facts.compatible_targets.len(), TargetId::ALL.len() - 1, "{grade}");
+    assert_eq!(grade.facts.compatible_targets.len(), TargetId::ALL.len() - 5, "{grade}");
     // The same features over `Int` are Core64: only WGSL's 32-bit tier rejects them.
     let wide = analyze("function wide(x: Int) returns Int\n  effects none\ndo\n  var xs = [x, x << 2]\n  for i in 0..2\n    arraySet(edit xs, i, x)\n  end\n  return arrayGet(xs, 1) ^ (if x > 0\n    x\n  else\n    0\n  end)\nend\n");
     let wide = function(&wide, "wide");
     assert_eq!(wide.facts.capability_tier, CapabilityTier::Core64);
     assert_eq!(wide.reasons(TargetId::Wgsl), [Why::Uses64BitScalar("Int".to_string())]);
-    assert_eq!(wide.facts.compatible_targets.len(), TargetId::ALL.len() - 1, "{wide}");
+    assert_eq!(wide.facts.compatible_targets.len(), TargetId::ALL.len() - 4, "{wide}");
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn test_items_run_on_native_only_and_c11_still_rejects_array_returns() {
     );
     let mk = function(&report, "mk");
     assert_eq!(mk.reasons(TargetId::C11), [Why::UsesFixedArray]);
-    assert_eq!(mk.facts.compatible_targets.len(), TargetId::ALL.len() - 1, "{mk}");
+    assert_eq!(mk.facts.compatible_targets.len(), TargetId::ALL.len() - 2, "{mk}");
     let test = report.tests.get("mk").expect("test report");
     assert_eq!(test.facts.compatible_targets, [TargetId::Native], "{test}");
     assert!(test.reasons(TargetId::Wasm).contains(&Why::PendingLowering("test items".to_string())));
@@ -430,10 +430,10 @@ fn wide_integers_require_a_tier1_backend() {
     for ty in ["Int128", "UInt128"] {
         let report = analyze(&format!("function f(x: {ty}) returns {ty}\n  return x\nend"));
         let f = function(&report, "f");
-        for target in [TargetId::Native, TargetId::Wasm, TargetId::C11, TargetId::Rust] {
+        for target in [TargetId::Native, TargetId::Wasm, TargetId::Wasi, TargetId::C11, TargetId::Rust] {
             assert!(f.is_compatible(target), "{ty}: {target:?}");
         }
-        for target in [TargetId::Wgsl, TargetId::St, TargetId::Kotlin, TargetId::Swift, TargetId::Js] {
+        for target in [TargetId::Embedded, TargetId::Wgsl, TargetId::Spirv, TargetId::Msl, TargetId::Hlsl, TargetId::Cuda, TargetId::St, TargetId::Kotlin, TargetId::Swift, TargetId::Js] {
             assert!(f.reasons(target).contains(&Why::Uses128BitScalar(ty.into())));
         }
     }

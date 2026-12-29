@@ -13,7 +13,7 @@ pub fn builtin_fn_sig(name: &str) -> Option<FnSig> {
     Some(FnSig {
         name: spec.name.to_string(),
         is_unsafe: false,
-        is_ghost: false, gpu_stage: None,
+        is_ghost: false, gpu_stage: None, link_name: None,
         type_params: Vec::new(),
         namespace: Vec::new(),
         visibility: crate::ast::Visibility::Public,

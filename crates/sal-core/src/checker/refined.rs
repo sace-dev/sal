@@ -127,7 +127,7 @@ pub(super) fn check_type_alias_decl(
         sig: FnSig {
             name: alias.name.clone(),
             is_unsafe: false,
-            is_ghost: false, gpu_stage: None,
+            is_ghost: false, gpu_stage: None, link_name: None,
             type_params: Vec::new(),
             params: vec![Param {
                 mode: ParamMode::Read,

@@ -189,6 +189,7 @@ impl Parser {
             is_unsafe,
             is_ghost,
             gpu_stage: None,
+            link_name: None,
             name,
             type_params,
             params,
@@ -400,9 +401,18 @@ impl Parser {
             TokenKind::Ident(word) if word == "law" => Ok(Item::Law(self.parse_law()?)),
             TokenKind::Extern => {
                 let span = self.advance().span;
+                let mut link_name = match self.peek_kind().clone() {
+                    TokenKind::Str(s) => { self.advance(); Some(s) }
+                    _ => None,
+                };
                 let is_unsafe = matches!(self.peek_kind(), TokenKind::Ident(w) if w == "unsafe");
                 if is_unsafe { self.advance(); }
+                if link_name.is_none() && let TokenKind::Str(s) = self.peek_kind().clone() {
+                    self.advance();
+                    link_name = Some(s);
+                }
                 let mut sig = self.parse_signature(is_unsafe, false)?;
+                sig.link_name = link_name;
                 sig.span = span;
                 Ok(Item::ExternFn(sig))
             }

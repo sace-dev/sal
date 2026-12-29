@@ -105,7 +105,7 @@ fn qualified_references_are_refs_contracts_and_compatible_targets() {
     let report = analyze_module_targets(&module);
     // Namespaces are lowered everywhere: only `Int`'s 64-bit tier keeps `bank::open` off WGSL.
     let open = report.functions.get("bank::open").expect("qualified report key");
-    let wgsl_free: Vec<TargetId> = TargetId::ALL.into_iter().filter(|t| *t != TargetId::Wgsl).collect();
+    let wgsl_free: Vec<TargetId> = TargetId::ALL.into_iter().filter(|t| !matches!(t, TargetId::Wgsl | TargetId::Spirv | TargetId::Msl | TargetId::Hlsl)).collect();
     assert_eq!(open.facts.compatible_targets, wgsl_free, "{open}");
     assert!(open.reasons(TargetId::Wgsl).contains(&TargetIncompatibilityReason::Uses64BitScalar("Int".to_string())), "{open}");
     let symbols = report.types.values().chain(report.functions.values());

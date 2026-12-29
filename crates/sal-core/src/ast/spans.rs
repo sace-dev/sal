@@ -145,7 +145,7 @@ fn map_type_spans(ty: &mut TypeExpr, f: &mut impl FnMut(&mut Span)) {
 
 // @sace-calls map_type_spans
 fn map_sig_spans(sig: &mut FnSig, f: &mut impl FnMut(&mut Span)) {
-    let FnSig { name: _, is_unsafe: _, is_ghost: _, gpu_stage: _, type_params: _, params, ret, effects: _, namespace: _, visibility: _, span } = sig;
+    let FnSig { name: _, is_unsafe: _, is_ghost: _, gpu_stage: _, link_name: _, type_params: _, params, ret, effects: _, namespace: _, visibility: _, span } = sig;
     f(span);
     map_params_spans(params, f);
     map_type_spans(ret, f);

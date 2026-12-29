@@ -210,7 +210,7 @@ fn try_and_old_expressions_fail_closed() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false, gpu_stage: None,
+                is_ghost: false, gpu_stage: None, link_name: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -266,7 +266,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false, gpu_stage: None,
+                    is_ghost: false, gpu_stage: None, link_name: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,
@@ -283,7 +283,7 @@ fn aliased_and_scalar_edit_params_fail_closed() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false, gpu_stage: None,
+                    is_ghost: false, gpu_stage: None, link_name: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,

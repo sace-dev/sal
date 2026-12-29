@@ -160,7 +160,12 @@ impl Parser {
             }
             ("unsafe", TokenKind::Extern) => {
                 self.advance();
+                let link_name = match self.peek_kind().clone() {
+                    TokenKind::Str(s) => { self.advance(); Some(s) }
+                    _ => None,
+                };
                 let mut sig = self.parse_signature(true, false)?;
+                sig.link_name = link_name;
                 sig.span = span;
                 Ok(Item::ExternFn(sig))
             }

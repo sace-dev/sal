@@ -35,22 +35,15 @@ pub enum CapabilityTier {
 /// A compilation target in canonical report order. `Native` covers Cranelift JIT and AOT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TargetId {
-    Native,
-    Wasm,
-    C11,
-    Rust,
-    Swift,
-    Kotlin,
-    Js,
-    Wgsl,
-    Glsl,
-    St,
+    Native, Wasm, Wasi, C11, Embedded, Rust, Swift, Kotlin, Js, Wgsl, Glsl, Spirv, Msl, Hlsl, Cuda, St,
+    Darwin, Linux, Windows, Ios, Android,
 }
 
 impl TargetId {
-    pub const ALL: [Self; 9] = [
-        Self::Native, Self::Wasm, Self::C11, Self::Rust, Self::Swift, Self::Kotlin, Self::Js,
-        Self::Wgsl, Self::St,
+    pub const ALL: [Self; 15] = [
+        Self::Native, Self::Wasm, Self::Wasi, Self::C11, Self::Embedded, Self::Rust, Self::Swift,
+        Self::Kotlin, Self::Js, Self::Wgsl, Self::Spirv, Self::Msl, Self::Hlsl, Self::Cuda,
+        Self::St,
     ];
 
     #[must_use]
@@ -64,38 +57,23 @@ impl TargetId {
     pub const fn profile(self) -> &'static TargetProfile {
         crate::targets::profile_of(self)
     }
+        // @sace-calls keyword_of
     /// Canonical lowercase keyword used in `target(<name>)` overrides.
     #[must_use]
     pub const fn keyword(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Wasm => "wasm",
-            Self::C11 => "c",
-            Self::Rust => "rust",
-            Self::Swift => "swift",
-            Self::Kotlin => "kotlin",
-            Self::Js => "js",
-            Self::Wgsl => "wgsl",
-            Self::Glsl => "glsl",
-            Self::St => "st",
-        }
+        crate::targets::keyword_of(self)
     }
+        // @sace-calls parse_keyword
     /// Parses a `target(<name>)` override keyword (canonical lowercase names plus `c11`).
     #[must_use]
     pub fn parse_keyword(name: &str) -> Option<Self> {
-        match name {
-            "native" => Some(Self::Native),
-            "wasm" => Some(Self::Wasm),
-            "c" | "c11" => Some(Self::C11),
-            "rust" => Some(Self::Rust),
-            "swift" => Some(Self::Swift),
-            "kotlin" => Some(Self::Kotlin),
-            "js" => Some(Self::Js),
-            "wgsl" => Some(Self::Wgsl),
-            "glsl" => Some(Self::Glsl),
-            "st" => Some(Self::St),
-            _ => None,
-        }
+        crate::targets::parse_keyword(name)
+    }
+    // @sace-calls parse_manifest_keyword
+    /// Parses a canonical `sal.toml` / artifact manifest target name (the 9 Stage-0 backends plus `c11` / `plc`).
+    #[must_use]
+    pub fn parse_manifest_keyword(name: &str) -> Option<Self> {
+        crate::targets::parse_manifest_keyword(name)
     }
 }
 

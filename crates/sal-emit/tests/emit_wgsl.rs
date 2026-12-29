@@ -214,7 +214,7 @@ fn rejects_gpu_illegal_types_and_items() {
         items: vec![Item::Fn(FnDecl {
             sig: FnSig {
                 is_unsafe: false,
-                is_ghost: false, gpu_stage: None,
+                is_ghost: false, gpu_stage: None, link_name: None,
                 type_params: Vec::new(),
                 namespace: Vec::new(),
                 visibility: sal_core::Visibility::Public,
@@ -280,7 +280,7 @@ fn rejects_aliased_edit_arguments() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false, gpu_stage: None,
+                    is_ghost: false, gpu_stage: None, link_name: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,
@@ -297,7 +297,7 @@ fn rejects_aliased_edit_arguments() {
             Item::Fn(FnDecl {
                 sig: FnSig {
                     is_unsafe: false,
-                    is_ghost: false, gpu_stage: None,
+                    is_ghost: false, gpu_stage: None, link_name: None,
                     type_params: Vec::new(),
                     namespace: Vec::new(),
                     visibility: sal_core::Visibility::Public,

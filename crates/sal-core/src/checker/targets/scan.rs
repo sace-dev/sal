@@ -77,6 +77,8 @@ impl Node {
                     let why = Why::UsesHeapType(name.clone());
                     if name == "Own" {
                         self.reject_unless(|p| p.own, &why);
+                    } else if matches!(name.as_str(), "Pool" | "Set" | "Queue") {
+                        self.reject_unless(|p| p.pool_queue_set, &why);
                     } else {
                         self.reject_unless(|p| p.heap, &why);
                     }
@@ -100,7 +102,9 @@ impl Node {
             self.raise(CapabilityTier::Alloc);
         }
         let reason = Why::UsesEffect(effect.to_string());
-        if spec.is_some_and(|e| e.is_hosted) {
+        if effect == "concurrent" {
+            self.reject_unless(|p| p.fibers, &reason);
+        } else if spec.is_some_and(|e| e.is_hosted) {
             self.reject_unless(|p| p.hosted_effects, &reason);
         } else {
             self.reject_unless(|p| p.effects, &reason);
@@ -203,6 +207,7 @@ impl Node {
                 }
                 Stmt::Match { scrutinee, arms, .. } => self.use_match(scrutinee, arms, table),
                 Stmt::Fiber(fiber) => {
+                    self.reject_unless(|p| p.fibers, &Why::UsesEffect("concurrent".to_string()));
                     for arm in &fiber.arms {
                         arm.args.iter().for_each(|arg| self.use_expr(&arg.expr, table));
                         self.in_scope(arm.binding.as_slice(), |node| node.use_stmts(&arm.body, table));

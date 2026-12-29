@@ -380,7 +380,9 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             }
             TokenKind::Extern => {
                 bump_tok(cur);
+                if matches!(cur_kind(cur), TokenKind::Str(_)) { bump_tok(cur); }
                 if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "unsafe") { bump_tok(cur); }
+                if matches!(cur_kind(cur), TokenKind::Str(_)) { bump_tok(cur); }
                 if *cur_kind(cur) == TokenKind::Function { scan_fn_header(cur, true); }
             }
             // @sace-calls scan_body_tokens

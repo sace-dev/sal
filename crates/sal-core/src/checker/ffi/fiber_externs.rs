@@ -87,7 +87,15 @@ pub(super) fn is_fiber_extern(sig: &FnSig, symbol: &str) -> bool {
     if !sig.effects.effects.contains("concurrent") {
         return false;
     }
-    is_reactor_extern(sig, symbol) || is_scope_cancel(sig, symbol) || FIBER_EXTERNS.iter().any(|&(name, count, returns_word)| {
+    let is_chan_recv_edit = symbol == "sal_rt_chan_recv"
+        && matches!(
+            sig.params.as_slice(),
+            [ch, out]
+                if ch.mode == ParamMode::Read && is_named(&ch.ty, "Int")
+                    && out.mode == ParamMode::Edit && is_named(&out.ty, "Int")
+        )
+        && is_named(&sig.ret, "Int");
+    is_reactor_extern(sig, symbol) || is_scope_cancel(sig, symbol) || is_chan_recv_edit || FIBER_EXTERNS.iter().any(|&(name, count, returns_word)| {
         name == symbol
             && sig.params.len() == count
             && sig.params.iter().all(|param| param.mode == ParamMode::Read && is_named(&param.ty, "Int"))

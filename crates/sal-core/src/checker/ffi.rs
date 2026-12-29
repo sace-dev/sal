@@ -361,7 +361,8 @@ mod tests {
         extern function sal_rt_live_allocations() returns Int\n\
         extern function sal_rt_pool_drop(handle: Int) returns Int effects [alloc]\n\
         extern function sal_rt_bytes_drop(handle: Bytes) returns Int effects [alloc]\n\
-        extern function sal_rt_hash_mix(acc: UInt64, word: Int) returns UInt64\n";
+        extern function sal_rt_hash_mix(acc: UInt64, word: Int) returns UInt64\n\
+        extern function sal_rt_chan_recv(channel: Int, edit out: Int) returns Int effects [concurrent]\n";
 
     #[test]
     fn every_c_abi_row_is_accepted() {

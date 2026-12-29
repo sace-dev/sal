@@ -161,7 +161,7 @@ impl FnCx<'_> {
             sig: FnSig {
                 name: target.clone(),
                 is_unsafe: false,
-                is_ghost: false, gpu_stage: None,
+                is_ghost: false, gpu_stage: None, link_name: None,
                 type_params: Vec::new(),
                 params: lifted_params,
                 ret: ret.clone(),

@@ -380,3 +380,60 @@ end
     assert!(wasm_mix.target_overrides.is_empty());
     assert_eq!(wasm_mix.body, mix_fn.body);
 }
+
+#[test]
+fn selfhost_six_new_targets_parse_check_and_reject_duplicates() {
+    let src = "\
+function stepWasi(x: Int32) returns Int32 do return x + 1 end
+function stepSpirv(x: Int32) returns Int32 do return x + 2 end
+function compute(x: Int32) returns Int32
+default
+  return x
+target(wasi)
+  let y = stepWasi(x)
+  return y
+target(embedded)
+  return x + 3
+target(spirv)
+  let z = stepSpirv(x)
+  return z
+target(msl)
+  return x + 4
+target(hlsl)
+  return x + 5
+target(cuda)
+  return x + 6
+end
+";
+    let m = parse_module(src).expect("parse 6 new target overrides");
+    check_module(&m).expect("check 6 new target overrides");
+    let printed = pretty_print_module(&m);
+    let Item::Fn(f) = &m.items[2] else { panic!("expected Fn") };
+    let expected = [
+        (TargetId::Wasi, "wasi", "WASI"), (TargetId::Embedded, "embedded", "Embedded"),
+        (TargetId::Spirv, "spirv", "SPIR-V"), (TargetId::Msl, "msl", "MSL"),
+        (TargetId::Hlsl, "hlsl", "HLSL"), (TargetId::Cuda, "cuda", "CUDA"),
+    ];
+    assert_eq!(f.target_overrides.len(), expected.len());
+    for (idx, (id, kw, label)) in expected.into_iter().enumerate() {
+        assert!(printed.contains(&format!("target({kw})\n")), "missing target({kw})");
+        assert_eq!((f.target_overrides[idx].target, id.keyword(), TargetId::parse_keyword(kw), id.label()), (id, kw, Some(id), label));
+    }
+    for kw in [
+        "native", "wasm", "wasi", "c", "c11", "embedded", "rust", "swift", "kotlin", "js", "st",
+        "wgsl", "glsl", "spirv", "msl", "hlsl", "cuda", "darwin", "ios", "linux", "android", "windows",
+    ] {
+        assert!(TargetId::parse_keyword(kw).is_some(), "missing keyword {kw}");
+    }
+    assert_eq!(TargetId::parse_keyword("ts-dts"), None);
+    assert_eq!(select_target_body(f, TargetId::Wasi), f.target_overrides[0].body.as_slice());
+    assert_eq!(select_target_body(f, TargetId::Spirv), f.target_overrides[2].body.as_slice());
+    let resolved_spirv = resolve_module_for_target(&m, TargetId::Spirv);
+    let Item::Fn(rf) = &resolved_spirv.items[2] else { panic!("expected Fn") };
+    assert!(rf.target_overrides.is_empty() && rf.body == f.target_overrides[2].body);
+
+    let dup = "function dup(x: Int32) returns Int32\ndefault\n  return x\ntarget(wasi)\n  return x + 1\ntarget(wasi)\n  return x + 2\ntarget(spirv)\n  return x + 3\ntarget(spirv)\n  return x + 4\nend\n";
+    let err = check_module(&parse_module(dup).expect("parse dup")).expect_err("dup must fail");
+    assert!(err.diagnostics.iter().any(|d| d.message.contains("duplicate `target(wasi)`")));
+    assert!(err.diagnostics.iter().any(|d| d.message.contains("duplicate `target(spirv)`")));
+}

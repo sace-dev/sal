@@ -84,7 +84,7 @@ impl<'a> FnChecker<'a> {
         let sig = FnSig {
             name: callee.to_string(),
             is_unsafe: false,
-            is_ghost: false, gpu_stage: None,
+            is_ghost: false, gpu_stage: None, link_name: None,
             type_params: Vec::new(),
             params: roles
                 .iter()

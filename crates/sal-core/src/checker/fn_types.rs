@@ -29,7 +29,7 @@ pub(super) fn fn_value_sig(name: &str, ty: &TypeExpr, span: Span) -> Option<FnSi
     Some(FnSig {
         name: name.to_string(),
         is_unsafe: false,
-        is_ghost: false, gpu_stage: None,
+        is_ghost: false, gpu_stage: None, link_name: None,
         type_params: Vec::new(),
         params: params
             .iter()

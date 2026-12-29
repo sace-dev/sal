@@ -118,6 +118,7 @@ impl Node {
                 self.reject_unless(|p| p.secret != SecretSupport::None, &reason);
                 self.secret_args.extend(args.iter().cloned());
             }
+            "Id" => self.reject_unless(|p| p.pool_queue_set, &reason),
             _ => self.reject_unless(|p| p.heap, &reason),
         }
     }
