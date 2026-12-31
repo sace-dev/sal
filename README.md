@@ -1,3 +1,21 @@
+> [!CAUTION]
+> **ARCHIVED / SUPERSEDED REPOSITORY — DO NOT START NEW WORK HERE**
+>
+> **SAL** has been pruned, rebranded to **Spur** (`.spur`, [https://spur-lang.org](https://spur-lang.org)), and split into focused repositories under **[https://github.com/Spur-lang](https://github.com/Spur-lang)**:
+>
+> - **[`Spur-lang/spur`](https://github.com/Spur-lang/spur)** (`https://github.com/Spur-lang/spur`) — Active self-hosted Spur compiler, runtime, formal verification (Tier 0 / Z3 / Lean 4 / Quint), lean core `stdlib/`, and bundled `tools/spur-pkg/` (replaces `sace-dev/sal-selfhost`).
+> - **[`Spur-lang/spur-bootstrap`](https://github.com/Spur-lang/spur-bootstrap)** (`https://github.com/Spur-lang/spur-bootstrap`) — Stage-0 Rust seed compiler for Spur (replaces `sace-dev/sal`).
+> - **[`Spur-lang/spur-packages`](https://github.com/Spur-lang/spur-packages)** (`https://github.com/Spur-lang/spur-packages`) — Official general libraries (`csv`, `sqlite`, `toml`, `compress`, `archive`, `http2`, `ws`, `dns`, `tls_pq`, `audio`).
+> - **[`Spur-lang/spur-gfx`](https://github.com/Spur-lang/spur-gfx)** (`https://github.com/Spur-lang/spur-gfx`) — 2D/3D GPU engine, live Metal/Vulkan/WebGPU bindings, and zero-JSPI `spur-web` runtime.
+> - **[`Spur-lang/spur-ui`](https://github.com/Spur-lang/spur-ui)** (`https://github.com/Spur-lang/spur-ui`) — Unified Web/Desktop/Mobile UI & routing framework (`spur-mobile`).
+> - **[`Spur-lang/spur-ai`](https://github.com/Spur-lang/spur-ai)** (`https://github.com/Spur-lang/spur-ai`) — LLM SDK and `spur::tensor` compute.
+>
+> **Local workspace (for AI agents & local dev):** `/Users/brytoncooper/spur-workspace` — individual repos `/Users/brytoncooper/spur-workspace/{spur,spur-bootstrap,spur-packages,spur-gfx,spur-ui,spur-ai}` and SACE repos `spur`, `spur-bootstrap`, `spur-packages`, `spur-gfx`, `spur-ui`, `spur-ai`.
+>
+> *This legacy repository is kept only for historical reference and `archive/pre-prune-v0.1`. Redirect all active development to `Spur-lang/*`.*
+
+---
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/sal-apollo-banner-dark.svg" />

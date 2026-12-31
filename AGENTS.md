@@ -1,3 +1,24 @@
+> [!CAUTION]
+> **STOP — ARCHIVED / SUPERSEDED LEGACY REPOSITORY (READ THIS FIRST)**
+>
+> **Do NOT make new feature edits, bug fixes, or package changes in this legacy repository** unless the user **explicitly** asks to inspect historical SAL code or `archive/pre-prune-v0.1`. Redirect all active work to **`Spur-lang/*`** (`/Users/brytoncooper/spur-workspace`).
+>
+> **SAL** has been pruned, rebranded to **Spur** (`.spur`, `https://spur-lang.org`), and split into focused repositories under **`https://github.com/Spur-lang`**:
+>
+> - **`https://github.com/Spur-lang/spur`** — Active self-hosted Spur compiler, runtime, formal verification (Tier 0 / Z3 / Lean 4 / Quint), lean core `stdlib/`, and bundled `tools/spur-pkg/` (replaces `sace-dev/sal-selfhost`).
+> - **`https://github.com/Spur-lang/spur-bootstrap`** — Stage-0 Rust seed compiler for Spur (replaces `sace-dev/sal`).
+> - **`https://github.com/Spur-lang/spur-packages`** — Official general libraries (`csv`, `sqlite`, `toml`, `compress`, `archive`, `http2`, `ws`, `dns`, `tls_pq`, `audio`).
+> - **`https://github.com/Spur-lang/spur-gfx`** — 2D/3D GPU engine, live Metal/Vulkan/WebGPU bindings, and zero-JSPI `spur-web` runtime.
+> - **`https://github.com/Spur-lang/spur-ui`** — Unified Web/Desktop/Mobile UI & routing framework (`spur-mobile`).
+> - **`https://github.com/Spur-lang/spur-ai`** — LLM SDK and `spur::tensor` compute.
+>
+> **Local workspace path (for agents):**
+> - Root workspace: `/Users/brytoncooper/spur-workspace`
+> - Individual repos: `/Users/brytoncooper/spur-workspace/{spur,spur-bootstrap,spur-packages,spur-gfx,spur-ui,spur-ai}`
+> - SACE repos: `spur`, `spur-bootstrap`, `spur-packages`, `spur-gfx`, `spur-ui`, `spur-ai`
+
+---
+
 # Agent Rules for SAL (Symbol-Addressed Language)
 
 Read [`docs/reference/SYMBOL_STORE_CONTRACT.md`](./docs/reference/SYMBOL_STORE_CONTRACT.md), [`docs/reference/SPEC.md`](./docs/reference/SPEC.md), [`docs/reference/CHEATSHEET.md`](./docs/reference/CHEATSHEET.md), [`docs/explanation/FORMAL_VERIFICATION.md`](./docs/explanation/FORMAL_VERIFICATION.md), and [`docs/ROADMAP.md`](./docs/ROADMAP.md) before making non-trivial changes.
