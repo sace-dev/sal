@@ -147,6 +147,11 @@ pub enum Pattern {
         end: i128,
         inclusive: bool,
     },
+    /// Record pattern with named/punned fields (`Point(x: 0, y)` or `Point(x:, y: b)`).
+    Record {
+        name: String,
+        fields: Vec<(String, Pattern)>,
+    },
     /// Or-pattern (`p1 | p2`).
     Or(Vec<Pattern>),
 }
@@ -162,6 +167,9 @@ impl Pattern {
             }
             Self::Variant { patterns, .. } | Self::Or(patterns) => {
                 patterns.iter().for_each(|p| p.collect_bindings(out));
+            }
+            Self::Record { fields, .. } => {
+                fields.iter().for_each(|(_, p)| p.collect_bindings(out));
             }
             Self::Wildcard | Self::Int(_) | Self::UInt128(_) | Self::Bool(_) | Self::Str(_) | Self::Range { .. } => {}
         }
@@ -207,6 +215,10 @@ impl Pattern {
                 f(name);
                 patterns.iter().for_each(|p| p.visit_variants(f));
             }
+            Self::Record { name, fields } => {
+                f(name);
+                fields.iter().for_each(|(_, p)| p.visit_variants(f));
+            }
             Self::Or(patterns) => patterns.iter().for_each(|p| p.visit_variants(f)),
             _ => {}
         }
@@ -218,6 +230,10 @@ impl Pattern {
             Self::Variant { name, patterns } => {
                 f(name);
                 patterns.iter_mut().for_each(|p| p.visit_variants_mut(f));
+            }
+            Self::Record { name, fields } => {
+                f(name);
+                fields.iter_mut().for_each(|(_, p)| p.visit_variants_mut(f));
             }
             Self::Or(patterns) => patterns.iter_mut().for_each(|p| p.visit_variants_mut(f)),
             _ => {}
@@ -232,6 +248,10 @@ impl Pattern {
             Self::Variant { name, patterns } => Self::Variant {
                 name: name.clone(),
                 patterns: patterns.iter().map(|p| p.map_bindings(f)).collect(),
+            },
+            Self::Record { name, fields } => Self::Record {
+                name: name.clone(),
+                fields: fields.iter().map(|(field, p)| (field.clone(), p.map_bindings(f))).collect(),
             },
             Self::Or(patterns) => Self::Or(patterns.iter().map(|p| p.map_bindings(f)).collect()),
             other => other.clone(),

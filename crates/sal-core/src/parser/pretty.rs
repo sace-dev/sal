@@ -95,6 +95,10 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::BoolLit(b, _) => b.to_string(),
         Expr::StrLit(s, _) => format_sal_string(s),
         Expr::Var(v, _) => v.clone(),
+        Expr::GenericValue { name, type_args, .. } => {
+            let type_args: Vec<String> = type_args.iter().map(|t| render_type(t, false)).collect();
+            format!("{name}{}", type_list(&type_args))
+        }
         Expr::UnitWrap { expr, unit, .. } => format!("{} {unit}", postfix_base(expr)),
         Expr::Cast { expr, ty, .. } => format!("{} as {}", postfix_base(expr), render_type(ty, false)),
         Expr::Unary { op, expr, .. } => match op {

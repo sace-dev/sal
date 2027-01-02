@@ -168,7 +168,7 @@ impl ScopedWalker<'_> {
     // @sace-calls calls_local
     fn fn_value(&self, value: &Expr) -> bool {
         match value {
-            Expr::Closure { .. } => true,
+            Expr::Closure { .. } | Expr::GenericValue { .. } => true,
             Expr::Var(name, _) => self.calls_local(name),
             Expr::Call { callee, .. } => !self.calls_local(callee) && (self.returns_fn)(callee),
             _ => false,
@@ -313,6 +313,13 @@ impl ScopedWalker<'_> {
             Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => {}
             // Only variants are value references (`variant_ref`); locals are lowercase.
             Expr::Var(name, span) => self.leaf(Stmt::Expr { expr: Expr::Var(name.clone(), *span), span: *span }),
+            Expr::GenericValue { name, type_args, span } => {
+                type_args.iter().for_each(|ty| self.ty(ty));
+                if !self.calls_local(name) {
+                    let probe = Expr::Call { callee: name.clone(), args: Vec::new(), span: *span, type_args: Vec::new() };
+                    self.leaf(Stmt::Expr { expr: probe, span: *span });
+                }
+            }
             Expr::UnitWrap { expr, unit, span } => {
                 self.expr(expr);
                 let probe = Expr::UnitWrap { expr: Box::new(Expr::IntLit(0, *span)), unit: unit.clone(), span: *span };

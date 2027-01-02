@@ -130,24 +130,7 @@ impl Parser {
             TokenKind::Ident(_) if self.at_unsafe_block() => self.parse_unsafe_expr(),
             TokenKind::Ident(name) => {
                 let sp = self.advance().span;
-                if matches!(name.as_str(), "forall" | "exists") && matches!(self.peek_kind(), TokenKind::Ident(_)) {
-                    return self.parse_quantifier(&name, sp);
-                }
-                let name = self.qualified_tail(name)?;
-                if let Some(bound) = self.parse_int_bound(&name, sp) { return Ok(bound); }
-                // @sace-calls parse_call_type_args
-                let type_args = self.parse_call_type_args()?;
-                if type_args.is_some() || matches!(self.peek_kind(), TokenKind::LParen) {
-                    let args = self.parse_args()?;
-                    let next_h = self.last_expr_height.saturating_add(1);
-                    self.check_depth(self.depth.saturating_add(next_h))?;
-                    self.last_expr_height = next_h;
-                    let type_args = type_args.unwrap_or_default();
-                    Ok(Expr::Call { callee: name, args, span: sp, type_args })
-                } else {
-                    self.last_expr_height = 1;
-                    Ok(Expr::Var(name, sp))
-                }
+                self.parse_ident_primary(name, sp)
             }
             TokenKind::If | TokenKind::Match => {
                 let saved_parens = std::mem::take(&mut self.paren_depth);
@@ -174,6 +157,35 @@ impl Parser {
                 Ok(inner)
             }
             other => self.err(format!("expected expression, found {other}")),
+        }
+    }
+
+    /// Out-of-line helper for identifier primaries so `parse_primary`'s stack frame stays small
+    /// on deep recursive expressions (e.g. nested parentheses / call chains).
+    #[inline(never)]
+    fn parse_ident_primary(&mut self, name: String, sp: Span) -> Result<Expr, ParseError> {
+        if matches!(name.as_str(), "forall" | "exists") && matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            return self.parse_quantifier(&name, sp);
+        }
+        let name = self.qualified_tail(name)?;
+        if let Some(bound) = self.parse_int_bound(&name, sp) {
+            return Ok(bound);
+        }
+        // @sace-calls parse_call_or_value_type_args
+        let parsed_type_args = self.parse_call_or_value_type_args()?;
+        if let Some((type_args, false)) = parsed_type_args {
+            self.last_expr_height = 1;
+            Ok(Expr::GenericValue { name, type_args, span: sp })
+        } else if parsed_type_args.is_some() || matches!(self.peek_kind(), TokenKind::LParen) {
+            let args = self.parse_args()?;
+            let next_h = self.last_expr_height.saturating_add(1);
+            self.check_depth(self.depth.saturating_add(next_h))?;
+            self.last_expr_height = next_h;
+            let type_args = parsed_type_args.map_or_else(Vec::new, |(ta, _)| ta);
+            Ok(Expr::Call { callee: name, args, span: sp, type_args })
+        } else {
+            self.last_expr_height = 1;
+            Ok(Expr::Var(name, sp))
         }
     }
 
@@ -353,6 +365,13 @@ impl Parser {
         let mut ops: Vec<(BinOp, u8, Span)> = Vec::new();
         loop {
             let op = if let Some(op) = map_binop(self.peek_kind()) {
+                if self.type_arg_depth > 0
+                    && self.paren_depth == 0
+                    && matches!(op, BinOp::Gt | BinOp::Shr)
+                    && self.at_type_arg_closer()
+                {
+                    break;
+                }
                 op
             } else if *self.peek_kind() == TokenKind::Newline
                 && let Some(op) = map_binop(self.peek_non_newline_kind())

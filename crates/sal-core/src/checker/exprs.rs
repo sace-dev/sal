@@ -334,6 +334,7 @@ impl<'a> FnChecker<'a> {
             Expr::BoolLit(_, _) => Some(TypeExpr::named("Bool")),
             Expr::StrLit(_, _) => Some(TypeExpr::named("String")),
             Expr::Var(name, span) => self.check_var(name, *span, false, expected),
+            Expr::GenericValue { name, span, .. } => self.check_var(name, *span, false, expected),
             Expr::UnitWrap { expr, unit, span } => self.check_unit_wrap(expr, unit, *span),
             Expr::Cast { expr, ty, span } => self.check_cast(expr, ty, *span),
             Expr::Unary { op, expr: inner, span } => {

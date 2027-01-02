@@ -12,12 +12,38 @@ fn touches(a: &Token, width: usize, b: &Token) -> bool {
     a.span.line == b.span.line && width.and_then(|w| a.span.col.checked_add(w)) == Some(b.span.col)
 }
 
-/// Index of the `>` closing explicit call type arguments `<...>` that start at `start`;
-/// `None` for a comparison. Exactly as `sal_core`'s parser (`at_call_type_args`): the `<`
-/// touches the callee, the list holds only type tokens (an integer only as an `Array` size
-/// after `,`; parentheses, modes and `returns` / `effects` clauses only inside an `Fn(...)` /
-/// `FnOnce(...)` type), and the closing `>` touches `(`, so `foo < bar > (false)` compares.
+/// Whether `kind` can start an expression (used to distinguish value-position `id<Int>` from
+/// comparisons like `f(a<b, c>d)`).
+fn can_start_expr(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Ident(_)
+            | TokenKind::Int(_)
+            | TokenKind::Float(_, _)
+            | TokenKind::Str(_)
+            | TokenKind::InterpStr(_)
+            | TokenKind::Minus
+            | TokenKind::Not
+            | TokenKind::Tilde
+            | TokenKind::Try
+            | TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::If
+            | TokenKind::Match
+            | TokenKind::Function
+            | TokenKind::Old
+    )
+}
+
+/// Index of the `>` closing explicit call or value-position type arguments `<...>` that start
+/// at `start`; `None` for a comparison. Mirrors `sal_core`'s `type_args_kind`: the `<` touches
+/// the callee, the list holds only type tokens (or `Fn` contract clauses), and the closing `>`
+/// either touches `(` (`f<T>(...)`) or is followed by a non-expression token (`let g = id<Int>`,
+/// `apply(id<Int>, 12)`).
 // @sace-calls touches
+// @sace-calls can_start_expr
 fn call_type_args_close(cur: &RenameCursor<'_>, start: usize) -> Option<usize> {
     let callee = cur.tokens.get(start.checked_sub(1)?)?;
     let TokenKind::Ident(name) = &callee.kind else { return None };
@@ -26,9 +52,57 @@ fn call_type_args_close(cur: &RenameCursor<'_>, start: usize) -> Option<usize> {
     }
     let prev = |i: usize| i.checked_sub(1).and_then(|j| cur.tokens.get(j)).map(|t| &t.kind);
     let (mut depth, mut parens) = (0_i64, 0_i64);
+    let (mut in_contract, mut contract_depth) = (false, 0_i64);
     let mut idx = start;
     while let Some(tok) = cur.tokens.get(idx) {
+        if in_contract {
+            match tok.kind {
+                TokenKind::Newline | TokenKind::Eof => return None,
+                TokenKind::LParen | TokenKind::LBracket => contract_depth += 1,
+                TokenKind::RParen => {
+                    if contract_depth > 0 {
+                        contract_depth -= 1;
+                    } else if parens > 0 {
+                        parens -= 1;
+                        in_contract = false;
+                    } else {
+                        return None;
+                    }
+                }
+                TokenKind::RBracket => {
+                    if contract_depth > 0 {
+                        contract_depth -= 1;
+                    } else {
+                        return None;
+                    }
+                }
+                TokenKind::Comma if contract_depth == 0 => in_contract = false,
+                TokenKind::Gt | TokenKind::Shr if contract_depth == 0 => {
+                    let width = if tok.kind == TokenKind::Shr { 2 } else { 1 };
+                    let next = cur.tokens.get(idx + 1);
+                    let touches_paren = next.is_some_and(|n| n.kind == TokenKind::LParen && touches(tok, width, n));
+                    if touches_paren || next.is_none_or(|n| !can_start_expr(&n.kind)) {
+                        depth -= i64::try_from(width).ok()?;
+                        in_contract = false;
+                        if depth < 0 {
+                            return None;
+                        }
+                        if depth == 0 {
+                            return Some(idx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+            continue;
+        }
         let (delta, width) = match tok.kind {
+            TokenKind::Requires | TokenKind::Ensures => {
+                in_contract = true;
+                contract_depth = 0;
+                (0, 0)
+            }
             TokenKind::Lt => (1, 1),
             TokenKind::Gt => (-1, 1),
             TokenKind::Shr => (-2, 2),
@@ -49,8 +123,17 @@ fn call_type_args_close(cur: &RenameCursor<'_>, start: usize) -> Option<usize> {
         };
         depth += delta;
         if depth <= 0 {
-            let next = cur.tokens.get(idx + 1)?;
-            return (depth == 0 && next.kind == TokenKind::LParen && touches(tok, width, next)).then_some(idx);
+            if depth < 0 {
+                return None;
+            }
+            let next = cur.tokens.get(idx + 1);
+            if next.is_some_and(|n| n.kind == TokenKind::LParen && touches(tok, width, n)) {
+                return Some(idx);
+            }
+            if idx > start + 1 && next.is_none_or(|n| !can_start_expr(&n.kind)) {
+                return Some(idx);
+            }
+            return None;
         }
         idx += 1;
     }
@@ -92,7 +175,20 @@ fn scan_pattern_atom(cur: &mut RenameCursor<'_>, depth: usize) {
                     bump_tok(cur);
                     while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
                         let start = cur.idx;
-                        scan_pattern_tokens(cur, depth);
+                        if let TokenKind::Ident(field) = cur_kind(cur).clone()
+                            && field != "_"
+                            && *ahead_kind(cur, 1) == TokenKind::Colon
+                        {
+                            bump_tok(cur); // field label
+                            bump_tok(cur); // `:`
+                            if matches!(cur_kind(cur), TokenKind::Comma | TokenKind::RParen) {
+                                bind_local(cur, &field, depth, false);
+                            } else {
+                                scan_pattern_tokens(cur, depth);
+                            }
+                        } else {
+                            scan_pattern_tokens(cur, depth);
+                        }
                         if *cur_kind(cur) == TokenKind::Comma || cur.idx == start { bump_tok(cur); }
                     }
                     if *cur_kind(cur) == TokenKind::RParen { bump_tok(cur); }

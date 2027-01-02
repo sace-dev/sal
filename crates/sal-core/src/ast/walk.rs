@@ -116,6 +116,7 @@ impl Expr {
             | Self::BoolLit(..)
             | Self::StrLit(..)
             | Self::Var(..)
+            | Self::GenericValue { .. }
             | Self::Closure { .. } => {}
         }
     }

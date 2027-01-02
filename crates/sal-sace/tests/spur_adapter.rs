@@ -212,3 +212,225 @@ end
     assert_eq!(count, 1);
     assert!(renamed.contains("identity<Int>(tid)"));
 }
+
+#[test]
+fn spur_adapter_supports_batch_c_part1_generic_values_and_record_patterns() {
+    let src = "\
+namespace demo::batch_c
+  unit Meters: Int
+
+  c_layout record Vec2
+    x: Int
+    y: Int
+  end
+
+  record Point
+    horizontal: Int
+    vertical: Int
+  end
+
+  record Box<item>
+    inner: item
+    tag: Int
+  end
+
+  record Empty
+  end
+
+  must record Ticket
+    code: Int
+    bonus: Int
+  end
+
+  type PointAlias = Point
+  type Transform = Fn(Int) returns Int
+
+  function id<item>(value: item) returns item
+  do
+    return value
+  end
+
+  function first<left, right>(a: left, b: right) returns left
+  do
+    let _ = b
+    return a
+  end
+
+  function applyInt(action: Transform, value: Int) returns Int
+  do
+    return action(value)
+  end
+
+  function applyChecked<f>(action: f, value: Int) returns Int
+  do
+    let _ = action
+    return value
+  end
+
+  function makeId<element>() returns Fn(element) returns element
+  do
+    return id<element>
+  end
+
+  export \"c_vec_sum\" function vecSum(v: Vec2) returns Int
+  do
+    return v.x + v.y
+  end
+
+  law unitScale(n: Int)
+    requires n >= 0
+    ensures ((5 Meters * n) as Int) == 5 * n
+    proof lean External.Unit.scale_ok
+  end
+
+  function exerciseBatchC(
+    point: PointAlias,
+    boxed: Box<Option<Point>>,
+    empty: Empty,
+    take ticket: Ticket,
+    items: List<Int>
+  ) returns Int
+    decreases 1
+  do
+    let intId = id<Int>
+    let pointId = demo::batch_c::id<Point>
+    let pickFirst = demo::batch_c::first<Point, String>
+    let direct = id<Int>(5)
+    let viaLocal = intId(10)
+    let viaCallback = applyInt(id<Int>, 12)
+    let viaContracted = applyChecked<Fn(x: Int) returns Int requires x > 0>(intId, 7)
+    let cmp = if 1 < 2 and 4 > 3 and 2<5 and 6>1
+      1
+    else
+      0
+    end
+    let cmpArgs = first(1<2, 4>3)
+    let _ = cmpArgs
+    let _ = pointId(point)
+    let _ = pickFirst(point, \"ok\")
+
+    let Point(firstCoord, secondCoord) = point
+    let Point(_, kept) = point
+    let Point(horizontal:, vertical: renamedY) = point
+    let Point(vertical: swappedY, horizontal: renamedX) = point
+    let Empty() = empty
+
+    let matched = match point
+      case Point(0, 0)
+        1000
+      case Point(0, offset)
+        100 + offset
+      case Point(horizontal: 1 | 2, vertical)
+        200 + vertical
+      case Point(horizontal: 3..=5, vertical: amount) if amount > 0
+        300 + amount
+      case Point(horizontal:)
+        horizontal
+      case Point(left, right)
+        left * 10 + right
+    end
+
+    let nested = match boxed
+      case Box(inner: Some(Point(horizontal: 0, vertical)))
+        vertical * 10
+      case Box(Some(Point(left, right)), tag)
+        left + right + tag
+      case Box(inner: None, tag)
+        tag * 100
+    end
+
+    let picked = if let Point(0, vertical) = point
+      vertical
+    else if let Point(horizontal: 1, vertical) = point
+      vertical * 2
+    else
+      0
+    end
+
+    let ticketScore = if let Ticket(code:, bonus:) = ticket
+      code * 2 + bonus
+    else
+      0
+    end
+
+    var total = 0
+    for item in 0..=3
+      invariant total >= 0
+      total = total + item
+    end
+    for elem in items
+      invariant total >= 0
+      total = total + elem
+    end
+    defer do
+      total = total + 1
+    end
+    let dist = 5 Meters * 3
+    let half = 15 Meters / 3
+    return direct + viaLocal + viaCallback + viaContracted + cmp + firstCoord + secondCoord + kept + horizontal + renamedY + swappedY + renamedX + matched + nested + picked + ticketScore + total + (dist as Int) + (half as Int)
+  end
+end
+";
+
+    let adapter = SpurAdapter::new();
+    let snap = SpurAdapter::import_source("demo/batch_c.spur", src)
+        .expect("import Batch C Part 1 .spur source");
+    let ctr_id = "ctr:demo/batch_c.spur".to_string();
+    let ctr = snap.containers.get(&ctr_id).expect("container");
+
+    for id in &ctr.members {
+        let sv = snap.symbols.get(id).expect("symbol");
+        adapter
+            .parse_symbol(&sv.body)
+            .unwrap_or_else(|e| panic!("parse_symbol failed for {id}: {e}"));
+    }
+
+    let projected = adapter
+        .project_container(&snap, &ctr_id)
+        .expect("project container");
+    assert_eq!(
+        projected.files.get("demo/batch_c.spur").map(String::as_str),
+        Some(src),
+        "projected Batch C Part 1 .spur source must match byte-for-byte"
+    );
+
+    // Rename works on value-position generic functions (`id<Int>`, `demo::batch_c::id<Point>`)
+    // AND their type arguments (`Point` -> `Coord`).
+    let fn_sv = snap
+        .symbols
+        .get("spur:value:demo::batch_c::exerciseBatchC")
+        .expect("exerciseBatchC symbol");
+    let (renamed_fn, fn_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::batch_c::id", "demo::batch_c::identity", false)
+        .expect("rename generic function value");
+    assert_eq!(fn_hits, 4);
+    assert!(renamed_fn.contains("let intId = identity<Int>"));
+    assert!(renamed_fn.contains("let pointId = demo::batch_c::identity<Point>"));
+    assert!(renamed_fn.contains("applyInt(identity<Int>, 12)"));
+    assert!(renamed_fn.contains("identity<Int>(5)"));
+
+    let (renamed_ty, ty_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::batch_c::Point", "demo::batch_c::Coord", false)
+        .expect("rename type inside generic function value");
+    assert!(ty_hits >= 2);
+    assert!(renamed_ty.contains("demo::batch_c::id<Coord>"));
+    assert!(renamed_ty.contains("demo::batch_c::first<Coord, String>"));
+
+    // Mixed positional + named record pattern in `match` is rejected cleanly.
+    let bad_mixed = "\
+record Point
+  x: Int
+  y: Int
+end
+function bad(p: Point) returns Int
+do
+  match p
+    case Point(0, y: 1)
+      return 1
+    else
+      return 0
+  end
+end
+";
+    assert!(SpurAdapter::import_source("bad_mixed.spur", bad_mixed).is_err());
+}

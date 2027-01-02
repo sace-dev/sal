@@ -286,7 +286,7 @@ struct Refs {
 fn bind_fn_local(refs: &mut Refs, name: &str, ty: Option<&TypeExpr>, value: Option<&Expr>) {
     let callable = match ty {
         Some(ty) => matches!(ty, TypeExpr::Fn { .. }),
-        None => matches!(value, Some(Expr::Closure { .. })),
+        None => matches!(value, Some(Expr::Closure { .. } | Expr::GenericValue { .. })),
     };
     if callable {
         refs.fn_locals.insert(name.to_string());
@@ -448,6 +448,13 @@ fn collect_expr_refs(expr: &Expr, refs: &mut Refs) {
             return;
         }
         Expr::Var(name, _) => { variant_ref(name, false, &mut refs.out); return; }
+        Expr::GenericValue { name, type_args, .. } => {
+            type_args.iter().for_each(|ty| collect_type_refs(ty, &mut refs.out));
+            if !refs.fn_locals.contains(name) {
+                refs.out.insert(SymbolRef { name: name.clone(), kind: SymbolRefKind::Calls });
+            }
+            return;
+        }
         Expr::UnitWrap { unit, .. } => { refs.out.insert(SymbolRef { name: unit.clone(), kind: SymbolRefKind::TypeRef }); }
         Expr::Cast { ty, .. } => collect_type_refs(ty, &mut refs.out),
         Expr::Call { callee, type_args, .. } => {

@@ -96,7 +96,8 @@ impl PlaceUses {
             | Expr::FloatLit(..)
             | Expr::BoolLit(..)
             | Expr::StrLit(..)
-            | Expr::Var(..) => {}
+            | Expr::Var(..)
+            | Expr::GenericValue { .. } => {}
             // A closure accesses what it captures: `read` captures read, `edit` and `take`
             // captures need the place exclusively (`ClosuresModel.lean::canCapture`).
             // @sace-calls syntactic_captures

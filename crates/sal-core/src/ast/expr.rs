@@ -84,6 +84,12 @@ pub enum Expr {
     BoolLit(bool, Span),
     StrLit(String, Span),
     Var(String, Span),
+    /// Explicitly instantiated generic function value (`id<Int>`, `ns::first<Int, String>`).
+    GenericValue {
+        name: String,
+        type_args: Vec<TypeExpr>,
+        span: Span,
+    },
     UnitWrap {
         expr: Box<Expr>,
         unit: String,
@@ -222,6 +228,7 @@ impl Expr {
             | Self::BoolLit(_, s)
             | Self::StrLit(_, s)
             | Self::Var(_, s)
+            | Self::GenericValue { span: s, .. }
             | Self::UnitWrap { span: s, .. }
             | Self::Cast { span: s, .. }
             | Self::Unary { span: s, .. }

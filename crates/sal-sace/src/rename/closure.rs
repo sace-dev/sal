@@ -149,7 +149,27 @@ fn initialiser_is_fn_value(cur: &RenameCursor<'_>) -> bool {
     }
     match kind(i + 1) {
         TokenKind::Newline | TokenKind::Eof | TokenKind::End => is_shadowed(cur, &path),
-        TokenKind::LParen | TokenKind::Lt => !is_shadowed(cur, &path) && cur.fn_returning.iter().any(|f| f == last),
+        TokenKind::LParen => !is_shadowed(cur, &path) && cur.fn_returning.iter().any(|f| f == last),
+        TokenKind::Lt => {
+            // `let f = id<Int>` (value-position generic function) is a function value;
+            // `let f = makeAdder<Int>(1)` is a function value if `makeAdder` returns `Fn`.
+            let mut j = i + 2;
+            let mut depth = 1_i64;
+            while depth > 0 && !matches!(kind(j), TokenKind::Eof | TokenKind::Newline) {
+                match kind(j) {
+                    TokenKind::Lt => depth += 1,
+                    TokenKind::Gt => depth -= 1,
+                    TokenKind::Shr => depth -= 2,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0 && matches!(kind(j), TokenKind::Newline | TokenKind::Eof | TokenKind::End) {
+                !is_shadowed(cur, &path)
+            } else {
+                !is_shadowed(cur, &path) && cur.fn_returning.iter().any(|f| f == last)
+            }
+        }
         _ => false,
     }
 }

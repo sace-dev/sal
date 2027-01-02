@@ -190,6 +190,10 @@ impl Resolver<'_> {
     pub(super) fn expr(&mut self, expr: &mut Expr) {
         match expr {
             Expr::Var(name, span) if !self.locals.contains(name.as_str()) => self.name(name, *span, Lookup::Value),
+            Expr::GenericValue { name, type_args, span } => {
+                if !self.locals.contains(name.as_str()) { self.name(name, *span, Lookup::Callee); }
+                type_args.iter_mut().for_each(|ty| self.ty(ty));
+            }
             Expr::Call { callee, args, span, type_args } => {
                 if callee.starts_with("$spec.") {
                     let mut saved = self.locals.clone();

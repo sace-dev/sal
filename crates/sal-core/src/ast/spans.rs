@@ -294,6 +294,10 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
         | Expr::Var(_, span) => {
             f(span);
         }
+        Expr::GenericValue { name: _, type_args, span } => {
+            f(span);
+            type_args.iter_mut().for_each(|t| map_type_spans(t, f));
+        }
         Expr::Cast { expr: inner, ty, span } => {
             f(span);
             map_expr_spans(inner, f);

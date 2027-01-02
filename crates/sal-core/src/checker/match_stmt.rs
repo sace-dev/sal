@@ -294,7 +294,7 @@ fn report_unreachable_arm(checker: &mut FnChecker<'_>, scr_ty: Option<&TypeExpr>
     }
     if arm.guard.is_some() { return; }
     let key = match &arm.pattern {
-        Pattern::Wildcard | Pattern::Binding(_) | Pattern::Or(_) | Pattern::Range { .. } => return,
+        Pattern::Wildcard | Pattern::Binding(_) | Pattern::Record { .. } | Pattern::Or(_) | Pattern::Range { .. } => return,
         Pattern::Variant { name, patterns } if Pattern::flat_variant_bindings(patterns).is_none() => return,
         Pattern::Variant { name, .. } => scr_ty
             .and_then(|ty| checker.table.choice_instance(ty))
@@ -365,7 +365,7 @@ pub fn check_match_stmt(
             Pattern::UInt128(n) => check_int_pattern(checker, scr_ty.as_ref(), (*n).into(), arm.span),
             Pattern::Range { start, end, .. } => { check_int_pattern(checker, scr_ty.as_ref(), (*start).into(), arm.span); check_int_pattern(checker, scr_ty.as_ref(), (*end).into(), arm.span); }
             Pattern::Str(_) => if let Some(other) = scr_ty.as_ref() && *other != TypeExpr::named("String") { checker.push(arm.span, format!("string pattern does not match scrutinee of type `{other}`"), None); },
-            Pattern::Or(_) => {}
+            Pattern::Record { .. } | Pattern::Or(_) => {}
             Pattern::Bool(b) => {
                 if let Some(other) = scr_ty.as_ref() && *other != TypeExpr::named("Bool") { checker.push(arm.span, format!("boolean pattern `{b}` does not match scrutinee of type `{other}`"), None); }
                 if unguarded { if *b { covered_true = true; } else { covered_false = true; } }

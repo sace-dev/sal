@@ -224,6 +224,12 @@ impl UseExpander<'_> {
             Expr::Var(name, span) if !self.locals.contains(name.as_str()) => {
                 self.rewrite_name(name, *span, OpenKind::Value);
             }
+            Expr::GenericValue { name, type_args, span } => {
+                if !self.locals.contains(name.as_str()) {
+                    self.rewrite_name(name, *span, OpenKind::Callee);
+                }
+                for t in type_args { self.ty(t, *span); }
+            }
             Expr::Call { callee, args, span, type_args } => {
                 if callee.starts_with("$spec.") {
                     let saved = self.locals.clone();

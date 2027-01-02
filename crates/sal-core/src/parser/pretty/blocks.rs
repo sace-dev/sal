@@ -102,6 +102,10 @@ pub(super) fn format_pattern(pattern: &Pattern) -> String {
             let inner: Vec<String> = patterns.iter().map(format_pattern).collect();
             format!("{name}({})", inner.join(", "))
         }
+        Pattern::Record { name, fields } => {
+            let inner: Vec<String> = fields.iter().map(|(f, p)| format!("{f}: {}", format_pattern(p))).collect();
+            format!("{name}({})", inner.join(", "))
+        }
         Pattern::Int(n) => n.to_string(),
         Pattern::UInt128(n) => n.to_string(),
         Pattern::Bool(b) => b.to_string(),
@@ -160,7 +164,7 @@ pub(super) fn expr_end_line(expr: &Expr) -> u32 {
         return 0;
     }
     match expr {
-        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) => start,
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) | Expr::Var(..) | Expr::GenericValue { .. } => start,
         Expr::UnitWrap { expr: e, .. }
         | Expr::Cast { expr: e, .. }
         | Expr::Unary { expr: e, .. }

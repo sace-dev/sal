@@ -44,25 +44,40 @@ impl Parser {
         let record = self.qualified_tail(record)?;
         self.consume(&TokenKind::LParen, "`(`")?;
         let mut fields = Vec::new();
+        self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
-            let (field, _) = self.expect_ident("record field")?;
-            let value = Expr::FieldAccess { base: Box::new(Expr::Var(temp.to_owned(), span)), field: field.clone(), span };
-            let bound = matches!(self.peek_kind(), TokenKind::Colon);
-            if bound {
-                self.advance();
-            }
-            if bound && self.at_nested_pattern() {
+            if self.at_nested_pattern() {
                 let inner = self.private_name("$take");
+                let value = Expr::FieldAccess { base: Box::new(Expr::Var(temp.to_owned(), span)), field: format!("${}", fields.len()), span };
                 let (ty, projections) = self.parse_record_pattern(&inner, span)?;
                 fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
                 fields.extend(projections);
             } else {
-                let mut name = if bound { self.expect_ident("field binding")?.0 } else { field };
-                if name == "_" { name = self.private_name("$ignore"); }
-                fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
+                let (field, _) = self.expect_ident("record field")?;
+                let value = Expr::FieldAccess { base: Box::new(Expr::Var(temp.to_owned(), span)), field: field.clone(), span };
+                let bound = matches!(self.peek_kind(), TokenKind::Colon);
+                if bound {
+                    self.advance();
+                }
+                if bound && matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+                    let mut name = field;
+                    if name == "_" { name = self.private_name("$ignore"); }
+                    fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
+                } else if bound && self.at_nested_pattern() {
+                    let inner = self.private_name("$take");
+                    let (ty, projections) = self.parse_record_pattern(&inner, span)?;
+                    fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
+                    fields.extend(projections);
+                } else {
+                    let mut name = if bound { self.expect_ident("field binding")?.0 } else { field };
+                    if name == "_" { name = self.private_name("$ignore"); }
+                    fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
+                }
             }
+            self.skip_newlines();
             if !matches!(self.peek_kind(), TokenKind::Comma) { break; }
             self.advance();
+            self.skip_newlines();
         }
         self.consume(&TokenKind::RParen, "`)`")?;
         Ok((TypeExpr::named(record), fields))
@@ -132,11 +147,27 @@ impl Parser {
                 let name = self.qualified_tail(name)?;
                 if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance();
-                    let mut patterns = Vec::new();
+                    let mut items: Vec<(Option<String>, Pattern)> = Vec::new();
+                    let mut has_named = false;
                     self.skip_newlines();
                     if !matches!(self.peek_kind(), TokenKind::RParen) {
                         loop {
-                            patterns.push(self.parse_pattern()?);
+                            let is_named_field = matches!(self.peek_kind(), TokenKind::Ident(f) if f != "_")
+                                && self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == TokenKind::Colon);
+                            if is_named_field {
+                                let (field, _) = self.expect_ident("field name")?;
+                                self.advance(); // `:`
+                                self.skip_newlines();
+                                let sub = if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+                                    Pattern::Binding(field.clone())
+                                } else {
+                                    self.parse_pattern()?
+                                };
+                                has_named = true;
+                                items.push((Some(field), sub));
+                            } else {
+                                items.push((None, self.parse_pattern()?));
+                            }
                             self.skip_newlines();
                             if matches!(self.peek_kind(), TokenKind::Comma) {
                                 self.advance();
@@ -150,7 +181,22 @@ impl Parser {
                         }
                     }
                     self.consume(&TokenKind::RParen, "`)`")?;
-                    Ok(Pattern::Variant { name, patterns })
+                    if has_named {
+                        let mut fields = Vec::with_capacity(items.len());
+                        for (field, pat) in items {
+                            match (field, pat) {
+                                (Some(f), p) => fields.push((f, p)),
+                                (None, Pattern::Binding(f)) => fields.push((f.clone(), Pattern::Binding(f))),
+                                (None, _) => {
+                                    return self.err("cannot mix positional and named fields in record pattern");
+                                }
+                            }
+                        }
+                        Ok(Pattern::Record { name, fields })
+                    } else {
+                        let patterns = items.into_iter().map(|(_, p)| p).collect();
+                        Ok(Pattern::Variant { name, patterns })
+                    }
                 } else if name.contains("::") || name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                     Ok(Pattern::Variant { name, patterns: Vec::new() })
                 } else {

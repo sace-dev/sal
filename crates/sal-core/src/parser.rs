@@ -76,6 +76,7 @@ struct Parser {
     pos: usize,
     depth: usize,
     paren_depth: usize,
+    type_arg_depth: usize,
     last_expr_height: usize,
     /// Per token: a call type argument list opened there can never close.
     hopeless_type_args: Vec<bool>,
@@ -93,6 +94,7 @@ impl Parser {
             pos: 0,
             depth: 0,
             paren_depth: 0,
+            type_arg_depth: 0,
             last_expr_height: 0,
             destructures: 0,
         }

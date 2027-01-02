@@ -125,32 +125,88 @@ impl Parser {
         Some((tok.span.line, tok.span.col.checked_add(len)?))
     }
 
-    /// True when the cursor starts `<T1, T2>(`: the `<` touches the callee, the list
-    /// holds only type tokens, and its closing `>` touches `(`. Spaced comparisons such
-    /// as `x < y` or `a < b and c > (d)` are never call type arguments. Parentheses, modes
-    /// and `returns` / `effects` clauses count only inside an `Fn(...)` / `FnOnce(...)` type.
-    /// The closing `>` must come within [`MAX_TYPE_ARG_TOKENS`] tokens, and starts that can
-    /// never close ([`hopeless_type_arg_starts`]) are rejected without scanning, so a list of
-    /// `a<b` comparisons costs linear time.
+    /// Classifies `<T1, T2>` after an identifier when `<` touches it:
+    /// - `Call` when the closing `>` / `>>` touches `(` (`f<Int32>(x)`, `ns::Box<Int32>(1)`).
+    /// - `Value` when the list is non-empty and the token after `>` / `>>` cannot start an
+    ///   expression (`let f = id<Int>`, `apply(id<Int>, 12)`).
+    /// - `None` for comparisons (`x < y`, `a<b and c>d`, `f(a<b, c>d)`).
+    /// Parentheses, modes, `returns`/`effects`, and `requires`/`ensures` contract clauses are
+    /// tracked inside `Fn(...)` / `FnOnce(...)` types.
     // @sace-calls prev_ident_end
     // @sace-calls type_arg_token_ok
-    fn at_call_type_args(&self) -> bool {
+    // @sace-calls can_start_expression
+    fn type_args_kind(&self) -> TypeArgsKind {
         let Some((line, end_col)) = self.prev_ident_end() else {
-            return false;
+            return TypeArgsKind::None;
         };
         match self.tokens.get(self.pos) {
             Some(tok) if tok.kind == TokenKind::Lt && tok.span.line == line && tok.span.col == end_col => {}
-            _ => return false,
+            _ => return TypeArgsKind::None,
         }
         if self.hopeless_type_args.get(self.pos).copied().unwrap_or(true) {
-            return false;
+            return TypeArgsKind::None;
         }
         let prev = |i: usize| i.checked_sub(1).and_then(|j| self.tokens.get(j)).map(|t| &t.kind);
         let mut depth: i64 = 0;
         let mut parens: i64 = 0;
+        let mut in_contract = false;
+        let mut contract_depth: i64 = 0;
         let mut idx = self.pos;
         while let Some(tok) = self.tokens.get(idx).filter(|_| idx - self.pos <= MAX_TYPE_ARG_TOKENS) {
-            let width = match tok.kind {
+            if in_contract {
+                match tok.kind {
+                    TokenKind::Newline | TokenKind::Eof => return TypeArgsKind::None,
+                    TokenKind::LParen | TokenKind::LBracket => contract_depth += 1,
+                    TokenKind::RParen => {
+                        if contract_depth > 0 {
+                            contract_depth -= 1;
+                        } else if parens > 0 {
+                            parens -= 1;
+                            in_contract = false;
+                        } else {
+                            return TypeArgsKind::None;
+                        }
+                    }
+                    TokenKind::RBracket => {
+                        if contract_depth > 0 {
+                            contract_depth -= 1;
+                        } else {
+                            return TypeArgsKind::None;
+                        }
+                    }
+                    TokenKind::Comma if contract_depth == 0 => {
+                        in_contract = false;
+                    }
+                    TokenKind::Gt | TokenKind::Shr if contract_depth == 0 => {
+                        let width: u32 = if tok.kind == TokenKind::Shr { 2 } else { 1 };
+                        let next = self.tokens.get(idx + 1);
+                        let touches_paren = next.is_some_and(|n| {
+                            n.kind == TokenKind::LParen
+                                && n.span.line == tok.span.line
+                                && Some(n.span.col) == tok.span.col.checked_add(width)
+                        });
+                        if touches_paren || next.is_none_or(|n| !can_start_expression(&n.kind)) {
+                            depth -= i64::from(width);
+                            in_contract = false;
+                            if depth < 0 {
+                                return TypeArgsKind::None;
+                            }
+                            if depth == 0 {
+                                return if touches_paren { TypeArgsKind::Call } else { TypeArgsKind::Value };
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                idx += 1;
+                continue;
+            }
+            let width: u32 = match tok.kind {
+                TokenKind::Requires | TokenKind::Ensures => {
+                    in_contract = true;
+                    contract_depth = 0;
+                    0
+                }
                 TokenKind::Lt => {
                     depth += 1;
                     0
@@ -173,21 +229,28 @@ impl Parser {
                 }
                 TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon if parens > 0 => 0,
                 _ if type_arg_token_ok(&tok.kind, prev(idx)) => 0,
-                _ => return false,
+                _ => return TypeArgsKind::None,
             };
             if depth < 0 {
-                return false;
+                return TypeArgsKind::None;
             }
             if depth == 0 {
-                return self.tokens.get(idx + 1).is_some_and(|next| {
-                    next.kind == TokenKind::LParen
-                        && next.span.line == tok.span.line
-                        && Some(next.span.col) == tok.span.col.checked_add(width)
-                });
+                let next = self.tokens.get(idx + 1);
+                if next.is_some_and(|n| {
+                    n.kind == TokenKind::LParen
+                        && n.span.line == tok.span.line
+                        && Some(n.span.col) == tok.span.col.checked_add(width)
+                }) {
+                    return TypeArgsKind::Call;
+                }
+                if idx > self.pos + 1 && next.is_none_or(|n| !can_start_expression(&n.kind)) {
+                    return TypeArgsKind::Value;
+                }
+                return TypeArgsKind::None;
             }
             idx += 1;
         }
-        false
+        TypeArgsKind::None
     }
 
     /// `(arg, mode arg, name: arg, name: mode arg, ...)` call arguments; newlines and a
@@ -305,26 +368,89 @@ impl Parser {
         Ok(Expr::CallExpr { callee: Box::new(callee), args, span })
     }
 
-    /// Explicit call type arguments right after a callee path, when present.
-    // @sace-calls at_call_type_args
+    /// True when the current `>` / `>>` closes an enclosing `<...>` type argument list
+    /// rather than continuing a comparison inside a `Fn(...) requires ...` contract.
+    pub(super) fn at_type_arg_closer(&self) -> bool {
+        let Some(tok) = self.tokens.get(self.pos) else {
+            return false;
+        };
+        let width: u32 = match tok.kind {
+            TokenKind::Gt => 1,
+            TokenKind::Shr => 2,
+            _ => return false,
+        };
+        let next = self.tokens.get(self.pos + 1);
+        if next.is_none_or(|n| !can_start_expression(&n.kind)) {
+            return true;
+        }
+        next.is_some_and(|n| {
+            n.kind == TokenKind::LParen
+                && n.span.line == tok.span.line
+                && Some(n.span.col) == tok.span.col.checked_add(width)
+        })
+    }
+
+    /// Explicit call or value-position type arguments right after a name, when present.
+    /// Returns `Some((type_args, is_call))` where `is_call` is true for `f<T>(...)` and false
+    /// for value-position `f<T>`.
+    // @sace-calls type_args_kind
     // @sace-calls parse_type
-    pub fn parse_call_type_args(&mut self) -> Result<Option<Vec<TypeExpr>>, ParseError> {
-        if !self.at_call_type_args() {
+    pub fn parse_call_or_value_type_args(&mut self) -> Result<Option<(Vec<TypeExpr>, bool)>, ParseError> {
+        let kind = self.type_args_kind();
+        if kind == TypeArgsKind::None {
             return Ok(None);
         }
         self.advance();
+        self.type_arg_depth += 1;
         let mut args = Vec::new();
-        loop {
-            args.push(self.parse_type()?);
-            if matches!(self.peek_kind(), TokenKind::Comma) {
-                self.advance();
-            } else {
-                break;
+        let res = (|| {
+            loop {
+                args.push(self.parse_type()?);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
             }
-        }
-        self.consume_type_close()?;
-        Ok(Some(args))
+            self.consume_type_close()?;
+            Ok(())
+        })();
+        self.type_arg_depth = self.type_arg_depth.saturating_sub(1);
+        res?;
+        Ok(Some((args, kind == TypeArgsKind::Call)))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeArgsKind {
+    None,
+    Value,
+    Call,
+}
+
+/// Whether `kind` can begin a unary or primary expression (used to disambiguate `f<T>` from
+/// `a<b` / `f(a<b, c>d)`).
+pub(crate) fn can_start_expression(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Ident(_)
+            | TokenKind::Int(_)
+            | TokenKind::Float(_, _)
+            | TokenKind::Str(_)
+            | TokenKind::InterpStr(_)
+            | TokenKind::Minus
+            | TokenKind::Not
+            | TokenKind::Tilde
+            | TokenKind::Try
+            | TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::If
+            | TokenKind::Match
+            | TokenKind::Function
+            | TokenKind::Old
+    )
 }
 
 /// Most tokens a call type argument list may span, from its `<` to its closing `>`.
@@ -351,18 +477,26 @@ fn type_arg_token_ok(kind: &TokenKind, prev: Option<&TokenKind>) -> bool {
 // @sace-calls type_arg_token_ok
 pub(super) fn hopeless_type_arg_starts(tokens: &[Token]) -> Vec<bool> {
     let mut out = vec![true; tokens.len()];
-    let (mut next_close, mut next_bad) = (usize::MAX, usize::MAX);
+    let (mut next_close, mut next_bad, mut next_hard_stop) = (usize::MAX, usize::MAX, usize::MAX);
     for (idx, tok) in tokens.iter().enumerate().rev() {
         let prev = idx.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.kind);
         match &tok.kind {
             TokenKind::Gt | TokenKind::Shr => next_close = idx,
+            TokenKind::Newline | TokenKind::Eof => next_hard_stop = idx,
+            TokenKind::Requires | TokenKind::Ensures => {
+                // Contract expressions inside `Fn(...) requires ...` may contain arbitrary
+                // expression tokens up to the closing `>` / `>>` on the same line.
+                next_bad = usize::MAX;
+            }
             TokenKind::Lt | TokenKind::RParen | TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon => {}
             TokenKind::LParen if matches!(prev, Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {}
             kind if type_arg_token_ok(kind, prev) => {}
             _ => next_bad = idx,
         }
         if let Some(slot) = out.get_mut(idx) {
-            *slot = next_bad < next_close || next_close.saturating_sub(idx) > MAX_TYPE_ARG_TOKENS;
+            *slot = next_hard_stop < next_close
+                || next_bad < next_close
+                || next_close.saturating_sub(idx) > MAX_TYPE_ARG_TOKENS;
         }
     }
     out
