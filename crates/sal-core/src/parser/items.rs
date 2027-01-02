@@ -341,7 +341,12 @@ impl Parser {
         Ok(sig)
     }
 
-    fn parse_unit(&mut self, is_affine: bool, start_span: Option<Span>) -> Result<UnitDecl, ParseError> {
+    fn parse_unit(
+        &mut self,
+        is_must: bool,
+        is_affine: bool,
+        start_span: Option<Span>,
+    ) -> Result<UnitDecl, ParseError> {
         let unit_span = self.consume(&TokenKind::Unit, "`unit`")?;
         let span = start_span.unwrap_or(unit_span);
         let name = self.expect_ident("unit name")?.0;
@@ -363,6 +368,7 @@ impl Parser {
             Ok(UnitDecl {
                 name,
                 type_params,
+                is_must,
                 is_derived: false,
                 is_affine: true,
                 base,
@@ -377,6 +383,7 @@ impl Parser {
             Ok(UnitDecl {
                 name,
                 type_params,
+                is_must,
                 is_derived: true,
                 is_affine: false,
                 base,
@@ -391,6 +398,7 @@ impl Parser {
             Ok(UnitDecl {
                 name,
                 type_params,
+                is_must,
                 is_derived: false,
                 is_affine: false,
                 base,
@@ -607,16 +615,22 @@ impl Parser {
     pub fn parse_decl(&mut self) -> Result<Item, ParseError> {
         self.skip_newlines();
         match self.peek_kind() {
-            TokenKind::Unit => Ok(Item::Unit(self.parse_unit(false, None)?)),
+            TokenKind::Unit => Ok(Item::Unit(self.parse_unit(false, false, None)?)),
             TokenKind::Ident(w)
                 if w == "affine"
                     && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Unit)) =>
             {
                 let start_span = self.advance().span;
-                Ok(Item::Unit(self.parse_unit(true, Some(start_span))?))
+                Ok(Item::Unit(self.parse_unit(false, true, Some(start_span))?))
             }
             // @sace-calls parse_type_alias
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
+            TokenKind::Must
+                if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Unit)) =>
+            {
+                let start_span = self.advance().span;
+                Ok(Item::Unit(self.parse_unit(true, false, Some(start_span))?))
+            }
             TokenKind::Must
                 if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Choice)) =>
             {

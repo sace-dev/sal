@@ -137,6 +137,7 @@ impl Parser {
             }
             "no_recursion" => GuaranteeKind::NoRecursion,
             "deterministic" => GuaranteeKind::Deterministic,
+            "branchless" => GuaranteeKind::Branchless,
             "static_scratch" => {
                 self.consume(&TokenKind::LtEq, "`<=`")?;
                 match self.peek_kind().clone() {
@@ -153,7 +154,7 @@ impl Parser {
             }
             other => {
                 return self.err(format!(
-                    "unknown guarantee clause `{other}` (expected `alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, or `deterministic`)"
+                    "unknown guarantee clause `{other}` (expected `alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, `deterministic`, or `branchless`)"
                 ));
             }
         };

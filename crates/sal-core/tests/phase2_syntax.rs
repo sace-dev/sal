@@ -741,3 +741,110 @@ end
         assert!(parse_module(bad).is_err(), "expected parse error for:\n{bad}");
     }
 }
+
+#[test]
+fn d_pr2_must_unit_and_d_pr3_guarantees_branchless_parse_roundtrip_and_stay_contextual() {
+    use sal_core::ast::GuaranteeKind;
+
+    let src = "\
+must unit USD: Decimal<2>
+private must unit EUR: Decimal<2>
+must unit Token<kind>: Decimal<4>
+unit PlainCents: Decimal<2>
+
+function ctSelect(cond: Bool, a: UInt64, b: UInt64) returns UInt64
+  guarantees branchless
+do
+  let _ = cond
+  return a ^ b
+end
+
+function ctMac(a: UInt64, b: UInt64) returns UInt64
+  guarantees alloc = 0, rc = 0, locks = 0, branchless, deterministic
+do
+  return a ^ b
+end
+
+function branchless(x: Int) returns Int
+  guarantees branchless
+do
+  let branchless = 1
+  return x + branchless
+end
+";
+
+    let m = parse_module(src).expect("parse D-PR2 must unit + D-PR3 guarantees branchless");
+    assert_roundtrip(src);
+
+    let printed = pretty_print_module(&m);
+    assert!(printed.contains("must unit USD: Decimal<2>\n"), "printed:\n{printed}");
+    assert!(printed.contains("private must unit EUR: Decimal<2>\n"), "printed:\n{printed}");
+    assert!(printed.contains("must unit Token<kind>: Decimal<4>\n"), "printed:\n{printed}");
+    assert!(printed.contains("  guarantees branchless\n"), "printed:\n{printed}");
+    assert!(
+        printed.contains("  guarantees alloc = 0, rc = 0, locks = 0, branchless, deterministic\n"),
+        "printed:\n{printed}"
+    );
+
+    // D19: Verify UnitDecl.is_must and Item::kind_name().
+    assert_eq!(m.items[0].kind_name(), "must_unit");
+    assert!(matches!(
+        &m.items[0],
+        Item::Unit(u) if u.name == "USD" && u.is_must && !u.is_derived && !u.is_affine
+            && u.type_params.is_empty() && u.visibility == Visibility::Public
+    ));
+    assert_eq!(m.items[1].kind_name(), "must_unit");
+    assert!(matches!(
+        &m.items[1],
+        Item::Unit(u) if u.name == "EUR" && u.is_must && u.visibility == Visibility::Private
+    ));
+    assert_eq!(m.items[2].kind_name(), "must_unit");
+    assert!(matches!(
+        &m.items[2],
+        Item::Unit(u) if u.name == "Token" && u.is_must && u.type_params == ["kind"]
+    ));
+    assert_eq!(m.items[3].kind_name(), "unit");
+    assert!(matches!(&m.items[3], Item::Unit(u) if u.name == "PlainCents" && !u.is_must));
+
+    // D21a: Verify GuaranteeKind::Branchless AST items and contextual identifier usage.
+    let Item::Fn(ct_select) = &m.items[4] else { panic!("expected ctSelect fn") };
+    assert_eq!(ct_select.guarantees.len(), 1);
+    assert_eq!(
+        ct_select.guarantees[0].items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+        vec![GuaranteeKind::Branchless]
+    );
+
+    let Item::Fn(ct_mac) = &m.items[5] else { panic!("expected ctMac fn") };
+    assert_eq!(ct_mac.guarantees.len(), 1);
+    assert_eq!(
+        ct_mac.guarantees[0].items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+        vec![
+            GuaranteeKind::AllocZero,
+            GuaranteeKind::RcZero,
+            GuaranteeKind::LocksZero,
+            GuaranteeKind::Branchless,
+            GuaranteeKind::Deterministic,
+        ]
+    );
+
+    let Item::Fn(ctx_fn) = &m.items[6] else { panic!("expected branchless fn") };
+    assert_eq!(ctx_fn.sig.name, "branchless");
+    assert_eq!(
+        ctx_fn.guarantees[0].items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+        vec![GuaranteeKind::Branchless]
+    );
+    assert!(matches!(&ctx_fn.body[0], Stmt::Let { name, .. } if name == "branchless"));
+
+    // Contract hashes distinguish `must unit` vs `unit` and `guarantees branchless` vs none.
+    let u_plain = parse_item("unit USD: Decimal<2>\n").expect("u_plain");
+    let u_must = parse_item("must unit USD: Decimal<2>\n").expect("u_must");
+    assert_ne!(extract_contract(&u_plain).hash, extract_contract(&u_must).hash);
+
+    let f_plain = parse_item("function f(x: Int) returns Int\ndo\n  return x\nend\n").expect("f_plain");
+    let f_bl = parse_item("function f(x: Int) returns Int\n  guarantees branchless\ndo\n  return x\nend\n").expect("f_bl");
+    assert_ne!(extract_contract(&f_plain).hash, extract_contract(&f_bl).hash);
+
+    // `Decimal` is builtin and never emitted as a user TypeRef on `must unit`.
+    let usd_refs = extract_refs(&m.items[0]);
+    assert!(usd_refs.is_empty(), "expected no user refs on must unit USD: Decimal<2>, got {usd_refs:?}");
+}

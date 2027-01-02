@@ -67,14 +67,15 @@ fn type_param_list(params: &[String]) -> String {
 pub fn extract_contract(item: &Item) -> SymbolContract {
     let surface = match item {
         Item::Unit(u) => {
+            let must = if u.is_must { "must " } else { "" };
             let tparams = type_param_list(&u.type_params);
             if u.is_affine {
                 let delta = u.delta.as_ref().map(|d| format!(" delta {d}")).unwrap_or_default();
-                format!("affine unit {}{tparams}:{}{delta}", u.name, u.base)
+                format!("{must}affine unit {}{tparams}:{}{delta}", u.name, u.base)
             } else if u.is_derived {
-                format!("unit {}{tparams}={}", u.name, u.base)
+                format!("{must}unit {}{tparams}={}", u.name, u.base)
             } else {
-                format!("unit {}{tparams}:{}", u.name, u.base)
+                format!("{must}unit {}{tparams}:{}", u.name, u.base)
             }
         }
         Item::TypeAlias(t) => match &t.predicate {

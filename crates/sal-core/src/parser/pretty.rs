@@ -343,14 +343,15 @@ fn render_item_body(item: &Item) -> String {
     let mut out = String::new();
     match item {
         Item::Unit(u) => {
+            let must = if u.is_must { "must " } else { "" };
             let tparams = type_list(&u.type_params);
             if u.is_affine {
                 let delta = u.delta.as_ref().map(|d| format!(" delta {}", render_type(d, false))).unwrap_or_default();
-                let _ = writeln!(out, "affine unit {}{tparams}: {}{delta}", u.name, render_type(&u.base, false));
+                let _ = writeln!(out, "{must}affine unit {}{tparams}: {}{delta}", u.name, render_type(&u.base, false));
             } else if u.is_derived {
-                let _ = writeln!(out, "unit {}{tparams} = {}", u.name, render_type(&u.base, false));
+                let _ = writeln!(out, "{must}unit {}{tparams} = {}", u.name, render_type(&u.base, false));
             } else {
-                let _ = writeln!(out, "unit {}{tparams}: {}", u.name, render_type(&u.base, false));
+                let _ = writeln!(out, "{must}unit {}{tparams}: {}", u.name, render_type(&u.base, false));
             }
         }
         Item::TypeAlias(t) => {

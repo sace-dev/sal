@@ -783,3 +783,131 @@ end
         assert!(SpurAdapter::import_source("bad_d_pr1.spur", bad).is_err(), "expected error for:\n{bad}");
     }
 }
+
+#[test]
+fn spur_adapter_supports_d_pr2_must_unit_and_d_pr3_guarantees_branchless() {
+    let src = "\
+namespace demo::d_pr23
+  unit BaseAmount: Decimal<2>
+  must unit USD: Decimal<2>
+  private must unit EUR: Decimal<2>
+  must unit Token<kind>: Decimal<4>
+  must unit WrappedBase: BaseAmount
+
+  function settle(take amount: USD, take eur: EUR, take tok: Token<Int>) returns USD
+    guarantees branchless
+  do
+    let _ = eur
+    let _ = tok
+    let fee = 10 USD
+    let _ = fee
+    return amount
+  end
+
+  function branchless(x: UInt64, y: UInt64) returns UInt64
+    guarantees alloc = 0, rc = 0, locks = 0, branchless, deterministic
+  do
+    let branchless = 1
+    let _ = branchless
+    return x ^ y
+  end
+
+  function callBranchless(x: UInt64, y: UInt64) returns UInt64
+    guarantees branchless
+  do
+    return branchless(x, y)
+  end
+end
+";
+
+    let adapter = SpurAdapter::new();
+    let snap = SpurAdapter::import_source("demo/d_pr23.spur", src)
+        .expect("import D-PR2/D-PR3 .spur source");
+    let ctr_id = "ctr:demo/d_pr23.spur".to_string();
+    let ctr = snap.containers.get(&ctr_id).expect("container");
+
+    for id in &ctr.members {
+        let sv = snap.symbols.get(id).expect("symbol");
+        let parsed = adapter
+            .parse_symbol(&sv.body)
+            .unwrap_or_else(|e| panic!("parse_symbol failed for {id}: {e}"));
+        assert!(parsed.ok, "parse_symbol not ok for {id}: {:?}", parsed.syntax_error);
+    }
+
+    let projected = adapter
+        .project_container(&snap, &ctr_id)
+        .expect("project D-PR2/D-PR3 container");
+    assert_eq!(
+        projected.files.get("demo/d_pr23.spur").map(String::as_str),
+        Some(src),
+        "projected D-PR2/D-PR3 .spur source must match byte-for-byte"
+    );
+
+    // `must unit` declarations record kind `"must_unit"` and track base-type refs identically to `unit`.
+    let usd = snap.symbols.get("spur:type:demo::d_pr23::USD").expect("USD");
+    let eur = snap.symbols.get("spur:type:demo::d_pr23::EUR").expect("EUR");
+    let tok = snap.symbols.get("spur:type:demo::d_pr23::Token").expect("Token");
+    let wrapped = snap.symbols.get("spur:type:demo::d_pr23::WrappedBase").expect("WrappedBase");
+    assert_eq!(usd.kind, "must_unit");
+    assert_eq!(eur.kind, "must_unit");
+    assert_eq!(tok.kind, "must_unit");
+    assert_eq!(wrapped.kind, "must_unit");
+    assert!(wrapped.refs.iter().any(|e| e.to == "spur:type:demo::d_pr23::BaseAmount"));
+    assert!(!usd.refs.iter().any(|e| e.to.contains("Decimal")), "usd refs: {:?}", usd.refs);
+
+    // Rename `must unit` definitions (`USD`, `private must unit EUR`, generic `Token<kind>`) and base type.
+    let (renamed_usd_def, usd_def_hits) = adapter
+        .rename_symbol_body("spur", &usd.body, "demo::d_pr23::USD", "demo::d_pr23::USDOLLAR", true)
+        .expect("rename must unit USD def");
+    assert_eq!(usd_def_hits, 1, "{renamed_usd_def}");
+    assert!(renamed_usd_def.contains("must unit USDOLLAR: Decimal<2>"), "{renamed_usd_def}");
+
+    let (renamed_eur_def, eur_def_hits) = adapter
+        .rename_symbol_body("spur", &eur.body, "demo::d_pr23::EUR", "demo::d_pr23::Euro", true)
+        .expect("rename private must unit EUR def");
+    assert_eq!(eur_def_hits, 1, "{renamed_eur_def}");
+    assert!(renamed_eur_def.contains("private must unit Euro: Decimal<2>"), "{renamed_eur_def}");
+
+    let (renamed_tok_def, tok_def_hits) = adapter
+        .rename_symbol_body("spur", &tok.body, "demo::d_pr23::Token", "demo::d_pr23::Asset", true)
+        .expect("rename generic must unit Token def");
+    assert_eq!(tok_def_hits, 1, "{renamed_tok_def}");
+    assert!(renamed_tok_def.contains("must unit Asset<kind>: Decimal<4>"), "{renamed_tok_def}");
+
+    let (renamed_base, base_hits) = adapter
+        .rename_symbol_body("spur", &wrapped.body, "demo::d_pr23::BaseAmount", "demo::d_pr23::RootAmount", false)
+        .expect("rename base type in must unit");
+    assert_eq!(base_hits, 1, "{renamed_base}");
+    assert!(renamed_base.contains("must unit WrappedBase: RootAmount"), "{renamed_base}");
+
+    // Rename `USD` references inside `settle` (param type, return type, and postfix unit wrap).
+    let settle = snap.symbols.get("spur:value:demo::d_pr23::settle").expect("settle");
+    let (renamed_settle, settle_hits) = adapter
+        .rename_symbol_body("spur", &settle.body, "demo::d_pr23::USD", "demo::d_pr23::USDOLLAR", false)
+        .expect("rename USD in settle");
+    assert_eq!(settle_hits, 3, "{renamed_settle}");
+    assert!(renamed_settle.contains("take amount: USDOLLAR"), "{renamed_settle}");
+    assert!(renamed_settle.contains("returns USDOLLAR"), "{renamed_settle}");
+    assert!(renamed_settle.contains("let fee = 10 USDOLLAR"), "{renamed_settle}");
+
+    // Rename contextual function `branchless` without touching `guarantees branchless` or `let branchless = 1`.
+    let bl_fn = snap.symbols.get("spur:value:demo::d_pr23::branchless").expect("branchless fn");
+    let (renamed_bl_def, bl_def_hits) = adapter
+        .rename_symbol_body("spur", &bl_fn.body, "demo::d_pr23::branchless", "demo::d_pr23::ctXor", true)
+        .expect("rename branchless fn def");
+    assert_eq!(bl_def_hits, 1, "{renamed_bl_def}");
+    assert!(renamed_bl_def.contains("function ctXor(x: UInt64, y: UInt64)"), "{renamed_bl_def}");
+    assert!(
+        renamed_bl_def.contains("guarantees alloc = 0, rc = 0, locks = 0, branchless, deterministic"),
+        "{renamed_bl_def}"
+    );
+    assert!(renamed_bl_def.contains("let branchless = 1"), "{renamed_bl_def}");
+
+    let call_bl = snap.symbols.get("spur:value:demo::d_pr23::callBranchless").expect("callBranchless");
+    let (renamed_bl_call, bl_call_hits) = adapter
+        .rename_symbol_body("spur", &call_bl.body, "demo::d_pr23::branchless", "demo::d_pr23::ctXor", false)
+        .expect("rename branchless call");
+    assert_eq!(bl_call_hits, 1, "{renamed_bl_call}");
+    assert!(renamed_bl_call.contains("guarantees branchless"), "{renamed_bl_call}");
+    assert!(renamed_bl_call.contains("return ctXor(x, y)"), "{renamed_bl_call}");
+}

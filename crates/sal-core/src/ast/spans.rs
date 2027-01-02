@@ -56,7 +56,7 @@ impl Module {
 // @sace-calls map_expr_spans
 fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
     match item {
-        Item::Unit(UnitDecl { name: _, type_params: _, is_derived: _, is_affine: _, base, delta, namespace: _, visibility: _, span }) => {
+        Item::Unit(UnitDecl { name: _, type_params: _, is_must: _, is_derived: _, is_affine: _, base, delta, namespace: _, visibility: _, span }) => {
             f(span);
             map_type_spans(base, f);
             if let Some(d) = delta {

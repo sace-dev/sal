@@ -94,6 +94,7 @@ pub enum GuaranteeKind {
     NoRecursion,
     StaticScratch(u128),
     Deterministic,
+    Branchless,
 }
 
 impl fmt::Display for GuaranteeKind {
@@ -105,6 +106,7 @@ impl fmt::Display for GuaranteeKind {
             Self::NoRecursion => f.write_str("no_recursion"),
             Self::StaticScratch(n) => write!(f, "static_scratch <= {n}"),
             Self::Deterministic => f.write_str("deterministic"),
+            Self::Branchless => f.write_str("branchless"),
         }
     }
 }

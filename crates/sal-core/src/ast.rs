@@ -85,6 +85,7 @@ impl Item {
 
     pub fn kind_name(&self) -> &'static str {
         match self {
+            Self::Unit(u) if u.is_must => "must_unit",
             Self::Unit(_) => "unit",
             Self::TypeAlias(_) => "type_alias",
             Self::Record(r) if r.is_must => "must_record",
@@ -201,6 +202,9 @@ pub struct UnitDecl {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_params: Vec<String>,
+    /// True for linear `must unit` declarations (`must unit USD: Decimal<2>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_must: bool,
     /// True for derived unit declarations (`unit Velocity = Meters / Seconds`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_derived: bool,
