@@ -289,7 +289,7 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Function
     ) || matches!(
         kind,
-        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu" | "flags")
+        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu" | "flags")
     )
 }
 
@@ -368,9 +368,9 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             kind @ (TokenKind::Record | TokenKind::Choice) => scan_type_decl_block(cur, &kind),
             TokenKind::Ident(w) if (w == "unsafe" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Extern))
                 || (w == "ghost" && matches!(ahead_kind(cur, 1), TokenKind::Function | TokenKind::Choice))
-                || (matches!(w.as_str(), "compact" | "c_layout" | "gpu_layout")
+                || (matches!(w.as_str(), "c_layout" | "gpu_layout")
                     && (matches!(ahead_kind(cur, 1), TokenKind::Record | TokenKind::Must)
-                        || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "compact" | "c_layout" | "gpu_layout" | "align")))) => bump_tok(cur),
+                        || matches!(ahead_kind(cur, 1), TokenKind::Ident(n) if matches!(n.as_str(), "c_layout" | "gpu_layout" | "align")))) => bump_tok(cur),
             TokenKind::Ident(w) if w == "align" && *ahead_kind(cur, 1) == TokenKind::LParen => {
                 cabi::scan_align_modifier(cur);
             }

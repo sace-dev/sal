@@ -6,17 +6,18 @@ impl Parser {
     // @sace-calls parse_record
     pub(super) fn parse_record_with_mods(&mut self) -> Result<RecordDecl, ParseError> {
         let start_span = self.peek().span;
-        let (mut is_must, mut is_compact, mut is_c_layout, mut is_gpu_layout, mut align) =
-            (false, false, false, false, None);
+        let (mut is_must, mut is_c_layout, mut is_gpu_layout, mut align) =
+            (false, false, false, None);
         loop {
             match self.peek_kind() {
                 TokenKind::Must if !is_must => {
                     is_must = true;
                     self.advance();
                 }
-                TokenKind::Ident(w) if w == "compact" && !is_compact => {
-                    is_compact = true;
-                    self.advance();
+                TokenKind::Ident(w) if w == "compact" => {
+                    return self.err(
+                        "the `compact` modifier was removed; normal `record`s now pack fields by descending alignment by default",
+                    );
                 }
                 TokenKind::Ident(w) if w == "c_layout" && !is_c_layout => {
                     is_c_layout = true;
@@ -36,10 +37,10 @@ impl Parser {
                 _ => break,
             }
         }
-        if is_gpu_layout && (is_compact || is_c_layout) {
-            return self.err("`gpu_layout` cannot be combined with `compact` or `c_layout`");
+        if is_gpu_layout && is_c_layout {
+            return self.err("`gpu_layout` cannot be combined with `c_layout`");
         }
-        self.parse_record(is_must, is_compact, is_c_layout, is_gpu_layout, align, start_span)
+        self.parse_record(is_must, false, is_c_layout, is_gpu_layout, align, start_span)
     }
 
     fn parse_positive_u32(&mut self, label: &str) -> Result<u32, ParseError> {

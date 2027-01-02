@@ -262,8 +262,8 @@ pub(super) fn format_block(out: &mut String, body: &[Stmt], indent: usize) {
         {
             out.push('\n');
         }
-        if let Stmt::Let { name, ty: Some(record), value, .. } = &body[idx] && name.starts_with("$take") {
-            let consumed = format_record_take_line(out, &pad, "", name, record, value, &body[idx + 1..]);
+        if let Stmt::Let { is_take, name, ty: Some(record), value, .. } = &body[idx] && name.starts_with("$take") {
+            let consumed = format_record_take_line(out, &pad, "", *is_take, name, record, value, &body[idx + 1..]);
             prev_end = Some(stmt_end_line(&body[idx]));
             idx += 1 + consumed;
         } else {
@@ -322,10 +322,10 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
                 let _ = writeln!(out, "{pad}defer do");
                 format_block(out, body, indent + 2);
                 let _ = writeln!(out, "{pad}end");
-            } else if let Some((Stmt::Let { name, ty: Some(record), value, .. }, rest)) = body.split_first()
+            } else if let Some((Stmt::Let { is_take, name, ty: Some(record), value, .. }, rest)) = body.split_first()
                 && name.starts_with("$take")
             {
-                format_record_take_line(out, &pad, "defer ", name, record, value, rest);
+                format_record_take_line(out, &pad, "defer ", *is_take, name, record, value, rest);
             } else if let [inner] = body.as_slice() {
                 let mut text = String::new();
                 format_stmt(&mut text, inner, 0);
@@ -357,12 +357,14 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
 }
 
 // @sace-calls record_pattern_fields
+#[allow(clippy::too_many_arguments)]
 fn format_record_take_line(
-    out: &mut String, pad: &str, prefix: &str, name: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt],
+    out: &mut String, pad: &str, prefix: &str, is_take: bool, name: &str, record: &TypeExpr, value: &Expr, rest: &[Stmt],
 ) -> usize {
     let (fields, count) = record_pattern_fields(name, rest);
     let value = render_expr(value).replace('\n', &format!("\n{pad}"));
-    let _ = writeln!(out, "{pad}{prefix}let {record}({fields}) = take {value}");
+    let take_kw = if is_take { "take " } else { "" };
+    let _ = writeln!(out, "{pad}{prefix}let {record}({fields}) = {take_kw}{value}");
     count
 }
 
@@ -372,17 +374,26 @@ fn format_record_take_line(
 fn record_pattern_fields(temp: &str, rest: &[Stmt]) -> (String, usize) {
     let mut fields = Vec::new();
     let mut count = 0;
-    while let Some(Stmt::Let { name: binding, ty, value: Expr::FieldAccess { base, field, .. }, .. }) = rest.get(count) {
+    while let Some(Stmt::Let { mutable, name: binding, ty, value: Expr::FieldAccess { base, field, .. }, .. }) = rest.get(count) {
         if !matches!(base.as_ref(), Expr::Var(n, _) if n == temp) { break; }
         count += 1;
         if let (true, Some(record)) = (binding.starts_with("$take"), ty) {
             let (inner, used) = record_pattern_fields(binding, &rest[count..]);
-            fields.push(format!("{field}: {record}({inner})"));
+            if field.starts_with('$') {
+                fields.push(format!("{record}({inner})"));
+            } else {
+                fields.push(format!("{field}: {record}({inner})"));
+            }
             count += used;
             continue;
         }
         let dest = if binding.starts_with("$ignore") { "_" } else { binding };
-        fields.push(if dest == field { field.clone() } else { format!("{field}: {dest}") });
+        let var_kw = if *mutable { "var " } else { "" };
+        fields.push(if dest == field {
+            format!("{var_kw}{field}")
+        } else {
+            format!("{field}: {var_kw}{dest}")
+        });
     }
     (fields.join(", "), count)
 }

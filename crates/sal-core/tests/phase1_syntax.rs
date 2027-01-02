@@ -222,61 +222,36 @@ end
 }
 
 #[test]
-fn compact_record_syntax_modifiers_contextual_ident_and_contract() {
-    let src = "\
-compact record Packed
-  x: Int
-  y: Int
+fn compact_record_modifier_is_rejected_and_compact_stays_ordinary_ident() {
+    for bad in [
+        "compact record Packed\n  x: Int\nend\n",
+        "public compact record PubPacked\n  a: Int\nend\n",
+        "private compact record PrivPacked\n  b: Int\nend\n",
+        "must compact record MustCompact\n  handle: Int\nend\n",
+        "compact must record CompactMust\n  handle: Int\nend\n",
+    ] {
+        let err = parse_module(bad).expect_err(&format!("expected error for:\n{bad}"));
+        assert!(
+            err.message.contains("compact"),
+            "expected clear `compact` removal diagnostic, got: {}",
+            err.message
+        );
+    }
+
+    let ok = "\
+record Config
+  compact: Int
 end
 
-public compact record PubPacked
-  a: Int
-end
-
-private compact record PrivPacked
-  b: Int
-end
-
-must compact record MustCompact
-  handle: Int
-end
-
-compact must record CompactMust
-  handle: Int
-end
-
-function use_compact(compact: Int) returns Int
+function compact(compact: Int) returns Int
 do
   let compact = compact + 42
   return compact
 end
 ";
-    let m = parse_module(src).expect("parse compact records");
-    assert_eq!(m.items.len(), 6);
-    assert!(matches!(&m.items[0], Item::Record(r) if r.is_compact && !r.is_must && r.visibility == Visibility::Public));
-    assert!(matches!(&m.items[1], Item::Record(r) if r.is_compact && !r.is_must && r.visibility == Visibility::Public));
-    assert!(matches!(&m.items[2], Item::Record(r) if r.is_compact && !r.is_must && r.visibility == Visibility::Private));
-    assert!(matches!(&m.items[3], Item::Record(r) if r.is_compact && r.is_must));
-    assert!(matches!(&m.items[4], Item::Record(r) if r.is_compact && r.is_must));
-
-    assert!(pretty_print_item(&m.items[0]).starts_with("compact record Packed\n"));
-    assert!(pretty_print_item(&m.items[3]).starts_with("must compact record MustCompact\n"));
-    assert!(pretty_print_item(&m.items[4]).starts_with("must compact record CompactMust\n"));
-
-    let plain = parse_item("record P\n  x: Int\nend").expect("plain");
-    let compact = parse_item("compact record P\n  x: Int\nend").expect("compact");
-    let must_plain = parse_item("must record P\n  x: Int\nend").expect("must plain");
-    let must_compact = parse_item("must compact record P\n  x: Int\nend").expect("must compact");
-    let compact_must = parse_item("compact must record P\n  x: Int\nend").expect("compact must");
-
-    assert_eq!(extract_contract(&plain).surface, "record P(x:Int)");
-    assert_eq!(extract_contract(&compact).surface, "compact record P(x:Int)");
-    assert_eq!(extract_contract(&must_plain).surface, "must record P(x:Int)");
-    assert_eq!(extract_contract(&must_compact).surface, "must compact record P(x:Int)");
-    assert_eq!(extract_contract(&must_compact).hash, extract_contract(&compact_must).hash);
-    assert_ne!(extract_contract(&plain).hash, extract_contract(&compact).hash);
-    assert_ne!(extract_contract(&must_plain).hash, extract_contract(&must_compact).hash);
-    assert_roundtrip(src);
+    let m = parse_module(ok).expect("parse `compact` as ordinary identifier");
+    assert_eq!(m.items.len(), 2);
+    assert_roundtrip(ok);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use super::closure::{at_closure, bind_local, drop_locals, scan_closure, scan_let_binder};
 use super::{
     RenameCursor, ahead_kind, bump_tok, consume_ident, consume_path, cur_kind, next_non_newline, path_end,
-    scan_type_expr,
+    scan_type_expr, skip_line_breaks,
 };
 
 /// True when token `b` starts exactly where token `a` (spelled with `width` characters) ends.
@@ -262,11 +262,11 @@ pub(super) fn scan_body_ident(cur: &mut RenameCursor<'_>, prev_expr_end: bool) -
     }
 }
 
-/// A `let` / `var` binder whose initialiser is still being scanned: its name, whether it
-/// holds a function value, the token index just past its binder and its block depth.
+/// A `let` / `var` binder (or record destructuring) whose initialiser is still being scanned:
+/// its bound names (with whether each holds a function value), the token index just past its
+/// binder and its block depth.
 struct PendingLet {
-    name: String,
-    callable: bool,
+    bindings: Vec<(String, bool)>,
     from: usize,
     depth: usize,
 }
@@ -317,7 +317,108 @@ fn settle_let(cur: &mut RenameCursor<'_>, pending: &mut Option<PendingLet>, bloc
         && let Some(done) = pending.take()
         && done.depth <= block_depth
     {
-        bind_local(cur, &done.name, done.depth, done.callable);
+        for (name, callable) in done.bindings {
+            bind_local(cur, &name, done.depth, callable);
+        }
+    }
+}
+
+/// True when `Record(` or `ns::Record(` starts at `offset` tokens ahead of the cursor.
+fn at_record_pattern_at(cur: &RenameCursor<'_>, offset: usize) -> bool {
+    if !matches!(ahead_kind(cur, offset), TokenKind::Ident(_)) {
+        return false;
+    }
+    let mut i = offset + 1;
+    while *ahead_kind(cur, i) == TokenKind::ColonColon && matches!(ahead_kind(cur, i + 1), TokenKind::Ident(_)) {
+        i += 2;
+    }
+    *ahead_kind(cur, i) == TokenKind::LParen
+}
+
+/// True at `let Record(` / `var Record(` (including qualified paths).
+// @sace-calls at_record_pattern_at
+fn at_destructuring_decl(cur: &RenameCursor<'_>) -> bool {
+    let is_kw = *cur_kind(cur) == TokenKind::Let
+        || matches!(cur_kind(cur), TokenKind::Ident(word) if word == "var");
+    is_kw && at_record_pattern_at(cur, 1)
+}
+
+/// True at `var <ident>` inside a record destructuring pattern.
+fn at_pattern_var_modifier(cur: &RenameCursor<'_>) -> bool {
+    matches!(cur_kind(cur), TokenKind::Ident(word) if word == "var")
+        && matches!(ahead_kind(cur, 1), TokenKind::Ident(_))
+}
+
+/// Scans `Record(field, var field, field: var name, var field:, field: Nested(..))` in a
+/// `let` / `var` destructuring declaration: renames the record type name(s) and collects all
+/// bound local variable names (excluding `_`).
+// @sace-calls consume_path
+// @sace-calls at_pattern_var_modifier
+// @sace-calls at_record_pattern_at
+fn scan_record_destructure_pattern(cur: &mut RenameCursor<'_>, bindings: &mut Vec<(String, bool)>) {
+    consume_path(cur, true, false);
+    if *cur_kind(cur) != TokenKind::LParen {
+        return;
+    }
+    bump_tok(cur); // `(`
+    skip_line_breaks(cur);
+    while !matches!(cur_kind(cur), TokenKind::RParen | TokenKind::Eof) {
+        let start = cur.idx;
+        if at_pattern_var_modifier(cur) {
+            bump_tok(cur); // `var`
+        }
+        if at_record_pattern_at(cur, 0) {
+            scan_record_destructure_pattern(cur, bindings);
+        } else if let TokenKind::Ident(field) = cur_kind(cur).clone() {
+            bump_tok(cur); // field name or positional binder: never rename
+            if *cur_kind(cur) == TokenKind::Colon {
+                bump_tok(cur); // `:`
+                skip_line_breaks(cur);
+                if matches!(cur_kind(cur), TokenKind::Comma | TokenKind::RParen) {
+                    if field != "_" {
+                        bindings.push((field, false));
+                    }
+                } else {
+                    if at_pattern_var_modifier(cur) {
+                        bump_tok(cur); // `var`
+                    }
+                    if at_record_pattern_at(cur, 0) {
+                        scan_record_destructure_pattern(cur, bindings);
+                    } else if let TokenKind::Ident(binding) = cur_kind(cur).clone() {
+                        bump_tok(cur); // local binder: never rename
+                        if binding != "_" {
+                            bindings.push((binding, false));
+                        }
+                    }
+                }
+            } else if field != "_" {
+                bindings.push((field, false));
+            }
+        }
+        skip_line_breaks(cur);
+        if *cur_kind(cur) == TokenKind::Comma {
+            bump_tok(cur);
+            skip_line_breaks(cur);
+        } else if cur.idx == start {
+            bump_tok(cur);
+        }
+    }
+    if *cur_kind(cur) == TokenKind::RParen {
+        bump_tok(cur);
+    }
+}
+
+/// Consumes `let Record(..) =` / `var Record(..) =` up to `=`: renames record type names in
+/// the pattern and queues every bound variable to take effect at `depth` after the initialiser.
+// @sace-calls scan_record_destructure_pattern
+fn scan_destructuring_decl(cur: &mut RenameCursor<'_>, depth: usize) -> Option<PendingLet> {
+    bump_tok(cur); // `let` / `var`
+    let mut bindings = Vec::new();
+    scan_record_destructure_pattern(cur, &mut bindings);
+    if bindings.is_empty() {
+        None
+    } else {
+        Some(PendingLet { bindings, from: cur.idx, depth })
     }
 }
 
@@ -344,7 +445,7 @@ fn scan_let_decl(cur: &mut RenameCursor<'_>, depth: usize) -> Option<PendingLet>
         bump_tok(cur);
     }
     let (name, callable) = scan_let_binder(cur)?;
-    Some(PendingLet { name, callable, from: cur.idx, depth })
+    Some(PendingLet { bindings: vec![(name, callable)], from: cur.idx, depth })
 }
 
 // @sace-calls scan_body_ident
@@ -411,6 +512,10 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
                 if closes_body {
                     break;
                 }
+            }
+            TokenKind::Let | TokenKind::Ident(_) if at_destructuring_decl(cur) => {
+                settle_let(cur, &mut pending_let, block_depth, true);
+                pending_let = scan_destructuring_decl(cur, block_depth);
             }
             TokenKind::Let | TokenKind::Ident(_) if at_let_decl(cur) => {
                 settle_let(cur, &mut pending_let, block_depth, true);

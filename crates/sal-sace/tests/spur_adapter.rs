@@ -434,3 +434,142 @@ end
 ";
     assert!(SpurAdapter::import_source("bad_mixed.spur", bad_mixed).is_err());
 }
+
+#[test]
+fn spur_adapter_supports_batch_c_part2_var_destructuring_and_compact_removal() {
+    let src = "\
+namespace demo::batch_c2
+  record Point
+    x: Int
+    y: Int
+  end
+
+  record Inner
+    a: Int
+    b: Int
+  end
+
+  record Outer
+    inner: Inner
+    c: Int
+  end
+
+  must record ChannelPair
+    left: Int
+    right: Int
+  end
+
+  function helper(n: Int) returns Int
+  do
+    return n + 1
+  end
+
+  function compact(compact: Int) returns Int
+  do
+    let compact = compact + 1
+    return compact
+  end
+
+  function unpackAll(p: Point, o: Outer, take cp: ChannelPair) returns Int
+  do
+    let ChannelPair(var a, var b) = cp
+    var Point(x, y) = p
+    let Point(var x:, y:) = p
+    let Point(var x:, y) = p
+    let Point(x: var px, y: py) = p
+    let Outer(Inner(var ia, ib), var oc) = o
+    let ChannelPair(var ta, var tb) = take cp
+    var Point(var rx, ry) = p
+    var Point(_, kept) = p
+    let Outer(inner: Inner(a: var na, b: nb), var c:) = o
+    let compact = 1
+    let fnVal = function(n: Int) returns Int do
+      return n * 2
+    end
+    let helper = fnVal
+    let beforeShadow = helper(1)
+    let Point(var helper, y: afterVal) = p
+    let afterShadow = helper(2)
+    return a + b + x + y + px + py + ia + ib + oc + ta + tb + rx + ry + kept + na + nb + c + compact + beforeShadow + afterVal + afterShadow
+  end
+end
+";
+
+    let adapter = SpurAdapter::new();
+    let snap = SpurAdapter::import_source("demo/batch_c2.spur", src)
+        .expect("import Batch C Part 2 .spur source");
+    let ctr_id = "ctr:demo/batch_c2.spur".to_string();
+    let ctr = snap.containers.get(&ctr_id).expect("container");
+
+    for id in &ctr.members {
+        let sv = snap.symbols.get(id).expect("symbol");
+        adapter
+            .parse_symbol(&sv.body)
+            .unwrap_or_else(|e| panic!("parse_symbol failed for {id}: {e}"));
+    }
+
+    let projected = adapter
+        .project_container(&snap, &ctr_id)
+        .expect("project container");
+    assert_eq!(
+        projected.files.get("demo/batch_c2.spur").map(String::as_str),
+        Some(src),
+        "projected Batch C Part 2 .spur source must match byte-for-byte"
+    );
+
+    let fn_sv = snap
+        .symbols
+        .get("spur:value:demo::batch_c2::unpackAll")
+        .expect("unpackAll symbol");
+
+    // Renaming `Point` renames every `let Point(...)` and `var Point(...)` destructuring pattern.
+    let (renamed_pt, pt_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::batch_c2::Point", "demo::batch_c2::Coord", false)
+        .expect("rename Point in destructuring");
+    assert_eq!(pt_hits, 8, "renamed_pt:\n{renamed_pt}");
+    assert!(renamed_pt.contains("var Coord(x, y) = p"));
+    assert!(renamed_pt.contains("let Coord(var x:, y:) = p"));
+    assert!(renamed_pt.contains("let Coord(var x:, y) = p"));
+    assert!(renamed_pt.contains("let Coord(x: var px, y: py) = p"));
+    assert!(renamed_pt.contains("var Coord(var rx, ry) = p"));
+    assert!(renamed_pt.contains("var Coord(_, kept) = p"));
+    assert!(renamed_pt.contains("let Coord(var helper, y: afterVal) = p"));
+
+    // Renaming nested `Inner` renames both positional and named nested patterns.
+    let (renamed_inner, inner_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::batch_c2::Inner", "demo::batch_c2::Core", false)
+        .expect("rename nested Inner");
+    assert_eq!(inner_hits, 2, "renamed_inner:\n{renamed_inner}");
+    assert!(renamed_inner.contains("let Outer(Core(var ia, ib), var oc) = o"));
+    assert!(renamed_inner.contains("let Outer(inner: Core(a: var na, b: nb), var c:) = o"));
+
+    // Destructuring `let Point(var helper, ...)` binds non-callable `helper`, unshadowing
+    // top-level `helper(2)` while leaving the earlier callable `helper(1)` untouched and
+    // never renaming the `var helper` binder itself.
+    let (renamed_helper, helper_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::batch_c2::helper", "demo::batch_c2::assist", false)
+        .expect("rename helper across var destructuring");
+    assert_eq!(helper_hits, 1, "renamed_helper:\n{renamed_helper}");
+    assert!(renamed_helper.contains("let beforeShadow = helper(1)"));
+    assert!(renamed_helper.contains("let Point(var helper, y: afterVal) = p"));
+    assert!(renamed_helper.contains("let afterShadow = assist(2)"));
+
+    // C6: `compact record` is rejected with a clear error while `let compact = 1` parses above.
+    for bad in [
+        "compact record Bad\n  x: Int\nend\n",
+        "must compact record Bad\n  x: Int\nend\n",
+        "public compact record Bad\n  x: Int\nend\n",
+    ] {
+        let err = SpurAdapter::import_source("bad_compact.spur", bad)
+            .expect_err(&format!("expected error for:\n{bad}"));
+        assert!(err.contains("compact"), "got: {err}");
+    }
+
+    // Invalid `var` patterns are rejected.
+    for bad in [
+        "record Point\n  x: Int\n  y: Int\nend\nfunction f(p: Point) returns Int do\n  let Point(var _, y) = p\n  return y\nend\n",
+        "record Point\n  x: Int\n  y: Int\nend\nfunction f(p: Point) returns Int do\n  if let Point(var x, y) = p\n    return x + y\n  end\n  return 0\nend\n",
+    ] {
+        assert!(SpurAdapter::import_source("bad_var.spur", bad).is_err());
+    }
+}

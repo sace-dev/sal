@@ -445,3 +445,105 @@ function useHw() returns Int32 effects [hw] do return 1 end
         assert_eq!(TargetId::parse_manifest_keyword(bad), None, "manifest must reject {bad}");
     }
 }
+
+#[test]
+fn c16_var_record_destructuring_forms_and_c6_compact_removal() {
+    use sal_core::Stmt;
+
+    let src = "\
+record Point
+  x: Int
+  y: Int
+end
+
+record Inner
+  a: Int
+  b: Int
+end
+
+record Outer
+  inner: Inner
+  c: Int
+end
+
+must record ChannelPair
+  a: Int
+  b: Int
+end
+
+function exercise(p: Point, o: Outer, take cp: ChannelPair) returns Int
+do
+  let ChannelPair(var a, var b) = take cp
+  var Point(x, y) = p
+  let Point(var x2:, y2:) = p
+  let Point(var x3:, y3) = p
+  let Point(x: var px, y: py) = p
+  let Outer(Inner(var ia, ib), var oc) = o
+  var Point(var rx, ry) = p
+  var Point(_, kept) = p
+  let compact = 1
+  return a + b + x + y + x2 + y2 + x3 + y3 + px + py + ia + ib + oc + rx + ry + kept + compact
+end
+";
+    let m = parse_module(src).expect("parse all C16 var destructuring forms");
+    let Item::Fn(f) = m.items.last().expect("fn") else {
+        panic!("expected fn");
+    };
+
+    // Collect every non-private Stmt::Let (name, mutable) in body order to verify mutability.
+    let bindings: Vec<(&str, bool)> = f
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, mutable, .. } if !name.starts_with('$') => {
+                Some((name.as_str(), *mutable))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bindings,
+        vec![
+            ("a", true),
+            ("b", true),
+            ("x", true),
+            ("y", true),
+            ("x2", true),
+            ("y2", false),
+            ("x3", true),
+            ("y3", false),
+            ("px", true),
+            ("py", false),
+            ("ia", true),
+            ("ib", false),
+            ("oc", true),
+            ("rx", true),
+            ("ry", true),
+            ("kept", true),
+            ("compact", false),
+        ]
+    );
+
+    // Pretty-printed form re-parses cleanly with identical AST.
+    let printed = pretty_print_module(&m);
+    let reparsed = parse_module(&printed).expect("reparse pretty-printed C16 module");
+    assert_eq!(m.items.len(), reparsed.items.len());
+    assert!(printed.contains("let ChannelPair(var a, var b) = take cp"));
+    assert!(printed.contains("let Point(var x, var y) = p"));
+    assert!(printed.contains("let Point(x: var px, y: py) = p"));
+    assert!(printed.contains("let Outer(Inner(var ia, ib), var oc) = o"));
+
+    // Invalid `var` wildcard & match/if-let patterns are rejected cleanly.
+    for bad in [
+        "function bad(p: Point) returns Int do\n  let Point(var _, y) = p\n  return y\nend\n",
+        "function bad(p: Point) returns Int do\n  let Point(x: var _, y: y) = p\n  return y\nend\n",
+        "function bad(o: Option<Int>) returns Int do\n  match o\n    case Some(var x)\n      return x\n    case None\n      return 0\n  end\nend\n",
+        "function bad(p: Point) returns Int do\n  if let Point(var x, y) = p\n    return x + y\n  end\n  return 0\nend\n",
+    ] {
+        assert!(parse_module(bad).is_err(), "expected parse error for:\n{bad}");
+    }
+
+    // C6: `compact record` is rejected cleanly while `let compact = 1` parses.
+    let err = parse_module("compact record Bad\n  x: Int\nend\n").expect_err("compact record");
+    assert!(err.message.contains("compact"), "got: {}", err.message);
+}

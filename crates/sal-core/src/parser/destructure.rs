@@ -12,12 +12,31 @@ use crate::ast::{Expr, Pattern, Span, Stmt, TypeExpr};
 use crate::lexer::TokenKind;
 
 impl Parser {
-    /// `let Record(` or `let ns::Record(` starts a record destructuring move.
-    pub(super) fn at_destructuring_take(&self) -> bool {
+    /// `Record(` or `ns::Record(` starting at `offset` tokens ahead.
+    pub(super) fn at_record_pattern_at(&self, offset: usize) -> bool {
         let kind = |i: usize| self.tokens.get(self.pos + i).map(|t| &t.kind);
-        let mut i = 2;
-        while matches!(kind(i), Some(TokenKind::ColonColon)) && matches!(kind(i + 1), Some(TokenKind::Ident(_))) { i += 2; }
-        matches!(kind(0), Some(TokenKind::Let)) && matches!(kind(1), Some(TokenKind::Ident(_))) && matches!(kind(i), Some(TokenKind::LParen))
+        if !matches!(kind(offset), Some(TokenKind::Ident(_))) {
+            return false;
+        }
+        let mut i = offset + 1;
+        while matches!(kind(i), Some(TokenKind::ColonColon)) && matches!(kind(i + 1), Some(TokenKind::Ident(_))) {
+            i += 2;
+        }
+        matches!(kind(i), Some(TokenKind::LParen))
+    }
+
+    /// `let Record(`, `let ns::Record(`, `var Record(`, or `var ns::Record(` starts a record destructuring.
+    pub(super) fn at_destructuring_take(&self) -> bool {
+        let is_let_or_var = matches!(self.peek_kind(), TokenKind::Let)
+            || matches!(self.peek_kind(), TokenKind::Ident(w) if w == "var");
+        is_let_or_var && self.at_record_pattern_at(1)
+    }
+
+    /// `var <ident>` inside a pattern: marks a binding (or nested record pattern) mutable.
+    /// Leaves `var` usable as an ordinary field/binding name before `,`, `)`, or `:`.
+    fn at_var_modifier(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(w) if w == "var")
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Ident(_)))
     }
 
     /// The next private destructuring name (`$take0`, `$ignore1`, ...) in source order.
@@ -28,50 +47,93 @@ impl Parser {
 
     /// `Ident(` or `Ident::Ident(` ahead: a nested record pattern in a field binding.
     fn at_nested_pattern(&self) -> bool {
-        let kind = |i: usize| self.tokens.get(self.pos + i).map(|t| &t.kind);
-        let mut i = 1;
-        while matches!(kind(i), Some(TokenKind::ColonColon)) && matches!(kind(i + 1), Some(TokenKind::Ident(_))) { i += 2; }
-        matches!(kind(0), Some(TokenKind::Ident(_))) && matches!(kind(i), Some(TokenKind::LParen))
+        self.at_record_pattern_at(0)
     }
 
-    /// `Record(field, field: name, field: Nested(..), _)` for the move binding `temp`: returns the
-    /// record type and its projections (each nested pattern's expansion follows its own field).
+    /// `Record(field, var field, field: var name, var field:, field: Nested(..), _)` for the move
+    /// binding `temp`: returns the record type and its projections (each nested pattern's expansion
+    /// follows its own field).
     // @sace-calls private_name
     // @sace-calls qualified_tail
     // @sace-calls at_nested_pattern
-    fn parse_record_pattern(&mut self, temp: &str, span: Span) -> Result<(TypeExpr, Vec<Stmt>), ParseError> {
+    // @sace-calls at_var_modifier
+    fn parse_record_pattern(&mut self, temp: &str, default_mutable: bool, span: Span) -> Result<(TypeExpr, Vec<Stmt>), ParseError> {
+        self.enter_depth()?;
         let (record, _) = self.expect_ident("record name")?;
         let record = self.qualified_tail(record)?;
         self.consume(&TokenKind::LParen, "`(`")?;
         let mut fields = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
+            let has_item_var = self.at_var_modifier();
+            if has_item_var {
+                self.advance();
+            }
+            let item_mutable = default_mutable || has_item_var;
             if self.at_nested_pattern() {
                 let inner = self.private_name("$take");
                 let value = Expr::FieldAccess { base: Box::new(Expr::Var(temp.to_owned(), span)), field: format!("${}", fields.len()), span };
-                let (ty, projections) = self.parse_record_pattern(&inner, span)?;
+                let (ty, projections) = self.parse_record_pattern(&inner, item_mutable, span)?;
                 fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
                 fields.extend(projections);
             } else {
-                let (field, _) = self.expect_ident("record field")?;
+                let (field, field_span) = self.expect_ident("record field")?;
+                if has_item_var && field == "_" {
+                    self.exit_depth();
+                    return Err(ParseError {
+                        line: field_span.line,
+                        col: field_span.col,
+                        message: "cannot bind wildcard `_` with `var`".to_string(),
+                    });
+                }
                 let value = Expr::FieldAccess { base: Box::new(Expr::Var(temp.to_owned(), span)), field: field.clone(), span };
                 let bound = matches!(self.peek_kind(), TokenKind::Colon);
                 if bound {
                     self.advance();
+                    self.skip_newlines();
                 }
                 if bound && matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
-                    let mut name = field;
-                    if name == "_" { name = self.private_name("$ignore"); }
-                    fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
-                } else if bound && self.at_nested_pattern() {
-                    let inner = self.private_name("$take");
-                    let (ty, projections) = self.parse_record_pattern(&inner, span)?;
-                    fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
-                    fields.extend(projections);
+                    let (name, mutable) = if field == "_" {
+                        (self.private_name("$ignore"), false)
+                    } else {
+                        (field, item_mutable)
+                    };
+                    fields.push(Stmt::Let { mutable, is_take: false, name, ty: None, value, span });
+                } else if bound {
+                    let has_binding_var = self.at_var_modifier();
+                    if has_binding_var {
+                        self.advance();
+                    }
+                    let binding_mutable = item_mutable || has_binding_var;
+                    if self.at_nested_pattern() {
+                        let inner = self.private_name("$take");
+                        let (ty, projections) = self.parse_record_pattern(&inner, binding_mutable, span)?;
+                        fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
+                        fields.extend(projections);
+                    } else {
+                        let (binding, binding_span) = self.expect_ident("field binding")?;
+                        if has_binding_var && binding == "_" {
+                            self.exit_depth();
+                            return Err(ParseError {
+                                line: binding_span.line,
+                                col: binding_span.col,
+                                message: "cannot bind wildcard `_` with `var`".to_string(),
+                            });
+                        }
+                        let (name, mutable) = if binding == "_" {
+                            (self.private_name("$ignore"), false)
+                        } else {
+                            (binding, binding_mutable)
+                        };
+                        fields.push(Stmt::Let { mutable, is_take: false, name, ty: None, value, span });
+                    }
                 } else {
-                    let mut name = if bound { self.expect_ident("field binding")?.0 } else { field };
-                    if name == "_" { name = self.private_name("$ignore"); }
-                    fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
+                    let (name, mutable) = if field == "_" {
+                        (self.private_name("$ignore"), false)
+                    } else {
+                        (field, item_mutable)
+                    };
+                    fields.push(Stmt::Let { mutable, is_take: false, name, ty: None, value, span });
                 }
             }
             self.skip_newlines();
@@ -80,16 +142,20 @@ impl Parser {
             self.skip_newlines();
         }
         self.consume(&TokenKind::RParen, "`)`")?;
+        self.exit_depth();
         Ok((TypeExpr::named(record), fields))
     }
 
-    /// Expand `let Record(..) = [take] source` into a private move binding and its projections.
+    /// Expand `let Record(..) = [take] source` or `var Record(..) = [take] source` into a private
+    /// move binding and its projections.
     // @sace-calls private_name
     // @sace-calls parse_record_pattern
     pub(super) fn parse_destructuring_take(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), ParseError> {
-        let span = self.advance().span;
+        let tok = self.advance();
+        let default_mutable = matches!(&tok.kind, TokenKind::Ident(w) if w == "var");
+        let span = tok.span;
         let temp = self.private_name("$take");
-        let (record, fields) = self.parse_record_pattern(&temp, span)?;
+        let (record, fields) = self.parse_record_pattern(&temp, default_mutable, span)?;
         self.consume(&TokenKind::Eq, "`=`")?;
         let is_take = if matches!(self.peek_kind(), TokenKind::Take) {
             self.advance();
@@ -136,7 +202,11 @@ impl Parser {
 
     // @sace-calls qualified_tail
     // @sace-calls parse_pattern_i128
+    // @sace-calls at_var_modifier
     fn parse_pattern_atom(&mut self) -> Result<Pattern, ParseError> {
+        if self.at_var_modifier() {
+            return self.err("`var` pattern bindings are only supported in `let`/`var` record destructuring");
+        }
         match self.peek_kind().clone() {
             TokenKind::Ident(s) if s == "_" => {
                 self.advance();

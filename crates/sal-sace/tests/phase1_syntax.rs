@@ -190,61 +190,51 @@ end
 }
 
 #[test]
-fn adapter_compact_record_compat_and_rename() {
+fn adapter_compact_record_rejected_and_compact_ident_renames() {
     let adapter = SalAdapter::new();
-    let contract = |src: &str| {
-        adapter
-            .parse_symbol(src)
-            .unwrap_or_else(|e| panic!("parse {src}: {e}"))
-            .contract
-            .expect("contract")
-    };
+    for bad in [
+        "compact record Vec2\n  x: Int\n  y: Int\nend\n",
+        "public compact record Vec2\n  x: Int\n  y: Int\nend\n",
+        "private compact record Vec2\n  x: Int\n  y: Int\nend\n",
+        "must compact record Vec2\n  x: Int\n  y: Int\nend\n",
+        "compact must record Vec2\n  x: Int\n  y: Int\nend\n",
+    ] {
+        let parsed = adapter
+            .parse_symbol(bad)
+            .expect("parse_symbol returns ParsedSymbol");
+        assert!(
+            !parsed.ok,
+            "expected `compact` modifier to be rejected:\n{bad}"
+        );
+        let err = parsed
+            .syntax_error
+            .expect("expected syntax_error for removed `compact` modifier");
+        assert!(
+            err.message.contains("compact"),
+            "expected clear error, got: {}",
+            err.message
+        );
+    }
 
-    let r_plain = contract("record Vec2\n  x: Int\n  y: Int\nend\n");
-    let r_compact = contract("compact record Vec2\n  x: Int\n  y: Int\nend\n");
-    let r_must = contract("must record Vec2\n  x: Int\n  y: Int\nend\n");
-    let r_must_compact = contract("must compact record Vec2\n  x: Int\n  y: Int\nend\n");
-    let r_compact_must = contract("compact must record Vec2\n  x: Int\n  y: Int\nend\n");
-    assert_eq!(adapter.classify_compat(&r_plain, &r_compact), CompatClass::Breaking);
-    assert_eq!(adapter.classify_compat(&r_must, &r_must_compact), CompatClass::Breaking);
-    assert_eq!(adapter.classify_compat(&r_must_compact, &r_compact_must), CompatClass::Identical);
-
-    let src = "\
-public compact record Vec2
-  x: Int
-  y: Int
+    let ok = "\
+function compact(x: Int) returns Int
+do
+  return x + 1
 end
 
-private compact record Boxed
-  v: Vec2
-end
-
-must compact record OwnVec
-  v: Vec2
-end
-
-compact must record OwnVec2
-  v: Vec2
+function caller(v: Int) returns Int
+do
+  let compact = 1
+  return compact(v) + compact
 end
 ";
     let (renamed, count) = adapter
-        .rename_symbol_body("sal", src, "Vec2", "Point2", true)
-        .expect("rename Vec2");
-    assert_eq!(count, 4, "renamed:\n{renamed}");
-    assert!(renamed.contains("public compact record Point2\n"));
-    assert!(renamed.contains("v: Point2\n"));
-
-    let (renamed_own, count_own) = adapter
-        .rename_symbol_body("sal", src, "OwnVec", "OwnedVec", true)
-        .expect("rename OwnVec");
-    assert_eq!(count_own, 1, "renamed:\n{renamed_own}");
-    assert!(renamed_own.contains("must compact record OwnedVec\n"));
-
-    let (renamed_own2, count_own2) = adapter
-        .rename_symbol_body("sal", src, "OwnVec2", "OwnedVec2", true)
-        .expect("rename OwnVec2");
-    assert_eq!(count_own2, 1, "renamed:\n{renamed_own2}");
-    assert!(renamed_own2.contains("compact must record OwnedVec2\n"));
+        .rename_symbol_body("sal", ok, "compact", "pack", true)
+        .expect("rename function named `compact`");
+    assert_eq!(count, 2, "renamed:\n{renamed}");
+    assert!(renamed.contains("function pack(x: Int)"));
+    assert!(renamed.contains("let compact = 1"));
+    assert!(renamed.contains("return pack(v) + compact"));
 }
 
 #[test]

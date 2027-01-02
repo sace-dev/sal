@@ -300,6 +300,14 @@ impl Parser {
                     TokenKind::Do
                     | TokenKind::Let | TokenKind::If | TokenKind::Match | TokenKind::While
                     | TokenKind::For | TokenKind::Return | TokenKind::Break | TokenKind::Continue => true,
+                    TokenKind::Ident(w) if w == "var" => self.tokens.get(self.pos + 2).is_some_and(|after| {
+                        after.span.line == next.span.line
+                            && matches!(after.kind, TokenKind::Ident(_))
+                            && (self.tokens.get(self.pos + 3).is_some_and(|third| {
+                                third.span.line == next.span.line
+                                    && matches!(third.kind, TokenKind::Eq | TokenKind::Colon)
+                            }) || self.at_record_pattern_at(2))
+                    }),
                     TokenKind::Ident(w) => w == "defer" || self.tokens.get(self.pos + 2).is_some_and(|t| {
                         t.span.line == next.span.line
                             && matches!(t.kind, TokenKind::LParen | TokenKind::Dot | TokenKind::Eq | TokenKind::Lt | TokenKind::ColonColon | TokenKind::LBracket)
