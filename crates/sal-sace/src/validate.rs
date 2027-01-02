@@ -27,24 +27,21 @@ pub(crate) enum ClosureEvent<'a> {
 /// Qualified names a reference written inside `namespace` may denote: the same
 /// namespace first, then the top level. Qualified references denote themselves.
 pub(crate) fn ref_candidates(namespace: &[String], name: &str) -> Vec<String> {
-    if namespace.is_empty() || name.contains("::") {
-        vec![name.to_string()]
-    } else {
-        vec![qualify(namespace, name), name.to_string()]
-    }
+    if namespace.is_empty() || name.contains("::") { vec![name.to_string()] }
+    else { vec![qualify(namespace, name), name.to_string()] }
 }
 
-/// Qualified variant names of a choice symbol, which `ns::Red` / `case Red` references
-/// resolve to; empty for every other symbol (only choices are parsed).
+/// Qualified variant/member names of a choice or flags symbol (`ns::Red` / `ns::Flags::Read`).
 pub(crate) fn choice_variant_names(sv: &SymbolVersion) -> Vec<String> {
-    if sv.kind != "choice" {
+    if !matches!(sv.kind.as_str(), "choice" | "must_choice" | "flags") {
         return Vec::new();
     }
     match parse_item(&sv.body) {
-        Ok(Item::Choice(choice)) => choice
-            .variants
+        Ok(Item::Choice(c)) => c.variants.iter().map(|v| qualify(&c.namespace, &v.name)).collect(),
+        Ok(Item::Flags(f)) => f
+            .members
             .iter()
-            .map(|v| qualify(&choice.namespace, &v.name))
+            .map(|m| qualify(&f.namespace, &format!("{}::{}", f.name, m.name)))
             .collect(),
         _ => Vec::new(),
     }
@@ -52,10 +49,7 @@ pub(crate) fn choice_variant_names(sv: &SymbolVersion) -> Vec<String> {
 
 /// SACE visibility label of a SAL item.
 pub(crate) fn visibility_label(item: &Item) -> &'static str {
-    match item.visibility() {
-        Visibility::Public => "pub",
-        Visibility::Private => "private",
-    }
+    match item.visibility() { Visibility::Public => "pub", Visibility::Private => "private" }
 }
 
 /// Resolve extracted AST symbol references (closure bodies included) into SACE dependency edges.
@@ -104,10 +98,11 @@ fn collect_symbol_deps(
     snapshot: &Snapshot,
     sv: &SymbolVersion,
     item: &Item,
+    language: &str,
     ids: &mut BTreeSet<SymbolId>,
     names: &mut BTreeSet<String>,
 ) {
-    let container_uses = uses::container_uses_for(snapshot, &sv.container_id);
+    let container_uses = uses::container_uses_for(snapshot, &sv.container_id, language);
     names.insert(sv.display_name.clone());
     for edge in &sv.refs {
         if edge.kind != EdgeKind::Unresolved {
@@ -128,6 +123,16 @@ fn collect_symbol_deps(
 pub(crate) fn expand_symbol_closure(
     snapshot: &Snapshot,
     visited_ids: &mut BTreeSet<SymbolId>,
+    frontier: (BTreeSet<SymbolId>, BTreeSet<String>),
+    on_event: impl FnMut(ClosureEvent<'_>),
+) {
+    expand_symbol_closure_for(snapshot, LANGUAGE, visited_ids, frontier, on_event);
+}
+
+pub(crate) fn expand_symbol_closure_for(
+    snapshot: &Snapshot,
+    language: &str,
+    visited_ids: &mut BTreeSet<SymbolId>,
     (mut frontier_ids, mut frontier_names): (BTreeSet<SymbolId>, BTreeSet<String>),
     mut on_event: impl FnMut(ClosureEvent<'_>),
 ) {
@@ -143,7 +148,7 @@ pub(crate) fn expand_symbol_closure(
             if let Some(sv) = snapshot
                 .symbols
                 .get(&dep_id)
-                .filter(|sv| sv.alive && sv.language == LANGUAGE)
+                .filter(|sv| sv.alive && sv.language == language)
             {
                 on_event(ClosureEvent::Live(&dep_id, sv, &mut next_ids, &mut next_names));
             } else {
@@ -159,7 +164,7 @@ pub(crate) fn expand_symbol_closure(
         if !unseen.is_empty() {
             let mut matched = BTreeSet::new();
             for (id, sv) in snapshot.live_symbols() {
-                if sv.language != LANGUAGE || sv.kind == "use" {
+                if sv.language != language || sv.kind == "use" {
                     continue;
                 }
                 let mut hit = false;
@@ -194,6 +199,7 @@ pub(crate) fn expand_symbol_closure(
 // @sace-calls fill_unresolved_from_pool
 fn expand_context_items(
     overlay_snapshot: &Snapshot,
+    language: &str,
     target_items: &BTreeMap<SymbolId, Item>,
     frontier_ids: BTreeSet<SymbolId>,
     frontier_names: BTreeSet<String>,
@@ -202,8 +208,9 @@ fn expand_context_items(
     let mut context_items = target_items.clone();
     let mut visited_ids: BTreeSet<SymbolId> = context_items.keys().cloned().collect();
     let mut unresolved_names: BTreeSet<String> = BTreeSet::new();
-    expand_symbol_closure(
+    expand_symbol_closure_for(
         overlay_snapshot,
+        language,
         &mut visited_ids,
         (frontier_ids, frontier_names),
         |event| match event {
@@ -211,7 +218,7 @@ fn expand_context_items(
                 if sv.kind != "use" =>
             {
                 if let Ok(item) = parse_item(&sv.body) {
-                    collect_symbol_deps(overlay_snapshot, sv, &item, next_ids, next_names);
+                    collect_symbol_deps(overlay_snapshot, sv, &item, language, next_ids, next_names);
                     context_items.insert(dep_id.clone(), item);
                 }
             }
@@ -237,46 +244,46 @@ fn expand_context_items(
     context_items
 }
 
-// @sace-calls collect_symbol_deps
-// @sace-calls expand_context_items
-// @sace-calls expand_context_uses
-// @sace-calls env_pool
-// @sace-calls check_scoped_snapshot_with_pool
 pub fn check_scoped_snapshot(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
 ) -> Result<(), Vec<Diagnostic>> {
-    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, ext_libs::env_pool())
+    check_scoped_snapshot_for(overlay_snapshot, to_check, LANGUAGE)
 }
 
-/// [`check_scoped_snapshot_with_compiler`] with the compiler the server's operator configured, or
-/// [`check_scoped_snapshot`] when there is none.
-// @sace-calls configured
-pub(crate) fn check_scoped_snapshot_with_configured_compiler(
+pub(crate) fn check_scoped_snapshot_for(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
+    language: &str,
 ) -> Result<(), Vec<Diagnostic>> {
-    match project_compiler::configured() {
-        Some(compiler) => check_scoped_snapshot_with_compiler(overlay_snapshot, to_check, compiler),
-        None => check_scoped_snapshot(overlay_snapshot, to_check),
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, language, ext_libs::env_pool())
+}
+
+pub(crate) fn check_scoped_snapshot_with_configured_compiler_for(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+    language: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    match project_compiler::configured_for(language) {
+        Some(c) => check_scoped_snapshot_with_compiler_for(overlay_snapshot, to_check, c, language),
+        None => check_scoped_snapshot_for(overlay_snapshot, to_check, language),
     }
 }
 
 /// Validates `to_check` using an explicit list of external `.sal` library directories.
-// @sace-calls load_external_pool
-// @sace-calls check_scoped_snapshot_with_pool
 pub fn check_scoped_snapshot_with_lib_dirs(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
     lib_dirs: &[PathBuf],
 ) -> Result<(), Vec<Diagnostic>> {
     let pool = ext_libs::load_external_pool(lib_dirs);
-    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, &pool)
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, LANGUAGE, &pool)
 }
 
 fn check_scoped_snapshot_with_pool(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
+    language: &str,
     ext_pool: &ext_libs::ExternalLibPool,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut target_items: BTreeMap<SymbolId, Item> = BTreeMap::new();
@@ -285,37 +292,28 @@ fn check_scoped_snapshot_with_pool(
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for sym_id in to_check {
-        let Some(sv) = overlay_snapshot.symbols.get(sym_id) else {
-            continue;
-        };
-        if !sv.alive || sv.language != LANGUAGE {
-            continue;
-        }
+        let Some(sv) = overlay_snapshot.symbols.get(sym_id) else { continue };
+        if !sv.alive || sv.language != language { continue; }
         match parse_item(&sv.body) {
             Ok(item) => {
                 if !matches!(item, Item::Use(_)) {
-                    collect_symbol_deps(overlay_snapshot, sv, &item, &mut needed_ids, &mut needed_names);
+                    collect_symbol_deps(overlay_snapshot, sv, &item, language, &mut needed_ids, &mut needed_names);
                 }
                 target_items.insert(sym_id.clone(), item);
             }
-            Err(e) => {
-                diags.push(Diagnostic {
-                    symbol_id: sym_id.clone(),
-                    line: e.line,
-                    message: e.message,
-                    suggestion: None,
-                });
-            }
+            Err(e) => diags.push(Diagnostic {
+                symbol_id: sym_id.clone(),
+                line: e.line,
+                message: e.message,
+                suggestion: None,
+            }),
         }
     }
-    if !diags.is_empty() {
-        return Err(diags);
-    }
+    if !diags.is_empty() { return Err(diags); }
 
-    let context_items =
-        expand_context_items(overlay_snapshot, &target_items, needed_ids, needed_names, ext_pool);
+    let context_items = expand_context_items(overlay_snapshot, language, &target_items, needed_ids, needed_names, ext_pool);
     let target_ids: BTreeSet<SymbolId> = target_items.keys().cloned().collect();
-    let expanded_context = uses::expand_context_uses(overlay_snapshot, &context_items, &target_ids, &mut diags);
+    let expanded_context = uses::expand_context_uses(overlay_snapshot, &context_items, &target_ids, language, &mut diags);
     if !diags.is_empty() {
         return Err(diags);
     }
@@ -362,16 +360,17 @@ pub fn inspect_symbol_edges(
     overlay_snapshot: &Snapshot,
     symbol: &SymbolVersion,
 ) -> Result<(BTreeSet<DependencyEdge>, Contract), String> {
+    let language = symbol.language.as_str();
     let item = parse_item(&symbol.body).map_err(|e| e.to_string())?;
     crate::wrapper::check_namespace(&symbol.display_name, &item)?;
-    let contract = Contract::new(LANGUAGE, extract_contract(&item).surface);
-    let container_uses = uses::container_uses_for(overlay_snapshot, &symbol.container_id);
+    let contract = Contract::new(language, extract_contract(&item).surface);
+    let container_uses = uses::container_uses_for(overlay_snapshot, &symbol.container_id, language);
 
     let mut name_to_id: BTreeMap<String, SymbolId> = BTreeMap::new();
     let mut variant_owners: Vec<(String, SymbolId)> = Vec::new();
     // @sace-calls choice_variant_names
     for (id, sv) in overlay_snapshot.live_symbols() {
-        if sv.language == LANGUAGE && sv.kind != "use" {
+        if sv.language == language && sv.kind != "use" {
             name_to_id.insert(sv.display_name.clone(), id.clone());
             variant_owners.extend(choice_variant_names(sv).into_iter().map(|v| (v, id.clone())));
         }
@@ -391,7 +390,7 @@ pub fn inspect_symbol_edges(
         overlay_snapshot
             .symbols
             .get(id)
-            .filter(|sv| sv.alive && sv.language == LANGUAGE)
+            .filter(|sv| sv.alive && sv.language == language)
             .and_then(|sv| parse_item(&sv.body).ok())
             .is_some_and(|callee| returns_fn_value(&callee))
     };
@@ -399,9 +398,11 @@ pub fn inspect_symbol_edges(
     Ok((refs, contract))
 }
 
-// @sace-calls index_source_comments
-// @sace-calls leading_comments_for
 pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
+    decode_sal_item_for(body, LANGUAGE)
+}
+
+pub(crate) fn decode_sal_item_for(body: &str, language: &str) -> Result<ParsedSymbol, String> {
     match parse_item(body) {
         Ok(item) => {
             let sc = extract_contract(&item);
@@ -412,9 +413,8 @@ pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
                 kind: Some(item.kind_name().to_string()),
                 namespace: Some(item.namespace().to_string()),
                 display_name: Some(item.qualified_name()),
-                // @sace-calls visibility_label
                 visibility: Some(visibility_label(&item).to_string()),
-                contract: Some(Contract::new(LANGUAGE, sc.surface)),
+                contract: Some(Contract::new(language, sc.surface)),
                 doc: Some(doc),
                 syntax_error: None,
             })
@@ -432,19 +432,30 @@ pub fn decode_sal_item(body: &str) -> Result<ParsedSymbol, String> {
 
 mod project_compiler;
 
-/// Validates `to_check` with the embedded checker and, when it refuses, with the `sal` executable
-/// `compiler`, whose verdict is final. Without a usable verdict the refusal stands.
-///
-/// # Errors
-/// The diagnostics of the compiler, or of the embedded checker when the compiler gave no verdict.
 pub fn check_scoped_snapshot_with_compiler(
     overlay_snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
     compiler: &std::path::Path,
 ) -> Result<(), Vec<Diagnostic>> {
-    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, ext_libs::env_pool()).or_else(
-        |refused| {
-            project_compiler::recheck(overlay_snapshot, to_check, compiler).unwrap_or(Err(refused))
-        },
-    )
+    check_scoped_snapshot_with_compiler_for(overlay_snapshot, to_check, compiler, LANGUAGE)
+}
+
+pub(crate) fn check_scoped_snapshot_with_compiler_for(
+    overlay_snapshot: &Snapshot,
+    to_check: &BTreeSet<SymbolId>,
+    compiler: &std::path::Path,
+    language: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    if language == crate::SPUR_LANGUAGE {
+        if let Some(verdict) =
+            project_compiler::recheck_for(overlay_snapshot, to_check, compiler, language)
+        {
+            return verdict;
+        }
+    }
+    check_scoped_snapshot_with_pool(overlay_snapshot, to_check, language, ext_libs::env_pool())
+        .or_else(|refused| {
+            project_compiler::recheck_for(overlay_snapshot, to_check, compiler, language)
+                .unwrap_or(Err(refused))
+        })
 }

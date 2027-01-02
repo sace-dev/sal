@@ -332,7 +332,13 @@ fn render_item_body(item: &Item) -> String {
             out.push_str("end\n");
         }
         Item::Choice(c) => {
-            let prefix = if c.is_ghost { "ghost choice" } else { "choice" };
+            let prefix = if c.is_must {
+                "must choice"
+            } else if c.is_ghost {
+                "ghost choice"
+            } else {
+                "choice"
+            };
             let _ = writeln!(out, "{prefix} {}{}", c.name, type_list(&c.type_params));
             for v in &c.variants {
                 if v.fields.is_empty() {
@@ -352,7 +358,11 @@ fn render_item_body(item: &Item) -> String {
             if let Some(c_name) = &f.export_name {
                 let _ = write!(out, "export {} ", format_sal_string(c_name));
             }
-            let _ = writeln!(out, "{}", render_signature_with_contracts(&f.sig, !f.contracts.is_empty()));
+            let _ = writeln!(
+                out,
+                "{}",
+                render_signature_with_contracts(&f.sig, !f.contracts.is_empty() || !f.guarantees.is_empty())
+            );
             for c in &f.contracts {
                 match c {
                     // A multi-line `if` / `match` continues at the clause's indentation.
@@ -366,6 +376,9 @@ fn render_item_body(item: &Item) -> String {
                         let _ = writeln!(out, "  decreases {}", render_expr(e).replace('\n', "\n  "));
                     }
                 }
+            }
+            for g in &f.guarantees {
+                let _ = writeln!(out, "  {g}");
             }
             if f.target_overrides.is_empty() {
                 out.push_str("do\n");
@@ -404,6 +417,16 @@ fn render_item_body(item: &Item) -> String {
             Some(ty) => { let _ = writeln!(out, "const {}: {} = {}", c.name, render_type(ty, false), render_expr(&c.value)); }
             None => { let _ = writeln!(out, "const {} = {}", c.name, render_expr(&c.value)); }
         },
+        Item::Flags(f) => {
+            match &f.backing {
+                Some(ty) => { let _ = writeln!(out, "flags {}: {}", f.name, render_type(ty, false)); }
+                None => { let _ = writeln!(out, "flags {}", f.name); }
+            }
+            for m in &f.members {
+                let _ = writeln!(out, "  {} = {}", m.name, render_expr(&m.value));
+            }
+            out.push_str("end\n");
+        }
     }
     out
 }

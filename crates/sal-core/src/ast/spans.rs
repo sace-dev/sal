@@ -5,9 +5,10 @@
 //! node or `Span` field fails to compile until it is visited here too.
 
 use super::{
-    CallArg, ChoiceDecl, ChoiceVariant, ConstDecl, ContractClause, Expr, FiberArm, FiberStmt, Field, FnDecl, FnSig, GlobalDecl,
-    Item, LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, TypeExpr, UnitDecl,
-    UseDecl,
+    CallArg, ChoiceDecl, ChoiceVariant, ConstDecl, ContractClause, Expr, FiberArm, FiberStmt, Field,
+    FlagMember, FlagsDecl, FnDecl, FnSig, GlobalDecl, GuaranteeClause, GuaranteeItem, Item,
+    LawClause, LawDecl, MatchArm, Module, Param, RecordDecl, Span, Stmt, TestDecl, TypeExpr,
+    UnitDecl, UseDecl,
 };
 
 const ZERO: Span = Span::new(0, 0);
@@ -71,20 +72,26 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
                 map_expr_spans(expr, f);
             }
         }
-        Item::Choice(ChoiceDecl { name: _, is_ghost: _, type_params: _, variants, namespace: _, visibility: _, span }) => {
+        Item::Choice(ChoiceDecl { name: _, is_must: _, is_ghost: _, type_params: _, variants, namespace: _, visibility: _, span }) => {
             f(span);
             for ChoiceVariant { name: _, fields, span } in variants {
                 f(span);
                 map_fields_spans(fields, f);
             }
         }
-        Item::Fn(FnDecl { sig, export_name: _, contracts, body, target_overrides }) => {
+        Item::Fn(FnDecl { sig, export_name: _, contracts, guarantees, body, target_overrides }) => {
             map_sig_spans(sig, f);
             for ContractClause::Requires(expr, span)
                 | ContractClause::Ensures(expr, span)
                 | ContractClause::Decreases(expr, span) in contracts {
                 f(span);
                 map_expr_spans(expr, f);
+            }
+            for GuaranteeClause { items, span } in guarantees {
+                f(span);
+                for GuaranteeItem { kind: _, span } in items {
+                    f(span);
+                }
             }
             map_body_spans(body, f);
             for ov in target_overrides {
@@ -118,6 +125,14 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
             f(span);
             if let Some(ty) = ty { map_type_spans(ty, f); }
             map_expr_spans(value, f);
+        }
+        Item::Flags(FlagsDecl { name: _, backing, members, namespace: _, visibility: _, span }) => {
+            f(span);
+            if let Some(ty) = backing { map_type_spans(ty, f); }
+            for FlagMember { name: _, value, span } in members {
+                f(span);
+                map_expr_spans(value, f);
+            }
         }
     }
 }
@@ -201,7 +216,7 @@ fn map_args_spans(args: &mut [CallArg], f: &mut impl FnMut(&mut Span)) {
 // @sace-calls map_arms_spans
 fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
     match stmt {
-        Stmt::Let { mutable: _, name: _, ty, value: expr, span } => {
+        Stmt::Let { mutable: _, is_take: _, name: _, ty, value: expr, span } => {
             f(span);
             if let Some(ty) = ty { map_type_spans(ty, f); }
             map_expr_spans(expr, f);
@@ -227,7 +242,7 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(cond, f);
             map_body_spans(body, f);
         }
-        Stmt::ForRange { var: _, start, end, body, span } => {
+        Stmt::ForRange { var: _, start, end, inclusive: _, body, span } => {
             f(span);
             map_expr_spans(start, f);
             map_expr_spans(end, f);
@@ -238,7 +253,7 @@ fn map_stmt_spans(stmt: &mut Stmt, f: &mut impl FnMut(&mut Span)) {
             map_expr_spans(iter, f);
             map_body_spans(body, f);
         }
-        Stmt::Defer { body, span } | Stmt::Unsafe { body, span } => {
+        Stmt::Defer { is_block: _, body, span } | Stmt::Unsafe { body, span } => {
             f(span);
             map_body_spans(body, f);
         }

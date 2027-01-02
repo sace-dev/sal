@@ -90,7 +90,13 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             s
         }
         Item::Choice(c) => {
-            let k = if c.is_ghost { "ghost choice" } else { "choice" };
+            let k = if c.is_must {
+                "must choice"
+            } else if c.is_ghost {
+                "ghost choice"
+            } else {
+                "choice"
+            };
             let variants: Vec<String> = c
                 .variants
                 .iter()
@@ -126,6 +132,10 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
                     }
                 }
             }
+            for g in &f.guarantees {
+                s.push(' ');
+                s.push_str(&g.to_string());
+            }
             s
         }
         Item::ExternFn(sig) => match &sig.link_name {
@@ -142,6 +152,17 @@ pub fn extract_contract(item: &Item) -> SymbolContract {
             Some(ty) => format!("const {}:{ty}={}", c.name, format_expr(&c.value)),
             None => format!("const {}={}", c.name, format_expr(&c.value)),
         },
+        Item::Flags(f) => {
+            let members: Vec<String> = f
+                .members
+                .iter()
+                .map(|m| format!("{}={}", m.name, format_expr(&m.value)))
+                .collect();
+            match &f.backing {
+                Some(ty) => format!("flags {}:{ty}[{}]", f.name, members.join(",")),
+                None => format!("flags {}[{}]", f.name, members.join(",")),
+            }
+        }
     };
     // Function types again, fully delimited: `Display` leaves curried effects ambiguous.
     let surface = surface + &canonical::fn_type_suffix(item);
@@ -234,6 +255,11 @@ pub fn extract_refs(item: &Item) -> BTreeSet<SymbolRef> {
         }
         Item::Global(g) => collect_expr_refs(&g.value, &mut refs),
         Item::Const(c) => collect_expr_refs(&c.value, &mut refs),
+        Item::Flags(f) => {
+            for m in &f.members {
+                collect_expr_refs(&m.value, &mut refs);
+            }
+        }
         Item::ExternFn(sig) => {
             for p in &sig.params {
                 if let Some(default) = &p.default {

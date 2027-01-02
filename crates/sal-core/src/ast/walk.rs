@@ -149,6 +149,7 @@ impl Item {
             Self::ExternFn(sig) => visit_sig_types(sig, &mut visit),
             Self::Global(g) => visit(&g.ty),
             Self::Const(c) => { if let Some(ty) = &c.ty { visit(ty); } }
+            Self::Flags(f) => { if let Some(ty) = &f.backing { visit(ty); } }
             Self::Test(_) | Self::Law(_) | Self::Use(_) => {}
         }
     }

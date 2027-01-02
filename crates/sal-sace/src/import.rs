@@ -102,14 +102,21 @@ fn item_bodies(src: &str, module: &Module) -> (Vec<String>, FileLayout) {
     })
 }
 
-/// Import multiple `(rel_path -> source)` `.sal` files into one linked SACE `Snapshot`.
+/// Import multiple `(rel_path -> source)` files into one linked SACE `Snapshot`.
+pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
+    load_map_snapshot_for(files, LANGUAGE)
+}
+
 // @sace-calls index_source_comments
 // @sace-calls leading_comments_for
 // @sace-calls item_bodies
 // @sace-calls header
 // @sace-calls check_nothing_lost
 // @sace-calls render_container_projection
-pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
+pub fn load_map_snapshot_for(
+    files: &BTreeMap<String, String>,
+    language: &str,
+) -> Result<Snapshot, String> {
     let mut symbols: BTreeMap<SymbolId, SymbolVersion> = BTreeMap::new();
     let mut containers: BTreeMap<ContainerId, Container> = BTreeMap::new();
     let mut parsed_items: Vec<(SymbolId, ContainerId, Item)> = Vec::new();
@@ -124,7 +131,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
         let source_comments = index_source_comments(src);
         let (bodies, layout) = item_bodies(src, &module);
         let container_id = format!("ctr:{path_meta}");
-        let mut container = Container::new(&container_id, LANGUAGE, "module", path_meta, false);
+        let mut container = Container::new(&container_id, language, "module", path_meta, false);
         container.external_imports = layout.header()?;
 
         for (idx, (item, body)) in module.items.iter().cloned().zip(bodies).enumerate() {
@@ -132,8 +139,8 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             // `use` declarations are file-local, so their symbol id is scoped by container path.
             let qualified = item.qualified_name();
             let sym_id = match &item {
-                Item::Use(_) => format!("sal:use:{path_meta}:{qualified}"),
-                _ => format!("sal:{}:{qualified}", item.namespace()),
+                Item::Use(_) => format!("{language}:use:{path_meta}:{qualified}"),
+                _ => format!("{language}:{}:{qualified}", item.namespace()),
             };
             if let Some(existing) = symbols.get(&sym_id) {
                 return Err(format!(
@@ -154,6 +161,10 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             }
             if let Item::Choice(choice) = &item {
                 variant_owners.extend(choice.variants.iter().map(|v| (qualify(&choice.namespace, &v.name), sym_id.clone())));
+            } else if let Item::Flags(flags) = &item {
+                variant_owners.extend(flags.members.iter().map(|m| {
+                    (qualify(&flags.namespace, &format!("{}::{}", flags.name, m.name)), sym_id.clone())
+                }));
             }
             container.members.push(sym_id.clone());
 
@@ -162,7 +173,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
             let mut sv = SymbolVersion {
                 symbol_id: sym_id.clone(),
                 alive: true,
-                language: LANGUAGE.to_string(),
+                language: language.to_string(),
                 kind: item.kind_name().to_string(),
                 display_name: qualified.clone(),
                 namespace: item.namespace().to_string(),
@@ -172,7 +183,7 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
                 visibility: visibility_label(&item).to_string(),
                 body,
                 doc,
-                contract: Contract::new(LANGUAGE, sc.surface),
+                contract: Contract::new(language, sc.surface),
                 refs: BTreeSet::new(),
                 order_rank: idx as u64,
                 body_hash: String::new(),
@@ -219,9 +230,18 @@ pub fn load_map_snapshot(files: &BTreeMap<String, String>) -> Result<Snapshot, S
 
 /// Import a single `.sal` source string into a SACE `Snapshot` (zero disk I/O).
 pub fn load_source_snapshot(path_meta: &str, src: &str) -> Result<Snapshot, String> {
+    load_source_snapshot_for(path_meta, src, LANGUAGE)
+}
+
+/// Import a single source string under `language` into a SACE `Snapshot` (zero disk I/O).
+pub fn load_source_snapshot_for(
+    path_meta: &str,
+    src: &str,
+    language: &str,
+) -> Result<Snapshot, String> {
     let mut files = BTreeMap::new();
     files.insert(path_meta.to_string(), src.to_string());
-    let snapshot = load_map_snapshot(&files)?;
+    let snapshot = load_map_snapshot_for(&files, language)?;
     if snapshot.symbols.is_empty() {
         // Writing one file of comments only would store nothing.
         check_nothing_lost(path_meta, src, &Module { items: Vec::new() }, "")?;
@@ -263,10 +283,11 @@ fn read_sal_file(path: &Path) -> Result<String, String> {
 /// every `.sal` entry goes through the shared bounded, regular-file-only reader, so a linked,
 /// special or oversized `.sal` entry is an error, never followed, blocked on or read unbounded.
 // @sace-calls read_sal_file
-fn collect_sal_files(
+fn collect_source_files(
     root: &Path,
     dir: &Path,
     out: &mut BTreeMap<String, String>,
+    matches_path: fn(&str) -> bool,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("read_dir `{}`: {e}", dir.display()))?;
     for entry in entries {
@@ -279,10 +300,10 @@ fn collect_sal_files(
             {
                 continue;
             }
-            collect_sal_files(root, &path, out)?;
+            collect_source_files(root, &path, out, matches_path)?;
         } else if let Ok(rel) = path.strip_prefix(root) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            if SalAdapter::is_sal_path(&rel_str) {
+            if matches_path(&rel_str) {
                 let text = read_sal_file(&path)?;
                 out.insert(rel_str, text);
             }
@@ -292,25 +313,43 @@ fn collect_sal_files(
 }
 
 pub fn load_repo_snapshot(repo_root: &str) -> Result<Snapshot, String> {
+    load_repo_snapshot_for(repo_root, LANGUAGE, SalAdapter::is_sal_path)
+}
+
+pub fn load_repo_snapshot_for(
+    repo_root: &str,
+    language: &str,
+    matches_path: fn(&str) -> bool,
+) -> Result<Snapshot, String> {
     let root = Path::new(repo_root);
     let mut files = BTreeMap::new();
-    collect_sal_files(root, root, &mut files)?;
-    load_map_snapshot(&files)
+    collect_source_files(root, root, &mut files, matches_path)?;
+    load_map_snapshot_for(&files, language)
 }
 
 // @sace-calls read_sal_file
 pub fn load_files_snapshot(repo_root: &str, rel_paths: &[String]) -> Result<Snapshot, String> {
+    load_files_snapshot_for(repo_root, rel_paths, LANGUAGE, SalAdapter::is_sal_path)
+}
+
+// @sace-calls read_sal_file
+pub fn load_files_snapshot_for(
+    repo_root: &str,
+    rel_paths: &[String],
+    language: &str,
+    matches_path: fn(&str) -> bool,
+) -> Result<Snapshot, String> {
     let root = Path::new(repo_root);
     let mut files = BTreeMap::new();
     for rel in rel_paths {
-        if !SalAdapter::is_sal_path(rel) {
+        if !matches_path(rel) {
             continue;
         }
         let full = root.join(rel);
         let text = read_sal_file(&full)?;
         files.insert(rel.replace('\\', "/"), text);
     }
-    load_map_snapshot(&files)
+    load_map_snapshot_for(&files, language)
 }
 
 #[cfg(test)]

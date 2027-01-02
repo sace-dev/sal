@@ -37,6 +37,14 @@ pub(crate) fn rebind_dead_ref_callers(
     snapshot: &Snapshot,
     writes: &BTreeMap<SymbolId, SymbolVersion>,
 ) -> BTreeMap<SymbolId, SymbolVersion> {
+    rebind_dead_ref_callers_for(snapshot, writes, LANGUAGE)
+}
+
+pub(crate) fn rebind_dead_ref_callers_for(
+    snapshot: &Snapshot,
+    writes: &BTreeMap<SymbolId, SymbolVersion>,
+    language: &str,
+) -> BTreeMap<SymbolId, SymbolVersion> {
     let dead: BTreeSet<&str> = writes
         .iter()
         .filter(|(_, sv)| !sv.alive)
@@ -48,7 +56,7 @@ pub(crate) fn rebind_dead_ref_callers(
     let callers: Vec<(&SymbolId, &SymbolVersion)> = snapshot
         .live_symbols()
         .filter(|(id, sv)| {
-            sv.language == LANGUAGE
+            sv.language == language
                 && !writes.contains_key(*id)
                 && sv.refs.iter().any(|e| dead.contains(e.to.as_str()))
         })
@@ -85,7 +93,7 @@ pub(crate) fn rebind_dead_ref_callers(
 }
 
 /// The words that declare a type, before its name.
-const TYPE_KEYWORDS: [&str; 4] = ["record", "choice", "unit", "type"];
+const TYPE_KEYWORDS: [&str; 5] = ["record", "choice", "unit", "type", "flags"];
 
 /// What may stand before a variant on its line in a `choice`.
 const VARIANT_INDENTS: [&str; 8] = ["", "  ", "   ", "    ", "      ", "        ", "\t", "\t\t"];

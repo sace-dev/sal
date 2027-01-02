@@ -28,7 +28,12 @@ fn is_test_filename(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    name == "tests.sal" || name.starts_with("tests_") || name.ends_with("_test.sal")
+    name == "tests.sal"
+        || name == "tests.spur"
+        || name.starts_with("tests_")
+        || name.ends_with("_test.sal")
+        || name.ends_with("_test.spur")
+        || name.ends_with("_tests.spur")
 }
 
 fn collect_sal_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -42,8 +47,10 @@ fn collect_sal_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
                 collect_sal_files(&path, out);
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("sal")
-            && !is_test_filename(&path)
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("sal" | "spur")
+        ) && !is_test_filename(&path)
         {
             out.push(path);
         }

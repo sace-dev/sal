@@ -35,7 +35,7 @@ pub(crate) fn returns_fn_value(item: &Item) -> bool {
     match item {
         Item::Fn(decl) => matches!(decl.sig.ret, TypeExpr::Fn { .. }),
         Item::ExternFn(sig) => matches!(sig.ret, TypeExpr::Fn { .. }),
-        Item::Unit(_) | Item::TypeAlias(_) | Item::Record(_) | Item::Choice(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => false,
+        Item::Unit(_) | Item::TypeAlias(_) | Item::Record(_) | Item::Choice(_) | Item::Flags(_) | Item::Test(_) | Item::Law(_) | Item::Use(_) | Item::Global(_) | Item::Const(_) => false,
     }
 }
 
@@ -104,6 +104,14 @@ pub(crate) fn symbol_refs_with(item: &Item, returns_fn: &dyn Fn(&str) -> bool) -
         Item::Const(c) => {
             walker.scopes.push(Vec::new());
             walker.expr(&c.value);
+            walker.scopes.pop();
+            extract_refs(item)
+        }
+        Item::Flags(f) => {
+            walker.scopes.push(Vec::new());
+            for m in &f.members {
+                walker.expr(&m.value);
+            }
             walker.scopes.pop();
             extract_refs(item)
         }
@@ -189,7 +197,7 @@ impl ScopedWalker<'_> {
     fn ty(&mut self, ty: &TypeExpr) {
         let span = Span::default();
         let value = Expr::IntLit(0, span);
-        self.leaf(Stmt::Let { mutable: false, name: String::new(), ty: Some(ty.clone()), value, span });
+        self.leaf(Stmt::Let { mutable: false, is_take: false, name: String::new(), ty: Some(ty.clone()), value, span });
     }
 
     /// Walks `body` in its own block scope, which starts with `locals`.

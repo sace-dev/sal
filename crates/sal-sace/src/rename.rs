@@ -289,18 +289,18 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Function
     ) || matches!(
         kind,
-        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu")
+        TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "compact" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu" | "flags")
     )
 }
 
-/// `namespace a.b` header line: remembers the namespace, inside those around it, for
+/// `namespace a::b` or `namespace a.b` header line: remembers the namespace, inside those around it, for
 /// unqualified references.
 fn scan_namespace_header(cur: &mut RenameCursor<'_>) {
     bump_tok(cur); // `namespace`
     while let TokenKind::Ident(segment) = cur_kind(cur) {
         cur.namespace.push(segment.clone());
         bump_tok(cur);
-        if *cur_kind(cur) != TokenKind::Dot {
+        if !matches!(cur_kind(cur), TokenKind::Dot | TokenKind::ColonColon) {
             break;
         }
         bump_tok(cur);

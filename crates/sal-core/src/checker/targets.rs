@@ -419,6 +419,12 @@ fn scan_symbol(item: &Item, table: &SymbolTable) -> Node {
             if let Some(ty) = &c.ty { node.use_type(ty); }
             node.use_expr(&c.value, table);
         }
+        Item::Flags(f) => {
+            if let Some(ty) = &f.backing { node.use_type(ty); }
+            for m in &f.members {
+                node.use_expr(&m.value, table);
+            }
+        }
     }
     node.check_stack_secrets(table);
     node

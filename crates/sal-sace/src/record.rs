@@ -97,6 +97,7 @@ impl FileLayout {
             let first_name = sv
                 .symbol_id
                 .strip_prefix("sal:")
+                .or_else(|| sv.symbol_id.strip_prefix("spur:"))
                 .filter(|id| !taken.contains(id));
             let found = first_name.and_then(|id| self.symbols.get(id));
             found

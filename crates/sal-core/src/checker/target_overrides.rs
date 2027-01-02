@@ -90,6 +90,7 @@ pub fn expand_module_target_overrides_for_spec(module: &Module) -> Module {
                         sig,
                         export_name: f.export_name.clone(),
                         contracts: f.contracts.clone(),
+                        guarantees: f.guarantees.clone(),
                         body: ov.body.clone(),
                         target_overrides: Vec::new(),
                     }));

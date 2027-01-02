@@ -378,6 +378,13 @@ impl Resolver<'_> {
                 self.expr(&mut c.value);
                 c.name = own_name(&ns, &c.name);
             }
+            Item::Flags(f) => {
+                if let Some(ty) = &mut f.backing { self.ty(ty); }
+                for m in &mut f.members {
+                    self.expr(&mut m.value);
+                }
+                f.name = own_name(&ns, &f.name);
+            }
             Item::Law(_) | Item::Use(_) => {}
         }
     }

@@ -264,8 +264,8 @@ fn reanalyze_affected_edges(
         }
         if let (Some(prev), Some(curr)) = (old_sv, new_sv)
             && (prev.contract.contract_hash != curr.contract.contract_hash
-                || prev.kind == "choice"
-                || curr.kind == "choice")
+                || matches!(prev.kind.as_str(), "choice" | "must_choice" | "flags")
+                || matches!(curr.kind.as_str(), "choice" | "must_choice" | "flags"))
         {
             contract_changed_ids.insert(id.clone());
         }

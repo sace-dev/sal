@@ -1,5 +1,8 @@
 use super::{ParseError, Parser};
-use crate::ast::{CallArg, Expr, Field, Item, ParamMode, Span, Stmt};
+use crate::ast::{
+    CallArg, Expr, Field, GuaranteeClause, GuaranteeItem, GuaranteeKind, Item, ParamMode, Span,
+    Stmt,
+};
 use crate::lexer::TokenKind;
 
 // Spec forms use unspellable intrinsic calls so generic AST visitors (including
@@ -83,6 +86,89 @@ impl Parser {
                         && usize::try_from(next.span.col.saturating_sub(self.tokens[self.pos].span.col))
                             == Ok("decreases".len()))
             })
+    }
+
+    /// Contextual `guarantees <clause>[, <clause>...]` header on a function.
+    pub(super) fn at_guarantees_clause(&self) -> bool {
+        if !matches!(self.peek_kind(), TokenKind::Ident(w) if w == "guarantees") {
+            return false;
+        }
+        let Some(next) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if next.kind == TokenKind::Newline {
+            return matches!(self.peek_non_newline_kind(), TokenKind::Do);
+        }
+        matches!(&next.kind, TokenKind::Ident(w) if !matches!(w.as_str(), "in" | "then" | "is" | "implies"))
+    }
+
+    fn parse_guarantee_item(&mut self) -> Result<GuaranteeItem, ParseError> {
+        let (name, span) = self.expect_ident("guarantee clause")?;
+        let kind = match name.as_str() {
+            "alloc" => {
+                self.consume(&TokenKind::Eq, "`=`")?;
+                match self.peek_kind() {
+                    TokenKind::Int(0) => {
+                        self.advance();
+                        GuaranteeKind::AllocZero
+                    }
+                    _ => return self.err("guarantee `alloc` only accepts `= 0`"),
+                }
+            }
+            "rc" => {
+                self.consume(&TokenKind::Eq, "`=`")?;
+                match self.peek_kind() {
+                    TokenKind::Int(0) => {
+                        self.advance();
+                        GuaranteeKind::RcZero
+                    }
+                    _ => return self.err("guarantee `rc` only accepts `= 0`"),
+                }
+            }
+            "locks" => {
+                self.consume(&TokenKind::Eq, "`=`")?;
+                match self.peek_kind() {
+                    TokenKind::Int(0) => {
+                        self.advance();
+                        GuaranteeKind::LocksZero
+                    }
+                    _ => return self.err("guarantee `locks` only accepts `= 0`"),
+                }
+            }
+            "no_recursion" => GuaranteeKind::NoRecursion,
+            "deterministic" => GuaranteeKind::Deterministic,
+            "static_scratch" => {
+                self.consume(&TokenKind::LtEq, "`<=`")?;
+                match self.peek_kind().clone() {
+                    TokenKind::Int(n) => {
+                        self.advance();
+                        GuaranteeKind::StaticScratch(n)
+                    }
+                    other => {
+                        return self.err(format!(
+                            "`static_scratch` bound must be a non-negative integer, found {other}"
+                        ));
+                    }
+                }
+            }
+            other => {
+                return self.err(format!(
+                    "unknown guarantee clause `{other}` (expected `alloc = 0`, `rc = 0`, `locks = 0`, `no_recursion`, `static_scratch <= N`, or `deterministic`)"
+                ));
+            }
+        };
+        Ok(GuaranteeItem { kind, span })
+    }
+
+    pub(super) fn parse_guarantees_clause(&mut self) -> Result<GuaranteeClause, ParseError> {
+        let span = self.advance().span;
+        let mut items = vec![self.parse_guarantee_item()?];
+        while matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            self.skip_newlines();
+            items.push(self.parse_guarantee_item()?);
+        }
+        Ok(GuaranteeClause { items, span })
     }
 
     /// True at contextual `unsafe do ... end` (never matches `unsafe` used as a variable/call).
@@ -175,8 +261,7 @@ impl Parser {
                 Ok(Item::Fn(f))
             }
             ("ghost", TokenKind::Choice) => {
-                let mut c = self.parse_choice(true)?;
-                c.span = span;
+                let c = self.parse_choice(true, false, Some(span))?;
                 Ok(Item::Choice(c))
             }
             ("unsafe", other) => self.err(format!("expected `function` or `extern` after `unsafe`, found {other}")),

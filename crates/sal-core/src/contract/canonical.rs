@@ -86,6 +86,11 @@ fn hashed_types(item: &Item) -> Vec<&TypeExpr> {
             }
         }
         Item::Const(c) => expr_types(&c.value, &mut types),
+        Item::Flags(f) => {
+            for m in &f.members {
+                expr_types(&m.value, &mut types);
+            }
+        }
         Item::ExternFn(sig) => {
             for p in &sig.params {
                 if let Some(default) = &p.default { expr_types(default, &mut types); }

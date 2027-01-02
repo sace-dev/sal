@@ -80,7 +80,7 @@ fn line_ranges(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The path of a `namespace a.b` line, with or without a comment behind it.
+/// The path of a `namespace a::b` or `namespace a.b` line, with or without a comment behind it.
 // @sace-calls tokenize_with_comments
 pub(crate) fn header_path(line: &str) -> Option<Vec<String>> {
     if !line.trim_start().starts_with("namespace") {
@@ -95,6 +95,7 @@ pub(crate) fn header_path(line: &str) -> Option<Vec<String>> {
         return None;
     }
     let mut path = Vec::new();
+    let mut sep: Option<&TokenKind> = None;
     loop {
         match kinds.next()? {
             TokenKind::Ident(segment) => path.push(segment.clone()),
@@ -102,7 +103,12 @@ pub(crate) fn header_path(line: &str) -> Option<Vec<String>> {
         }
         match kinds.next() {
             None => return Some(path),
-            Some(TokenKind::Dot) => {}
+            Some(tok @ (TokenKind::Dot | TokenKind::ColonColon)) => {
+                if let Some(prev) = sep && *prev != *tok {
+                    return None;
+                }
+                sep = Some(tok);
+            }
             Some(_) => return None,
         }
     }

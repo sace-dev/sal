@@ -278,10 +278,11 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
     // Multi-line `if`/`match` expressions continue at the statement's indentation.
     let render_expr = |e: &Expr| render_expr(e).replace('\n', &format!("\n{pad}"));
     match stmt {
-        Stmt::Let { mutable, name, ty, value, .. } => {
+        Stmt::Let { mutable, is_take, name, ty, value, .. } => {
             let keyword = if *mutable { "var" } else { "let" };
             let t = ty.as_ref().map(|t| format!(": {}", render_type(t, false))).unwrap_or_default();
-            let _ = writeln!(out, "{pad}{keyword} {name}{t} = {}", render_expr(value));
+            let take_kw = if *is_take { "take " } else { "" };
+            let _ = writeln!(out, "{pad}{keyword} {name}{t} = {take_kw}{}", render_expr(value));
         }
         Stmt::Assign { target, value, .. } => {
             let _ = writeln!(out, "{pad}{} = {}", render_expr(target), render_expr(value));
@@ -301,8 +302,9 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
             format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
-        Stmt::ForRange { var, start, end, body, .. } => {
-            let _ = writeln!(out, "{pad}for {var} in {}..{}", render_expr(start), render_expr(end));
+        Stmt::ForRange { var, start, end, inclusive, body, .. } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            let _ = writeln!(out, "{pad}for {var} in {}{op}{}", render_expr(start), render_expr(end));
             format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
@@ -311,8 +313,12 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
             format_block(out, body, indent + 2);
             let _ = writeln!(out, "{pad}end");
         }
-        Stmt::Defer { body, .. } => {
-            if let Some((Stmt::Let { name, ty: Some(record), value, .. }, rest)) = body.split_first()
+        Stmt::Defer { is_block, body, .. } => {
+            if *is_block {
+                let _ = writeln!(out, "{pad}defer do");
+                format_block(out, body, indent + 2);
+                let _ = writeln!(out, "{pad}end");
+            } else if let Some((Stmt::Let { name, ty: Some(record), value, .. }, rest)) = body.split_first()
                 && name.starts_with("$take")
             {
                 format_record_take_line(out, &pad, "defer ", name, record, value, rest);

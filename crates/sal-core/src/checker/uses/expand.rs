@@ -432,6 +432,12 @@ impl UseExpander<'_> {
                 if let Some(ty) = &mut c.ty { self.ty(ty, span); }
                 self.expr(&mut c.value);
             }
+            Item::Flags(f) => {
+                if let Some(ty) = &mut f.backing { self.ty(ty, span); }
+                for m in &mut f.members {
+                    self.expr(&mut m.value);
+                }
+            }
             Item::Use(_) => {}
         }
     }

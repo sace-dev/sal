@@ -14,6 +14,8 @@ pub enum ContractClause {
 pub enum Stmt {
     Let {
         mutable: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_take: bool,
         name: String,
         ty: Option<TypeExpr>,
         value: Expr,
@@ -43,11 +45,13 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
-    /// `for var in start..end ... end`: half-open integer range with an immutable loop variable.
+    /// `for var in start..end ... end` or `for var in start..=end ... end`.
     ForRange {
         var: String,
         start: Expr,
         end: Expr,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inclusive: bool,
         body: Vec<Stmt>,
         span: Span,
     },
@@ -58,8 +62,10 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
-    /// `defer <stmt>`: runs on any exit of the enclosing lexical block in LIFO order.
+    /// `defer <stmt>` or `defer do ... end`: runs on any exit of the enclosing lexical block in LIFO order.
     Defer {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_block: bool,
         body: Vec<Stmt>,
         span: Span,
     },

@@ -294,12 +294,20 @@ impl Parser {
             if self.at_word("namespace") {
                 self.advance();
                 let mut path = namespace.to_vec();
+                let mut sep: Option<TokenKind> = None;
                 loop {
                     path.push(self.expect_ident("namespace name")?.0);
-                    if !matches!(self.peek_kind(), TokenKind::Dot) {
-                        break;
+                    match self.peek_kind() {
+                        TokenKind::Dot | TokenKind::ColonColon => {
+                            let cur = self.peek_kind().clone();
+                            if let Some(prev) = &sep && *prev != cur {
+                                return self.err("cannot mix `.` and `::` in a `namespace` path");
+                            }
+                            sep = Some(cur);
+                            self.advance();
+                        }
+                        _ => break,
                     }
-                    self.advance();
                 }
                 self.enter_depth()?;
                 self.parse_items(&path, items)?;

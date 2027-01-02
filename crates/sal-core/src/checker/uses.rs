@@ -60,6 +60,7 @@ impl OpenIndex {
                 Item::ExternFn(sig) => idx.add_value(&ns_key, &sig.name, vis),
                 Item::Global(g) => idx.add_value(&ns_key, &g.name, vis),
                 Item::Const(c) => idx.add_value(&ns_key, &c.name, vis),
+                Item::Flags(f) => idx.add_type(&ns_key, &f.name, vis, false),
                 Item::Test(_) | Item::Law(_) | Item::Use(_) => {}
             }
         }

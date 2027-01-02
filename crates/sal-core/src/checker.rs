@@ -175,6 +175,13 @@ fn check_resolved_symbol(item: &Item, table: &SymbolTable, diags: &mut Vec<Diagn
                 ));
             }
         }
+        Item::Flags(f) => {
+            if let Some(ty) = &f.backing && !table.is_valid_type(ty) {
+                diags.push(table::unknown_type_diag(
+                    &f.name, f.span, format!("unknown backing type `{ty}` for flags `{}`", f.name), ty,
+                ));
+            }
+        }
         Item::Use(_) => {},
     }
 }

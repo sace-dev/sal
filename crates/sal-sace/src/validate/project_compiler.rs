@@ -6,7 +6,7 @@
 //! `sace.toml` sets `[adapters.sal] checker = "project"` has such a refusal checked again by the
 //! `sal` compiler that the server's operator names in `SAL_SACE_CHECKER`.
 
-use crate::LANGUAGE;
+use crate::SPUR_LANGUAGE;
 use crate::project::{lines_above_entry, render_container_projection};
 use sace_model::{Diagnostic, Snapshot, SymbolId, SymbolMapEntry};
 use serde_json::Value;
@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const COMPILER_ENV: &str = "SAL_SACE_CHECKER";
-const TIME_LIMIT: Duration = Duration::from_secs(20);
+const SPUR_COMPILER_ENV: &str = "SPUR_SACE_CHECKER";
+const TIME_LIMIT: Duration = Duration::from_secs(45);
 
 /// The most a compiler may print; one that prints more is stopped and gives no verdict.
 const REPORT_LIMIT: u64 = 1 << 20;
@@ -36,6 +37,28 @@ pub(super) fn configured() -> Option<&'static Path> {
                 .map(PathBuf::from)
         })
         .as_deref()
+}
+
+/// The compiler named by `SPUR_SACE_CHECKER` (or `SAL_SACE_CHECKER` as fallback), read once.
+pub(super) fn configured_for(language: &str) -> Option<&'static Path> {
+    if language == SPUR_LANGUAGE {
+        static SPUR_COMPILER: OnceLock<Option<PathBuf>> = OnceLock::new();
+        SPUR_COMPILER
+            .get_or_init(|| {
+                std::env::var_os(SPUR_COMPILER_ENV)
+                    .or_else(|| std::env::var_os(COMPILER_ENV))
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        let home = std::env::var_os("HOME")?;
+                        let candidate = PathBuf::from(home).join(".local/bin/spur3");
+                        candidate.is_file().then_some(candidate)
+                    })
+            })
+            .as_deref()
+    } else {
+        configured()
+    }
 }
 
 /// A directory only this user can enter, removed on drop.
@@ -83,16 +106,17 @@ impl Drop for Running {
 /// usable verdict (see [`verdict`]), so the caller keeps the embedded checker's refusal.
 // @sace-calls run
 // @sace-calls verdict
-pub(super) fn recheck(
+pub(super) fn recheck_for(
     snapshot: &Snapshot,
     to_check: &BTreeSet<SymbolId>,
     compiler: &Path,
+    language: &str,
 ) -> Option<Result<(), Vec<Diagnostic>>> {
     let dir = ScratchDir::create()?;
     let sources = dir.0.join("src");
     let mut maps = SymbolMaps::new();
     for (id, container) in &snapshot.containers {
-        if container.language != LANGUAGE {
+        if container.language != language {
             continue;
         }
         let projected = render_container_projection(snapshot, id).ok()?;

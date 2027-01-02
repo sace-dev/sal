@@ -3,7 +3,8 @@ mod cabi;
 use super::generics::infer_fn_type_params;
 use super::{ParseError, Parser};
 use crate::ast::{
-    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FnDecl, FnSig, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
+    ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FlagMember, FlagsDecl, FnDecl,
+    FnSig, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
 };
 use crate::lexer::TokenKind;
 use cabi::parse_type_alias;
@@ -249,8 +250,14 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_choice(&mut self, is_ghost: bool) -> Result<ChoiceDecl, ParseError> {
-        let span = self.consume(&TokenKind::Choice, "`choice`")?;
+    pub(super) fn parse_choice(
+        &mut self,
+        is_ghost: bool,
+        is_must: bool,
+        start_span: Option<Span>,
+    ) -> Result<ChoiceDecl, ParseError> {
+        let choice_span = self.consume(&TokenKind::Choice, "`choice`")?;
+        let span = start_span.unwrap_or(choice_span);
         let name = self.expect_ident("choice name")?.0;
         let type_params = self.parse_type_params()?;
         self.skip_newlines();
@@ -293,6 +300,7 @@ impl Parser {
             namespace: Vec::new(),
             visibility: Visibility::Public,
             name,
+            is_must,
             is_ghost,
             type_params,
             variants,
@@ -300,9 +308,46 @@ impl Parser {
         })
     }
 
+    pub(super) fn parse_flags(&mut self) -> Result<FlagsDecl, ParseError> {
+        let span = self.advance().span;
+        let (name, _) = self.expect_ident("flags name")?;
+        let backing = if matches!(self.peek_kind(), TokenKind::Colon) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.skip_newlines();
+        if matches!(self.peek_kind(), TokenKind::Do) {
+            return self.err("`flags` declarations do not use `do`");
+        }
+        let mut members = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::End | TokenKind::Eof) {
+            let (mname, mspan) = self.expect_ident("flag member name")?;
+            self.consume(&TokenKind::Eq, "`=`")?;
+            let value = self.parse_expr()?;
+            members.push(FlagMember {
+                name: mname,
+                value,
+                span: mspan,
+            });
+            self.skip_newlines();
+        }
+        self.consume(&TokenKind::End, "`end`")?;
+        Ok(FlagsDecl {
+            name,
+            backing,
+            members,
+            namespace: Vec::new(),
+            visibility: Visibility::Public,
+            span,
+        })
+    }
+
     pub(super) fn parse_fn(&mut self, is_unsafe: bool, is_ghost: bool) -> Result<FnDecl, ParseError> {
         let sig = self.parse_signature(is_unsafe, is_ghost)?;
         let mut contracts = Vec::new();
+        let mut guarantees = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek_kind() {
@@ -317,6 +362,9 @@ impl Parser {
                 _ if self.at_fn_decreases() => {
                     let sp = self.advance().span;
                     contracts.push(ContractClause::Decreases(self.parse_expr()?, sp));
+                }
+                _ if self.at_guarantees_clause() => {
+                    guarantees.push(self.parse_guarantees_clause()?);
                 }
                 _ => break,
             }
@@ -335,6 +383,7 @@ impl Parser {
             sig,
             export_name: None,
             contracts,
+            guarantees,
             body,
             target_overrides,
         })
@@ -378,18 +427,25 @@ impl Parser {
             TokenKind::Unit => Ok(Item::Unit(self.parse_unit()?)),
             // @sace-calls parse_type_alias
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
+            TokenKind::Must
+                if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Choice)) =>
+            {
+                let start_span = self.advance().span;
+                Ok(Item::Choice(self.parse_choice(false, true, Some(start_span))?))
+            }
             TokenKind::Must | TokenKind::Record => Ok(Item::Record(self.parse_record_with_mods()?)),
             TokenKind::Ident(w) if matches!(w.as_str(), "compact" | "c_layout" | "gpu_layout" | "align") => {
                 Ok(Item::Record(self.parse_record_with_mods()?))
             }
             // @sace-calls parse_const_decl
             TokenKind::Ident(w) if w == "const" => Ok(Item::Const(self.parse_const_decl()?)),
+            TokenKind::Ident(w) if w == "flags" => Ok(Item::Flags(self.parse_flags()?)),
             TokenKind::Ident(w) if w == "global" => Ok(Item::Global(self.parse_global_var(false)?)),
             TokenKind::Ident(w) if w == "thread_local" => Ok(Item::Global(self.parse_global_var(true)?)),
             TokenKind::Ident(w) if w == "export" => Ok(Item::Fn(self.parse_export_fn()?)),
             // @sace-calls parse_gpu_fn
             TokenKind::Ident(w) if w == "gpu" => Ok(Item::Fn(self.parse_gpu_fn()?)),
-            TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false)?)),
+            TokenKind::Choice => Ok(Item::Choice(self.parse_choice(false, false, None)?)),
             TokenKind::Function => Ok(Item::Fn(self.parse_fn(false, false)?)),
             TokenKind::Ident(w) if w == "unsafe" || w == "ghost" => {
                 let w = w.clone();

@@ -6,7 +6,10 @@ mod stmt;
 mod types;
 mod walk;
 
-pub use decls::{ConstDecl, GlobalDecl, GpuStage, TargetOverride};
+pub use decls::{
+    ConstDecl, FlagMember, FlagsDecl, GlobalDecl, GpuStage, GuaranteeClause, GuaranteeItem,
+    GuaranteeKind, TargetOverride,
+};
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use fiber::{FiberArm, FiberKind, FiberStmt, FiberWait};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
@@ -58,6 +61,8 @@ pub enum Item {
     Global(GlobalDecl),
     /// `[public|private] const name [: Type] = expr`.
     Const(ConstDecl),
+    /// `[private] flags Name [: BackingType] ... end`.
+    Flags(FlagsDecl),
 }
 
 impl Item {
@@ -74,6 +79,7 @@ impl Item {
             Self::Use(u) => &u.name,
             Self::Global(g) => &g.name,
             Self::Const(c) => &c.name,
+            Self::Flags(f) => &f.name,
         }
     }
 
@@ -83,7 +89,9 @@ impl Item {
             Self::TypeAlias(_) => "type_alias",
             Self::Record(r) if r.is_must => "must_record",
             Self::Record(_) => "record",
+            Self::Choice(c) if c.is_must => "must_choice",
             Self::Choice(_) => "choice",
+            Self::Flags(_) => "flags",
             Self::Fn(_) => "fn",
             Self::ExternFn(_) => "extern_fn",
             Self::Test(_) => "test",
@@ -97,7 +105,7 @@ impl Item {
 
     pub fn namespace(&self) -> &'static str {
         match self {
-            Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) => "type",
+            Self::Unit(_) | Self::TypeAlias(_) | Self::Record(_) | Self::Choice(_) | Self::Flags(_) => "type",
             Self::Fn(_) | Self::ExternFn(_) | Self::Global(_) | Self::Const(_) => "value",
             Self::Test(_) => "test",
             Self::Law(_) => "law",
@@ -119,6 +127,7 @@ impl Item {
             Self::Use(_) => Visibility::Private,
             Self::Global(g) => g.visibility,
             Self::Const(c) => c.visibility,
+            Self::Flags(f) => f.visibility,
         }
     }
 
@@ -137,6 +146,7 @@ impl Item {
             Self::Use(u) => &u.namespace,
             Self::Global(g) => &g.namespace,
             Self::Const(c) => &c.namespace,
+            Self::Flags(f) => &f.namespace,
         }
     }
 
@@ -160,6 +170,7 @@ impl Item {
             Self::Use(u) => (&mut u.namespace, None),
             Self::Global(g) => (&mut g.namespace, Some(&mut g.visibility)),
             Self::Const(c) => (&mut c.namespace, Some(&mut c.visibility)),
+            Self::Flags(f) => (&mut f.namespace, Some(&mut f.visibility)),
         };
         namespace.clone_into(ns);
         if let Some(vis) = vis {
@@ -180,6 +191,7 @@ impl Item {
             Self::Use(u) => u.span,
             Self::Global(g) => g.span,
             Self::Const(c) => c.span,
+            Self::Flags(f) => f.span,
         }
     }
 }
@@ -248,6 +260,7 @@ pub struct ChoiceVariant {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceDecl {
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_must: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub is_ghost: bool,
     #[serde(default)] pub type_params: Vec<String>,
     pub variants: Vec<ChoiceVariant>,
@@ -278,6 +291,8 @@ pub struct FnDecl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub contracts: Vec<ContractClause>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guarantees: Vec<GuaranteeClause>,
     pub body: Vec<Stmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_overrides: Vec<TargetOverride>,
@@ -333,6 +348,7 @@ impl TestDecl {
                 span: self.span,
             },
             contracts: Vec::new(),
+            guarantees: Vec::new(),
             export_name: None,
             body: self.body.clone(),
             target_overrides: Vec::new(),
@@ -390,13 +406,14 @@ impl LawDecl {
             body.push(match clause {
                 LawClause::Requires(e, span) | LawClause::Ensures(e, span) => Stmt::Let {
                     mutable: false,
+                    is_take: false,
                     name: format!("__law_clause_{i}"),
                     ty: Some(bool_ty.clone()),
                     value: e.clone(),
                     span: *span,
                 },
                 LawClause::Let { name, ty, value, span } => {
-                    Stmt::Let { mutable: false, name: name.clone(), ty: ty.clone(), value: value.clone(), span: *span }
+                    Stmt::Let { mutable: false, is_take: false, name: name.clone(), ty: ty.clone(), value: value.clone(), span: *span }
                 }
             });
         }
@@ -416,6 +433,7 @@ impl LawDecl {
                 span: self.span,
             },
             contracts: Vec::new(),
+            guarantees: Vec::new(),
             export_name: None,
             body,
             target_overrides: Vec::new(),

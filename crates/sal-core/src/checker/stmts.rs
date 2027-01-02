@@ -374,7 +374,7 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                     self.check_record_take(name, record, value, &stmts[index + 1..], *span);
                 }
                 // @sace-calls note_closure_binding
-                Stmt::Let { mutable, name, ty, value, span } => {
+                Stmt::Let { mutable, name, ty, value, span, .. } => {
                     self.check_let_stmt(*mutable, name, ty.as_ref(), value, *span);
                     self.note_closure_binding(name, value);
                     self.note_legacy_handle(name, *mutable, value);
@@ -399,7 +399,7 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                 }
                 // @sace-calls check_for_stmt
                 // @sace-calls check_loop_exit
-                Stmt::ForRange { var, start, end, body, span } => {
+                Stmt::ForRange { var, start, end, body, span, .. } => {
                     self.note_loop_rebindings(body);
                     check_for_stmt(self, var, start, end, body, *span);
                 }
@@ -409,7 +409,7 @@ fn check_record_take(&mut self, temp: &str, record: &TypeExpr, value: &Expr, res
                     check_for_each_stmt(self, var, iter, body, *span);
                 }
                 // @sace-calls check_defer_stmt
-                Stmt::Defer { body, span } => self.check_defer_stmt(body, *span),
+                Stmt::Defer { body, span, .. } => self.check_defer_stmt(body, *span),
                 Stmt::Unsafe { body, .. } => if self.check_stmts(body) { returned = true; break; },
                 Stmt::Fiber(fiber) => {
                     // @sace-calls check_fiber_stmt

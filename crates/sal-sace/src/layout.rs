@@ -110,7 +110,12 @@ impl<'a> Lines<'a> {
                 Line::Header { noted } => {
                     let path = header_path(line)?;
                     let header = if *noted {
-                        format!("{}namespace {}", indent_of(line), path.join("."))
+                        let sep = if line.split("--").next().unwrap_or(line).contains("::") {
+                            "::"
+                        } else {
+                            "."
+                        };
+                        format!("{}namespace {}", indent_of(line), path.join(sep))
                     } else {
                         (*line).to_owned()
                     };

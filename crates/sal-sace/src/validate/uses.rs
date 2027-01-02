@@ -1,13 +1,16 @@
 //! Container-scoped `Item::Use` & UFCS method dependency helpers for `sal-sace` validation.
 
-use crate::LANGUAGE;
 use sace_model::{ContainerId, Diagnostic, Snapshot, SymbolId};
 use sal_core::ast::{AstChild, Expr, Stmt};
 use sal_core::{Item, UseDecl, expand_item_uses, parse_item};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// All live `Item::Use` declarations in `container_id`, in member order.
-pub(super) fn container_uses_for(snapshot: &Snapshot, container_id: &ContainerId) -> Vec<UseDecl> {
+pub(super) fn container_uses_for(
+    snapshot: &Snapshot,
+    container_id: &ContainerId,
+    language: &str,
+) -> Vec<UseDecl> {
     let Some(ctr) = snapshot.containers.get(container_id) else {
         return Vec::new();
     };
@@ -15,7 +18,7 @@ pub(super) fn container_uses_for(snapshot: &Snapshot, container_id: &ContainerId
     for sym_id in &ctr.members {
         if let Some(sv) = snapshot.symbols.get(sym_id)
             && sv.alive
-            && sv.language == LANGUAGE
+            && sv.language == language
             && sv.kind == "use"
             && let Ok(Item::Use(u)) = parse_item(&sv.body)
         {
@@ -86,6 +89,7 @@ pub(super) fn expand_context_uses(
     overlay_snapshot: &Snapshot,
     context_items: &BTreeMap<SymbolId, Item>,
     target_ids: &BTreeSet<SymbolId>,
+    language: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> BTreeMap<SymbolId, Item> {
     let context_refs: Vec<&Item> = context_items.values().collect();
@@ -101,7 +105,7 @@ pub(super) fn expand_context_uses(
         };
         let uses = uses_cache
             .entry(sv.container_id.clone())
-            .or_insert_with(|| container_uses_for(overlay_snapshot, &sv.container_id));
+            .or_insert_with(|| container_uses_for(overlay_snapshot, &sv.container_id, language));
         match expand_item_uses(item, uses, &context_refs) {
             Ok(out) => {
                 expanded.insert(sym_id.clone(), out);

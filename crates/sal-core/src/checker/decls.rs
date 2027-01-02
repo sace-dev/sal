@@ -15,6 +15,7 @@ pub(super) fn reject_builtin_type_name(item: &Item, diags: &mut Vec<Diagnostic>)
         Item::TypeAlias(t) => ("type alias", &t.name, t.span),
         Item::Record(r) => ("record", &r.name, r.span),
         Item::Choice(c) => ("choice", &c.name, c.span),
+        Item::Flags(f) => ("flags", &f.name, f.span),
         _ => return,
     };
     // The checker looks built-ins up by bare name (`Secret<a>`, `Int64`), so a top-level

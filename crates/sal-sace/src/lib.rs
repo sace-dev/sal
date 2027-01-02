@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const LANGUAGE: &str = "sal";
+pub const SPUR_LANGUAGE: &str = "spur";
 
 /// Zero-sized, lock-free, pure-Rust SACE adapter for SAL.
 #[derive(Debug, Default, Clone, Copy)]
@@ -203,24 +204,31 @@ pub struct CompilerCheckedSalAdapter;
 sace_engine::delegate_language_adapter! {
     impl LanguageAdapter for CompilerCheckedSalAdapter => |_this| SalAdapter;
 
-    // @sace-calls check_scoped_snapshot_with_configured_compiler
     fn validate_scoped(
         &self,
         overlay_snapshot: &Snapshot,
         to_check: &BTreeSet<SymbolId>,
     ) -> Result<(), Vec<Diagnostic>> {
-        validate::check_scoped_snapshot_with_configured_compiler(overlay_snapshot, to_check)
+        validate::check_scoped_snapshot_with_configured_compiler_for(
+            overlay_snapshot,
+            to_check,
+            LANGUAGE,
+        )
     }
 
     // What a server calls. `SalAdapter` would answer it with the embedded checker alone.
-    // @sace-calls check_scoped_snapshot_with_configured_compiler
+    // @sace-calls check_scoped_snapshot_with_configured_compiler_for
     fn validate_scoped_with_hints(
         &self,
         overlay_snapshot: &Snapshot,
         to_check: &BTreeSet<SymbolId>,
         _hints: sace_engine::ValidationHints,
     ) -> Result<(), Vec<Diagnostic>> {
-        validate::check_scoped_snapshot_with_configured_compiler(overlay_snapshot, to_check)
+        validate::check_scoped_snapshot_with_configured_compiler_for(
+            overlay_snapshot,
+            to_check,
+            LANGUAGE,
+        )
     }
 }
 
@@ -231,6 +239,174 @@ pub fn adapter_with_checker(checker: Option<&str>) -> Option<Box<dyn LanguageAda
     match checker {
         None | Some("embedded") => Some(Box::new(SalAdapter)),
         Some("project") => Some(Box::new(CompilerCheckedSalAdapter)),
+        Some(_) => None,
+    }
+}
+
+/// Zero-sized, lock-free, pure-Rust SACE adapter for Spur (`.spur`), sharing the SAL AST parser.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SpurAdapter;
+
+impl SpurAdapter {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn is_spur_path(path: &str) -> bool {
+        Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("spur"))
+    }
+
+    /// Import a single `.spur` source string into a SACE `Snapshot` (zero disk I/O).
+    pub fn import_source(path_meta: &str, src: &str) -> Result<Snapshot, String> {
+        import::load_source_snapshot_for(path_meta, src, SPUR_LANGUAGE)
+    }
+
+    /// Import multiple `(rel_path -> source)` `.spur` files into one linked SACE `Snapshot`.
+    pub fn import_map(files: &BTreeMap<String, String>) -> Result<Snapshot, String> {
+        import::load_map_snapshot_for(files, SPUR_LANGUAGE)
+    }
+}
+
+impl LanguageAdapter for SpurAdapter {
+    fn language(&self) -> &str {
+        SPUR_LANGUAGE
+    }
+
+    fn soundness_mode(&self) -> SoundnessMode {
+        SoundnessMode::StaticSound
+    }
+
+    fn compute_derived_writes(
+        &self,
+        snapshot: &Snapshot,
+        writes: &BTreeMap<SymbolId, SymbolVersion>,
+    ) -> BTreeMap<SymbolId, SymbolVersion> {
+        derived::rebind_dead_ref_callers_for(snapshot, writes, SPUR_LANGUAGE)
+    }
+
+    fn classify_compat(&self, old: &Contract, new: &Contract) -> CompatClass {
+        SalAdapter.classify_compat(old, new)
+    }
+
+    fn impacted(&self, snapshot: &Snapshot, target: &SymbolId) -> BTreeSet<SymbolId> {
+        SalAdapter.impacted(snapshot, target)
+    }
+
+    fn validate_scoped(
+        &self,
+        overlay_snapshot: &Snapshot,
+        to_check: &BTreeSet<SymbolId>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        validate::check_scoped_snapshot_for(overlay_snapshot, to_check, SPUR_LANGUAGE)
+    }
+
+    fn project_container(
+        &self,
+        snapshot: &Snapshot,
+        container_id: &ContainerId,
+    ) -> Result<ProjectedContainer, String> {
+        project::render_container_projection(snapshot, container_id)
+    }
+
+    fn analyze_symbol(
+        &self,
+        overlay_snapshot: &Snapshot,
+        symbol: &SymbolVersion,
+    ) -> Result<(BTreeSet<DependencyEdge>, Contract), String> {
+        validate::inspect_symbol_edges(overlay_snapshot, symbol)
+    }
+
+    fn parse_symbol(&self, body: &str) -> Result<ParsedSymbol, String> {
+        validate::decode_sal_item_for(body, SPUR_LANGUAGE)
+    }
+
+    fn import_repo(&self, repo_root: &str) -> Result<Snapshot, String> {
+        import::load_repo_snapshot_for(repo_root, SPUR_LANGUAGE, Self::is_spur_path)
+    }
+
+    fn import_files(&self, repo_root: &str, rel_paths: &[String]) -> Result<Snapshot, String> {
+        import::load_files_snapshot_for(repo_root, rel_paths, SPUR_LANGUAGE, Self::is_spur_path)
+    }
+
+    fn parse_in_memory(&self, path: &str, content: &str) -> Result<Snapshot, InMemoryParseError> {
+        if !Self::is_spur_path(path) {
+            return Ok(Snapshot::default());
+        }
+        Self::import_source(path, content).map_err(InMemoryParseError::Failed)
+    }
+
+    fn is_public(&self, symbol: &SymbolVersion) -> bool {
+        SalAdapter.is_public(symbol)
+    }
+
+    fn language_for_path(&self, path: &str) -> Option<String> {
+        Self::is_spur_path(path).then(|| SPUR_LANGUAGE.to_string())
+    }
+
+    fn analysis_seed_patterns(&self, symbol: &SymbolVersion) -> Vec<String> {
+        if symbol.language == SPUR_LANGUAGE {
+            derived::analysis_seed_patterns(symbol)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn rename_symbol_body(
+        &self,
+        _language: &str,
+        body: &str,
+        old_name: &str,
+        new_name: &str,
+        is_definition: bool,
+    ) -> Result<(String, usize), String> {
+        rename::rename_sal_body(body, old_name, new_name, is_definition)
+    }
+}
+
+/// [`SpurAdapter`], except that code the embedded checker refuses is checked again by the compiler
+/// `SPUR_SACE_CHECKER` (or `SAL_SACE_CHECKER`) names.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompilerCheckedSpurAdapter;
+
+sace_engine::delegate_language_adapter! {
+    impl LanguageAdapter for CompilerCheckedSpurAdapter => |_this| SpurAdapter;
+
+    fn validate_scoped(
+        &self,
+        overlay_snapshot: &Snapshot,
+        to_check: &BTreeSet<SymbolId>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        validate::check_scoped_snapshot_with_configured_compiler_for(
+            overlay_snapshot,
+            to_check,
+            SPUR_LANGUAGE,
+        )
+    }
+
+    fn validate_scoped_with_hints(
+        &self,
+        overlay_snapshot: &Snapshot,
+        to_check: &BTreeSet<SymbolId>,
+        _hints: sace_engine::ValidationHints,
+    ) -> Result<(), Vec<Diagnostic>> {
+        validate::check_scoped_snapshot_with_configured_compiler_for(
+            overlay_snapshot,
+            to_check,
+            SPUR_LANGUAGE,
+        )
+    }
+}
+
+/// The adapter for `[adapters.spur] checker = "<checker>"` (`None` when it is not set), or `None`
+/// for an unknown value. A server registers it as `Wiring::RouterWithChecker`.
+#[must_use]
+pub fn spur_adapter_with_checker(checker: Option<&str>) -> Option<Box<dyn LanguageAdapter>> {
+    match checker {
+        None | Some("embedded") => Some(Box::new(SpurAdapter)),
+        Some("project") => Some(Box::new(CompilerCheckedSpurAdapter)),
         Some(_) => None,
     }
 }

@@ -54,12 +54,12 @@ impl Parser {
             if bound && self.at_nested_pattern() {
                 let inner = self.private_name("$take");
                 let (ty, projections) = self.parse_record_pattern(&inner, span)?;
-                fields.push(Stmt::Let { mutable: false, name: inner, ty: Some(ty), value, span });
+                fields.push(Stmt::Let { mutable: false, is_take: false, name: inner, ty: Some(ty), value, span });
                 fields.extend(projections);
             } else {
                 let mut name = if bound { self.expect_ident("field binding")?.0 } else { field };
                 if name == "_" { name = self.private_name("$ignore"); }
-                fields.push(Stmt::Let { mutable: false, name, ty: None, value, span });
+                fields.push(Stmt::Let { mutable: false, is_take: false, name, ty: None, value, span });
             }
             if !matches!(self.peek_kind(), TokenKind::Comma) { break; }
             self.advance();
@@ -68,7 +68,7 @@ impl Parser {
         Ok((TypeExpr::named(record), fields))
     }
 
-    /// Expand `let Record(..) = take source` into a private move binding and its projections.
+    /// Expand `let Record(..) = [take] source` into a private move binding and its projections.
     // @sace-calls private_name
     // @sace-calls parse_record_pattern
     pub(super) fn parse_destructuring_take(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), ParseError> {
@@ -76,15 +76,25 @@ impl Parser {
         let temp = self.private_name("$take");
         let (record, fields) = self.parse_record_pattern(&temp, span)?;
         self.consume(&TokenKind::Eq, "`=`")?;
-        self.consume(&TokenKind::Take, "`take`")?;
-        let (source, at) = self.expect_ident("record variable")?;
-        if matches!(self.peek_kind(), TokenKind::Dot) {
-            return self.err(format!(
-                "cannot `take` a field path of `{source}`: a destructuring move takes a whole variable; \
-                 destructure `{source}` itself with a nested pattern, e.g. `let Outer(inner: Inner(..), ..) = take {source}`"
-            ));
-        }
-        stmts.push(Stmt::Let { mutable: false, name: temp, ty: Some(record), value: Expr::Var(source, at), span });
+        let is_take = if matches!(self.peek_kind(), TokenKind::Take) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+        let value = if is_take {
+            let (source, at) = self.expect_ident("record variable")?;
+            if matches!(self.peek_kind(), TokenKind::Dot) {
+                return self.err(format!(
+                    "cannot `take` a field path of `{source}`: a destructuring move takes a whole variable; \
+                     destructure `{source}` itself with a nested pattern, e.g. `let Outer(inner: Inner(..), ..) = take {source}`"
+                ));
+            }
+            Expr::Var(source, at)
+        } else {
+            self.parse_expr()?
+        };
+        stmts.push(Stmt::Let { mutable: false, is_take, name: temp, ty: Some(record), value, span });
         stmts.extend(fields);
         Ok(())
     }

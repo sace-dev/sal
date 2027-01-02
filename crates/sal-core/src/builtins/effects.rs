@@ -37,6 +37,8 @@ pub const EFFECT_SPECS: &[EffectSpec] = &[
     // Starts, joins or talks to fibers. What a value reaches stays inside the program, so this is
     // no sink (`kernels/effects.sal` of `sal-selfhost` proves the same row).
     e("concurrent", false, true, true, true),
+    e("fs", true, true, true, true),
+    e("proc", true, true, true, true),
 ];
 
 /// Which [`EffectSpec`] flag a derived name list selects.
@@ -117,7 +119,10 @@ mod tests {
             assert!(EffectSet::is_valid_effect(name) && is_known_effect(name), "{name}");
         }
         assert!(!is_known_effect("async") && !EffectSet::is_valid_effect("async"));
-        assert_eq!((SECRET_SINK_EFFECTS.len(), SUSPEND_EFFECTS), (5, ["io", "net", "concurrent"]));
+        assert_eq!(
+            (SECRET_SINK_EFFECTS.len(), SUSPEND_EFFECTS),
+            (7, ["io", "net", "concurrent", "fs", "proc"])
+        );
         assert!(effect_spec("alloc").is_some_and(|s| s.is_hosted && s.needs_alloc_tier));
         assert!(effect_spec("ffi").is_some_and(|s| s.is_hosted && !s.needs_alloc_tier));
         assert!(effect_spec("hw").is_some_and(|s| !s.is_hosted && !s.needs_alloc_tier));
