@@ -66,10 +66,20 @@ fn type_param_list(params: &[String]) -> String {
 // @sace-calls fn_type_suffix
 pub fn extract_contract(item: &Item) -> SymbolContract {
     let surface = match item {
-        Item::Unit(u) => format!("unit {}:{}", u.name, u.base),
+        Item::Unit(u) => {
+            let tparams = type_param_list(&u.type_params);
+            if u.is_affine {
+                let delta = u.delta.as_ref().map(|d| format!(" delta {d}")).unwrap_or_default();
+                format!("affine unit {}{tparams}:{}{delta}", u.name, u.base)
+            } else if u.is_derived {
+                format!("unit {}{tparams}={}", u.name, u.base)
+            } else {
+                format!("unit {}{tparams}:{}", u.name, u.base)
+            }
+        }
         Item::TypeAlias(t) => match &t.predicate {
-            Some(pred) => format!("type {}={} where {}", t.name, t.base, format_expr(pred)),
-            None => format!("type {}={}", t.name, t.base),
+            Some(pred) => format!("type {}{}={} where {}", t.name, type_param_list(&t.type_params), t.base, format_expr(pred)),
+            None => format!("type {}{}={}", t.name, type_param_list(&t.type_params), t.base),
         },
         Item::Record(r) => {
             let k = r.keyword_prefix();
@@ -353,6 +363,12 @@ fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<SymbolRef>) {
             }
         }
         TypeExpr::Array { elem, .. } => collect_type_refs(elem, out),
+        TypeExpr::IntLit(_) => {}
+        TypeExpr::Binary { lhs, rhs, .. } => {
+            collect_type_refs(lhs, out);
+            collect_type_refs(rhs, out);
+        }
+        TypeExpr::Group(inner) => collect_type_refs(inner, out),
     }
 }
 

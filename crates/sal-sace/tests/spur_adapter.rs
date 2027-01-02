@@ -573,3 +573,213 @@ end
         assert!(SpurAdapter::import_source("bad_var.spur", bad).is_err());
     }
 }
+
+#[test]
+fn spur_adapter_supports_d_pr1_int_generics_units_chained_cmp_and_finite_floats() {
+    let src = "\
+namespace demo::d_pr1
+  unit Kilograms: FiniteFloat64
+  unit Meters: FiniteFloat64
+  unit Seconds: FiniteFloat64
+  unit DeltaCelsius: FiniteFloat64
+  unit Newtons = Kilograms * Meters / Seconds^2
+  unit Velocity = Meters / Seconds
+  unit Area = Meters^2
+  private unit Momentum = Kilograms * Meters / Seconds
+  affine unit Celsius: Float64 delta DeltaCelsius
+  private affine unit Kelvin: FiniteFloat64 delta DeltaCelsius
+  unit SizedVec<n: Int>: Array<FiniteFloat32, n>
+
+  type Vec3<t> = Array<t, 3>
+  type Square<n: Int, t> = Matrix<n, n, t>
+
+  record Matrix<rows: Int, cols: Int, t>
+    data: Array<t, rows * cols>
+    padded: Array<t, rows + 1>
+  end
+
+  choice Grid<n: Int, t>
+    Dense(cells: Array<t, n>)
+    Bordered(cells: Array<t, n + 1>)
+  end
+
+  record ContextualNames
+    affine: Int
+    delta: FiniteFloat32
+  end
+
+  function affine(delta: Int) returns Int
+  do
+    let affine = delta + 1
+    return affine
+  end
+
+  function helper(v: Int) returns Int
+  do
+    return v + 1
+  end
+
+  function makeMatrix<rows: Int, cols: Int, t>() returns Matrix<rows, cols, t>
+  do
+    return Matrix<rows, cols, t>(data: [], padded: [])
+  end
+
+  function exerciseDPr1(
+    v: Meters / Seconds,
+    p: Meters * Seconds,
+    a: Meters^2,
+    g: (Meters / Seconds),
+    c: Celsius,
+    m: Matrix<3, 4, Float64>,
+    x: Int,
+    n: Int,
+    t: FiniteFloat64,
+    s: FiniteFloat32
+  ) returns Bool
+  do
+    let _ = v
+    let _ = p
+    let _ = a
+    let _ = g
+    let _ = c
+    let _ = m
+    let built = makeMatrix<3, 4, Meters>()
+    let _ = built
+    let fnVal = makeMatrix<3, 4, FiniteFloat64>
+    let _ = fnVal
+    let casted = (s as FiniteFloat64) + (t as FiniteFloat64)
+    let unitCast = casted as (Meters / Seconds)
+    let _ = unitCast
+    let ctx = ContextualNames(affine: affine(delta: 3), delta: s as FiniteFloat32)
+    let _ = ctx
+    let ok1 = 0 <= helper(x) < n
+    let ok2 = 0 < x <= helper(n) < 100
+    let ok3 = 0.0 <= t <= 1.0
+    let ok4 = x == n == 0
+    return ok1 and ok2 and ok3 and ok4
+  end
+end
+";
+
+    let adapter = SpurAdapter::new();
+    let snap = SpurAdapter::import_source("demo/d_pr1.spur", src)
+        .expect("import D-PR1 .spur source");
+    let ctr_id = "ctr:demo/d_pr1.spur".to_string();
+    let ctr = snap.containers.get(&ctr_id).expect("container");
+
+    for id in &ctr.members {
+        let sv = snap.symbols.get(id).expect("symbol");
+        let parsed = adapter
+            .parse_symbol(&sv.body)
+            .unwrap_or_else(|e| panic!("parse_symbol failed for {id}: {e}"));
+        assert!(parsed.ok, "parse_symbol not ok for {id}: {:?}", parsed.syntax_error);
+    }
+
+    let projected = adapter
+        .project_container(&snap, &ctr_id)
+        .expect("project D-PR1 container");
+    assert_eq!(
+        projected.files.get("demo/d_pr1.spur").map(String::as_str),
+        Some(src),
+        "projected D-PR1 .spur source must match byte-for-byte"
+    );
+
+    // Dependency refs: Newtons depends on Kilograms, Meters, Seconds; Kelvin depends on DeltaCelsius, NOT FiniteFloat64.
+    let newtons = snap.symbols.get("spur:type:demo::d_pr1::Newtons").expect("Newtons");
+    assert!(newtons.refs.iter().any(|e| e.to == "spur:type:demo::d_pr1::Kilograms"));
+    assert!(newtons.refs.iter().any(|e| e.to == "spur:type:demo::d_pr1::Meters"));
+    assert!(newtons.refs.iter().any(|e| e.to == "spur:type:demo::d_pr1::Seconds"));
+
+    let kelvin = snap.symbols.get("spur:type:demo::d_pr1::Kelvin").expect("Kelvin");
+    assert!(kelvin.refs.iter().any(|e| e.to == "spur:type:demo::d_pr1::DeltaCelsius"));
+    assert!(!kelvin.refs.iter().any(|e| e.to.contains("FiniteFloat64")), "kelvin refs: {:?}", kelvin.refs);
+
+    // Rename `Meters` inside derived unit and inside function type positions/casts/type args.
+    let (renamed_newtons, n_hits) = adapter
+        .rename_symbol_body("spur", &newtons.body, "demo::d_pr1::Meters", "demo::d_pr1::Metres", false)
+        .expect("rename Meters in derived unit");
+    assert_eq!(n_hits, 1, "{renamed_newtons}");
+    assert!(renamed_newtons.contains("unit Newtons = Kilograms * Metres / Seconds^2"), "{renamed_newtons}");
+
+    let fn_sv = snap.symbols.get("spur:value:demo::d_pr1::exerciseDPr1").expect("exerciseDPr1");
+    let (renamed_meters, m_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::d_pr1::Meters", "demo::d_pr1::Metres", false)
+        .expect("rename Meters in fn");
+    assert_eq!(m_hits, 6, "{renamed_meters}");
+    assert!(renamed_meters.contains("v: Metres / Seconds"));
+    assert!(renamed_meters.contains("p: Metres * Seconds"));
+    assert!(renamed_meters.contains("a: Metres^2"));
+    assert!(renamed_meters.contains("g: (Metres / Seconds)"));
+    assert!(renamed_meters.contains("makeMatrix<3, 4, Metres>()"));
+    assert!(renamed_meters.contains("casted as (Metres / Seconds)"));
+
+    // Rename `Celsius` definition and `DeltaCelsius` reference in `affine unit`.
+    let celsius = snap.symbols.get("spur:type:demo::d_pr1::Celsius").expect("Celsius");
+    let (renamed_c, c_hits) = adapter
+        .rename_symbol_body("spur", &celsius.body, "demo::d_pr1::Celsius", "demo::d_pr1::DegC", true)
+        .expect("rename affine unit definition");
+    assert_eq!(c_hits, 1, "{renamed_c}");
+    assert!(renamed_c.contains("affine unit DegC: Float64 delta DeltaCelsius"), "{renamed_c}");
+
+    let (renamed_dc, dc_hits) = adapter
+        .rename_symbol_body("spur", &celsius.body, "demo::d_pr1::DeltaCelsius", "demo::d_pr1::DegCDelta", false)
+        .expect("rename delta unit in affine unit");
+    assert_eq!(dc_hits, 1, "{renamed_dc}");
+    assert!(renamed_dc.contains("affine unit Celsius: Float64 delta DegCDelta"), "{renamed_dc}");
+
+    // Rename `Matrix` across record def, generic type alias, and call/type uses without touching int params.
+    let sq = snap.symbols.get("spur:type:demo::d_pr1::Square").expect("Square");
+    let (renamed_sq, sq_hits) = adapter
+        .rename_symbol_body("spur", &sq.body, "demo::d_pr1::Matrix", "demo::d_pr1::DenseMat", false)
+        .expect("rename Matrix in generic type alias");
+    assert_eq!(sq_hits, 1, "{renamed_sq}");
+    assert!(renamed_sq.contains("type Square<n: Int, t> = DenseMat<n, n, t>"), "{renamed_sq}");
+
+    // Rename contextual function `affine` without touching `affine unit Celsius`.
+    let affine_fn = snap.symbols.get("spur:value:demo::d_pr1::affine").expect("affine fn");
+    let (renamed_aff_def, aff_def_hits) = adapter
+        .rename_symbol_body("spur", &affine_fn.body, "demo::d_pr1::affine", "demo::d_pr1::affineMap", true)
+        .expect("rename affine fn def");
+    assert_eq!(aff_def_hits, 1, "{renamed_aff_def}");
+    assert!(renamed_aff_def.contains("function affineMap(delta: Int)"), "{renamed_aff_def}");
+
+    let (renamed_aff_call, aff_call_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::d_pr1::affine", "demo::d_pr1::affineMap", false)
+        .expect("rename affine call");
+    assert_eq!(aff_call_hits, 1, "{renamed_aff_call}");
+    assert!(renamed_aff_call.contains("ContextualNames(affine: affineMap(delta: 3)"), "{renamed_aff_call}");
+
+    let (untouched_celsius, c_aff_hits) = adapter
+        .rename_symbol_body("spur", &celsius.body, "demo::d_pr1::affine", "demo::d_pr1::affineMap", false)
+        .expect("affine keyword on unit must not rename");
+    assert_eq!(c_aff_hits, 0, "{untouched_celsius}");
+
+    // Rename `helper` inside chained comparisons.
+    let (renamed_helper, h_hits) = adapter
+        .rename_symbol_body("spur", &fn_sv.body, "demo::d_pr1::helper", "demo::d_pr1::bump", false)
+        .expect("rename helper inside chained comparison");
+    assert_eq!(h_hits, 2, "{renamed_helper}");
+    assert!(renamed_helper.contains("0 <= bump(x) < n"), "{renamed_helper}");
+    assert!(renamed_helper.contains("0 < x <= bump(n) < 100"), "{renamed_helper}");
+
+    // Builtin types `FiniteFloat32` and `FiniteFloat64` are NEVER renamed anywhere.
+    for builtin in ["FiniteFloat32", "FiniteFloat64"] {
+        let (out_fn, hits_fn) = adapter
+            .rename_symbol_body("spur", &fn_sv.body, builtin, "CustomFloat", false)
+            .expect("rename builtin in fn");
+        assert_eq!(hits_fn, 0, "{builtin} must not be renamed in fn:\n{out_fn}");
+        let (out_k, hits_k) = adapter
+            .rename_symbol_body("spur", &kelvin.body, builtin, "CustomFloat", false)
+            .expect("rename builtin in affine unit");
+        assert_eq!(hits_k, 0, "{builtin} must not be renamed in unit:\n{out_k}");
+    }
+
+    // Invalid D-PR1 forms fail cleanly.
+    for bad in [
+        "affine unit MissingDelta: Float64\n",
+        "function tooLong() returns Bool do\n  return 0 < 1 < 2 < 3 < 4 < 5 < 6 < 7 < 8 < 9 < 10 < 11\nend\n",
+        "function zeroArr(a: Array<FiniteFloat32, 0>) returns Int do\n  return 0\nend\n",
+    ] {
+        assert!(SpurAdapter::import_source("bad_d_pr1.spur", bad).is_err(), "expected error for:\n{bad}");
+    }
+}

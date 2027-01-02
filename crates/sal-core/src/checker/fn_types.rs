@@ -208,6 +208,13 @@ pub(super) fn erase_fn(ty: &TypeExpr) -> TypeExpr {
         TypeExpr::Generic { name, args } => TypeExpr::Generic { name: name.clone(), args: args.iter().map(erase_fn).collect() },
         TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(erase_fn(elem)), size: *size },
         TypeExpr::Named(_) => SymbolTable::canon_type(ty),
+        TypeExpr::IntLit(n) => TypeExpr::IntLit(*n),
+        TypeExpr::Binary { op, lhs, rhs } => TypeExpr::Binary {
+            op: *op,
+            lhs: Box::new(erase_fn(lhs)),
+            rhs: Box::new(erase_fn(rhs)),
+        },
+        TypeExpr::Group(inner) => TypeExpr::Group(Box::new(erase_fn(inner))),
     }
 }
 
@@ -230,7 +237,11 @@ pub(super) fn holds_family(table: &SymbolTable, ty: &TypeExpr, own: &TypeExpr, s
         TypeExpr::Array { elem, .. } => return holds_family(table, elem, own, seen, depth),
         TypeExpr::Generic { name, .. } if name == "Own" => return false,
         TypeExpr::Generic { args, .. } if args.iter().any(|a| holds_family(table, a, own, seen, depth)) => return true,
-        TypeExpr::Generic { .. } | TypeExpr::Named(_) => {}
+        TypeExpr::Generic { .. }
+        | TypeExpr::Named(_)
+        | TypeExpr::IntLit(_)
+        | TypeExpr::Binary { .. }
+        | TypeExpr::Group(_) => {}
     }
     const MAX_FN_HOLDER_DEPTH: usize = 64;
     if depth >= MAX_FN_HOLDER_DEPTH || !seen.insert(ty.to_string()) {

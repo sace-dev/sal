@@ -80,8 +80,11 @@ fn secret_in<'a>(ty: &'a TypeExpr, table: &'a SymbolTable, depth: usize) -> Opti
     match ffi_base(ty, table) {
         TypeExpr::Generic { name, .. } if name == "Secret" => Some(ty),
         TypeExpr::Generic { args, .. } => args.iter().find_map(|a| secret_in(a, table, depth + 1)),
-        TypeExpr::Array { elem, .. } => secret_in(elem, table, depth + 1),
-        TypeExpr::Named(_) | TypeExpr::Fn { .. } => None,
+        TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => secret_in(elem, table, depth + 1),
+        TypeExpr::Binary { lhs, rhs, .. } => {
+            secret_in(lhs, table, depth + 1).or_else(|| secret_in(rhs, table, depth + 1))
+        }
+        TypeExpr::Named(_) | TypeExpr::Fn { .. } | TypeExpr::IntLit(_) => None,
     }
 }
 

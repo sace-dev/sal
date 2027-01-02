@@ -103,7 +103,7 @@ pub fn lookup_builtin_method(receiver_ty: &TypeExpr, method: &str) -> Option<&'s
             "slice" | "asSlice" => Some("asSlice"),
             _ => None,
         },
-        TypeExpr::Fn { .. } => None,
+        TypeExpr::Fn { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } | TypeExpr::Group(_) => None,
     }
 }
 

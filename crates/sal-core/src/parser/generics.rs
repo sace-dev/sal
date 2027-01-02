@@ -77,8 +77,8 @@ impl Parser {
         })
     }
 
-    /// Optional `<a, b>` after a declaration name. Every name must be a distinct lowercase
-    /// identifier; uppercase or repeated names are rejected with a parse error.
+    /// Optional `<a, b>` or `<n: Int, rows: Int, t>` after a declaration name. Every parameter
+    /// name must be a distinct lowercase identifier; uppercase or repeated names are rejected.
     pub fn parse_type_params(&mut self) -> Result<Vec<String>, ParseError> {
         // @sace-calls consume_type_close
         if !matches!(self.peek_kind(), TokenKind::Lt) {
@@ -86,6 +86,7 @@ impl Parser {
         }
         self.advance();
         let mut params: Vec<String> = Vec::new();
+        let mut seen_names: Vec<String> = Vec::new();
         loop {
             let (name, span) = self.expect_ident("type parameter name")?;
             if !is_lowercase_ident(&name) {
@@ -97,14 +98,30 @@ impl Parser {
                     ),
                 });
             }
-            if params.contains(&name) {
+            if seen_names.contains(&name) {
                 return Err(ParseError {
                     line: span.line,
                     col: span.col,
                     message: format!("duplicate type parameter `{name}`"),
                 });
             }
-            params.push(name);
+            seen_names.push(name.clone());
+            if matches!(self.peek_kind(), TokenKind::Colon) {
+                self.advance();
+                let (ty_name, ty_span) = self.expect_ident("integer generic parameter type (`Int`)")?;
+                if crate::numeric::IntWidth::from_type_name(&ty_name).is_none() {
+                    return Err(ParseError {
+                        line: ty_span.line,
+                        col: ty_span.col,
+                        message: format!(
+                            "generic value parameter `{name}` must have an integer type (e.g. `Int`), found `{ty_name}`"
+                        ),
+                    });
+                }
+                params.push(format!("{name}: {ty_name}"));
+            } else {
+                params.push(name);
+            }
             if matches!(self.peek_kind(), TokenKind::Comma) {
                 self.advance();
             } else {
@@ -219,7 +236,7 @@ impl Parser {
                     depth -= 2;
                     2
                 }
-                TokenKind::LParen if matches!(prev(idx), Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {
+                TokenKind::LParen => {
                     parens += 1;
                     0
                 }
@@ -394,7 +411,7 @@ impl Parser {
     /// Returns `Some((type_args, is_call))` where `is_call` is true for `f<T>(...)` and false
     /// for value-position `f<T>`.
     // @sace-calls type_args_kind
-    // @sace-calls parse_type
+    // @sace-calls parse_type_arg
     pub fn parse_call_or_value_type_args(&mut self) -> Result<Option<(Vec<TypeExpr>, bool)>, ParseError> {
         let kind = self.type_args_kind();
         if kind == TypeArgsKind::None {
@@ -405,7 +422,7 @@ impl Parser {
         let mut args = Vec::new();
         let res = (|| {
             loop {
-                args.push(self.parse_type()?);
+                args.push(self.parse_type_arg()?);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
                 } else {
@@ -456,15 +473,23 @@ pub(crate) fn can_start_expression(kind: &TokenKind) -> bool {
 /// Most tokens a call type argument list may span, from its `<` to its closing `>`.
 const MAX_TYPE_ARG_TOKENS: usize = 256;
 
-/// Context-free type-argument tokens: names, paths, commas, `returns` / `effects` / `none`,
-/// an `Array<T, N>` size after a comma (`x<1>(y)` stays a comparison) and the `[` of an
-/// `effects [...]` list. `<`, `>`, `>>` and the paren-tracked `(`, `)` and modes are handled
-/// by the scan itself.
+/// Context-free type-argument tokens: names, paths, commas, integer literals, arithmetic
+/// and unit-dimension operators (`+ - * / % ^`), `returns` / `effects` / `none`, and the `[`
+/// of an `effects [...]` list. `<`, `>`, `>>` and the paren-tracked `(`, `)` and modes are
+/// handled by the scan itself.
 fn type_arg_token_ok(kind: &TokenKind, prev: Option<&TokenKind>) -> bool {
     match kind {
-        TokenKind::Ident(_) | TokenKind::ColonColon | TokenKind::Comma => true,
+        TokenKind::Ident(_)
+        | TokenKind::ColonColon
+        | TokenKind::Comma
+        | TokenKind::Int(_)
+        | TokenKind::Plus
+        | TokenKind::Minus
+        | TokenKind::Star
+        | TokenKind::Slash
+        | TokenKind::Percent
+        | TokenKind::Caret => true,
         TokenKind::Returns | TokenKind::Effects | TokenKind::NoneKw | TokenKind::RBracket => true,
-        TokenKind::Int(_) => matches!(prev, Some(TokenKind::Comma)),
         TokenKind::LBracket => matches!(prev, Some(TokenKind::Effects)),
         _ => false,
     }
@@ -488,8 +513,13 @@ pub(super) fn hopeless_type_arg_starts(tokens: &[Token]) -> Vec<bool> {
                 // expression tokens up to the closing `>` / `>>` on the same line.
                 next_bad = usize::MAX;
             }
-            TokenKind::Lt | TokenKind::RParen | TokenKind::Read | TokenKind::Edit | TokenKind::Take | TokenKind::Colon => {}
-            TokenKind::LParen if matches!(prev, Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {}
+            TokenKind::Lt
+            | TokenKind::LParen
+            | TokenKind::RParen
+            | TokenKind::Read
+            | TokenKind::Edit
+            | TokenKind::Take
+            | TokenKind::Colon => {}
             kind if type_arg_token_ok(kind, prev) => {}
             _ => next_bad = idx,
         }

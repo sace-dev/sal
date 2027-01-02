@@ -177,15 +177,15 @@ pub fn check_float_literal(
             }
             return Some(TypeExpr::named("Decimal"));
         }
-        if name == "Float32" {
+        if matches!(name.as_str(), "Float32" | "FiniteFloat32") {
             let text = if negated { format!("-{raw}") } else { raw.to_string() };
             if !text.parse::<f32>().is_ok_and(f32::is_finite) {
-                checker.push(span, format!("float literal `{text}` overflows `Float32`"), None);
+                checker.push(span, format!("float literal `{text}` overflows `{name}`"), None);
                 return None;
             }
             return Some(TypeExpr::Named(name.clone()));
         }
-        if matches!(name.as_str(), "Float" | "Float64") {
+        if matches!(name.as_str(), "Float" | "Float64" | "FiniteFloat64") {
             return Some(TypeExpr::Named(name.clone()));
         }
     }

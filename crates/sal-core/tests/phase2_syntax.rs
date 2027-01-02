@@ -547,3 +547,197 @@ end
     let err = parse_module("compact record Bad\n  x: Int\nend\n").expect_err("compact record");
     assert!(err.message.contains("compact"), "got: {}", err.message);
 }
+
+#[test]
+fn d_pr1_integer_generics_derived_affine_units_chained_cmp_and_finite_floats() {
+    use sal_core::{BinOp, TypeBinOp, check_module};
+
+    let src = "\
+unit Kilograms: Float64
+unit Meters: Float64
+unit Seconds: Float64
+unit DeltaCelsius: Float64
+unit DeltaKelvin: FiniteFloat64
+unit Newtons = Kilograms * Meters / Seconds^2
+unit Velocity = Meters / Seconds
+unit Area = Meters^2
+private unit Momentum = Kilograms * Meters / Seconds
+affine unit Celsius: Float64 delta DeltaCelsius
+private affine unit Kelvin: FiniteFloat64 delta DeltaKelvin
+unit FixedVec<n: Int>: Array<FiniteFloat32, n>
+
+type Vec3<t> = Array<t, 3>
+type Square<n: Int, t> = Matrix<n, n, t>
+
+record Matrix<rows: Int, cols: Int, t>
+  data: Array<t, rows * cols>
+  padded: Array<t, rows + 1>
+  fixed: Array<FiniteFloat32, 4>
+end
+
+choice SizedBuf<n: Int, t>
+  Inline(items: Array<t, n>)
+  Pair(items: Array<t, n + 1>)
+end
+
+record AffineDemo
+  affine: Bool
+  delta: FiniteFloat64
+end
+
+function affine(delta: Int) returns Int
+do
+  let affine = delta + 1
+  return affine
+end
+
+function zeros<rows: Int, cols: Int, t>() returns Matrix<rows, cols, t>
+do
+  return Matrix<rows, cols, t>(data: [], padded: [], fixed: [0.0, 0.0, 0.0, 0.0])
+end
+
+function physics(
+  speed: Meters / Seconds,
+  impulse: Meters * Seconds,
+  area: Meters^2,
+  grouped: (Meters / Seconds),
+  x: Int,
+  n: Int,
+  t: FiniteFloat64,
+  f32v: FiniteFloat32
+) returns Bool
+do
+  let _ = speed
+  let _ = impulse
+  let _ = area
+  let _ = grouped
+  let m: Matrix<3, 4, Float64> = zeros<3, 4, Float64>()
+  let _ = m
+  let mk = zeros<3, 4, FiniteFloat64>
+  let _ = mk
+  let c1: FiniteFloat32 = f32v as FiniteFloat32
+  let c2: FiniteFloat64 = (t as FiniteFloat64) * 2.0
+  let c3 = c1 as FiniteFloat64 * 1.5
+  let _ = c2
+  let _ = c3
+  let _ = affine(delta: 2)
+  let b1 = 0 <= x < n
+  let b2 = 0 < x <= n < 100
+  let b3 = 0.0 <= t <= 1.0
+  let b4 = x == n == 0
+  let b5 = 0 < 1 < 2 < 3 < 4 < 5 < 6 < 7 < 8 < 9 < 10
+  return b1 and b2 and b3 and b4 and b5
+end
+";
+
+    let m = parse_module(src).expect("parse D-PR1 module");
+    assert_roundtrip(src);
+
+    // D1: Verify derived & affine unit AST fields.
+    assert!(matches!(
+        &m.items[5],
+        Item::Unit(u) if u.name == "Newtons" && u.is_derived && !u.is_affine && u.delta.is_none()
+            && matches!(&u.base, TypeExpr::Binary { op: TypeBinOp::Div, .. })
+    ));
+    assert!(matches!(
+        &m.items[8],
+        Item::Unit(u) if u.name == "Momentum" && u.is_derived && u.visibility == Visibility::Private
+    ));
+    assert!(matches!(
+        &m.items[9],
+        Item::Unit(u) if u.name == "Celsius" && u.is_affine && !u.is_derived
+            && u.delta == Some(TypeExpr::Named("DeltaCelsius".into()))
+    ));
+    assert!(matches!(
+        &m.items[10],
+        Item::Unit(u) if u.name == "Kelvin" && u.is_affine && u.visibility == Visibility::Private
+            && u.base == TypeExpr::Named("FiniteFloat64".into())
+            && u.delta == Some(TypeExpr::Named("DeltaKelvin".into()))
+    ));
+    assert!(matches!(
+        &m.items[11],
+        Item::Unit(u) if u.name == "FixedVec" && u.type_params == ["n: Int"]
+    ));
+
+    // D0a: Verify integer generic params on type alias, record, choice, function.
+    assert!(matches!(&m.items[12], Item::TypeAlias(t) if t.name == "Vec3" && t.type_params == ["t"]));
+    assert!(matches!(&m.items[13], Item::TypeAlias(t) if t.name == "Square" && t.type_params == ["n: Int", "t"]));
+    let Item::Record(mat) = &m.items[14] else { panic!("expected Matrix record") };
+    assert_eq!(mat.type_params, ["rows: Int", "cols: Int", "t"]);
+    assert!(matches!(
+        &mat.fields[0].ty,
+        TypeExpr::Generic { name, args }
+            if name == "Array" && matches!(&args[1], TypeExpr::Binary { op: TypeBinOp::Mul, .. })
+    ));
+    assert!(matches!(
+        &mat.fields[1].ty,
+        TypeExpr::Generic { name, args }
+            if name == "Array" && matches!(&args[1], TypeExpr::Binary { op: TypeBinOp::Add, .. })
+    ));
+    assert!(matches!(&mat.fields[2].ty, TypeExpr::Array { size: 4, .. }));
+    assert!(matches!(&m.items[15], Item::Choice(c) if c.type_params == ["n: Int", "t"]));
+
+    // D1 refs: derived unit references Kilograms, Meters, Seconds; affine unit references DeltaKelvin (not FiniteFloat64).
+    let newton_refs = extract_refs(&m.items[5]);
+    assert!(newton_refs.contains(&SymbolRef { name: "Kilograms".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(newton_refs.contains(&SymbolRef { name: "Meters".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(newton_refs.contains(&SymbolRef { name: "Seconds".into(), kind: SymbolRefKind::TypeRef }));
+    let kelvin_refs = extract_refs(&m.items[10]);
+    assert!(kelvin_refs.contains(&SymbolRef { name: "DeltaKelvin".into(), kind: SymbolRefKind::TypeRef }));
+    assert!(!kelvin_refs.iter().any(|r| r.name == "FiniteFloat64"), "builtin FiniteFloat64 must not be a TypeRef: {kelvin_refs:?}");
+
+    // D2: Verify ChainedCmp AST nodes in `physics`.
+    let Item::Fn(phys) = m.items.last().expect("physics fn") else { panic!("expected fn") };
+    let chained: Vec<&[BinOp]> = phys
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { value: Expr::ChainedCmp { ops, .. }, .. } => Some(ops.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        chained,
+        vec![
+            &[BinOp::Le, BinOp::Lt][..],
+            &[BinOp::Lt, BinOp::Le, BinOp::Lt][..],
+            &[BinOp::Le, BinOp::Le][..],
+            &[BinOp::Eq, BinOp::Eq][..],
+            &[BinOp::Lt; 10][..],
+        ]
+    );
+    // D5: FiniteFloat32 / FiniteFloat64 never appear as user TypeRefs.
+    let phys_refs = extract_refs(m.items.last().expect("physics"));
+    assert!(!phys_refs.iter().any(|r| r.name == "FiniteFloat32" || r.name == "FiniteFloat64"));
+
+    // Contract hashes distinguish derived vs base vs affine units and integer generic params.
+    let u_base = parse_item("unit Speed: Float64\n").expect("u_base");
+    let u_deriv = parse_item("unit Speed = Meters / Seconds\n").expect("u_deriv");
+    let u_aff = parse_item("affine unit Speed: Float64 delta DeltaSpeed\n").expect("u_aff");
+    assert_ne!(extract_contract(&u_base).hash, extract_contract(&u_deriv).hash);
+    assert_ne!(extract_contract(&u_base).hash, extract_contract(&u_aff).hash);
+    assert_ne!(extract_contract(&u_deriv).hash, extract_contract(&u_aff).hash);
+
+    // Checker accepts FiniteFloat32 / FiniteFloat64 and chained comparisons cleanly.
+    let checked = parse_module("\
+unit Temp: FiniteFloat64
+function inRange(x: Int, n: Int, t: FiniteFloat64, s: FiniteFloat32) returns Bool
+do
+  let a: FiniteFloat64 = s as FiniteFloat64
+  let _ = a
+  return 0 <= x < n and 0.0 <= t <= 1.0
+end
+").expect("parse checked D-PR1");
+    check_module(&checked).expect("check FiniteFloat + ChainedCmp");
+
+    // Reject invalid D-PR1 forms: 11 chained comparisons, missing `delta`, non-int generic param, `Array<T, 0>`.
+    for bad in [
+        "function bad() returns Bool do\n  return 0 < 1 < 2 < 3 < 4 < 5 < 6 < 7 < 8 < 9 < 10 < 11\nend\n",
+        "affine unit Bad: Float64\n",
+        "record Bad<n: String>\n  x: Int\nend\n",
+        "record Bad<n: Int, n>\n  x: Int\nend\n",
+        "function bad(a: Array<Float32, 0>) returns Int do\n  return 0\nend\n",
+    ] {
+        assert!(parse_module(bad).is_err(), "expected parse error for:\n{bad}");
+    }
+}

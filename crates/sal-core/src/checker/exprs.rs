@@ -150,7 +150,16 @@ impl<'a> FnChecker<'a> {
         }
         let inner_ty = self.check_expr(expr)?;
         let wide = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if matches!(n.as_str(), "Int128" | "UInt128"));
-        let real = |t: &TypeExpr| matches!(t, TypeExpr::Named(n) if matches!(n.as_str(), "Decimal" | "Float" | "Float32" | "Float64"));
+        let real = |t: &TypeExpr| {
+            matches!(
+                t,
+                TypeExpr::Named(n)
+                    if matches!(
+                        n.as_str(),
+                        "Decimal" | "Float" | "Float32" | "Float64" | "FiniteFloat32" | "FiniteFloat64"
+                    )
+            )
+        };
         if (wide(ty) && real(&inner_ty)) || (wide(&inner_ty) && real(ty)) {
             self.push(span, "128-bit integer casts require integer operands", None);
             return None;
@@ -343,6 +352,17 @@ impl<'a> FnChecker<'a> {
             // @sace-calls check_binary_expr
             Expr::Binary { op, lhs, rhs, span } => {
                 check_binary_expr(self, expr, *op, lhs, rhs, *span, expected)
+            }
+            Expr::ChainedCmp { ops, operands, span } => {
+                let mut ok = true;
+                for (i, op) in ops.iter().enumerate() {
+                    if let (Some(lhs), Some(rhs)) = (operands.get(i), operands.get(i + 1)) {
+                        if check_binary_expr(self, expr, *op, lhs, rhs, *span, None).is_none() {
+                            ok = false;
+                        }
+                    }
+                }
+                ok.then(|| TypeExpr::named("Bool"))
             }
             Expr::FieldAccess { base, field, span } => self.check_field_access(base, field, *span),
             Expr::Call { callee, args, span, type_args } => {

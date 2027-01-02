@@ -3,7 +3,7 @@
 use super::closure::{at_closure, bind_local, drop_locals, scan_closure, scan_let_binder};
 use super::{
     RenameCursor, ahead_kind, bump_tok, consume_ident, consume_path, cur_kind, next_non_newline, path_end,
-    scan_type_expr, skip_line_breaks,
+    scan_cast_type, scan_type_expr, skip_line_breaks,
 };
 
 /// True when token `b` starts exactly where token `a` (spelled with `width` characters) ends.
@@ -106,9 +106,17 @@ fn call_type_args_close(cur: &RenameCursor<'_>, start: usize) -> Option<usize> {
             TokenKind::Lt => (1, 1),
             TokenKind::Gt => (-1, 1),
             TokenKind::Shr => (-2, 2),
-            TokenKind::Ident(_) | TokenKind::ColonColon | TokenKind::Comma => (0, 0),
-            TokenKind::Int(_) if matches!(prev(idx), Some(TokenKind::Comma)) => (0, 0),
-            TokenKind::LParen if matches!(prev(idx), Some(TokenKind::Ident(n)) if n == "Fn" || n == "FnOnce") => {
+            TokenKind::Ident(_)
+            | TokenKind::ColonColon
+            | TokenKind::Comma
+            | TokenKind::Int(_)
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Caret => (0, 0),
+            TokenKind::LParen => {
                 parens += 1;
                 (0, 0)
             }
@@ -531,7 +539,7 @@ pub(super) fn scan_body_tokens(cur: &mut RenameCursor<'_>, in_fn_body: bool) {
             }
             TokenKind::As => {
                 bump_tok(cur);
-                scan_type_expr(cur, 0);
+                scan_cast_type(cur);
                 next_expr_end = true;
             }
             TokenKind::Dot => {
@@ -580,7 +588,7 @@ pub(super) fn scan_record_member(cur: &mut RenameCursor<'_>) {
         let mut prev_expr_end = false;
         while !matches!(cur_kind(cur), TokenKind::Newline | TokenKind::End | TokenKind::Eof) {
             prev_expr_end = match cur_kind(cur) {
-                TokenKind::As => { bump_tok(cur); scan_type_expr(cur, 0); true }
+                TokenKind::As => { bump_tok(cur); scan_cast_type(cur); true }
                 TokenKind::Dot => { bump_tok(cur); consume_ident(cur, false); true }
                 TokenKind::Function if at_closure(cur) => { scan_closure(cur); true }
                 TokenKind::Ident(_) => scan_body_ident(cur, prev_expr_end),

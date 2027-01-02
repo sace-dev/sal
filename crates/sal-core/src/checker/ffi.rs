@@ -206,7 +206,11 @@ fn ffi_plain_violation<'a>(ty: &'a TypeExpr, table: &'a SymbolTable, depth: usiz
             }
         }
         TypeExpr::Array { elem, .. } => ffi_plain_violation(elem, table, depth + 1),
-        TypeExpr::Generic { .. } | TypeExpr::Fn { .. } => Some(ty),
+        TypeExpr::Generic { .. }
+        | TypeExpr::Fn { .. }
+        | TypeExpr::IntLit(_)
+        | TypeExpr::Binary { .. }
+        | TypeExpr::Group(_) => Some(ty),
     }
 }
 

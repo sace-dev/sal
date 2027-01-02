@@ -187,7 +187,12 @@ impl UseExpander<'_> {
                 if !is_builtin_generic(name) { self.rewrite_name(name, span, OpenKind::Type); }
                 for arg in args { self.ty(arg, span); }
             }
-            TypeExpr::Array { elem, .. } => self.ty(elem, span),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => self.ty(elem, span),
+            TypeExpr::IntLit(_) => {}
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.ty(lhs, span);
+                self.ty(rhs, span);
+            }
             TypeExpr::Fn { params, ret, contracts, .. } => {
                 for p in params.iter_mut() { self.ty(&mut p.ty, span); }
                 self.ty(ret, span);
@@ -263,6 +268,9 @@ impl UseExpander<'_> {
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
+            }
+            Expr::ChainedCmp { operands, .. } => {
+                operands.iter_mut().for_each(|e| self.expr(e));
             }
             Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
                 self.expr(receiver);
@@ -376,7 +384,12 @@ impl UseExpander<'_> {
     fn item(&mut self, item: &mut Item) {
         let span = self.item_span;
         match item {
-            Item::Unit(u) => self.ty(&mut u.base, span),
+            Item::Unit(u) => {
+                self.ty(&mut u.base, span);
+                if let Some(delta) = &mut u.delta {
+                    self.ty(delta, span);
+                }
+            }
             Item::TypeAlias(alias) => {
                 self.ty(&mut alias.base, span);
                 if let Some(pred) = &mut alias.predicate {

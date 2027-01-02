@@ -1,6 +1,6 @@
 use super::exprs::{POSTFIX_PRECEDENCE, UNARY_PRECEDENCE, binary_precedence};
 use crate::ast::{BinOp, CallArg, ContractClause, Expr, FnSig, Item, Module, ParamMode};
-use crate::ast::{TypeExpr, UnaryOp, Visibility};
+use crate::ast::{TypeBinOp, TypeExpr, UnaryOp, Visibility};
 use blocks::{format_block, render_branch_expr};
 use std::fmt::Write as _;
 
@@ -74,6 +74,7 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
     }
     let precedence = match expr {
         Expr::Binary { op, .. } => binary_precedence(*op),
+        Expr::ChainedCmp { .. } => 3,
         Expr::Unary { .. } | Expr::Try { .. } => UNARY_PRECEDENCE,
         // Block-shaped expressions bind loosest: any operand or callee position groups them.
         Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. } | Expr::Closure { .. } | Expr::Unsafe { .. } => 0,
@@ -110,9 +111,29 @@ fn render_expr_at(expr: &Expr, minimum: u8, before_less_than: bool) -> String {
         Expr::Binary { op, lhs, rhs, .. } => {
             // The parser reduces equal precedence on the left. On the right
             // equal precedence requires grouping even for associative operators.
-            let lhs = render_expr_at(lhs, precedence.max(1), *op == BinOp::Lt);
+            let lhs_min = if op.is_comparison() && matches!(lhs.as_ref(), Expr::ChainedCmp { .. }) {
+                precedence + 1
+            } else {
+                precedence.max(1)
+            };
+            let lhs = render_expr_at(lhs, lhs_min, *op == BinOp::Lt);
             let rhs = render_expr_at(rhs, precedence + 1, before_less_than);
             format!("{lhs} {op} {rhs}")
+        }
+        Expr::ChainedCmp { ops, operands, .. } => {
+            let mut out = String::new();
+            for (i, operand) in operands.iter().enumerate() {
+                if i > 0 {
+                    let _ = write!(out, " {} ", ops[i - 1]);
+                }
+                let next_before_lt = if i + 1 == operands.len() {
+                    before_less_than
+                } else {
+                    ops.get(i).copied() == Some(BinOp::Lt)
+                };
+                out.push_str(&render_expr_at(operand, 4, next_before_lt));
+            }
+            out
         }
         Expr::FieldAccess { base, field, .. } => format!("{}.{field}", postfix_base(base)),
         Expr::Call { callee, args, type_args, .. } => {
@@ -163,7 +184,8 @@ fn ends_in_bare_name(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Named(_) => true,
         TypeExpr::Fn { ret, effects, contracts, .. } => effects.is_pure() && contracts.is_empty() && ends_in_bare_name(ret),
-        TypeExpr::Generic { .. } | TypeExpr::Array { .. } => false,
+        TypeExpr::Binary { rhs, .. } => ends_in_bare_name(rhs),
+        TypeExpr::Generic { .. } | TypeExpr::Array { .. } | TypeExpr::IntLit(_) | TypeExpr::Group(_) => false,
     }
 }
 
@@ -187,6 +209,14 @@ pub(super) fn render_type(ty: &TypeExpr, effects_follows: bool) -> String {
             format!("{name}<{}>", args.join(", "))
         }
         TypeExpr::Array { elem, size } => format!("Array<{}, {size}>", render_type(elem, false)),
+        TypeExpr::IntLit(n) => n.to_string(),
+        TypeExpr::Binary { op: TypeBinOp::Pow, lhs, rhs } => {
+            format!("{}^{}", render_type(lhs, false), render_type(rhs, false))
+        }
+        TypeExpr::Binary { op, lhs, rhs } => {
+            format!("{} {op} {}", render_type(lhs, false), render_type(rhs, false))
+        }
+        TypeExpr::Group(inner) => format!("({})", render_type(inner, false)),
         TypeExpr::Fn { params, ret, effects, once, contracts } => {
             let params: Vec<String> = params
                 .iter()
@@ -313,10 +343,18 @@ fn render_item_body(item: &Item) -> String {
     let mut out = String::new();
     match item {
         Item::Unit(u) => {
-            let _ = writeln!(out, "unit {}: {}", u.name, u.base);
+            let tparams = type_list(&u.type_params);
+            if u.is_affine {
+                let delta = u.delta.as_ref().map(|d| format!(" delta {}", render_type(d, false))).unwrap_or_default();
+                let _ = writeln!(out, "affine unit {}{tparams}: {}{delta}", u.name, render_type(&u.base, false));
+            } else if u.is_derived {
+                let _ = writeln!(out, "unit {}{tparams} = {}", u.name, render_type(&u.base, false));
+            } else {
+                let _ = writeln!(out, "unit {}{tparams}: {}", u.name, render_type(&u.base, false));
+            }
         }
         Item::TypeAlias(t) => {
-            let _ = write!(out, "type {} = {}", t.name, render_type(&t.base, false));
+            let _ = write!(out, "type {}{} = {}", t.name, type_list(&t.type_params), render_type(&t.base, false));
             if let Some(pred) = &t.predicate {
                 let _ = write!(out, " where {}", render_expr(pred));
             }

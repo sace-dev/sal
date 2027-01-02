@@ -245,7 +245,7 @@ impl Parser {
                     height = height.saturating_add(1);
                     self.check_depth(self.depth.saturating_add(height))?;
                     let sp = self.advance().span;
-                    let ty = self.parse_type()?;
+                    let ty = self.parse_cast_type()?;
                     expr = Expr::Cast {
                         expr: Box::new(expr),
                         ty,
@@ -360,6 +360,77 @@ impl Parser {
                 _ => None,
             }
         }
+        const MAX_CHAINED_CMP: usize = 10;
+
+        let reduce_top = |parser: &Parser,
+                          ops: &mut Vec<(BinOp, u8, Span)>,
+                          operands: &mut Vec<(Expr, usize)>|
+         -> Result<(), ParseError> {
+            let Some(&(top_op, _, _)) = ops.last() else {
+                return Ok(());
+            };
+            if top_op.is_comparison() {
+                let chain_len = ops.iter().rev().take_while(|(o, _, _)| o.is_comparison()).count();
+                if chain_len > MAX_CHAINED_CMP {
+                    let (_, _, sp) = ops[ops.len() - chain_len];
+                    return Err(ParseError {
+                        line: sp.line,
+                        col: sp.col,
+                        message: format!(
+                            "chained comparison cannot exceed {MAX_CHAINED_CMP} comparison operators"
+                        ),
+                    });
+                }
+                if chain_len >= 2 {
+                    let mut chain_ops = Vec::with_capacity(chain_len);
+                    let mut first_sp = Span::default();
+                    for _ in 0..chain_len {
+                        if let Some((op, _, sp)) = ops.pop() {
+                            chain_ops.push(op);
+                            first_sp = sp;
+                        }
+                    }
+                    chain_ops.reverse();
+                    let mut chain_operands = Vec::with_capacity(chain_len + 1);
+                    let mut max_h = 0usize;
+                    for _ in 0..=chain_len {
+                        if let Some((e, h)) = operands.pop() {
+                            max_h = max_h.max(h);
+                            chain_operands.push(e);
+                        }
+                    }
+                    chain_operands.reverse();
+                    let next_h = max_h.saturating_add(1);
+                    parser.check_depth(parser.depth.saturating_add(next_h))?;
+                    operands.push((
+                        Expr::ChainedCmp {
+                            ops: chain_ops,
+                            operands: chain_operands,
+                            span: first_sp,
+                        },
+                        next_h,
+                    ));
+                    return Ok(());
+                }
+            }
+            if let Some((prev_op, _, prev_sp)) = ops.pop()
+                && let (Some((rhs, rh)), Some((lhs, lh))) = (operands.pop(), operands.pop())
+            {
+                let next_h = lh.max(rh).saturating_add(1);
+                parser.check_depth(parser.depth.saturating_add(next_h))?;
+                operands.push((
+                    Expr::Binary {
+                        op: prev_op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                        span: prev_sp,
+                    },
+                    next_h,
+                ));
+            }
+            Ok(())
+        };
+
         let first = self.parse_unary()?;
         let mut operands = vec![(first, self.last_expr_height)];
         let mut ops: Vec<(BinOp, u8, Span)> = Vec::new();
@@ -384,23 +455,13 @@ impl Parser {
             };
             let prec = binary_precedence(op);
             let sp = self.advance().span;
-            // `implies` is right-associative; every other operator is left-associative.
-            while ops.last().is_some_and(|&(_, top_prec, _)| top_prec > prec || (top_prec == prec && op != BinOp::Implies)) {
-                if let Some((prev_op, _, prev_sp)) = ops.pop()
-                    && let (Some((rhs, rh)), Some((lhs, lh))) = (operands.pop(), operands.pop())
-                {
-                    let next_h = lh.max(rh).saturating_add(1);
-                    self.check_depth(self.depth.saturating_add(next_h))?;
-                    operands.push((
-                        Expr::Binary {
-                            op: prev_op,
-                            lhs: Box::new(lhs),
-                            rhs: Box::new(rhs),
-                            span: prev_sp,
-                        },
-                        next_h,
-                    ));
-                }
+            // `implies` is right-associative; comparison operators chain together; every other
+            // operator is left-associative.
+            while ops.last().is_some_and(|&(_, top_prec, _)| {
+                top_prec > prec
+                    || (top_prec == prec && op != BinOp::Implies && !op.is_comparison())
+            }) {
+                reduce_top(self, &mut ops, &mut operands)?;
             }
             self.check_depth(self.depth.saturating_add(ops.len()).saturating_add(1))?;
             ops.push((op, prec, sp));
@@ -408,20 +469,8 @@ impl Parser {
             let rhs = self.parse_unary()?;
             operands.push((rhs, self.last_expr_height));
         }
-        while let Some((prev_op, _, prev_sp)) = ops.pop() {
-            if let (Some((rhs, rh)), Some((lhs, lh))) = (operands.pop(), operands.pop()) {
-                let next_h = lh.max(rh).saturating_add(1);
-                self.check_depth(self.depth.saturating_add(next_h))?;
-                operands.push((
-                    Expr::Binary {
-                        op: prev_op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                        span: prev_sp,
-                    },
-                    next_h,
-                ));
-            }
+        while !ops.is_empty() {
+            reduce_top(self, &mut ops, &mut operands)?;
         }
         match operands.pop() {
             Some((expr, h)) => {

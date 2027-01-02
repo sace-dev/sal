@@ -40,7 +40,10 @@ impl SymbolTable {
     #[must_use]
     pub fn scoped_for_decl(&self, params: &[String]) -> Self {
         let mut scoped = self.clone();
-        scoped.scope_params = params.to_vec();
+        scoped.scope_params = params
+            .iter()
+            .map(|p| crate::ast::type_param_name(p).to_string())
+            .collect();
         scoped.linear_params = BTreeSet::new();
         scoped
     }
@@ -76,6 +79,11 @@ impl SymbolTable {
                 arity_ok && args.iter().all(|a| self.is_valid_type_in(a, scope))
             }
             TypeExpr::Array { elem, size } => *size != 0 && self.is_valid_type_in(elem, scope),
+            TypeExpr::IntLit(_) => true,
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.is_valid_type_in(lhs, scope) && self.is_valid_type_in(rhs, scope)
+            }
+            TypeExpr::Group(inner) => self.is_valid_type_in(inner, scope),
             TypeExpr::Fn { params, ret, effects, .. } => {
                 params.iter().all(|p| self.is_valid_type_in(&p.ty, scope))
                     && self.is_valid_type_in(ret, scope)
@@ -93,7 +101,11 @@ impl SymbolTable {
                 let params = self.decl_type_params(name)?;
                 (params.len() == args.len()).then(|| (name.clone(), bind_params(params, args)))
             }
-            TypeExpr::Array { .. } | TypeExpr::Fn { .. } => None,
+            TypeExpr::Array { .. }
+            | TypeExpr::Fn { .. }
+            | TypeExpr::IntLit(_)
+            | TypeExpr::Binary { .. }
+            | TypeExpr::Group(_) => None,
         }
     }
 
@@ -148,6 +160,13 @@ impl SymbolTable {
                 TypeExpr::Generic { name: name.clone(), args: args.iter().map(Self::canon_type).collect() }
             }
             TypeExpr::Array { elem, size } => TypeExpr::Array { elem: Box::new(Self::canon_type(elem)), size: *size },
+            TypeExpr::IntLit(n) => TypeExpr::IntLit(*n),
+            TypeExpr::Binary { op, lhs, rhs } => TypeExpr::Binary {
+                op: *op,
+                lhs: Box::new(Self::canon_type(lhs)),
+                rhs: Box::new(Self::canon_type(rhs)),
+            },
+            TypeExpr::Group(inner) => TypeExpr::Group(Box::new(Self::canon_type(inner))),
             TypeExpr::Fn { params, ret, effects, once, .. } => TypeExpr::Fn {
                 params: params.iter().map(|p| FnParamType { mode: p.mode, name: None, ty: Self::canon_type(&p.ty) }).collect(),
                 ret: Box::new(Self::canon_type(ret)),

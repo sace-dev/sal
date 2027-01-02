@@ -23,7 +23,7 @@ pub mod targets;
 pub use ast::{
     BinOp, ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Expr, FiberArm, FiberKind, FiberStmt, FiberWait, Field, FnDecl, FnParamType, FnSig, FnTypeContracts,
     Item, LawClause, LawDecl, LawProof, MatchArm, Module, Param, ParamMode, Pattern, RecordDecl, Span, Stmt,
-    TestDecl, TypeExpr, UnaryOp, UnitDecl, UseDecl, Visibility, qualify,
+    TestDecl, TypeBinOp, TypeExpr, UnaryOp, UnitDecl, UseDecl, Visibility, qualify,
 };
 pub use builtins::{BUILTIN_SPECS, BuiltinSpec, lookup_builtin};
 pub use checker::targets::{

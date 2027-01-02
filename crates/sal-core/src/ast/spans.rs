@@ -56,8 +56,14 @@ impl Module {
 // @sace-calls map_expr_spans
 fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
     match item {
-        Item::Unit(UnitDecl { name: _, base, namespace: _, visibility: _, span }) => { f(span); map_type_spans(base, f); }
-        Item::TypeAlias(crate::ast::TypeAliasDecl { name: _, base, predicate, namespace: _, visibility: _, span }) => {
+        Item::Unit(UnitDecl { name: _, type_params: _, is_derived: _, is_affine: _, base, delta, namespace: _, visibility: _, span }) => {
+            f(span);
+            map_type_spans(base, f);
+            if let Some(d) = delta {
+                map_type_spans(d, f);
+            }
+        }
+        Item::TypeAlias(crate::ast::TypeAliasDecl { name: _, type_params: _, base, predicate, namespace: _, visibility: _, span }) => {
             f(span);
             map_type_spans(base, f);
             if let Some(pred) = predicate {
@@ -141,9 +147,14 @@ fn map_item_spans(item: &mut Item, f: &mut impl FnMut(&mut Span)) {
 // @sace-calls map_expr_spans
 fn map_type_spans(ty: &mut TypeExpr, f: &mut impl FnMut(&mut Span)) {
     match ty {
-        TypeExpr::Named(_) => {}
+        TypeExpr::Named(_) | TypeExpr::IntLit(_) => {}
         TypeExpr::Generic { args, .. } => args.iter_mut().for_each(|a| map_type_spans(a, f)),
         TypeExpr::Array { elem, .. } => map_type_spans(elem, f),
+        TypeExpr::Binary { lhs, rhs, .. } => {
+            map_type_spans(lhs, f);
+            map_type_spans(rhs, f);
+        }
+        TypeExpr::Group(inner) => map_type_spans(inner, f),
         TypeExpr::Fn { params, ret, contracts, .. } => {
             params.iter_mut().for_each(|p| map_type_spans(&mut p.ty, f));
             map_type_spans(ret, f);
@@ -315,6 +326,12 @@ fn map_expr_spans(expr: &mut Expr, f: &mut impl FnMut(&mut Span)) {
             f(span);
             map_expr_spans(lhs, f);
             map_expr_spans(rhs, f);
+        }
+        Expr::ChainedCmp { ops: _, operands, span } => {
+            f(span);
+            for operand in operands {
+                map_expr_spans(operand, f);
+            }
         }
         Expr::Call { callee: _, args, span, type_args } => {
             f(span);

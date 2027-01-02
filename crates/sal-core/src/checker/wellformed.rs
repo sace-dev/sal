@@ -182,8 +182,8 @@ impl SymbolTable {
                 None => (n, &[][..]),
             },
             TypeExpr::Generic { name, args } => (name, args.as_slice()),
-            TypeExpr::Array { elem, .. } => return self.slot_key(elem, depth + 1),
-            TypeExpr::Fn { .. } => return Ok(false),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => return self.slot_key(elem, depth + 1),
+            TypeExpr::Fn { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } => return Ok(false),
         };
         if let ("Secret", [inner]) = (name.as_str(), args) {
             return self.slot_key(inner, depth + 1);
@@ -206,7 +206,7 @@ impl SymbolTable {
         let part = |t: &TypeExpr| if depth < MAX_SLOT_DEPTH { self.slot_min_bytes(t, depth + 1) } else { 0 };
         let name = match ty {
             TypeExpr::Array { elem, size } => return u64::try_from(*size).unwrap_or(u64::MAX).saturating_mul(part(elem)),
-            TypeExpr::Fn { .. } => return 8,
+            TypeExpr::Fn { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } | TypeExpr::Group(_) => return 8,
             TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => n,
         };
         if let Some(u) = self.units.get(name) {
@@ -220,7 +220,7 @@ impl SymbolTable {
         }
         match (name.as_str(), ty) {
             ("Bool", _) => 1,
-            ("Float32", _) => 4,
+            ("Float32" | "FiniteFloat32", _) => 4,
             ("Unit", _) => 0,
             ("Secret" | "Option" | "Result", TypeExpr::Generic { args, .. }) => args.iter().map(part).max().unwrap_or(0),
             _ if self.scope_params.contains(name) => 0,
@@ -265,8 +265,11 @@ impl SymbolTable {
             return Some(format!("borrowed view `{ty}` cannot be nested inside another type (it never escapes)"));
         }
         match ty {
-            TypeExpr::Named(_) => None,
-            TypeExpr::Array { elem, .. } => self.wf_violation_at(elem, false),
+            TypeExpr::Named(_) | TypeExpr::IntLit(_) => None,
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => self.wf_violation_at(elem, false),
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.wf_violation_at(lhs, false).or_else(|| self.wf_violation_at(rhs, false))
+            }
             TypeExpr::Fn { params, ret, effects, .. } => self.fn_type_violation(ty, params, ret, effects),
             TypeExpr::Generic { name, args } => {
                 if is_container(name) || name == "Slice" {

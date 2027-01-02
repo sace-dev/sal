@@ -16,7 +16,11 @@ use std::collections::BTreeSet;
 /// values and undeclared names fail closed.
 fn heap_backed(ty: &TypeExpr, table: &SymbolTable, seen: &mut BTreeSet<String>) -> bool {
     match ty {
-        TypeExpr::Array { elem, .. } => heap_backed(elem, table, seen),
+        TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => heap_backed(elem, table, seen),
+        TypeExpr::IntLit(_) => false,
+        TypeExpr::Binary { lhs, rhs, .. } => {
+            heap_backed(lhs, table, seen) || heap_backed(rhs, table, seen)
+        }
         TypeExpr::Generic { name, args } if matches!(name.as_str(), "Option" | "Result" | "Secret") => {
             args.iter().any(|arg| heap_backed(arg, table, seen))
         }
@@ -67,9 +71,9 @@ impl Node {
     pub(super) fn use_named_type(&mut self, name: &str) {
         let named = || name.to_string();
         match name {
-            "Bool" | "Unit" | "Float32" | "Int32" | "UInt32" => {}
+            "Bool" | "Unit" | "Float32" | "FiniteFloat32" | "Int32" | "UInt32" => {}
             "Int8" | "Int16" | "UInt8" | "UInt16" => self.reject_unless(|p| p.int8_16, &Why::UsesNarrowScalar(named())),
-            "Int" | "Int64" | "UInt64" | "Float" | "Float64" => {
+            "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "FiniteFloat64" => {
                 self.raise(CapabilityTier::Core64);
                 self.reject_unless(|p| p.scalar64, &Why::Uses64BitScalar(named()));
             }
@@ -153,7 +157,10 @@ impl Node {
         let name = match ty {
             TypeExpr::Array { .. } => return,
             TypeExpr::Named(name) | TypeExpr::Generic { name, .. } => name.as_str(),
-            TypeExpr::Fn { .. } => "",
+            TypeExpr::Fn { .. }
+            | TypeExpr::IntLit(_)
+            | TypeExpr::Binary { .. }
+            | TypeExpr::Group(_) => "",
         };
         if table.records.contains_key(name) {
             return;

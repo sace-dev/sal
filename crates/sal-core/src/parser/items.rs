@@ -4,18 +4,153 @@ use super::generics::infer_fn_type_params;
 use super::{ParseError, Parser};
 use crate::ast::{
     ChoiceDecl, ChoiceVariant, ContractClause, EffectSet, Field, FlagMember, FlagsDecl, FnDecl,
-    FnSig, Item, Param, RecordDecl, Span, TestDecl, TypeExpr, UnitDecl, Visibility,
+    FnSig, Item, Param, RecordDecl, Span, TestDecl, TypeBinOp, TypeExpr, UnitDecl, Visibility,
 };
 use crate::lexer::TokenKind;
 use cabi::parse_type_alias;
 use std::collections::BTreeSet;
 
 impl Parser {
-        pub fn parse_type(&mut self) -> Result<TypeExpr, ParseError> {
+    /// Parses a type in `as Type` cast position: a primary type or parenthesized `(DimExpr)`,
+    /// without consuming trailing `*`, `/`, or `^` belonging to the enclosing expression.
+    pub(super) fn parse_cast_type(&mut self) -> Result<TypeExpr, ParseError> {
+        self.enter_depth()?;
+        let res = self.parse_type_atom(false);
+        self.exit_depth();
+        res
+    }
+
+    /// Parses a type in ordinary type positions, including unit dimension expressions
+    /// (`Meters * Seconds`, `Meters / Seconds^2`, `Meters^2`, `(Meters / Seconds)`).
+    pub fn parse_type(&mut self) -> Result<TypeExpr, ParseError> {
+        self.enter_depth()?;
+        let res = self.parse_type_mul(false);
+        self.exit_depth();
+        res
+    }
+
+    /// Parses a type argument inside `<...>`, allowing full types, unit dimension expressions,
+    /// and integer generic arguments (`3`, `rows * cols`, `n + 1`, `(rows + 1) * cols`).
+    pub(super) fn parse_type_arg(&mut self) -> Result<TypeExpr, ParseError> {
+        self.enter_depth()?;
+        let res = self.parse_type_add(true);
+        self.exit_depth();
+        res
+    }
+
+    fn parse_type_add(&mut self, allow_int: bool) -> Result<TypeExpr, ParseError> {
+        let mut lhs = self.parse_type_mul(allow_int)?;
+        while allow_int && matches!(self.peek_kind(), TokenKind::Plus | TokenKind::Minus) {
+            let op = if *self.peek_kind() == TokenKind::Plus {
+                TypeBinOp::Add
+            } else {
+                TypeBinOp::Sub
+            };
+            self.advance();
+            let rhs = self.parse_type_mul(allow_int)?;
+            lhs = TypeExpr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_type_mul(&mut self, allow_int: bool) -> Result<TypeExpr, ParseError> {
+        let mut lhs = self.parse_type_pow(allow_int)?;
+        loop {
+            let op = match self.peek_kind() {
+                TokenKind::Star => TypeBinOp::Mul,
+                TokenKind::Slash => TypeBinOp::Div,
+                TokenKind::Percent if allow_int => TypeBinOp::Rem,
+                _ => break,
+            };
+            self.advance();
+            let rhs = self.parse_type_pow(allow_int)?;
+            lhs = TypeExpr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_type_pow(&mut self, allow_int: bool) -> Result<TypeExpr, ParseError> {
+        let mut lhs = self.parse_type_atom(allow_int)?;
+        while matches!(self.peek_kind(), TokenKind::Caret) {
+            self.advance();
+            let rhs = self.parse_type_exponent()?;
+            lhs = TypeExpr::Binary {
+                op: TypeBinOp::Pow,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_type_exponent(&mut self) -> Result<TypeExpr, ParseError> {
+        match self.peek_kind().clone() {
+            TokenKind::Int(n) => {
+                let sp = self.advance().span;
+                Ok(TypeExpr::IntLit(self.u128_to_i128(n, sp)?))
+            }
+            TokenKind::Minus => {
+                let sp = self.advance().span;
+                match self.peek_kind().clone() {
+                    TokenKind::Int(n) => {
+                        self.advance();
+                        Ok(TypeExpr::IntLit(self.neg_u128_to_i128(n, sp)?))
+                    }
+                    other => self.err(format!("expected integer exponent after `^-`, found {other}")),
+                }
+            }
+            TokenKind::LParen => {
+                self.advance();
+                self.enter_depth()?;
+                let inner = self.parse_type_add(true);
+                self.exit_depth();
+                let inner = inner?;
+                self.consume(&TokenKind::RParen, "`)`")?;
+                Ok(TypeExpr::Group(Box::new(inner)))
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                Ok(TypeExpr::Named(name))
+            }
+            other => self.err(format!("expected integer exponent after `^`, found {other}")),
+        }
+    }
+
+    fn parse_type_atom(&mut self, allow_int: bool) -> Result<TypeExpr, ParseError> {
         // @sace-calls consume_type_close
         // @sace-calls qualified_tail
         // @sace-calls parse_fn_type
-        self.enter_depth()?;
+        if matches!(self.peek_kind(), TokenKind::LParen) {
+            self.advance();
+            self.enter_depth()?;
+            let inner = self.parse_type_add(allow_int);
+            self.exit_depth();
+            let inner = inner?;
+            self.consume(&TokenKind::RParen, "`)`")?;
+            return Ok(TypeExpr::Group(Box::new(inner)));
+        }
+        if allow_int {
+            if let TokenKind::Int(n) = self.peek_kind().clone() {
+                let sp = self.advance().span;
+                return Ok(TypeExpr::IntLit(self.u128_to_i128(n, sp)?));
+            }
+            if matches!(self.peek_kind(), TokenKind::Minus)
+                && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Int(_)))
+            {
+                let sp = self.advance().span;
+                if let TokenKind::Int(n) = self.advance().kind {
+                    return Ok(TypeExpr::IntLit(self.neg_u128_to_i128(n, sp)?));
+                }
+            }
+        }
         let (name, _) = self.expect_ident("type name")?;
         let name = self.qualified_tail(name)?;
         let res = if (name == "Fn" || name == "FnOnce") && matches!(self.peek_kind(), TokenKind::LParen) {
@@ -23,35 +158,37 @@ impl Parser {
         } else if matches!(self.peek_kind(), TokenKind::Lt) {
             self.advance();
             if name == "Array" {
-                let elem = self.parse_type()?;
+                let elem = self.parse_type_arg()?;
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
-                    let size = match self.peek_kind().clone() {
-                        TokenKind::Int(n) if n != 0 => {
-                            let sp = self.advance().span;
-                            usize::try_from(n).map_err(|_| ParseError {
-                                line: sp.line,
-                                col: sp.col,
-                                message: format!("invalid `Array` size `{n}`"),
-                            })?
-                        }
-                        TokenKind::Int(n) => {
-                            self.exit_depth();
-                            return self.err(format!(
-                                "`Array` size must be a positive integer (> 0), got `{n}`"
-                            ));
-                        }
-                        other => {
-                            self.exit_depth();
-                            return self.err(format!(
-                                "expected positive integer size in `Array<Item, size>`, found {other}"
-                            ));
-                        }
-                    };
+                    let size_sp = self.peek().span;
+                    let size_arg = self.parse_type_arg()?;
                     self.consume_type_close()?;
-                    TypeExpr::Array {
-                        elem: Box::new(elem),
-                        size,
+                    match size_arg {
+                        TypeExpr::IntLit(n) if n > 0 => {
+                            let size = usize::try_from(n).map_err(|_| ParseError {
+                                line: size_sp.line,
+                                col: size_sp.col,
+                                message: format!("invalid `Array` size `{n}`"),
+                            })?;
+                            TypeExpr::Array {
+                                elem: Box::new(elem),
+                                size,
+                            }
+                        }
+                        TypeExpr::IntLit(n) => {
+                            return Err(ParseError {
+                                line: size_sp.line,
+                                col: size_sp.col,
+                                message: format!(
+                                    "`Array` size must be a positive integer (> 0), got `{n}`"
+                                ),
+                            });
+                        }
+                        other => TypeExpr::Generic {
+                            name,
+                            args: vec![elem, other],
+                        },
                     }
                 } else {
                     self.consume_type_close()?;
@@ -63,7 +200,7 @@ impl Parser {
             } else {
                 let mut args = Vec::new();
                 loop {
-                    args.push(self.parse_type()?);
+                    args.push(self.parse_type_arg()?);
                     if matches!(self.peek_kind(), TokenKind::Comma) {
                         self.advance();
                     } else {
@@ -76,7 +213,6 @@ impl Parser {
         } else {
             TypeExpr::Named(name)
         };
-        self.exit_depth();
         Ok(res)
     }
 
@@ -205,18 +341,65 @@ impl Parser {
         Ok(sig)
     }
 
-    fn parse_unit(&mut self) -> Result<UnitDecl, ParseError> {
-        let span = self.consume(&TokenKind::Unit, "`unit`")?;
+    fn parse_unit(&mut self, is_affine: bool, start_span: Option<Span>) -> Result<UnitDecl, ParseError> {
+        let unit_span = self.consume(&TokenKind::Unit, "`unit`")?;
+        let span = start_span.unwrap_or(unit_span);
         let name = self.expect_ident("unit name")?.0;
-        self.consume(&TokenKind::Colon, "`:`")?;
-        let base = self.parse_type()?;
-        Ok(UnitDecl {
-            name,
-            base,
-            namespace: Vec::new(),
-            visibility: Visibility::Public,
-            span,
-        })
+        let type_params = self.parse_type_params()?;
+        if is_affine {
+            self.consume(&TokenKind::Colon, "`:`")?;
+            let base = self.parse_type()?;
+            match self.peek_kind() {
+                TokenKind::Ident(w) if w == "delta" => {
+                    self.advance();
+                }
+                other => {
+                    return self.err(format!(
+                        "expected `delta <DeltaUnit>` in `affine unit` declaration, found {other}"
+                    ));
+                }
+            }
+            let delta = self.parse_type()?;
+            Ok(UnitDecl {
+                name,
+                type_params,
+                is_derived: false,
+                is_affine: true,
+                base,
+                delta: Some(delta),
+                namespace: Vec::new(),
+                visibility: Visibility::Public,
+                span,
+            })
+        } else if matches!(self.peek_kind(), TokenKind::Eq) {
+            self.advance();
+            let base = self.parse_type()?;
+            Ok(UnitDecl {
+                name,
+                type_params,
+                is_derived: true,
+                is_affine: false,
+                base,
+                delta: None,
+                namespace: Vec::new(),
+                visibility: Visibility::Public,
+                span,
+            })
+        } else {
+            self.consume(&TokenKind::Colon, "`:`")?;
+            let base = self.parse_type()?;
+            Ok(UnitDecl {
+                name,
+                type_params,
+                is_derived: false,
+                is_affine: false,
+                base,
+                delta: None,
+                namespace: Vec::new(),
+                visibility: Visibility::Public,
+                span,
+            })
+        }
     }
 
     pub(super) fn parse_record(
@@ -424,7 +607,14 @@ impl Parser {
     pub fn parse_decl(&mut self) -> Result<Item, ParseError> {
         self.skip_newlines();
         match self.peek_kind() {
-            TokenKind::Unit => Ok(Item::Unit(self.parse_unit()?)),
+            TokenKind::Unit => Ok(Item::Unit(self.parse_unit(false, None)?)),
+            TokenKind::Ident(w)
+                if w == "affine"
+                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Unit)) =>
+            {
+                let start_span = self.advance().span;
+                Ok(Item::Unit(self.parse_unit(true, Some(start_span))?))
+            }
             // @sace-calls parse_type_alias
             TokenKind::Ident(word) if word == "type" => Ok(Item::TypeAlias(parse_type_alias(self)?)),
             TokenKind::Must

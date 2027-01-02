@@ -335,6 +335,9 @@ impl ScopedWalker<'_> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
+            Expr::ChainedCmp { operands, .. } => {
+                operands.iter().for_each(|e| self.expr(e));
+            }
             Expr::Call { callee, args, span, type_args } => {
                 type_args.iter().for_each(|ty| self.ty(ty));
                 if !self.calls_local(callee) {

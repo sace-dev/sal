@@ -33,6 +33,12 @@ impl BinOp {
     pub const fn is_bitwise(self) -> bool {
         matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor | Self::Shl | Self::Shr)
     }
+
+    /// True for comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) that can chain.
+    #[must_use]
+    pub const fn is_comparison(self) -> bool {
+        matches!(self, Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge)
+    }
 }
 
 impl fmt::Display for BinOp {
@@ -109,6 +115,13 @@ pub enum Expr {
         op: BinOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
+        span: Span,
+    },
+    /// Chained comparison (`0 <= x < n`, `a < b <= c < d`, `a == b == c`): `ops.len() >= 2`
+    /// and `operands.len() == ops.len() + 1`.
+    ChainedCmp {
+        ops: Vec<BinOp>,
+        operands: Vec<Expr>,
         span: Span,
     },
     FieldAccess {
@@ -233,6 +246,7 @@ impl Expr {
             | Self::Cast { span: s, .. }
             | Self::Unary { span: s, .. }
             | Self::Binary { span: s, .. }
+            | Self::ChainedCmp { span: s, .. }
             | Self::FieldAccess { span: s, .. }
             | Self::Call { span: s, .. }
             | Self::MethodCall { span: s, .. }

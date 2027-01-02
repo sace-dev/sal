@@ -172,6 +172,9 @@ pub(super) fn expr_end_line(expr: &Expr) -> u32 {
         | Expr::Old { expr: e, .. }
         | Expr::Try { expr: e, .. } => start.max(expr_end_line(e)),
         Expr::Binary { lhs, rhs, .. } => start.max(expr_end_line(lhs)).max(expr_end_line(rhs)),
+        Expr::ChainedCmp { operands, .. } => {
+            operands.iter().map(expr_end_line).fold(start, u32::max)
+        }
         Expr::Call { args, .. } => {
             let args_end = args.iter().map(|a| a.span.line.max(expr_end_line(&a.expr))).max().unwrap_or(0);
             if args_end > start { args_end + 1 } else { start.max(args_end) }

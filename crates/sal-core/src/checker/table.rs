@@ -169,8 +169,11 @@ impl SymbolTable {
                 _ => None,
             },
             TypeExpr::Generic { args, .. } => args.iter().find_map(Self::legacy_type_hint),
-            TypeExpr::Array { elem, .. } => Self::legacy_type_hint(elem),
-            TypeExpr::Fn { .. } => None,
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => Self::legacy_type_hint(elem),
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                Self::legacy_type_hint(lhs).or_else(|| Self::legacy_type_hint(rhs))
+            }
+            TypeExpr::Fn { .. } | TypeExpr::IntLit(_) => None,
         }
     }
 
@@ -219,6 +222,12 @@ impl SymbolTable {
                     && pa.iter().zip(pb).all(|(x, y)| x.mode == y.mode && self.types_alias_equal(&x.ty, &y.ty))
                     && self.types_alias_equal(ra, rb)
             }
+            (TypeExpr::IntLit(na), TypeExpr::IntLit(nb)) => na == nb,
+            (
+                TypeExpr::Binary { op: oa, lhs: la, rhs: ra },
+                TypeExpr::Binary { op: ob, lhs: lb, rhs: rb },
+            ) => oa == ob && self.types_alias_equal(la, lb) && self.types_alias_equal(ra, rb),
+            (TypeExpr::Group(a), TypeExpr::Group(b)) => self.types_alias_equal(a, b),
             _ => false,
         }
     }

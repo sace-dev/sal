@@ -7,8 +7,14 @@ impl Resolver<'_> {
         let (name, args): (&String, &[TypeExpr]) = match ty {
             TypeExpr::Named(name) => (name, &[]),
             TypeExpr::Generic { name, args } => (name, args),
-            TypeExpr::Array { elem, .. } => {
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => {
                 self.private_types_in(elem, out);
+                return;
+            }
+            TypeExpr::IntLit(_) => return,
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.private_types_in(lhs, out);
+                self.private_types_in(rhs, out);
                 return;
             }
             TypeExpr::Fn { params, ret, .. } => return params.iter().map(|p| &p.ty).chain([ret.as_ref()]).for_each(|t| self.private_types_in(t, out)),

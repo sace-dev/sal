@@ -125,7 +125,8 @@ fn consume_path(cur: &mut RenameCursor<'_>, rename: bool, value_position: bool) 
     // @sace-calls rename_target
     // @sace-calls is_shadowed
     let shadowed = value_position && is_shadowed(cur, &path);
-    if rename && !shadowed && let Some(replacement) = rename_target(cur, &path) {
+    let builtin_type = sal_core::builtins::types::is_builtin_type_name(&path);
+    if rename && !shadowed && !builtin_type && let Some(replacement) = rename_target(cur, &path) {
         cur.hits.push(Hit { span, text: path, replacement });
     }
 }
@@ -164,13 +165,37 @@ fn take_type_close(cur: &mut RenameCursor<'_>) {
     }
 }
 
+/// Scans a type in `as Type` cast position: a primary type or parenthesized `(DimExpr)`,
+/// without consuming trailing `*`, `/`, or `^` belonging to the enclosing expression.
+fn scan_cast_type(cur: &mut RenameCursor<'_>) {
+    scan_type_atom(cur, 0);
+    cur.pending_gt = 0;
+}
+
 // @sace-calls at_type_param
 // @sace-calls at_type_close
 // @sace-calls take_type_close
 // @sace-calls at_fn_type
 // @sace-calls scan_fn_type_tail
-fn scan_type_expr(cur: &mut RenameCursor<'_>, depth: usize) {
+fn scan_type_atom(cur: &mut RenameCursor<'_>, depth: usize) {
     if depth >= MAX_TYPE_NESTING {
+        return;
+    }
+    if *cur_kind(cur) == TokenKind::LParen {
+        bump_tok(cur);
+        scan_type_expr_inner(cur, depth + 1, true);
+        if *cur_kind(cur) == TokenKind::RParen {
+            bump_tok(cur);
+        }
+        return;
+    }
+    if matches!(cur_kind(cur), TokenKind::Int(_)) {
+        bump_tok(cur);
+        return;
+    }
+    if *cur_kind(cur) == TokenKind::Minus && matches!(ahead_kind(cur, 1), TokenKind::Int(_)) {
+        bump_tok(cur);
+        bump_tok(cur);
         return;
     }
     // Type parameters shadow any same-named top-level item; `Fn(` is syntax, never a symbol.
@@ -184,11 +209,7 @@ fn scan_type_expr(cur: &mut RenameCursor<'_>, depth: usize) {
         bump_tok(cur);
         while !at_type_close(cur) && *cur_kind(cur) != TokenKind::Eof {
             let start = cur.idx;
-            if matches!(cur_kind(cur), TokenKind::Int(_)) {
-                bump_tok(cur);
-            } else {
-                scan_type_expr(cur, depth + 1);
-            }
+            scan_type_expr_inner(cur, depth + 1, true);
             if at_type_close(cur) {
                 break;
             }
@@ -200,6 +221,34 @@ fn scan_type_expr(cur: &mut RenameCursor<'_>, depth: usize) {
         }
         take_type_close(cur);
     }
+}
+
+fn scan_type_expr_inner(cur: &mut RenameCursor<'_>, depth: usize, allow_int_ops: bool) {
+    if depth >= MAX_TYPE_NESTING {
+        return;
+    }
+    scan_type_atom(cur, depth);
+    loop {
+        match cur_kind(cur) {
+            TokenKind::Caret => {
+                bump_tok(cur);
+                scan_type_atom(cur, depth + 1);
+            }
+            TokenKind::Star | TokenKind::Slash => {
+                bump_tok(cur);
+                scan_type_atom(cur, depth + 1);
+            }
+            TokenKind::Plus | TokenKind::Minus | TokenKind::Percent if allow_int_ops => {
+                bump_tok(cur);
+                scan_type_atom(cur, depth + 1);
+            }
+            _ => break,
+        }
+    }
+}
+
+fn scan_type_expr(cur: &mut RenameCursor<'_>, depth: usize) {
+    scan_type_expr_inner(cur, depth, depth > 0);
     if depth == 0 {
         // A `>>` ending a whole type (or call type-argument list) owes nothing further.
         cur.pending_gt = 0;
@@ -278,7 +327,8 @@ fn scan_type_decl_block(cur: &mut RenameCursor<'_>, kind: &TokenKind) {
 }
 
 /// True at a declaration keyword (after a `private` / `public` prefix).
-fn at_decl_keyword(kind: &TokenKind) -> bool {
+fn at_decl_keyword(cur: &RenameCursor<'_>) -> bool {
+    let kind = ahead_kind(cur, 1);
     matches!(
         kind,
         TokenKind::Unit
@@ -290,6 +340,9 @@ fn at_decl_keyword(kind: &TokenKind) -> bool {
     ) || matches!(
         kind,
         TokenKind::Ident(w) if matches!(w.as_str(), "type" | "unsafe" | "ghost" | "c_layout" | "gpu_layout" | "align" | "const" | "global" | "thread_local" | "export" | "gpu" | "flags")
+    ) || matches!(
+        kind,
+        TokenKind::Ident(w) if w == "affine" && *ahead_kind(cur, 2) == TokenKind::Unit
     )
 }
 
@@ -332,7 +385,7 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             }
             // @sace-calls at_decl_keyword
             TokenKind::Ident(word)
-                if (word == "private" || word == "public") && at_decl_keyword(ahead_kind(cur, 1)) =>
+                if (word == "private" || word == "public") && at_decl_keyword(cur) =>
             {
                 bump_tok(cur); // visibility prefix; the declaration follows
             }
@@ -344,10 +397,18 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
                 scan_body_tokens(cur, false);
                 cur.scopes.pop();
             }
+            TokenKind::Ident(word) if word == "affine" && *ahead_kind(cur, 1) == TokenKind::Unit => {
+                bump_tok(cur); // contextual `affine` modifier before `unit`
+            }
             TokenKind::Unit => {
                 bump_tok(cur);
                 consume_ident(cur, cur.is_definition);
-                if *cur_kind(cur) == TokenKind::Colon {
+                skip_type_params(cur);
+                if matches!(cur_kind(cur), TokenKind::Colon | TokenKind::Eq) {
+                    bump_tok(cur);
+                    scan_type_expr(cur, 0);
+                }
+                if matches!(cur_kind(cur), TokenKind::Ident(w) if w == "delta") {
                     bump_tok(cur);
                     scan_type_expr(cur, 0);
                 }
@@ -355,6 +416,7 @@ fn scan_sal_items(cur: &mut RenameCursor<'_>) {
             TokenKind::Ident(word) if word == "type" && matches!(ahead_kind(cur, 1), TokenKind::Ident(_)) => {
                 bump_tok(cur);
                 consume_ident(cur, cur.is_definition);
+                skip_type_params(cur);
                 if *cur_kind(cur) == TokenKind::Eq {
                     bump_tok(cur);
                     scan_type_expr(cur, 0);

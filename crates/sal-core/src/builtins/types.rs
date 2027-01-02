@@ -78,6 +78,7 @@ pub const BUILTIN_TYPES: &[BuiltinType] = &[
     t("Int64", P, INT_F, KEY), t("Int128", P, INT_F, KEY), t("UInt8", P, INT_F, KEY), t("UInt16", P, INT_F, KEY),
     t("UInt32", P, INT_F, KEY), t("UInt64", P, INT_F, KEY), t("UInt128", P, INT_F, KEY),
     t("Float", P, FLT_F, VAL), t("Float32", P, FLT_F, VAL), t("Float64", P, FLT_F, VAL),
+    t("FiniteFloat32", P, FLT_F, VAL), t("FiniteFloat64", P, FLT_F, VAL),
     t("Decimal", P, SCALAR | NUMERIC, SlotLeaf::Decimal), t("Bool", P, SCALAR | VIEW_SCALAR, KEY), t("Unit", P, SCALAR, VAL),
     t("String", P, SCALAR | HEAP, VAL), t("Bytes", Arity::Permissive, SCALAR | HEAP | MUTABLE, SlotLeaf::Opaque),
     t("StrSlice", P, SCALAR | VIEW, SlotLeaf::View),

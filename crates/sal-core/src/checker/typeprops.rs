@@ -51,8 +51,9 @@ impl SymbolTable {
                     args.clone()
                 }
             }
-            TypeExpr::Array { elem, .. } => vec![elem.as_ref().clone()],
-            TypeExpr::Fn { .. } => Vec::new(),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => vec![elem.as_ref().clone()],
+            TypeExpr::Binary { lhs, rhs, .. } => vec![lhs.as_ref().clone(), rhs.as_ref().clone()],
+            TypeExpr::Fn { .. } | TypeExpr::IntLit(_) => Vec::new(),
         }
     }
 
@@ -108,7 +109,7 @@ impl SymbolTable {
         self.walk_types(ty, |table, cur| match cur {
             TypeExpr::Named(n) if is_type_param_name(n) => table.linear_params.contains(n),
             TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => table.records.get(n).is_some_and(|r| r.is_must),
-            TypeExpr::Array { .. } => false,
+            TypeExpr::Array { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } | TypeExpr::Group(_) => false,
             // Only a single-use `FnOnce` (it captured a `must` value by `take`) must be consumed;
             // an ordinary reusable `Fn` may be dropped or invoked any number of times.
             TypeExpr::Fn { once, .. } => *once,
@@ -161,7 +162,7 @@ impl SymbolTable {
     pub(super) fn holds_mutable_handle(&self, ty: &TypeExpr) -> bool {
         self.walk_types(ty, |_, cur| match cur {
             TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => types::has_flag(n, types::MUTABLE),
-            TypeExpr::Array { .. } | TypeExpr::Fn { .. } => false,
+            TypeExpr::Array { .. } | TypeExpr::Fn { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } | TypeExpr::Group(_) => false,
         }) != Walk::NotFound
     }
 
@@ -172,7 +173,7 @@ impl SymbolTable {
     pub(super) fn holds_heap_handle(&self, ty: &TypeExpr) -> bool {
         self.walk_types(ty, |table, cur| match cur {
             TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => types::has_flag(n, types::HEAP),
-            TypeExpr::Array { .. } => false,
+            TypeExpr::Array { .. } | TypeExpr::IntLit(_) | TypeExpr::Binary { .. } | TypeExpr::Group(_) => false,
             // A function type exposes only its signature: handles flow through its parameters
             // and result. Captured environments are tracked by `closure_rules` escape checks.
             TypeExpr::Fn { params, ret, .. } => {
@@ -187,7 +188,9 @@ impl SymbolTable {
         match ty {
             TypeExpr::Named(n) => n == "StrSlice",
             TypeExpr::Generic { name, args } => name == "Slice" || args.iter().any(Self::contains_slice),
-            TypeExpr::Array { elem, .. } => Self::contains_slice(elem),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => Self::contains_slice(elem),
+            TypeExpr::Binary { lhs, rhs, .. } => Self::contains_slice(lhs) || Self::contains_slice(rhs),
+            TypeExpr::IntLit(_) => false,
             // Only a returned view would outlive the call (and is rejected as ill-formed); a
             // `read` view parameter is fine. A closure that captures a view is rejected at
             // its escape sites by `closure_rules`.

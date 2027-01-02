@@ -154,7 +154,12 @@ impl Resolver<'_> {
                 }
                 args.iter_mut().for_each(|arg| self.ty(arg));
             }
-            TypeExpr::Array { elem, .. } => self.ty(elem),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => self.ty(elem),
+            TypeExpr::IntLit(_) => {}
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.ty(lhs);
+                self.ty(rhs);
+            }
             TypeExpr::Fn { params, ret, contracts, .. } => {
                 params.iter_mut().for_each(|p| self.ty(&mut p.ty));
                 self.ty(ret);
@@ -222,6 +227,9 @@ impl Resolver<'_> {
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
+            }
+            Expr::ChainedCmp { operands, .. } => {
+                operands.iter_mut().for_each(|e| self.expr(e));
             }
             Expr::MethodCall { receiver, args, .. } | Expr::CallExpr { callee: receiver, args, .. } => {
                 self.expr(receiver);
@@ -322,7 +330,13 @@ impl Resolver<'_> {
     fn item(&mut self, item: &mut Item) {
         let ns = self.namespace.clone();
         match item {
-            Item::Unit(unit) => { self.ty(&mut unit.base); unit.name = own_name(&ns, &unit.name); }
+            Item::Unit(unit) => {
+                self.ty(&mut unit.base);
+                if let Some(delta) = &mut unit.delta {
+                    self.ty(delta);
+                }
+                unit.name = own_name(&ns, &unit.name);
+            }
             Item::TypeAlias(alias) => {
                 self.ty(&mut alias.base);
                 if let Some(pred) = &mut alias.predicate {

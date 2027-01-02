@@ -1,6 +1,6 @@
 use super::body::scan_body_ident;
 use super::closure::{at_closure, scan_closure};
-use super::{RenameCursor, bump_tok, consume_ident, cur_kind, scan_type_expr};
+use super::{RenameCursor, bump_tok, consume_ident, cur_kind, scan_cast_type, scan_type_expr};
 use sal_core::TokenKind;
 
 /// Scans an expression inside a header (`const` / `global` initializer, default parameter
@@ -36,7 +36,7 @@ pub(super) fn scan_inline_expr(cur: &mut RenameCursor<'_>, stop_at_param_sep: bo
             }
             TokenKind::As => {
                 bump_tok(cur);
-                scan_type_expr(cur, 0);
+                scan_cast_type(cur);
                 true
             }
             TokenKind::Dot => {

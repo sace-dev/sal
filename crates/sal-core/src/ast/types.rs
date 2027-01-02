@@ -92,11 +92,45 @@ impl fmt::Display for EffectSet {
     }
 }
 
+/// Binary operator in a type-level unit dimension or integer generic expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum TypeBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+}
+
+impl fmt::Display for TypeBinOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::Pow => "^",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TypeExpr {
     Named(String),
     Generic { name: String, args: Vec<TypeExpr> },
     Array { elem: Box<TypeExpr>, size: usize },
+    /// Integer literal in type-argument or unit-exponent position (`Matrix<3, 4, Float64>`, `Meters^2`).
+    IntLit(i128),
+    /// Binary unit-dimension or integer generic expression (`Meters / Seconds^2`, `rows * cols`, `n + 1`).
+    Binary {
+        op: TypeBinOp,
+        lhs: Box<TypeExpr>,
+        rhs: Box<TypeExpr>,
+    },
+    /// Parenthesized unit-dimension or integer generic expression (`(Meters / Seconds)`).
+    Group(Box<TypeExpr>),
     /// Checked closure / function-value type: `Fn([mode] [name:] T, ...) returns R [effects ...] [requires ...] [ensures ...]`.
     Fn {
         params: Vec<FnParamType>,
@@ -141,6 +175,13 @@ impl TypeExpr {
                 args: args.iter().map(|arg| arg.substitute(subst)).collect(),
             },
             Self::Array { elem, size } => Self::Array { elem: Box::new(elem.substitute(subst)), size: *size },
+            Self::IntLit(n) => Self::IntLit(*n),
+            Self::Binary { op, lhs, rhs } => Self::Binary {
+                op: *op,
+                lhs: Box::new(lhs.substitute(subst)),
+                rhs: Box::new(rhs.substitute(subst)),
+            },
+            Self::Group(inner) => Self::Group(Box::new(inner.substitute(subst))),
             Self::Fn { params, ret, effects, once, contracts } => Self::Fn {
                 params: params.iter().map(|p| FnParamType { mode: p.mode, name: p.name.clone(), ty: p.ty.substitute(subst) }).collect(),
                 ret: Box::new(ret.substitute(subst)),
@@ -158,6 +199,12 @@ impl TypeExpr {
             Self::Named(_) => {}
             Self::Generic { args, .. } => args.iter().for_each(|arg| arg.collect_type_params(out)),
             Self::Array { elem, .. } => elem.collect_type_params(out),
+            Self::IntLit(_) => {}
+            Self::Binary { lhs, rhs, .. } => {
+                lhs.collect_type_params(out);
+                rhs.collect_type_params(out);
+            }
+            Self::Group(inner) => inner.collect_type_params(out),
             Self::Fn { params, ret, .. } => {
                 params.iter().for_each(|p| p.ty.collect_type_params(out));
                 ret.collect_type_params(out);
@@ -187,6 +234,12 @@ pub fn is_type_param_name(s: &str) -> bool {
     is_lowercase_ident(s) && !s.contains("::")
 }
 
+/// The identifier portion of a generic parameter entry (`"n: Int"` -> `"n"`, `"t"` -> `"t"`).
+#[must_use]
+pub fn type_param_name(param: &str) -> &str {
+    param.split(':').next().unwrap_or(param).trim()
+}
+
 impl fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -202,6 +255,10 @@ impl fmt::Display for TypeExpr {
                 write!(f, ">")
             }
             Self::Array { elem, size } => write!(f, "Array<{elem}, {size}>"),
+            Self::IntLit(n) => write!(f, "{n}"),
+            Self::Binary { op: TypeBinOp::Pow, lhs, rhs } => write!(f, "{lhs}^{rhs}"),
+            Self::Binary { op, lhs, rhs } => write!(f, "{lhs} {op} {rhs}"),
+            Self::Group(inner) => write!(f, "({inner})"),
             Self::Fn { params, ret, effects, once, contracts } => {
                 write!(f, "{}(", if *once { "FnOnce" } else { "Fn" })?;
                 for (i, p) in params.iter().enumerate() {

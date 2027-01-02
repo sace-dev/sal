@@ -30,13 +30,17 @@ impl Scan<'_> {
     /// Text reachable from `ty` through units, records, choices, arrays and type arguments.
     fn text_in(&self, ty: &TypeExpr, seen: &mut BTreeSet<String>, out: &mut Text) {
         match ty {
-            TypeExpr::Array { elem, .. } => self.text_in(elem, seen, out),
+            TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => self.text_in(elem, seen, out),
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.text_in(lhs, seen, out);
+                self.text_in(rhs, seen, out);
+            }
             TypeExpr::Generic { name, args } => {
                 self.named_text(name, seen, out);
                 args.iter().for_each(|arg| self.text_in(arg, seen, out));
             }
             TypeExpr::Named(name) => self.named_text(name, seen, out),
-            TypeExpr::Fn { .. } => {}
+            TypeExpr::Fn { .. } | TypeExpr::IntLit(_) => {}
         }
     }
 

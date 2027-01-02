@@ -13,7 +13,7 @@ pub use decls::{
 pub use expr::{ArrayProjection, BinOp, CallArg, Expr, UnaryOp};
 pub use fiber::{FiberArm, FiberKind, FiberStmt, FiberWait};
 pub use stmt::{ContractClause, MatchArm, Pattern, Stmt};
-pub use types::{EffectSet, FnParamType, FnTypeContracts, Param, ParamMode, Span, TypeExpr, is_lowercase_ident, is_type_param_name};
+pub use types::{EffectSet, FnParamType, FnTypeContracts, Param, ParamMode, Span, TypeBinOp, TypeExpr, is_lowercase_ident, is_type_param_name, type_param_name};
 pub use walk::AstChild;
 
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,18 @@ impl Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitDecl {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_params: Vec<String>,
+    /// True for derived unit declarations (`unit Velocity = Meters / Seconds`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_derived: bool,
+    /// True for affine unit declarations (`affine unit Celsius: Float64 delta DeltaCelsius`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_affine: bool,
     pub base: TypeExpr,
+    /// Delta unit type for `affine unit ... delta DeltaType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<TypeExpr>,
     /// Logical namespace path (`namespace a.b ... end`); empty at top level.
     #[serde(default)]
     pub namespace: Vec<String>,
@@ -471,12 +482,13 @@ impl UseDecl {
     }
 }
 
-/// `[public|private] type Name = Base [where pred]`: a named refined bounded integer alias.
+/// `[public|private] type Name[<params>] = Base [where pred]`: a named type / refined bounded integer alias.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TypeAliasDecl {
     #[serde(default)] pub visibility: Visibility,
     #[serde(default)] pub namespace: Vec<String>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub type_params: Vec<String>,
     pub base: TypeExpr,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub predicate: Option<Expr>,
     pub span: Span,

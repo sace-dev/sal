@@ -172,7 +172,7 @@ impl Parser {
     }
 }
 
-/// `[public|private] type Name = Base [where pred]`
+/// `[public|private] type Name[<params>] = Base [where pred]`
 pub(super) fn parse_type_alias(p: &mut Parser) -> Result<TypeAliasDecl, ParseError> {
     let span = p.advance().span;
     let (name, name_span) = p.expect_ident("type alias name")?;
@@ -183,6 +183,7 @@ pub(super) fn parse_type_alias(p: &mut Parser) -> Result<TypeAliasDecl, ParseErr
             message: format!("type alias name `{name}` must start with an uppercase letter"),
         });
     }
+    let type_params = p.parse_type_params()?;
     p.consume(&TokenKind::Eq, "`=`")?;
     let base = p.parse_type()?;
     let predicate = if matches!(p.peek_non_newline_kind(), TokenKind::Ident(w) if w == "where") {
@@ -196,6 +197,7 @@ pub(super) fn parse_type_alias(p: &mut Parser) -> Result<TypeAliasDecl, ParseErr
         visibility: Visibility::Public,
         namespace: Vec::new(),
         name,
+        type_params,
         base,
         predicate,
         span,

@@ -65,6 +65,12 @@ impl Node {
                 }
                 self.use_type(elem);
             }
+            TypeExpr::IntLit(_) => {}
+            TypeExpr::Binary { lhs, rhs, .. } => {
+                self.use_type(lhs);
+                self.use_type(rhs);
+            }
+            TypeExpr::Group(inner) => self.use_type(inner),
             TypeExpr::Generic { name, args } if builtin_generic_arity(name).is_none() => {
                 // A user generic record/choice: its facts arrive through the type edge.
                 self.types.insert(name.clone());

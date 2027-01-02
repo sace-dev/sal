@@ -92,6 +92,11 @@ impl PlaceUses {
                 self.collect(lhs);
                 self.collect(rhs);
             }
+            Expr::ChainedCmp { operands, .. } => {
+                for operand in operands {
+                    self.collect(operand);
+                }
+            }
             Expr::IntLit(..)
             | Expr::FloatLit(..)
             | Expr::BoolLit(..)

@@ -41,7 +41,11 @@ fn is_indirection(name: &str) -> bool {
 fn head_name(ty: &TypeExpr) -> Option<&str> {
     match ty {
         TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => Some(n),
-        TypeExpr::Array { .. } | TypeExpr::Fn { .. } => None,
+        TypeExpr::Array { .. }
+        | TypeExpr::Fn { .. }
+        | TypeExpr::IntLit(_)
+        | TypeExpr::Binary { .. }
+        | TypeExpr::Group(_) => None,
     }
 }
 

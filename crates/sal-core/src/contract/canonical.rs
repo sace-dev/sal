@@ -17,6 +17,14 @@ fn canonical_type(ty: &TypeExpr) -> String {
         TypeExpr::Named(name) => name.clone(),
         TypeExpr::Generic { name, args } => format!("{name}<{}>", list(&mut args.iter().map(canonical_type))),
         TypeExpr::Array { elem, size } => format!("Array<{},{size}>", canonical_type(elem)),
+        TypeExpr::IntLit(n) => n.to_string(),
+        TypeExpr::Binary { op: crate::ast::TypeBinOp::Pow, lhs, rhs } => {
+            format!("{}^{}", canonical_type(lhs), canonical_type(rhs))
+        }
+        TypeExpr::Binary { op, lhs, rhs } => {
+            format!("{} {op} {}", canonical_type(lhs), canonical_type(rhs))
+        }
+        TypeExpr::Group(inner) => format!("({})", canonical_type(inner)),
         TypeExpr::Fn { params, ret, effects, once, contracts } => {
             let params = list(&mut params.iter().map(|p| {
                 let name = p.name.as_ref().map(|n| format!("{n}:")).unwrap_or_default();
@@ -40,9 +48,10 @@ fn canonical_type(ty: &TypeExpr) -> String {
 fn holds_fn(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Fn { .. } => true,
-        TypeExpr::Named(_) => false,
+        TypeExpr::Named(_) | TypeExpr::IntLit(_) => false,
         TypeExpr::Generic { args, .. } => args.iter().any(holds_fn),
-        TypeExpr::Array { elem, .. } => holds_fn(elem),
+        TypeExpr::Array { elem, .. } | TypeExpr::Group(elem) => holds_fn(elem),
+        TypeExpr::Binary { lhs, rhs, .. } => holds_fn(lhs) || holds_fn(rhs),
     }
 }
 

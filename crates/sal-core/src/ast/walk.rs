@@ -81,6 +81,11 @@ impl Expr {
                 visit(AstChild::Expr(lhs));
                 visit(AstChild::Expr(rhs));
             }
+            Self::ChainedCmp { operands, .. } => {
+                for operand in operands {
+                    visit(AstChild::Expr(operand));
+                }
+            }
             Self::Call { args, .. } => {
                 for a in args {
                     visit(AstChild::Expr(&a.expr));
@@ -134,7 +139,12 @@ impl Item {
     /// (unit base, record/variant fields, function/extern signatures; never bodies).
     pub fn visit_signature_types<'a>(&'a self, mut visit: impl FnMut(&'a TypeExpr)) {
         match self {
-            Self::Unit(u) => visit(&u.base),
+            Self::Unit(u) => {
+                visit(&u.base);
+                if let Some(delta) = &u.delta {
+                    visit(delta);
+                }
+            }
             Self::TypeAlias(t) => visit(&t.base),
             Self::Record(r) => {
                 for f in &r.fields {
